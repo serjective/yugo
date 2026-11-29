@@ -1,0 +1,28 @@
+public struct VirtualTimer {
+    // INTID 27, the virtual timer's PPI on every SBSA-style board (QEMU virt among them).
+    @no_trap @no_alloc
+    public static func interrupt() -> u32 {
+        return 27
+    }
+    @no_trap @no_alloc
+    public static func frequency() -> u64 {
+        return counter_frequency()
+    }
+    @no_trap @no_alloc
+    public unsafe static func now() -> u64 {
+        return virtual_counter()
+    }
+    @no_trap @no_alloc
+    public unsafe static func arm(after ticks: u64) {
+        write_system_register(.cntv_cval_el0, virtual_counter() &+ ticks)
+        write_system_register(.cntv_ctl_el0, 1)
+    }
+    @no_trap @no_alloc
+    public unsafe static func disable() {
+        write_system_register(.cntv_ctl_el0, 0)
+    }
+    @no_trap @no_alloc
+    public unsafe static func pending() -> Bool {
+        return read_system_register(.cntv_ctl_el0) & 4 != 0
+    }
+}

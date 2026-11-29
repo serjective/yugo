@@ -1,0 +1,116 @@
+import core
+import sync
+import test
+
+noncopyable struct Paket {
+    let tezina: Int
+}
+
+@test func bounded_channels_carry_values_in_order() {
+    let (posiljalac, primalac) = sync.channel<Int>(capacity: 2)
+    let _ = test.expect_ok(posiljalac.send(60))
+    let _ = test.expect_ok(posiljalac.try_send(7))
+    test.expect_equal(test.expect_err(posiljalac.try_send(0)), 0)
+    test.expect_equal(test.expect_some(primalac.recv()), 60)
+    test.expect_equal(test.expect_some(primalac.try_recv()), 7)
+    test.expect_none(primalac.try_recv())
+}
+@test func channels_move_owned_values_between_threads() {
+    let (posiljalac, primalac) = sync.channel<Paket>(capacity: 1)
+    let proizvodjac = core.spawn_closure({ [p = consume posiljalac] consuming () -> Int in
+        for tezina in 0..<12 {
+            let _ = p.send(Paket(tezina: tezina))
+        }
+        return 0
+    })
+    var zbir = 0
+    while let paket = primalac.recv() {
+        zbir += paket.tezina
+    }
+    test.expect_equal(zbir, 66)
+    let _ = core.join(consume proizvodjac)
+}
+@test func closing_ends_receivers_and_rejects_senders() {
+    let (posiljalac, primalac) = sync.unbounded_channel<Int>()
+    let _ = test.expect_ok(posiljalac.send(67))
+    posiljalac.close()
+    test.expect_equal(test.expect_err(posiljalac.send(1)), 1)
+    test.expect_equal(test.expect_some(primalac.recv()), 67)
+    test.expect_none(primalac.recv())
+    let (drugi, kraj) = sync.unbounded_channel<Int>()
+    kraj.close()
+    test.expect_equal(test.expect_err(drugi.send(7)), 7)
+}
+@test func dropping_every_sender_ends_the_channel() {
+    let (posiljalac, primalac) = sync.unbounded_channel<Int>()
+    let kopija = posiljalac.clone()
+    let _ = test.expect_ok(kopija.send(6))
+    drop(posiljalac)
+    let _ = test.expect_ok(kopija.send(7))
+    drop(kopija)
+    test.expect_equal(test.expect_some(primalac.recv()) * 10 + test.expect_some(primalac.recv()), 67)
+    test.expect_none(primalac.recv())
+    let (_, sam) = sync.unbounded_channel<Int>()
+    let drugi = sam.clone()
+    drop(sam)
+    test.expect_none(drugi.try_recv())
+}
+@test func receive_timeouts_return_nothing() {
+    let (posiljalac, primalac) = sync.channel<Int>(capacity: 1)
+    test.expect_none(primalac.recv_timeout(nanoseconds: 1000))
+    let _ = test.expect_ok(posiljalac.send(67))
+    test.expect_equal(test.expect_some(primalac.recv_timeout(nanoseconds: 1000000)), 67)
+}
+@test(traps: "a bounded channel needs capacity of at least one") func bounded_channels_need_capacity() {
+    let (posiljalac, primalac) = sync.channel<Int>(capacity: 0)
+    drop(posiljalac)
+    drop(primalac)
+}
+@test func thread_pools_run_every_job() {
+    let brojac = sync.shared(sync.atomic(0))
+    let bazen = sync.thread_pool(threads: 3)
+    test.expect_equal(bazen.threads(), 3)
+    for _ in 0..<67 {
+        let kopija = brojac
+        bazen.execute({ [b = kopija] consuming () -> () in
+            let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+            return ()
+        })
+    }
+    drop(bazen)
+    test.expect_equal(brojac.pointee.load(ordering: .relaxed), 67)
+}
+@test func parallel_for_covers_every_element_once() {
+    var vrijednosti = [0; 67]
+    let tijelo = { [] (dio: WriteSpan<Int>, pomak: Int) -> () in
+        for i in 0..<dio.count {
+            dio[i] = pomak + i
+        }
+        return ()
+    }
+    sync.parallel_for(core.write_span(&vrijednosti), grain: 4, tijelo)
+    for i in 0..<67 {
+        test.expect_equal(vrijednosti[i], i)
+    }
+}
+@test func parallel_for_claims_every_chunk_at_any_thread_count() {
+    for niti in 0..<6 {
+        var vrijednosti = [0; 67]
+        let tijelo = { [] (dio: WriteSpan<Int>, pomak: Int) -> () in
+            for i in 0..<dio.count {
+                dio[i] += pomak + i + 1
+            }
+            return ()
+        }
+        sync.parallel_for(core.write_span(&vrijednosti), grain: 5, threads: niti, tijelo)
+        for i in 0..<67 {
+            test.expect_equal(vrijednosti[i], i + 1)
+        }
+    }
+    var prazno: [Int; 0] = []
+    let nikad = { [] (dio: WriteSpan<Int>, pomak: Int) -> () in
+        test.fail("an empty span has no chunks")
+        return ()
+    }
+    sync.parallel_for(core.write_span(&prazno), grain: 1, threads: 4, nikad)
+}

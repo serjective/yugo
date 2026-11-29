@@ -1,0 +1,12 @@
+/build/
+/.yugo/
+/build-*/
+/cmake-build-*/
+/private/
+/docs/
+/.idea/
+.DS_Store
+/a.out
+/compile_commands.json
+__pycache__/
+/editors/nvim/doc/tags

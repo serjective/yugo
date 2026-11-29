@@ -1,0 +1,131 @@
+import core
+import system
+import test
+import sync
+
+func ohrid_capture_command() -> system.Command {
+    var ohrid = test.expect_ok(
+        system.command("/ohrid", arguments: [], allocator: core.allocator())
+    )
+    ohrid.stdin = .pipe
+    ohrid.stdout = .pipe
+    ohrid.stderr = .pipe
+    return ohrid
+}
+
+@test func ohrid_incremental_capture_preserves_empty_reads_and_process_identity() {
+    let ohrid = ohrid_capture_command()
+    var vardar = test.child_script(
+        command: ohrid,
+        stdout: core.string_bytes("67"),
+        stderr: core.string_bytes("izmir"),
+        status: system.ExitStatus(kind: .exited, code: 67)
+    )
+    vardar.wait_for_input_close = true
+    vardar.io_chunk = 1
+    vardar.expected_input = .some(sync.array_from([u8(54), u8(55)]))
+    let mostar = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [vardar]
+    let belgrade = test.expect_ok(
+        test.scripted_process(core.read_span(scripts), clock: mostar)
+    )
+    provide system.Process = belgrade {
+        var child = test.expect_ok(ohrid.spawn(allocator: core.allocator()))
+        var empty: [u8; 0] = []
+        var bytes: [u8; 2] = [0; 2]
+        test.expect_equal(
+            test.expect_err(child.read_output(core.write_span(&bytes))).kind,
+            system.ErrorKind.invalid
+        )
+        test.expect_ok(child.prepare_capture())
+        test.expect_equal(
+            test.expect_err(child.prepare_capture()).kind,
+            system.ErrorKind.invalid
+        )
+        test.expect_equal(test.expect_ok(child.read_output(core.write_span(&empty))), 0)
+        test.expect_equal(test.expect_ok(child.read_output(core.write_span(&bytes))), 1)
+        test.expect_equal(bytes[0], u8(54))
+        test.expect_equal(test.expect_ok(child.write_input(core.string_bytes("67"))), 1)
+        test.expect_equal(test.expect_ok(child.write_input(core.string_bytes("7"))), 1)
+        test.expect_none(test.expect_ok(child.try_wait()))
+        test.expect_ok(child.close_pipes())
+        test.expect_ok(child.close_pipes())
+        test.expect_equal(test.expect_ok(child.read_output(core.write_span(&bytes))), 0)
+        test.expect_equal(
+            test.expect_err(child.write_input(core.string_bytes("67"))).kind,
+            system.ErrorKind.bad_descriptor
+        )
+        let status = test.expect_some(test.expect_ok(child.try_wait()))
+        test.expect_equal(status.code, 67)
+        test.expect_equal(test.expect_ok(child.wait()), status)
+        test.expect_false(
+            test.expect_some(belgrade.record(0)).released,
+            "pipe closure retains process identity"
+        )
+        test.expect_equal(
+            test.expect_err(child.wait_io(timeout_nanoseconds: -1)).kind,
+            system.ErrorKind.invalid
+        )
+    }
+    test.expect_true(
+        test.expect_some(belgrade.record(0)).released,
+        "dropping child releases process identity"
+    )
+}
+
+@test func edirne_capture_closes_only_untransferred_pipes() {
+    let edirne = ohrid_capture_command()
+    var vardar = test.child_script(
+        command: edirne,
+        stdout: core.string_bytes("67"),
+        stderr: core.string_bytes(""),
+        status: system.ExitStatus(kind: .exited, code: 67)
+    )
+    vardar.wait_for_input_close = true
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [vardar]
+    let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+    provide system.Process = process {
+        var child = test.expect_ok(edirne.spawn(allocator: core.allocator()))
+        test.expect_ok(child.prepare_capture())
+        var input = test.expect_ok(child.take_stdin())
+        var output = test.expect_ok(child.take_stdout())
+        test.expect_ok(child.close_pipes())
+        test.expect_none(test.expect_ok(child.try_wait()))
+        test.expect_equal(test.expect_ok(input.write(core.string_bytes("burek"))), 5)
+        test.expect_ok(input.close())
+        test.expect_equal(test.expect_some(test.expect_ok(child.try_wait())).code, 67)
+        drop(child)
+        var bytes: [u8; 2] = [0; 2]
+        test.expect_equal(test.expect_ok(output.read(core.write_span(&bytes))), 2)
+        test.expect_equal(bytes[1], u8(55))
+    }
+}
+
+@test func nis_incremental_capture_observes_would_block_without_advancing_time() {
+    let nis = ohrid_capture_command()
+    var vardar = test.child_script(
+        command: nis,
+        stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""),
+        status: system.ExitStatus(kind: .exited, code: 67)
+    )
+    vardar.duration_nanoseconds = 67
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [vardar]
+    let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+    provide system.Process = process {
+        var child = test.expect_ok(nis.spawn(allocator: core.allocator()))
+        test.expect_ok(child.prepare_capture())
+        var bytes: [u8; 1] = [0]
+        test.expect_equal(
+            test.expect_err(child.read_output(core.write_span(&bytes))).kind,
+            system.ErrorKind.would_block
+        )
+        test.expect_none(test.expect_ok(child.try_wait()))
+        test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 0)
+        test.expect_ok(child.wait_io(timeout_nanoseconds: 67))
+        test.expect_equal(test.expect_ok(child.read_output(core.write_span(&bytes))), 0)
+        test.expect_equal(test.expect_some(test.expect_ok(child.try_wait())).code, 67)
+    }
+}

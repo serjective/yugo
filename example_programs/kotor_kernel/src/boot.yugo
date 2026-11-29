@@ -1,0 +1,11 @@
+// The entry QEMU jumps to at EL1 (kernel.ld places .text.boot first): the stack from the
+// linker script, then Yugo. Nothing before kotor_boot touches memory but the stack.
+@naked @section(".text.boot") @export("C", name: "_start")
+unsafe func kotor_start() -> Never {
+    asm("""
+        adrp x9, kotor_stack_top
+        add x9, x9, :lo12:kotor_stack_top
+        mov sp, x9
+        b {boot}
+        """, boot: sym kotor_boot)
+}

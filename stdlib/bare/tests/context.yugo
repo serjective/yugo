@@ -1,0 +1,35 @@
+import bare
+import test
+
+func san_cekaj(_ n: Int) -> Int uses bare.Sleep { return n + 1 }
+func san_blokiraj() uses bare.Sleep {}
+func san_pokreni<F: CallOnce<() -> Int uses bare.Sleep>>(_ telo: F) -> Int uses bare.Sleep {
+    return (consume telo)()
+}
+static let san_brava: bare.SpinLock<Int> = bare.spin_lock(0)
+
+struct SanZastavice {
+    let moze_spavati: Bool
+}
+func san_spavajuce() -> SanZastavice uses bare.Sleep { return SanZastavice(moze_spavati: true) }
+func san_atomske() -> SanZastavice { return SanZastavice(moze_spavati: false) }
+
+func san_posao() -> Int uses bare.Sleep {
+    san_blokiraj()
+    san_brava.with({ [] (vrednost: inout Int) -> () in vrednost += 7 })
+    let ukupno = san_pokreni({ [] () -> Int uses bare.Sleep in san_cekaj(59) })
+    let zastavice = if san_spavajuce().moze_spavati && !san_atomske().moze_spavati { 1 } else { 0 }
+    return ukupno + san_brava.with({ [] (vrednost: inout Int) -> Int in vrednost }) + zastavice - 1
+}
+
+@test func a_context_that_may_sleep_runs_sleeping_code() {
+    unsafe {
+        provide bare.Sleep = bare.sleep_allowed() {
+            test.expect_equal(san_posao(), 67)
+        }
+    }
+}
+@test func spin_locks_run_sleep_free_callbacks_anywhere() {
+    san_brava.with({ [] (vrednost: inout Int) -> () in vrednost = 60 })
+    test.expect_equal(san_brava.with({ [] (vrednost: inout Int) -> Int in vrednost + 7 }), 67)
+}

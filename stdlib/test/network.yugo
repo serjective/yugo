@@ -1,0 +1,228 @@
+import core
+import net
+import sync
+import system
+
+public enum NetworkOperation: core.Equatable {
+    case open; case bind; case connect; case finish_connect; case listen; case accept
+    case send; case receive; case shutdown; case set_option; case local_address; case peer_address; case wait
+}
+public struct NetworkRequest {
+    public let operation: NetworkOperation
+    public var socket: Int = 0
+    public var family: net.SocketFamily = .ipv4
+    public var kind: net.SocketType = .stream
+    public var address: Optional<net.SocketAddress> = .none
+    // backlog, receive capacity, shutdown direction, option index, or wait timeout.
+    public var number: Int = 0
+    // receive datagram 0/1, option enabled 0/1, wait readable/writable bits 1/2.
+    public var flags: Int = 0
+}
+public struct NetworkReply {
+    // Open/accept socket ID, send/receive count, or wait readiness bits.
+    public var result: Int = 0
+    public var address: Optional<net.SocketAddress> = .none
+    public var data: Optional<sync.Array<u8>>
+    public var truncated: Bool = false
+    public var error: Optional<system.Error> = .none
+    public var elapsed_nanoseconds: Int = 0
+}
+public struct NetworkStep { public let request: NetworkRequest; public let reply: NetworkReply; public let input: Optional<sync.Array<u8>> }
+public func network_reply() -> NetworkReply { return NetworkReply(data: .none) }
+public func network_bytes(_ bytes: ReadSpan<u8>) -> sync.Array<u8> { return copy_bytes(bytes) }
+struct ScriptNetworkState {
+    let steps: sync.Array<NetworkStep>
+    var next: Int
+    var active: core.Buffer<Bool>
+    var released: core.Buffer<Bool>
+    mutating func dispatch(_ request: NetworkRequest, _ bytes: ReadSpan<u8>) -> Result<NetworkReply, system.Error> {
+        if request.socket != 0 {
+            if request.socket < 1 || request.socket >= 4096 || !self.active.at(request.socket).pointee { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        }
+        if self.next == self.steps.count() { return .err(invalid()) }
+        let step = self.steps[self.next]
+        let wanted = step.request
+        if request.operation != wanted.operation || request.socket != wanted.socket || request.family != wanted.family || request.kind != wanted.kind || request.number != wanted.number || request.flags != wanted.flags { return .err(invalid()) }
+        if !same_network_address(request.address, wanted.address) { return .err(invalid()) }
+        switch step.input {
+            case .none: if bytes.count != 0 { return .err(invalid()) }
+            case .some(let expected): if !same_bytes(bytes, expected.span()) { return .err(invalid()) }
+        }
+        switch step.reply.error {
+            case .some(let error): self.next += 1; return .err(error)
+            case .none: {}
+        }
+        if request.operation == .open || request.operation == .accept {
+            let id = step.reply.result
+            if id <= 0 || id >= 4096 || self.active.at(id).pointee || self.released.at(id).pointee { return .err(invalid()) }
+            self.active.at_mut(id).pointee = true
+        }
+        self.next += 1
+        return .ok(step.reply)
+    }
+}
+func same_network_address(_ left: Optional<net.SocketAddress>, _ right: Optional<net.SocketAddress>) -> Bool {
+    switch left {
+        case .none: switch right { case .none: return true; case .some(_): return false }
+        case .some(let address): switch right { case .none: return false; case .some(let other): return address == other }
+    }
+}
+public struct ScriptedNetwork: net.Network {
+    private let state_: sync.Shared<sync.Lock<ScriptNetworkState>>
+    private let clock_: ManualClock
+    public func remaining() -> Int {
+        return self.state_.pointee.with { [] (state) -> Int in state.steps.count() - state.next }
+    }
+    public func released(_ socket: Int) -> Bool {
+        if socket <= 0 || socket >= 4096 { return false }
+        return self.state_.pointee.with { [socket] state in state.released.at(socket).pointee }
+    }
+    public func open(family: net.SocketFamily, kind: net.SocketType, allocator: borrowing Allocator) -> Result<net.Socket, system.Error> {
+        switch core.try_unique(ScriptSocket(state: self.state_, clock: self.clock_, id: 0), allocator: allocator) {
+            case .err(_): return .err(system.Error(kind: .allocation, native_code: 0))
+            case .ok(var owner):
+                let request = NetworkRequest(operation: .open, family: family, kind: kind)
+                let reply = owner.pointee.call(request)?
+                owner.pointee.id = reply.result
+                return .ok(net.socket_from_owner(Unique<any net.SocketBackend & Send>(consume owner)))
+        }
+    }
+    public func share() -> sync.Shared<any net.Network & Send & Sync> { return sync.Shared<any net.Network & Send & Sync>(sync.shared(self)) }
+}
+public func scripted_network(_ steps: ReadSpan<NetworkStep>, clock: ManualClock) -> Result<ScriptedNetwork, system.Error> {
+    if steps.count > 4096 { return .err(invalid()) }
+    var total = 0
+    var copied = core.buffer<NetworkStep>(capacity: steps.count)
+    for step in steps {
+        if step.request.socket < 0 || step.request.socket >= 4096 || step.reply.result < 0 || step.reply.elapsed_nanoseconds < 0 { return .err(invalid()) }
+        var success = true
+        switch step.reply.error { case .none: {}; case .some(_): success = false }
+        if !success && step.reply.elapsed_nanoseconds != 0 { return .err(invalid()) }
+        if step.request.operation == .open {
+            if step.request.socket != 0 { return .err(invalid()) }
+        } else if step.request.socket == 0 { return .err(invalid()) }
+        if success && (step.request.operation == .open || step.request.operation == .accept) {
+            if step.reply.result <= 0 || step.reply.result >= 4096 { return .err(invalid()) }
+            if step.request.operation == .accept { switch step.reply.address { case .none: return .err(invalid()); case .some(_): {} } }
+        }
+        if success && step.request.operation == .receive {
+            if step.request.flags == 1 { switch step.reply.address { case .none: return .err(invalid()); case .some(_): {} } }
+            else {
+                if step.request.flags != 0 || step.reply.truncated { return .err(invalid()) }
+                switch step.reply.address { case .none: {}; case .some(_): return .err(invalid()) }
+            }
+        }
+        if step.request.operation == .wait {
+            if step.request.flags < 1 || step.request.flags > 3 || step.request.number < 0 || step.request.number > 1000000000 || step.reply.elapsed_nanoseconds > step.request.number || step.reply.result > 3 || (step.reply.result & step.request.flags) != step.reply.result { return .err(invalid()) }
+        } else if step.reply.elapsed_nanoseconds != 0 { return .err(invalid()) }
+        if step.request.operation == .send {
+            var available = 0
+            switch step.input { case .none: {}; case .some(let data): available = data.count() }
+            if step.reply.result > available { return .err(invalid()) }
+        }
+        if step.request.operation == .receive {
+            var available = 0
+            switch step.reply.data { case .none: {}; case .some(let data): available = data.count() }
+            if step.reply.result != available || available > step.request.number { return .err(invalid()) }
+            if step.request.flags == 1 { switch step.reply.address { case .none: if available > 0 { return .err(invalid()) }; case .some(_): {} } }
+        }
+        switch step.input { case .none: {}; case .some(let data): if data.count() > 67108864 - total { return .err(invalid()) }; total += data.count() }
+        switch step.reply.data { case .none: {}; case .some(let data): if data.count() > 67108864 - total { return .err(invalid()) }; total += data.count() }
+        copied.append(step)
+    }
+    var active = core.buffer<Bool>(capacity: 4096)
+    var released = core.buffer<Bool>(capacity: 4096)
+    for _ in 0..<4096 { active.append(false); released.append(false) }
+    return .ok(ScriptedNetwork(state_: sync.shared(sync.lock(ScriptNetworkState(steps: sync.freeze(consume copied), next: 0, active: consume active, released: consume released))), clock_: clock))
+}
+struct ScriptSocket: net.SocketBackend {
+    mutating func try_send_vectored(_ buffers: borrowing system.IoSlices, destination: Optional<net.SocketAddress>) -> Result<Int, system.Error> {
+        let bytes = io_gather(buffers)?
+        return self.try_send(bytes.span(), destination: destination)
+    }
+    mutating func try_receive_vectored(_ buffers: borrowing system.IoSlicesMut, datagram: Bool) -> Result<net.Received, system.Error> {
+        var bytes = io_storage(buffers.remaining())?
+        let result = self.try_receive(bytes.mutable_span(), datagram: datagram)?
+        io_scatter(bytes, count: result.count, into: buffers)?
+        return .ok(result)
+    }
+    let state: sync.Shared<sync.Lock<ScriptNetworkState>>
+    let clock: ManualClock
+    var id: Int
+    unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
+        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        if self.id == 0 { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        return reactor.watch_scripted(self.id + 3, readable: readable, writable: writable, deadline: deadline)
+    }
+    deinit { if self.id != 0 { _ = self.close() } }
+    func call(_ request: NetworkRequest) -> Result<NetworkReply, system.Error> {
+        if self.id == 0 && request.operation != .open { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        let empty: [u8; 0] = []
+        return self.state.pointee.with { [request, bytes = core.read_span(empty)] state in state.dispatch(request, bytes) }
+    }
+    mutating func bind(_ address: net.SocketAddress) -> Result<(), system.Error> { _ = self.call(NetworkRequest(operation: .bind, socket: self.id, address: .some(address)))?; return .ok(()) }
+    mutating func try_connect(_ address: net.SocketAddress) -> Result<(), system.Error> { _ = self.call(NetworkRequest(operation: .connect, socket: self.id, address: .some(address)))?; return .ok(()) }
+    mutating func finish_connect() -> Result<(), system.Error> { _ = self.call(NetworkRequest(operation: .finish_connect, socket: self.id))?; return .ok(()) }
+    mutating func listen(backlog: Int) -> Result<(), system.Error> { _ = self.call(NetworkRequest(operation: .listen, socket: self.id, number: backlog))?; return .ok(()) }
+    mutating func try_accept(allocator: borrowing Allocator) -> Result<net.AcceptedSocket, system.Error> {
+        switch core.try_unique(ScriptSocket(state: self.state, clock: self.clock, id: 0), allocator: allocator) {
+            case .err(_): return .err(system.Error(kind: .allocation, native_code: 0))
+            case .ok(var owner):
+                let reply = self.call(NetworkRequest(operation: .accept, socket: self.id))?
+                owner.pointee.id = reply.result
+                guard case .some(let address) = reply.address else { return .err(invalid()) }
+                return .ok(net.AcceptedSocket(socket: net.socket_from_owner(Unique<any net.SocketBackend & Send>(consume owner)), peer: address))
+        }
+    }
+    mutating func try_send(_ bytes: ReadSpan<u8>, destination: Optional<net.SocketAddress>) -> Result<Int, system.Error> {
+        if self.id == 0 { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        let reply = self.state.pointee.with { [bytes, destination, id = self.id] state in state.dispatch(NetworkRequest(operation: .send, socket: id, address: destination), bytes) } ?
+        return .ok(reply.result)
+    }
+    mutating func try_receive(_ bytes: WriteSpan<u8>, datagram: Bool) -> Result<net.Received, system.Error> {
+        var flags = 0
+        if datagram { flags = 1 }
+        let reply = self.call(NetworkRequest(operation: .receive, socket: self.id, number: bytes.count, flags: flags))?
+        switch reply.data { case .none: {}; case .some(let data): for i in 0..<data.count() { bytes[i] = data[i] } }
+        return .ok(net.Received(count: reply.result, source: reply.address, truncated: reply.truncated))
+    }
+    mutating func shutdown(_ direction: net.Shutdown) -> Result<(), system.Error> {
+        var value = 0
+        switch direction { case .read: value = 0; case .write: value = 1; case .both: value = 2 }
+        _ = self.call(NetworkRequest(operation: .shutdown, socket: self.id, number: value))?
+        return .ok(())
+    }
+    mutating func set_option(_ option: net.SocketOption, enabled: Bool) -> Result<(), system.Error> {
+        var value = 0
+        switch option { case .reuse_address: value = 0; case .no_delay: value = 1; case .ipv6_only: value = 2 }
+        var flags = 0
+        if enabled { flags = 1 }
+        _ = self.call(NetworkRequest(operation: .set_option, socket: self.id, number: value, flags: flags))?
+        return .ok(())
+    }
+    func local_address() -> Result<net.SocketAddress, system.Error> {
+        let reply = self.call(NetworkRequest(operation: .local_address, socket: self.id))?
+        switch reply.address { case .none: return .err(invalid()); case .some(let address): return .ok(address) }
+    }
+    func peer_address() -> Result<net.SocketAddress, system.Error> {
+        let reply = self.call(NetworkRequest(operation: .peer_address, socket: self.id))?
+        switch reply.address { case .none: return .err(invalid()); case .some(let address): return .ok(address) }
+    }
+    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<net.Readiness, system.Error> {
+        var flags = 0
+        if readable { flags += 1 }
+        if writable { flags += 2 }
+        let reply = self.call(NetworkRequest(operation: .wait, socket: self.id, number: timeout_nanoseconds, flags: flags))?
+        let now = script_now(self.clock)?
+        if reply.elapsed_nanoseconds > 9223372036854775807 - now { return .err(invalid()) }
+        self.clock.advance(seconds: 0, nanoseconds: reply.elapsed_nanoseconds)
+        return .ok(net.Readiness(readable: reply.result % 2 == 1, writable: reply.result >= 2))
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if self.id == 0 { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        let id = self.id
+        self.id = 0
+        self.state.pointee.with { [id] state in state.active.at_mut(id).pointee = false; state.released.at_mut(id).pointee = true }
+        return .ok(())
+    }
+}

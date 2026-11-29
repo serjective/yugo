@@ -1,0 +1,358 @@
+import core
+import text
+
+// models.yugo binds these functions to the byte grammar in grammar.yugo.
+// Loop invariants and proof blocks establish the generated contracts.
+func skip_space(_ input: ReadSpan<u8>, _ cursor: inout Int) {
+    ghost let start: MathInt = MathInt(cursor)
+    while cursor < input.count
+        invariant start <= MathInt(cursor) && cursor <= input.count
+        invariant forall (i: MathInt) { start <= i && i < MathInt(cursor) ==> is_space(input[i]) }
+        decreases MathInt(input.count) - MathInt(cursor)
+    {
+        let byte = input[cursor]
+        if byte != b' ' && byte != b'\t' && byte != b'\n' && byte != b'\r' {
+            return
+        }
+        cursor += 1
+    }
+}
+
+// The byte at the cursor, or the empty range at the end.
+@verify
+func at_failure(_ code: Code, _ input: ReadSpan<u8>, _ cursor: Int) -> Diagnostic
+    requires 0 <= cursor && cursor <= input.count
+    ensures diagnostic_within(result, MathInt(input.count))
+    ensures result.code == code && result.range.start == cursor
+{
+    if cursor < input.count {
+        return failure(code, cursor, cursor + 1)
+    }
+    return failure(code, cursor, input.count)
+}
+
+// Appends a view's text to the pool, or reports `source` and leaves the pool as it was.
+func append_text(_ pool: inout text.MutableString, _ value: text.View,
+    _ limit: Int, _ source: Range) -> Result<(), Diagnostic>
+    ensures !core.succeeded(result) ==> pool == old(pool)
+{
+    if text.byte_count(value) > limit - pool.byte_count() {
+        return .err(Diagnostic(code: .text_limit, range: source))
+    }
+    switch pool.append(value) {
+        case .ok(_):
+            return .ok(())
+        case .err(_):
+            return .err(Diagnostic(code: .allocation, range: source))
+    }
+}
+
+// The bytes UTF-8 needs for a scalar value.
+func scalar_length(_ scalar: UInt) -> Int {
+    if scalar >= 0x10000 {
+        return 4
+    }
+    if scalar >= 0x800 {
+        return 3
+    }
+    if scalar >= 0x80 {
+        return 2
+    }
+    return 1
+}
+
+// Appends a scalar value's UTF-8 encoding to the pool, or reports `source` and leaves the
+// pool as it was.
+func append_scalar(_ pool: inout text.MutableString, _ scalar: UInt,
+    _ limit: Int, _ source: Range) -> Result<(), Diagnostic>
+    ensures !core.succeeded(result) ==> pool == old(pool)
+{
+    let count = scalar_length(scalar)
+    if count > limit - pool.byte_count() {
+        return .err(Diagnostic(code: .text_limit, range: source))
+    }
+    switch pool.append_scalar(Char(scalar)) {
+        case .ok(_):
+            return .ok(())
+        case .err(_):
+            return .err(Diagnostic(code: .allocation, range: source))
+    }
+}
+
+func hex_digit(_ byte: u8) -> Optional<UInt> {
+    switch byte {
+        case b'0'...b'9':
+            return .some(UInt(byte - b'0'))
+        case b'A'...b'F':
+            return .some(UInt(byte - b'A') + 10)
+        case b'a'...b'f':
+            return .some(UInt(byte - b'a') + 10)
+        default:
+            return .none
+    }
+}
+
+// Four hex digits: their value, or an error at the first byte that is not one.
+func hex_quad(_ input: ReadSpan<u8>, _ cursor: inout Int) -> Result<UInt, Diagnostic> {
+    ghost let start: MathInt = MathInt(cursor)
+    proof { hex_digits_empty(snapshot(input), start) }
+    var value: UInt = 0
+    for _index in 0..<4
+        invariant MathInt(cursor) == start + MathInt(_index) && cursor <= input.count
+        // Four positions: the digits so far, without a quantifier.
+        invariant (_index >= 1 ==> hex_value(snapshot(input)[start]) >= 0) &&
+            (_index >= 2 ==> hex_value(snapshot(input)[start + 1]) >= 0) &&
+            (_index >= 3 ==> hex_value(snapshot(input)[start + 2]) >= 0) &&
+            (_index >= 4 ==> hex_value(snapshot(input)[start + 3]) >= 0)
+        invariant MathInt(value) == hex_digits(snapshot(input), start, MathInt(_index))
+        invariant (_index == 0 ==> value == 0) && (_index == 1 ==> value < 16) &&
+            (_index == 2 ==> value < 256) && (_index == 3 ==> value < 4096) &&
+            (_index == 4 ==> value < 65536)
+    {
+        if cursor == input.count {
+            return .err(at_failure(.invalid_escape, input, cursor))
+        }
+        guard let digit = hex_digit(input[cursor]) else {
+            return .err(at_failure(.invalid_escape, input, cursor))
+        }
+        proof { hex_digits_step(snapshot(input), start, MathInt(_index)) }
+        value = value * 16 + digit
+        cursor += 1
+    }
+    return .ok(value)
+}
+
+// cursor points at the backslash. Succeeds exactly on a valid escape (grammar.yugo) and
+// returns the Unicode scalar value it stands for.
+func escape_scalar(_ input: ReadSpan<u8>, _ cursor: inout Int) -> Result<UInt, Diagnostic> {
+    ghost let s = snapshot(input)
+    ghost let a: MathInt = MathInt(cursor)
+    let start = cursor
+    cursor += 1
+    if cursor == input.count {
+        return .err(at_failure(.invalid_escape, input, cursor))
+    }
+    let byte = input[cursor]
+    proof { assert(s[a + 1] == byte && escape_length(s, a) >= 2) }
+    cursor += 1
+    switch byte {
+        case b'"', b'/', b'\\':
+            return .ok(UInt(byte))
+        case b'b':
+            return .ok(UInt('\b'))
+        case b'f':
+            return .ok(UInt('\f'))
+        case b'n':
+            return .ok(UInt('\n'))
+        case b'r':
+            return .ok(UInt('\r'))
+        case b't':
+            return .ok(UInt('\t'))
+        case b'u':
+            {}
+        default:
+            return .err(failure(.invalid_escape, start, cursor))
+    }
+    let first = hex_quad(input, &cursor)?
+    proof { assert(MathInt(first) == hex_digits(s, a + 2, 4) && hex4_valid(s, a + 2)) }
+    if first >= 0xDC00 && first <= 0xDFFF {
+        return .err(failure(.invalid_surrogate, start, cursor))
+    }
+    if first < 0xD800 || first > 0xDBFF {
+        proof { assert(escape_value(s, a) == MathInt(first) && escape_length(s, a) == 6) }
+        return .ok(first)
+    }
+    if input.count - cursor < 2 || input[cursor] != b'\\' || input[cursor + 1] != b'u' {
+        return .err(failure(.invalid_surrogate, start, cursor))
+    }
+    cursor += 2
+    let second = hex_quad(input, &cursor)?
+    proof { assert(MathInt(second) == hex_digits(s, a + 8, 4) && hex4_valid(s, a + 8)) }
+    if second < 0xDC00 || second > 0xDFFF {
+        return .err(failure(.invalid_surrogate, start, cursor))
+    }
+    proof {
+        assert(escape_value(s, a) ==
+            65536 + (MathInt(first) - 55296) * 1024 + MathInt(second) - 56320)
+        assert(escape_length(s, a) == 12)
+    }
+    return .ok(0x10000 + (first - 0xD800) * 1024 + second - 0xDC00)
+}
+
+// Input was validated once before parsing. Copy runs between escapes in one append.
+// Verified: the token's text goes into the pool after what it held, within the limit; each
+// run it copies starts and ends on scalar boundaries (so stored_text cannot panic); the
+// cursor stays in the input and diagnostics point into it.
+@verify
+func string_token(_ input: text.View, _ cursor: inout Int,
+    _ pool: inout text.MutableString, _ limit: Int) -> Result<Range, Diagnostic>
+    requires 0 <= cursor && MathInt(cursor) < text.content(input).count
+    requires text.content(input)[MathInt(cursor)] == b'"'
+    requires 0 <= limit && text.string_content(pool).count <= MathInt(limit)
+    modifies cursor, pool
+    ensures old(cursor) < cursor && MathInt(cursor) <= text.content(input).count
+    ensures error_within(result, text.content(input).count)
+    ensures text.string_content(pool).count <= MathInt(limit)
+    ensures text.string_content(old(pool)).count <= text.string_content(pool).count
+    ensures forall (i: MathInt) {
+        0 <= i && i < text.string_content(old(pool)).count ==>
+            trigger(core.byte_at(text.string_content(pool), i)) ==
+                core.byte_at(text.string_content(old(pool)), i)
+    }
+    ensures text.boundary(text.string_content(pool), text.string_content(old(pool)).count)
+    ensures stores(result, text.string_content(old(pool)).count, text.string_content(pool).count)
+{
+    let bytes = text.bytes(input)
+    ghost let s = text.content(input)
+    ghost let before = text.string_content(pool)
+    let opening = cursor
+    let start = pool.byte_count()
+    cursor += 1
+    while cursor < bytes.count
+        invariant opening < cursor && cursor <= bytes.count
+        invariant bytes[MathInt(cursor) - 1] < 0x80
+        invariant text.string_content(pool).count <= MathInt(limit)
+        invariant MathInt(start) == before.count && before.count <= text.string_content(pool).count
+        invariant forall (i: MathInt) {
+            0 <= i && i < before.count ==>
+                trigger(core.byte_at(text.string_content(pool), i)) == core.byte_at(before, i)
+        }
+        invariant text.boundary(text.string_content(pool), before.count)
+        decreases MathInt(bytes.count) - MathInt(cursor)
+    {
+        let run = cursor
+        while cursor < bytes.count && bytes[cursor] >= b' ' &&
+            bytes[cursor] != b'"' && bytes[cursor] != b'\\'
+            invariant run <= cursor && cursor <= bytes.count
+            decreases MathInt(bytes.count) - MathInt(cursor)
+        {
+            cursor += 1
+        }
+        let range = Range(start: run, end: cursor)
+        proof {
+            text.utf8_after_ascii(s, MathInt(run))
+        }
+        let piece = stored_text(input, range)
+        proof {
+            text.utf8_start(text.content(piece))
+        }
+        append_text(&pool, piece, limit, range)?
+        if cursor == bytes.count {
+            break
+        }
+        if bytes[cursor] == b'"' {
+            cursor += 1
+            return .ok(Range(start: start, end: pool.byte_count()))
+        }
+        if bytes[cursor] < b' ' {
+            return .err(at_failure(.control_character, bytes, cursor))
+        }
+        let escape = cursor
+        let scalar = escape_scalar(bytes, &cursor)?
+        append_scalar(&pool, scalar, limit, Range(start: escape, end: cursor))?
+    }
+    return .err(Diagnostic(code: .unterminated_string,
+        range: Range(start: cursor, end: cursor),
+        related: .some(Range(start: opening, end: opening + 1))))
+}
+
+func is_digit(_ byte: u8) -> Bool {
+    return byte >= b'0' && byte <= b'9'
+}
+
+// One or more decimal digits, as many as there are.
+func number_digits(_ input: ReadSpan<u8>, _ cursor: inout Int) -> Result<(), Diagnostic> {
+    if cursor == input.count || !is_digit(input[cursor]) {
+        return .err(at_failure(.invalid_number, input, cursor))
+    }
+    ghost let start: MathInt = MathInt(cursor)
+    while cursor < input.count && is_digit(input[cursor])
+        invariant start < MathInt(cursor) + 1 && cursor <= input.count
+        invariant forall (i: MathInt) { start <= i && i < MathInt(cursor) ==> is_decimal(input[i]) }
+        invariant is_decimal(input[start])
+        decreases MathInt(input.count) - MathInt(cursor)
+    {
+        cursor += 1
+    }
+    return .ok(())
+}
+
+// A number (grammar.yugo's automaton): on success the bytes read are exactly one.
+func number_token(_ input: ReadSpan<u8>, _ cursor: inout Int) -> Result<(), Diagnostic> {
+    ghost let s = snapshot(input)
+    ghost let a: MathInt = MathInt(cursor)
+    proof { reveal(number_state) }
+    if input[cursor] == b'-' {
+        cursor += 1
+    }
+    if cursor == input.count || !is_digit(input[cursor]) {
+        return .err(at_failure(.invalid_number, input, cursor))
+    }
+    proof {
+        assert(number_state(s, a, MathInt(cursor)) == 0 ||
+            number_state(s, a, MathInt(cursor)) == 1)
+    }
+    if input[cursor] == b'0' {
+        cursor += 1
+        proof { assert(number_state(s, a, MathInt(cursor)) == 2) }
+        if cursor < input.count && is_digit(input[cursor]) {
+            return .err(at_failure(.invalid_number, input, cursor))
+        }
+    } else {
+        ghost let first: MathInt = MathInt(cursor)
+        number_digits(input, &cursor)?
+        proof {
+            assert(number_state(s, a, first + 1) == 3)
+            number_stays(s, a, first + 1, MathInt(cursor))
+        }
+    }
+    if cursor < input.count && input[cursor] == b'.' {
+        cursor += 1
+        proof { assert(number_state(s, a, MathInt(cursor)) == 4) }
+        ghost let first: MathInt = MathInt(cursor)
+        number_digits(input, &cursor)?
+        proof {
+            assert(number_state(s, a, first + 1) == 5)
+            number_stays(s, a, first + 1, MathInt(cursor))
+        }
+    }
+    if cursor < input.count && (input[cursor] == b'E' || input[cursor] == b'e') {
+        cursor += 1
+        proof { assert(number_state(s, a, MathInt(cursor)) == 6) }
+        if cursor < input.count && (input[cursor] == b'+' || input[cursor] == b'-') {
+            cursor += 1
+            proof { assert(number_state(s, a, MathInt(cursor)) == 7) }
+        }
+        ghost let first: MathInt = MathInt(cursor)
+        number_digits(input, &cursor)?
+        proof {
+            assert(number_state(s, a, first + 1) == 8)
+            number_stays(s, a, first + 1, MathInt(cursor))
+        }
+    }
+    return .ok(())
+}
+
+// The bytes of `spelling`, exactly.
+func literal_token(_ input: ReadSpan<u8>, _ cursor: inout Int,
+    _ spelling: StaticString) -> Result<(), Diagnostic> {
+    // An index loop, so the invariant can name the position in the spelling.
+    let bytes = core.string_bytes(spelling)
+    ghost let start: MathInt = MathInt(cursor)
+    var index = 0
+    while index < bytes.count
+        invariant 0 <= index && index <= bytes.count && MathInt(bytes.count) == spelling.count
+        invariant MathInt(cursor) == start + MathInt(index) && cursor <= input.count
+        invariant forall (i: MathInt) {
+            0 <= i && i < MathInt(index) ==> input[start + i] == spelling[i]
+        }
+        decreases MathInt(bytes.count) - MathInt(index)
+    {
+        if cursor == input.count || input[cursor] != bytes[index] {
+            return .err(at_failure(.expected_value, input, cursor))
+        }
+        cursor += 1
+        index += 1
+    }
+    return .ok(())
+}

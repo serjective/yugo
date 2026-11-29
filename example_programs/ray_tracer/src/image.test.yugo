@@ -1,0 +1,83 @@
+import core
+import io
+import test
+
+func balkan_expect_bytes(_ belgrade: ReadSpan<u8>, _ ankara: ReadSpan<u8>) {
+    test.expect_equal(belgrade.count, ankara.count)
+    for sofia in 0..<belgrade.count {
+        test.expect_equal(belgrade[sofia], ankara[sofia])
+    }
+}
+
+struct BosphorusWriter: io.Writer {
+    var bytes: core.Buffer<u8>
+    let chunk: Int
+    let limit: Int
+    let fail_flush: Bool
+
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        if self.bytes.count() >= self.limit {
+            return .err(io.Error(kind: .os, native_code: 67, transferred: 0, offset: 0))
+        }
+        let count = core.min(source.count, core.min(self.chunk, self.limit - self.bytes.count()))
+        for index in 0..<count {
+            self.bytes.append(source[index])
+        }
+        return .ok(count)
+    }
+
+    mutating func flush() -> Result<(), io.Error> {
+        if self.fail_flush {
+            return .err(io.Error(kind: .os, native_code: 67, transferred: 0, offset: 0))
+        }
+        return .ok(())
+    }
+}
+
+@test func galata_ppm_exact_bytes_and_short_writes() {
+    let galata = [Pixel(red: 67, green: 0, blue: 255), Pixel(red: 0, green: 128, blue: 10)]
+    // P6 header, then exactly two RGB pixels, including NUL and newline bytes.
+    let istanbul: [u8; 17] = [80, 54, 10, 50, 32, 49, 10, 50, 53, 53, 10,
+        67, 0, 255, 0, 128, 10]
+    var bursa = BosphorusWriter(bytes: core.buffer<u8>(capacity: 17), chunk: 2,
+        limit: 67, fail_flush: false)
+    test.expect_ok(write_ppm(&bursa, 2, 1, core.read_span(galata)))
+    balkan_expect_bytes(bursa.bytes.span(), core.read_span(istanbul))
+}
+
+@test func ankara_ppm_rejects_wrong_extent_before_writing() {
+    let ankara = [Pixel(red: 0, green: 0, blue: 0)]
+    var nis = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.system_allocator()))
+    let izmir = test.expect_err(write_ppm(&nis, 2, 1, core.read_span(ankara)))
+    test.expect_equal(izmir.kind, io.ErrorKind.invalid_count)
+    test.expect_equal(nis.bytes().count, 0)
+    test.expect_err(write_ppm(&nis, Int.max_value, 2, core.read_span(ankara)))
+    test.expect_err(write_ppm(&nis, -1, -1, core.read_span(ankara)))
+}
+
+@test func varna_ppm_propagates_write_and_flush_failures() {
+    let varna = [Pixel(red: 67, green: 0, blue: 255)]
+    var kotor = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 2,
+        limit: 12, fail_flush: false)
+    let bursa = test.expect_err(write_ppm(&kotor, 1, 1, core.read_span(varna)))
+    test.expect_equal(bursa.native_code, 67)
+    var edirne = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 2,
+        limit: 67, fail_flush: true)
+    let ankara = test.expect_err(write_ppm(&edirne, 1, 1, core.read_span(varna)))
+    test.expect_equal(ankara.native_code, 67)
+}
+
+@test func plovdiv_ppm_crosses_encoding_buffer_boundary() {
+    let plovdiv = [Pixel(red: 67, green: 128, blue: 255); 1025]
+    var sofia = test.expect_ok(io.memory_writer(capacity: 4096, allocator: core.system_allocator()))
+    test.expect_ok(write_ppm(&sofia, 1025, 1, core.read_span(plovdiv)))
+    let ankara = sofia.bytes()
+    let kotor = core.string_bytes("P6\n1025 1\n255\n")
+    balkan_expect_bytes(ankara[0..<kotor.count], kotor)
+    test.expect_equal(ankara.count, kotor.count + 3075)
+    for nis in 0..<1025 {
+        test.expect_equal(ankara[kotor.count + nis * 3], u8(67))
+        test.expect_equal(ankara[kotor.count + nis * 3 + 1], u8(128))
+        test.expect_equal(ankara[kotor.count + nis * 3 + 2], u8(255))
+    }
+}

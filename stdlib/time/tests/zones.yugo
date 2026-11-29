@@ -1,0 +1,94 @@
+import core
+import time
+import test
+
+func belgrade_instant(_ value: StaticString) -> time.Timestamp {
+    return test.expect_ok(time.parse_rfc3339(core.string_bytes(value))).timestamp()
+}
+func ankara_local(_ value: StaticString) -> time.DateTime {
+    return test.expect_ok(time.parse_rfc3339(core.string_bytes(value))).local
+}
+func izmir_rule(_ value: StaticString) -> time.TimeZone {
+    return test.expect_ok(time.time_zone_rule(core.string_bytes(value), allocator: core.allocator()))
+}
+func mostar_offset(_ zone: borrowing time.TimeZone, _ value: StaticString) -> Int {
+    return test.expect_ok(zone.info(belgrade_instant(value))).offset.seconds()
+}
+@test func belgrade_future_rules_observe_transition_instants_and_dst_ambiguity() {
+    let belgrade = izmir_rule("CET-1CEST,M3.5.0,M10.5.0/3")
+    test.expect_equal(mostar_offset(belgrade, "2026-03-29T00:59:59.999999999Z"), 3600)
+    test.expect_equal(mostar_offset(belgrade, "2026-03-29T01:00:00Z"), 7200)
+    test.expect_equal(mostar_offset(belgrade, "2026-10-25T00:59:59.999999999Z"), 7200)
+    test.expect_equal(mostar_offset(belgrade, "2026-10-25T01:00:00Z"), 3600)
+    switch test.expect_ok(belgrade.resolve(ankara_local("2026-03-29T02:30:00Z"))) {
+        case .nonexistent: {}
+        case _: test.fail("spring gap must be explicit")
+    }
+    switch test.expect_ok(belgrade.resolve(ankara_local("2026-10-25T02:30:00.000000067Z"))) {
+        case .ambiguous(let izmir, let mostar):
+            test.expect_equal(izmir, belgrade_instant("2026-10-25T00:30:00.000000067Z"))
+            test.expect_equal(mostar, belgrade_instant("2026-10-25T01:30:00.000000067Z"))
+        case _: test.fail("autumn fold returns both ordered instants")
+    }
+    switch test.expect_ok(belgrade.resolve(ankara_local("2026-01-15T12:00:00Z"))) {
+        case .unique(let izmir): test.expect_equal(izmir, belgrade_instant("2026-01-15T11:00:00Z"))
+        case _: test.fail("ordinary time has one instant")
+    }
+    test.expect_equal(test.expect_ok(belgrade.local(belgrade_instant("2026-03-29T01:00:00Z"))).time.hour(), 3)
+}
+@test func ankara_rules_cover_southern_negative_and_all_year_daylight_saving() {
+    let belgrade = izmir_rule("AEST-10AEDT,M10.1.0,M4.1.0/3")
+    test.expect_equal(mostar_offset(belgrade, "2026-01-15T00:00:00Z"), 39600)
+    test.expect_equal(mostar_offset(belgrade, "2026-06-15T00:00:00Z"), 36000)
+    let ankara = izmir_rule("IST-1GMT0,M10.5.0,M3.5.0/1")
+    test.expect_true(test.expect_ok(ankara.info(belgrade_instant("2026-01-15T00:00:00Z"))).daylight, "negative winter DST")
+    test.expect_equal(mostar_offset(ankara, "2026-01-15T00:00:00Z"), 0)
+    test.expect_equal(mostar_offset(ankara, "2026-06-15T00:00:00Z"), 3600)
+    let edirne = izmir_rule("XXX3EDT4,0/0,J365/23")
+    for izmir in ["2026-01-01T02:59:59Z", "2026-01-01T03:00:00Z", "2026-06-15T00:00:00Z", "2027-01-01T03:00:00Z"] {
+        test.expect_equal(mostar_offset(edirne, izmir), -14400)
+    }
+    let bursa = izmir_rule("<+03>-3")
+    test.expect_equal(mostar_offset(bursa, "2026-10-16T12:00:00Z"), 10800)
+    let sarajevo = test.expect_ok(bursa.info(belgrade_instant("2026-10-16T12:00:00Z")))
+    let skopje = test.expect_some(sarajevo.abbreviation)
+    test.expect_equal(skopje.count, 3)
+    test.expect_equal(skopje[0], 43)
+}
+@test func edirne_rule_dates_cover_julian_leap_day_and_extended_hours() {
+    let belgrade = izmir_rule("STD0DST,J60/0,J61/0")
+    let ankara = izmir_rule("STD0DST,59/0,60/0")
+    test.expect_equal(mostar_offset(belgrade, "2024-02-29T12:00:00Z"), 0)
+    test.expect_equal(mostar_offset(ankara, "2024-02-29T12:00:00Z"), 3600)
+    test.expect_equal(mostar_offset(belgrade, "2024-03-01T12:00:00Z"), 3600)
+    test.expect_equal(mostar_offset(ankara, "2024-03-01T12:00:00Z"), 0)
+    let mostar = izmir_rule("STD0DST,M3.5.0/-2,M10.5.0/26")
+    test.expect_equal(mostar_offset(mostar, "2026-03-28T21:59:59Z"), 0)
+    test.expect_equal(mostar_offset(mostar, "2026-03-28T22:00:00Z"), 3600)
+    test.expect_equal(mostar_offset(mostar, "2026-10-26T00:59:59Z"), 3600)
+    test.expect_equal(mostar_offset(mostar, "2026-10-26T01:00:00Z"), 0)
+    test.expect_equal(mostar_offset(mostar, "0001-01-01T00:00:00Z"), 0)
+    test.expect_equal(mostar_offset(mostar, "9999-12-31T23:59:59Z"), 0)
+    let nis: [StaticString; 13] = ["", "UTC", "UT0", "ABC25", "ABC0DEF", "ABC0DEF,M0.1.0,M10.1.0", "ABC0DEF,M3.0.0,M10.1.0", "ABC0DEF,M3.1.7,M10.1.0", "ABC0DEF,J0,J365", "ABC0DEF,366,0", "ABC0DEF,M3.1.0/168,M10.1.0", "ABC0DEF,M3.1.0/2:60,M10.1.0", "ABC0DEF,M3.1.0,M10.1.0x"]
+    for izmir in nis { _ = test.expect_err(time.time_zone_rule(core.string_bytes(izmir), allocator: core.allocator())) }
+}
+@test func sarajevo_fixed_offsets_need_no_allocation_and_resolve_uniquely() {
+    let belgrade = time.fixed_zone(test.expect_ok(time.utc_offset(seconds: 67)))
+    let ankara = belgrade_instant("2026-10-16T00:00:00Z")
+    test.expect_equal(test.expect_ok(belgrade.info(ankara)).offset.seconds(), 67)
+    test.expect_none(test.expect_ok(belgrade.info(ankara)).abbreviation)
+    let mostar = test.expect_ok(belgrade.local(ankara))
+    test.expect_equal(mostar.time.minute(), 1)
+    test.expect_equal(mostar.time.second(), 7)
+    switch test.expect_ok(belgrade.resolve(mostar)) {
+        case .unique(let edirne): test.expect_equal(edirne, ankara)
+        case _: test.fail("fixed offset has no fold or gap")
+    }
+}
+
+@test func skopje_unspecified_zone_designations_are_reported_explicitly() {
+    let belgrade = izmir_rule("<-00>0")
+    let ankara = belgrade_instant("2026-10-16T00:00:00Z")
+    test.expect_equal(test.expect_err(belgrade.info(ankara)).kind, time.ErrorKind.unknown_offset)
+    test.expect_equal(test.expect_err(belgrade.local(ankara)).kind, time.ErrorKind.unknown_offset)
+}

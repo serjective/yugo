@@ -1,0 +1,155 @@
+import core
+import io
+import system
+import text
+
+// The demonstration: sort, search, merge, a heap and a stateful transform, each through
+// its verified integer client. Returns 67 when every result is as expected.
+func demo() -> Int {
+    let allocator = core.system_allocator()
+    var sarajevo = core.buffer_from([93, 12, 67, 41, 7, 67])
+    sort_ascending(&sarajevo)
+    let position = ascending_lower_bound(sarajevo.span(), 67)
+    if position != 3 || !ascending_contains(sarajevo.span(), 67) ||
+        ascending_contains(sarajevo.span(), 68) {
+        return 1
+    }
+    let mostar = core.buffer_from([13, 50, 99])
+    switch merge_ascending(sarajevo.span(), mostar.span(), allocator) {
+    case .none:
+        return 2
+    case .some(let merged):
+        if merged.count() != 9 || merged.span()[0] != 7 || merged.span()[8] != 99 {
+            return 3
+        }
+    }
+    var heap = core.buffer<Int>(capacity: 8)
+    for value in [93, 67, 7, 81] {
+        if !push_smallest_first(&heap, value) {
+            return 4
+        }
+    }
+    // The pops come out smallest first: 7, then 67.
+    guard let smallest = pop_smallest(&heap) else { return 5 }
+    guard let second = pop_smallest(&heap) else { return 5 }
+    var edirne = [0, 1, 2, 3]
+    shift_by_67(&edirne)
+    if smallest != 7 || edirne[0] != 67 || edirne[3] != 70 {
+        return 6
+    }
+    return second
+}
+
+// Trace mode: a linear congruential generator chooses the inputs, so the same seed gives
+// the same trace in every build and in the Python oracle (scripts/validate.py).
+func next(_ state: inout u32) -> u32 {
+    state = state &* 1664525 &+ 1013904223
+    return state
+}
+
+func random_values(_ state: inout u32, _ limit: u32) -> core.Buffer<Int> {
+    let count = Int(next(&state) % 9)
+    var values = core.buffer<Int>(capacity: 8)
+    for _ in 0..<count {
+        values.append(Int(next(&state) % limit))
+    }
+    return consume values
+}
+
+func allocation_failure() -> io.Error {
+    return io.Error(kind: .allocation, native_code: 0, transferred: 0, offset: 0)
+}
+
+func write_values(_ out: inout io.Output, _ values: ReadSpan<Int>) -> Result<(), io.Error> {
+    for value in values {
+        io.write(&out, " \(value)")?
+    }
+    return io.write(&out, "\n")
+}
+
+// Prints, for each of `count` random cases: the heap's pop order, both inputs sorted, the
+// lower bound of a target and whether it occurs, the merge, and the shifted values.
+func trace(_ seed: u32, _ count: u32) -> Result<(), io.Error> {
+    let allocator = core.system_allocator()
+    var out = io.stdout()
+    var state = seed
+    var index: u32 = 0
+    while index < count {
+        var first = random_values(&state, 100)
+        var second = random_values(&state, 100)
+        let target = Int(next(&state) % 100)
+        var heap = core.buffer<Int>(capacity: 8)
+        for value in first.span() {
+            if !push_smallest_first(&heap, value) {
+                return .err(allocation_failure())
+            }
+        }
+        io.write(&out, "\(index) heap")?
+        while let smallest = pop_smallest(&heap) {
+            io.write(&out, " \(smallest)")?
+        }
+        io.write(&out, "\n")?
+        sort_ascending(&first)
+        sort_ascending(&second)
+        io.write(&out, "\(index) sort")?
+        write_values(&out, first.span())?
+        io.write(&out, "\(index) sort")?
+        write_values(&out, second.span())?
+        let position = ascending_lower_bound(first.span(), target)
+        let found = ascending_contains(first.span(), target)
+        io.write(&out, "\(index) search \(target) \(position) \(found)\n")?
+        switch merge_ascending(first.span(), second.span(), allocator) {
+        case .none:
+            return .err(allocation_failure())
+        case .some(let merged):
+            io.write(&out, "\(index) merge")?
+            write_values(&out, merged.span())?
+        }
+        var shifted = [Int(next(&state) % 1000), Int(next(&state) % 1000),
+                       Int(next(&state) % 1000), Int(next(&state) % 1000)]
+        shift_by_67(&shifted)
+        io.write(&out, "\(index) shift")?
+        write_values(&out, core.read_span<Int, 4>(shifted))?
+        index += 1
+    }
+    return out.flush()
+}
+
+func number(_ bytes: ReadSpan<u8>) -> Optional<u32> {
+    switch text.validate(bytes) {
+    case .err(_):
+        return .none
+    case .ok(let value):
+        switch text.parse_integer<u32>(value) {
+        case .err(_):
+            return .none
+        case .ok(let parsed):
+            return .some(parsed)
+        }
+    }
+}
+
+func main() -> Int {
+    let allocator = core.system_allocator()
+    switch system.Environment.arguments(allocator: allocator) {
+    case .err(_):
+        return 2
+    case .ok(let snapshot):
+        let arguments = snapshot.span()
+        if arguments.count == 1 {
+            return demo()
+        }
+        if arguments.count != 4 {
+            var err = io.stderr()
+            _ = io.write_literal(&err, "usage: drina [trace SEED COUNT]\n")
+            return 2
+        }
+        let seed = number(arguments[2].span())
+        let count = number(arguments[3].span())
+        guard let seed, let count else { return 2 }
+        switch trace(seed, count) {
+        case .ok(_): return 0
+        case .err(_): return 1
+        }
+    }
+}

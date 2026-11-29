@@ -1,0 +1,70 @@
+import core
+import task
+import test
+import sync
+
+async func kvadrat(_ n: Int) -> Int {
+    await task.yield_now()
+    return n * n
+}
+async func zauvijek() -> Int {
+    await task.sleep(nanoseconds: 60000000000)
+    return 0
+}
+async func zapisi(_ dnevnik: sync.Shared<Kutu<Int>>, _ korak: Int, _ krugova: Int) {
+    for _ in 0..<krugova {
+        await task.yield_now()
+        let drzi = core.write_kutu<Int>(dnevnik.pointee)
+        drzi.pointee = drzi.pointee * 10 + korak
+    }
+}
+
+@test func block_on_drives_a_future() {
+    test.expect_equal(task.block_on(kvadrat(8)) + 3, 67)
+    task.block_on(task.yield_now())
+}
+@test func executors_join_spawned_tasks() {
+    let bazen = task.executor(threads: 2)
+    test.expect_equal(bazen.threads(), 2)
+    let a = bazen.spawn(kvadrat(7))
+    let b = bazen.spawn(kvadrat(3))
+    let zbir = test.expect_some(task.block_on(consume a)) + test.expect_some(task.block_on(consume b))
+    test.expect_equal(zbir + 9, 67)
+    var rucke = core.buffer<task.JoinHandle<Int>>(capacity: 0)
+    for i in 0..<20 {
+        rucke.append(bazen.spawn(kvadrat(i)))
+    }
+    var ukupno = 0
+    for rucka in consume rucke {
+        ukupno += test.expect_some(task.block_on(consume rucka))
+    }
+    test.expect_equal(ukupno, 2470)
+}
+@test func aborted_tasks_join_as_none() {
+    let bazen = task.executor(threads: 1)
+    let zaglavljen = bazen.spawn(zauvijek())
+    test.expect_false(zaglavljen.is_finished(), "a sleeping task")
+    zaglavljen.abort()
+    test.expect_none(task.block_on(consume zaglavljen))
+    let brz = bazen.spawn(kvadrat(1))
+    while !brz.is_finished() {
+        task.block_on(task.sleep(nanoseconds: 100000))
+    }
+    test.expect_equal(test.expect_some(task.block_on(consume brz)), 1)
+}
+@test func detached_tasks_keep_running() {
+    let bazen = task.executor(threads: 1)
+    let odvojen = bazen.spawn(kvadrat(5))
+    drop(odvojen)
+    let poslije = bazen.spawn(kvadrat(6))
+    test.expect_equal(test.expect_some(task.block_on(consume poslije)), 36)
+}
+@test func local_executors_interleave_on_one_thread() {
+    let dnevnik = sync.shared(core.kutu<Int>(0))
+    var lokalni = task.local_executor()
+    lokalni.spawn(zapisi(dnevnik, 1, 2))
+    lokalni.spawn(zapisi(dnevnik, 2, 1))
+    lokalni.run()
+    drop(lokalni)
+    test.expect_equal(core.read_kutu<Int>(dnevnik.pointee).pointee, 121)
+}

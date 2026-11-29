@@ -1,0 +1,87 @@
+import core
+
+// A small decimal-list parser. Views stay in calls; AST nodes own their children.
+struct Node { let value: Int; let next: Optional<Shared<Node>> }
+enum ParseError {
+    case expected_digit(Int)
+    case overflow(Int)
+    case unexpected_byte(Int)
+    case allocation_failed
+}
+func number(_ input: ReadSpan<u8>, _ cursor: inout Int) -> Result<Int, ParseError> {
+    let start = cursor
+    var value = 0
+    while cursor < input.count {
+        let byte = input[cursor]
+        if byte < 48 || byte > 57 { break }
+        switch core.checked_multiply(value, 10) {
+        case .none: return .err(ParseError.overflow(cursor))
+        case .some(let scaled):
+            switch core.checked_add(scaled, Int(byte) - 48) {
+            case .none: return .err(ParseError.overflow(cursor))
+            case .some(let next): value = next
+            }
+        }
+        cursor += 1
+    }
+    if cursor == start { return .err(ParseError.expected_digit(cursor)) }
+    return .ok(value)
+}
+func parse(_ input: ReadSpan<u8>, allocator: borrowing Allocator)
+    -> Result<Optional<Shared<Node>>, ParseError> {
+    var cursor = 0
+    var head: Optional<Shared<Node>> = .none
+    while cursor < input.count {
+        let value = number(input, &cursor)?
+        switch core.try_shared<Node>(Node(value: value, next: consume head), allocator: allocator) {
+        case .err(_): return .err(ParseError.allocation_failed)
+        case .ok(let node): head = .some(consume node)
+        }
+        if cursor < input.count {
+            if input[cursor] != 44 { return .err(ParseError.unexpected_byte(cursor)) }
+            cursor += 1
+            if cursor == input.count { return .err(ParseError.expected_digit(cursor)) }
+        }
+    }
+    return .ok(consume head)
+}
+func total(_ list: Optional<Shared<Node>>) -> Int {
+    var cursor = consume list
+    var sum = 0
+    var finished = false
+    while !finished {
+        switch cursor {
+        case .none: finished = true
+        case .some(let node):
+            sum += node.pointee.value
+            cursor = node.pointee.next
+        }
+    }
+    return sum
+}
+func main() -> Int {
+    let arena = core.arena(capacity: 8192)
+    let allocator = core.arena_allocator(arena)
+    let bytes: [u8; 4] = [54, 48, 44, 55] // 60,7
+    for _ in 0..<100 {
+        switch parse(core.read_span<u8, 4>(bytes), allocator: allocator) {
+        case .err(_): return 1
+        case .ok(let list):
+            assert(total(list) == 67)
+            assert(!core.reset_arena(arena))
+        }
+        assert(core.reset_arena(arena))
+    }
+    let invalid: [u8; 2] = [54, 44] // trailing comma
+    switch parse(core.read_span<u8, 2>(invalid), allocator: allocator) {
+    case .ok(_): return 2
+    case .err(let error):
+        switch error {
+        case .expected_digit(let offset): assert(offset == 2)
+        default: return 3
+        }
+    }
+    assert(core.reset_arena(arena))
+    print(67)
+    return 0
+}

@@ -1,0 +1,163 @@
+import builtin
+
+// GPU binary32 arithmetic may flush subnormals; sign-bit operations must preserve
+// every non-sign bit on every target.
+
+public const func sqrt<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = sqrt(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_sqrt<T>(x)
+    }
+}
+public const func fma<T: Real>(_ x: T, _ y: T, _ z: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fma(x.lanes[i], y.lanes[i], z.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_fma<T>(x, y, z)
+    }
+}
+public const func floor<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = floor(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_floor<T>(x)
+    }
+}
+public const func ceil<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = ceil(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_ceil<T>(x)
+    }
+}
+public const func trunc<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = trunc(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_trunc<T>(x)
+    }
+}
+public const func round<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = round(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_round<T>(x)
+    }
+}
+public const func round_even<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = round_even(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_round_even<T>(x)
+    }
+}
+public const func abs<T: Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = abs(x.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_abs<T>(x)
+    }
+}
+public const func copy_sign<T: Real>(_ magnitude: T, _ sign: T) -> T {
+    const if #is_struct(T) {
+        var r = magnitude
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = copy_sign(magnitude.lanes[i], sign.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_copy_sign<T>(magnitude, sign)
+    }
+}
+public const func minimum<T: Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = minimum(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_minimum<T>(x, y)
+    }
+}
+public const func maximum<T: Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = maximum(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_maximum<T>(x, y)
+    }
+}
+public const func minimum_number<T: Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = minimum_number(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_minimum_number<T>(x, y)
+    }
+}
+public const func maximum_number<T: Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = maximum_number(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        return builtin.raw_float_maximum_number<T>(x, y)
+    }
+}
+
+// Classification by the bit pattern: no comparison, so no flushing on any target.
+const func exponent_mask<T: Floating>() -> UInt {
+    const if T == f32 {
+        return 2139095040
+    } else {
+        const if T == f64 {
+            return 9218868437227405312
+        } else {
+            const if T == f16 {
+                return 31744
+            } else {
+                return 32640
+            }
+        }
+    }
+}
+const func sign_mask<T: Floating>() -> UInt {
+    const if T == f32 {
+        return 2147483648
+    } else {
+        const if T == f64 {
+            return 9223372036854775808
+        } else {
+            return 32768
+        }
+    }
+}
+public const func is_finite<T: Floating>(_ x: T) -> Bool {
+    return builtin.raw_float_bits<T>(x) & exponent_mask<T>() != exponent_mask<T>()
+}
+public const func is_infinite<T: Floating>(_ x: T) -> Bool {
+    return builtin.raw_float_bits<T>(x) & (sign_mask<T>() - 1) == exponent_mask<T>()
+}
+public const func is_subnormal<T: Floating>(_ x: T) -> Bool {
+    let bits = builtin.raw_float_bits<T>(x)
+    return bits & exponent_mask<T>() == 0 && bits & (sign_mask<T>() - 1) != 0
+}
+public const func sign_bit<T: Floating>(_ x: T) -> Bool {
+    return builtin.raw_float_bits<T>(x) & sign_mask<T>() != 0
+}

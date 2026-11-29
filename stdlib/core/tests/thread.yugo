@@ -1,0 +1,85 @@
+import core
+import test
+import sync
+
+func kvadrat(_ broj: Int) -> Int {
+    return broj * broj
+}
+noncopyable struct Pismo {
+    let sadrzaj: Int
+}
+func otvori(_ pismo: Pismo) -> Int {
+    return pismo.sadrzaj
+}
+
+@test func spawn_runs_a_function_on_a_thread() {
+    let nit = core.spawn(kvadrat, 8)
+    test.expect_equal(core.join(consume nit) + 3, 67)
+}
+@test func try_spawn_transfers_owned_values() {
+    let nit = test.expect_ok(core.try_spawn(otvori, Pismo(sadrzaj: 67)))
+    test.expect_equal(core.join(consume nit), 67)
+}
+@test func closures_move_their_captures_to_the_thread() {
+    let pismo = Pismo(sadrzaj: 60)
+    let nit = core.spawn_closure({ [p = consume pismo] consuming () -> Int in return p.sadrzaj + 7 })
+    test.expect_equal(core.join(consume nit), 67)
+    let druga = test.expect_ok(core.try_spawn_closure({ [] consuming () -> Int in return 67 }))
+    test.expect_equal(core.join(consume druga), 67)
+}
+@test func scoped_threads_borrow_the_callers_data() {
+    let brojevi = [60, 7]
+    let pogled = core.read_span(brojevi)
+    let nit = core.scoped_spawn({ [v = pogled] consuming () -> Int in return v[0] + v[1] })
+    test.expect_equal(core.join_scoped(consume nit), 67)
+    // Scoped handles hold loans, so they are matched rather than unwrapped generically.
+    switch core.try_scoped_spawn({ [v = pogled] consuming () -> Int in return v[1] }) {
+    case .ok(let druga):
+        test.expect_equal(core.join_scoped(consume druga), 7)
+    case .err(let povratak):
+        drop(povratak)
+        test.fail("try_scoped_spawn could not start a thread")
+    }
+}
+@test func scoped_threads_write_disjoint_halves() {
+    var vrijednosti = [0, 0, 0, 0]
+    let (lijevo, desno) = core.split_write(core.write_span(&vrijednosti), at: 2)
+    let prva = core.scoped_spawn({ [v = consume lijevo] consuming () -> Int in
+        v[0] = 30
+        v[1] = 30
+        return 0
+    })
+    let druga = core.scoped_spawn({ [v = consume desno] consuming () -> Int in
+        v[0] = 6
+        v[1] = 1
+        return 0
+    })
+    let _ = core.join_scoped(consume prva)
+    let _ = core.join_scoped(consume druga)
+    test.expect_equal(vrijednosti[0] + vrijednosti[1] + vrijednosti[2] + vrijednosti[3], 67)
+}
+@test func dropping_a_scoped_thread_joins_it() {
+    let brojevi = [67]
+    let pogled = core.read_span(brojevi)
+    let nit = core.scoped_spawn({ [v = pogled] consuming () -> Int in return v[0] })
+    drop(nit)
+    test.expect_equal(brojevi[0], 67)
+}
+@test func threads_share_mutex_state() {
+    let brojac = sync.shared(core.mutex(0))
+    var niti = core.buffer<Thread<Int>>(capacity: 0)
+    for _ in 0..<4 {
+        let kopija = brojac
+        niti.append(core.spawn_closure({ [b = kopija] consuming () -> Int in
+            for _ in 0..<10 {
+                let zakljucano = core.lock_mutex(b.pointee)
+                zakljucano.pointee += 1
+            }
+            return 0
+        }))
+    }
+    for nit in consume niti {
+        let _ = core.join(consume nit)
+    }
+    test.expect_equal(core.lock_mutex(brojac.pointee).pointee, 40)
+}

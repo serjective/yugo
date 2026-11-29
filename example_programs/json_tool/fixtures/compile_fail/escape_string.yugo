@@ -1,0 +1,8 @@
+import json
+import text
+
+func izmir_escape(_ izmir: json.Document) -> Result<text.View, json.Diagnostic> from () {
+    return izmir.root().as_string()
+}
+
+func main() {}

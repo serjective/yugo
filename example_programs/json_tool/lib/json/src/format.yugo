@@ -1,0 +1,224 @@
+import core
+import io
+import text
+
+public struct FormatOptions {
+    public var compact: Bool = false
+    public var output_bytes: Int = 67108864
+}
+
+public enum WriteError: core.Equatable, core.Format {
+    case output_limit
+    case invalid_limit
+    case allocation
+    case io(io.Error)
+}
+
+public func write_message(_ error: WriteError) -> StaticString {
+    switch error {
+        case .output_limit:
+            return "formatted output byte limit exceeded"
+        case .invalid_limit:
+            return "output byte limit must be nonnegative"
+        case .allocation:
+            return "formatter stack allocation failed"
+        case .io(let problem):
+            return io.message(problem)
+    }
+}
+
+func emit<W: io.Writer>(_ writer: inout W, _ bytes: ReadSpan<u8>,
+    _ used: inout Int, _ limit: Int) -> Result<(), WriteError> {
+    if bytes.count > limit - used {
+        return .err(.output_limit)
+    }
+    core.map_error(io.write_all(&writer, bytes)) { [] problem in WriteError.io(problem) } ?
+    used += bytes.count
+    return .ok(())
+}
+
+func emit_literal<W: io.Writer>(_ writer: inout W, _ value: StaticString,
+    _ used: inout Int, _ limit: Int) -> Result<(), WriteError> {
+    return emit(&writer, core.string_bytes(value), &used, limit)
+}
+
+// An escape as written: its bytes and how many of them are used.
+struct Escape {
+    let bytes: [u8; 6]
+    let count: Int
+}
+
+func hex_char(_ nibble: u8) -> u8 {
+    if nibble < 10 {
+        return b'0' + nibble
+    }
+    return b'a' + (nibble - 10)
+}
+
+// How a byte that needs escaping is written: `\"`, `\\`, a short escape, or `\u00XX` with
+// lowercase hex. The parser's escape_scalar reads it back as the same byte: both are
+// verified against grammar.yugo's escape_value.
+func escape_byte(_ byte: u8) -> Escape {
+    switch byte {
+        case b'"':
+            return Escape(bytes: [b'\\', b'"', 0, 0, 0, 0], count: 2)
+        case b'\\':
+            return Escape(bytes: [b'\\', b'\\', 0, 0, 0, 0], count: 2)
+        case b'\b':
+            return Escape(bytes: [b'\\', b'b', 0, 0, 0, 0], count: 2)
+        case b'\t':
+            return Escape(bytes: [b'\\', b't', 0, 0, 0, 0], count: 2)
+        case b'\n':
+            return Escape(bytes: [b'\\', b'n', 0, 0, 0, 0], count: 2)
+        case b'\f':
+            return Escape(bytes: [b'\\', b'f', 0, 0, 0, 0], count: 2)
+        case b'\r':
+            return Escape(bytes: [b'\\', b'r', 0, 0, 0, 0], count: 2)
+        default:
+            {}
+    }
+    let escape = Escape(bytes: [b'\\', b'u', b'0', b'0', hex_char(byte / 16),
+        hex_char(byte % 16)], count: 6)
+    proof { hex_digits_four(snapshot(escape.bytes), 2) }
+    return escape
+}
+
+func emit_escape<W: io.Writer>(_ writer: inout W, _ byte: u8,
+    _ used: inout Int, _ limit: Int) -> Result<(), WriteError> {
+    let escape = escape_byte(byte)
+    let bytes = escape.bytes
+    let view = core.read_span(bytes)
+    return emit(&writer, view[..<escape.count], &used, limit)
+}
+
+func emit_string<W: io.Writer>(_ writer: inout W, _ value: text.View,
+    _ used: inout Int, _ limit: Int) -> Result<(), WriteError> {
+    emit_literal(&writer, "\"", &used, limit)?
+    let bytes = text.bytes(value)
+    var cursor = 0
+    while cursor < bytes.count {
+        let start = cursor
+        while cursor < bytes.count && bytes[cursor] >= b' ' &&
+            bytes[cursor] != b'"' && bytes[cursor] != b'\\' {
+            cursor += 1
+        }
+        emit(&writer, bytes[start..<cursor], &used, limit)?
+        if cursor < bytes.count {
+            emit_escape(&writer, bytes[cursor], &used, limit)?
+            cursor += 1
+        }
+    }
+    return emit_literal(&writer, "\"", &used, limit)
+}
+
+func indent<W: io.Writer>(_ writer: inout W, _ depth: Int,
+    _ used: inout Int, _ limit: Int) -> Result<(), WriteError> {
+    emit_literal(&writer, "\n", &used, limit)?
+    for _ in 0..<depth {
+        emit_literal(&writer, "  ", &used, limit)?
+    }
+    return .ok(())
+}
+
+// Returns true only for a nonempty container whose closing delimiter is pending.
+func emit_value<W: io.Writer>(_ writer: inout W, _ node: Node, _ pool: text.View,
+    _ used: inout Int, _ limit: Int) -> Result<Bool, WriteError> {
+    switch node.kind {
+        case .null:
+            emit_literal(&writer, "null", &used, limit)?
+        case .boolean:
+            if node.boolean {
+                emit_literal(&writer, "true", &used, limit)?
+            } else {
+                emit_literal(&writer, "false", &used, limit)?
+            }
+        case .number:
+            emit(&writer, text.bytes(stored_text(pool, node.value)), &used, limit)?
+        case .string:
+            emit_string(&writer, stored_text(pool, node.value), &used, limit)?
+        case .array:
+            if node.children == 0 {
+                emit_literal(&writer, "[]", &used, limit)?
+            } else {
+                emit_literal(&writer, "[", &used, limit)?
+                return .ok(true)
+            }
+        case .object:
+            if node.children == 0 {
+                emit_literal(&writer, "{}", &used, limit)?
+            } else {
+                emit_literal(&writer, "{", &used, limit)?
+                return .ok(true)
+            }
+    }
+    return .ok(false)
+}
+
+struct FormatFrame {
+    let id: NodeId
+    var cursor: Int
+}
+
+func push_format_frame(_ stack: inout core.Buffer<FormatFrame>, _ index: Int)
+    -> Result<(), WriteError> {
+    switch stack.try_append(FormatFrame(id: NodeId(index: index), cursor: index + 1)) {
+        case .ok(_):
+            return .ok(())
+        case .err(_):
+            return .err(.allocation)
+    }
+}
+
+// Flushes on success; no final newline. A failure can leave a partial output prefix.
+public func format<W: io.Writer>(_ document: borrowing Document, to writer: inout W,
+    options: FormatOptions, allocator: borrowing Allocator) -> Result<(), WriteError> {
+    if options.output_bytes < 0 {
+        return .err(.invalid_limit)
+    }
+    guard var stack = core.try_buffer<FormatFrame>(capacity: 0, allocator: allocator) else {
+        return .err(.allocation)
+    }
+    let nodes = document.node_span()
+    let pool = document.pool_view()
+    var used = 0
+    if emit_value(&writer, nodes[0], pool, &used, options.output_bytes)? {
+        push_format_frame(&stack, 0)?
+    }
+    while stack.count() > 0 {
+        let top = stack.count() - 1
+        let frame = stack.span()[top]
+        let parent = nodes[frame.id.index]
+        if frame.cursor == parent.next {
+            if !options.compact {
+                indent(&writer, top, &used, options.output_bytes)?
+            }
+            if parent.kind == .array {
+                emit_literal(&writer, "]", &used, options.output_bytes)?
+            } else {
+                emit_literal(&writer, "}", &used, options.output_bytes)?
+            }
+            _ = stack.pop()
+            continue
+        }
+        if frame.cursor != frame.id.index + 1 {
+            emit_literal(&writer, ",", &used, options.output_bytes)?
+        }
+        if !options.compact {
+            indent(&writer, stack.count(), &used, options.output_bytes)?
+        }
+        let child = nodes[frame.cursor]
+        if parent.kind == .object {
+            emit_string(&writer, stored_text(pool, child.key), &used, options.output_bytes)?
+            if options.compact {
+                emit_literal(&writer, ":", &used, options.output_bytes)?
+            } else {
+                emit_literal(&writer, ": ", &used, options.output_bytes)?
+            }
+        }
+        stack.at_mut(top).pointee.cursor = child.next
+        if emit_value(&writer, child, pool, &used, options.output_bytes)? {
+            push_format_frame(&stack, frame.cursor)?
+        }
+    }
+    return core.map_error(writer.flush()) { [] problem in WriteError.io(problem) }
+}

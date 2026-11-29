@@ -1,0 +1,142 @@
+import builtin
+import sync
+
+// Spin locks do not mask interrupts. Mask them around code also reached by a handler
+// on the same CPU to avoid deadlock.
+
+// Test-and-test-and-set with exponential backoff, so waiters read a shared cache line until
+// the lock looks free.
+safe func acquire_spin(_ state: borrowing sync.Atomic<u32>) {
+    var pause = 1
+    while true {
+        if state.load(ordering: .relaxed) == 0 {
+            switch state.compare_exchange(expected: 0, desired: 1, ordering: .acquiring,
+                failure_ordering: .relaxed) {
+                case .ok(_): return
+                case .err(_): {}
+            }
+        }
+        for _ in 0..<pause {
+            sync.spin_loop_hint()
+        }
+        if pause < 64 {
+            pause &*= 2 // Below 128: never wraps, and never traps (@no_trap callers).
+        }
+    }
+}
+safe func try_acquire_spin(_ state: borrowing sync.Atomic<u32>) -> Bool {
+    switch state.compare_exchange(expected: 0, desired: 1, ordering: .acquiring,
+        failure_ordering: .relaxed) {
+        case .ok(_): return true
+        case .err(_): return false
+    }
+}
+
+// Reentering from the callback spins forever; the interpreter reports deadlock.
+public struct SpinLock<T> {
+    let state: sync.Atomic<u32>
+    var value: UnsafeCell<T>
+    public safe func with<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> R {
+        acquire_spin(self.state)
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(&*pointer)
+            self.state.store(0, ordering: .releasing)
+            return consume result
+        }
+    }
+    public safe func try_with<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> Result<R, F> from body {
+        if !try_acquire_spin(self.state) {
+            return .err(consume body)
+        }
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(&*pointer)
+            self.state.store(0, ordering: .releasing)
+            return .ok(consume result)
+        }
+    }
+    // Exclusive access needs no locking.
+    public safe mutating func value_mut() -> MutRef<T> from self {
+        return builtin.raw_cell_mut_ref<T>(&self.value)
+    }
+}
+public safe func spin_lock<T>(_ value: T) -> SpinLock<T> {
+    return SpinLock<T>(state: sync.atomic(u32(0)), value: builtin.raw_cell<T>(consume value))
+}
+
+public struct SpinOnce: ZeroValid {
+    let state: sync.Atomic<u32>
+    public safe func call<F: ?Owned & CallOnce<() -> ()>>(_ body: F) -> Bool {
+        if !begin_spin_once(self.state) {
+            return false
+        }
+        (consume body)()
+        self.state.store(2, ordering: .releasing)
+        return true
+    }
+    public safe func is_completed() -> Bool {
+        return self.state.load(ordering: .acquiring) == 2
+    }
+}
+public safe func spin_once() -> SpinOnce {
+    return SpinOnce(state: sync.atomic(u32(0)))
+}
+safe func begin_spin_once(_ state: borrowing sync.Atomic<u32>) -> Bool {
+    while true {
+        switch state.compare_exchange(expected: 0, desired: 1, ordering: .acquiring,
+            failure_ordering: .acquiring) {
+            case .ok(_): return true
+            case .err(let observed):
+                if observed == 2 {
+                    return false
+                }
+                sync.spin_loop_hint()
+        }
+    }
+}
+
+public struct SpinOnceCell<T: Send & Sync>: ZeroValid {
+    let state: sync.Atomic<u32>
+    let slot: UnsafeCell<Uninit<T>>
+    public safe func get() -> Optional<Ref<T>> from self {
+        if self.state.load(ordering: .acquiring) != 2 {
+            return .none
+        }
+        unsafe {
+            return .some(builtin.raw_anchored_ref<T, SpinOnceCell<T>>(
+                builtin.raw_as_const<T>(self.slot_pointer()), self))
+        }
+    }
+    public safe func set(_ value: T) -> Result<(), T> {
+        if !begin_spin_once(self.state) {
+            return .err(consume value)
+        }
+        unsafe { builtin.raw_initialize<T>(self.slot_pointer(), consume value) }
+        self.state.store(2, ordering: .releasing)
+        return .ok(())
+    }
+    public safe func get_or_init<F: ?Owned & CallOnce<() -> T>>(_ make: F) -> Ref<T> from self {
+        if begin_spin_once(self.state) {
+            let value = (consume make)()
+            unsafe { builtin.raw_initialize<T>(self.slot_pointer(), consume value) }
+            self.state.store(2, ordering: .releasing)
+        }
+        unsafe {
+            return builtin.raw_anchored_ref<T, SpinOnceCell<T>>(
+                builtin.raw_as_const<T>(self.slot_pointer()), self)
+        }
+    }
+    unsafe func slot_pointer() -> *mut T {
+        return builtin.raw_cast<Uninit<T>, T>(builtin.raw_cell_pointer<Uninit<T>>(self.slot))
+    }
+    deinit {
+        if self.state.load(ordering: .acquiring) == 2 {
+            unsafe { builtin.raw_destroy<T>(self.slot_pointer()) }
+        }
+    }
+}
+public safe func spin_once_cell<T: Send & Sync>() -> SpinOnceCell<T> {
+    return SpinOnceCell<T>(state: sync.atomic(u32(0)),
+        slot: builtin.raw_cell<Uninit<T>>(builtin.raw_uninit<T>()))
+}

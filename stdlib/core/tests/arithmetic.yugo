@@ -1,0 +1,51 @@
+import core
+import test
+
+@test func checked_add_finds_overflow_at_both_ends() {
+    test.expect_equal(test.expect_some(core.checked_add(60, 7)), 67)
+    test.expect_none(core.checked_add(Int.max_value, 1))
+    test.expect_none(core.checked_add(Int.min_value, -1))
+    test.expect_equal(test.expect_some(core.checked_add(Int.max_value, -1)), Int.max_value - 1)
+    test.expect_none(core.checked_add(u8(200), u8(56)))
+    test.expect_equal(test.expect_some(core.checked_add(u8(200), u8(55))), u8(255))
+    test.expect_none(core.checked_add(i8(-100), i8(-29)))
+}
+@test func checked_subtract_finds_overflow_at_both_ends() {
+    test.expect_equal(test.expect_some(core.checked_subtract(70, 3)), 67)
+    test.expect_none(core.checked_subtract(Int.min_value, 1))
+    test.expect_none(core.checked_subtract(Int.max_value, -1))
+    test.expect_none(core.checked_subtract(u32(3), u32(4)))
+    test.expect_equal(test.expect_some(core.checked_subtract(u32(4), u32(4))), u32(0))
+    test.expect_equal(test.expect_some(core.checked_subtract(i16(-32767), i16(1))), i16.min_value)
+}
+@test func checked_multiply_finds_overflow_including_minimum_times_minus_one() {
+    test.expect_equal(test.expect_some(core.checked_multiply(67, -1)), -67)
+    test.expect_equal(test.expect_some(core.checked_multiply(0, Int.min_value)), 0)
+    test.expect_none(core.checked_multiply(Int.min_value, -1))
+    test.expect_none(core.checked_multiply(-1, Int.min_value))
+    test.expect_none(core.checked_multiply(Int.max_value, 2))
+    test.expect_none(core.checked_multiply(u16(256), u16(256)))
+    test.expect_equal(test.expect_some(core.checked_multiply(u16(255), u16(257))), u16(65535))
+    test.expect_none(core.checked_multiply(i8(-128), i8(-1)))
+}
+@test func checked_negate_rejects_only_the_minimum() {
+    test.expect_equal(test.expect_some(core.checked_negate(67)), -67)
+    test.expect_equal(test.expect_some(core.checked_negate(Int.max_value)), Int.min_value + 1)
+    test.expect_none(core.checked_negate(Int.min_value))
+    test.expect_none(core.checked_negate(i8.min_value))
+}
+@test func saturating_operations_clamp_to_the_range() {
+    test.expect_equal(core.saturating_add(60, 7), 67)
+    test.expect_equal(core.saturating_add(Int.max_value, 67), Int.max_value)
+    test.expect_equal(core.saturating_add(Int.min_value, -67), Int.min_value)
+    test.expect_equal(core.saturating_add(u8(250), u8(67)), u8(255))
+    test.expect_equal(core.saturating_subtract(u8(6), u8(7)), u8(0))
+    test.expect_equal(core.saturating_subtract(Int.min_value, 1), Int.min_value)
+    test.expect_equal(core.saturating_subtract(Int.max_value, -1), Int.max_value)
+    test.expect_equal(core.saturating_multiply(Int.max_value, 2), Int.max_value)
+    test.expect_equal(core.saturating_multiply(Int.max_value, -2), Int.min_value)
+    test.expect_equal(core.saturating_multiply(Int.min_value, -1), Int.max_value)
+    test.expect_equal(core.saturating_multiply(i8(-67), i8(2)), i8(-128))
+    test.expect_equal(core.saturating_negate(Int.min_value), Int.max_value)
+    test.expect_equal(core.saturating_negate(i8(67)), i8(-67))
+}

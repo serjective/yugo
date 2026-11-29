@@ -1,0 +1,218 @@
+import builtin
+import core
+import gpu
+import math
+
+// Element e belongs to thread e % Threads at lane e / Threads, keeping adjacent
+// threads' memory accesses contiguous.
+public struct Strided<T: core.Floating, const N: Int, const Threads: Int> {
+    public var lanes: [T; N / Threads]
+    public typealias Scalar = T
+    public static func filled(_ value: T) -> Strided<T, N, Threads> {
+        const if N % Threads != 0 || N < Threads {
+            #error("a row's length is a multiple of its group's threads")
+        }
+        return Strided<T, N, Threads>(lanes: [value; N / Threads])
+    }
+    public static func zeros() -> Strided<T, N, Threads> {
+        return Strided<T, N, Threads>.filled(0)
+    }
+    public static func load(_ span: ReadSpan<T>, at column: Int, padding: T,
+        _ t: gpu.ThreadInfo) -> Strided<T, N, Threads> {
+        return span_view<T, Threads>(span, t).load<N>(at: column, padding: padding)
+    }
+    public func add_scalar(_ value: T) -> Strided<T, N, Threads> {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] + value }
+        return result
+    }
+    public func subtract_scalar(_ value: T) -> Strided<T, N, Threads> {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] - value }
+        return result
+    }
+    public func exp() -> Strided<T, N, Threads> {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = math.exp(self.lanes[k]) }
+        return result
+    }
+    public func maximum(_ other: Strided<T, N, Threads>) -> Strided<T, N, Threads> {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = core.maximum(self.lanes[k], other.lanes[k]) }
+        return result
+    }
+    public func minimum(_ other: Strided<T, N, Threads>) -> Strided<T, N, Threads> {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = core.minimum(self.lanes[k], other.lanes[k]) }
+        return result
+    }
+    public func sum(_ t: gpu.ThreadInfo, _ scratch: inout gpu.GroupWrite<T, Threads>) -> T {
+        var own = self.lanes[0]
+        const for k in 1..<N / Threads { own = own + self.lanes[k] }
+        return sum_in_place(own, &scratch, t)
+    }
+    public func max(_ t: gpu.ThreadInfo, _ scratch: inout gpu.GroupWrite<T, Threads>) -> T {
+        var own = self.lanes[0]
+        const for k in 1..<N / Threads { own = core.maximum(own, self.lanes[k]) }
+        return choose_in_place(gpu.subgroup_max(own), &scratch, t, true)
+    }
+    public func min(_ t: gpu.ThreadInfo, _ scratch: inout gpu.GroupWrite<T, Threads>) -> T {
+        var own = self.lanes[0]
+        const for k in 1..<N / Threads { own = core.minimum(own, self.lanes[k]) }
+        return choose_in_place(gpu.subgroup_min(own), &scratch, t, false)
+    }
+}
+extension Strided: core.Add {
+    public func add(_ other: borrowing Self) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] + other.lanes[k] }
+        return result
+    }
+}
+extension Strided: core.Subtract {
+    public func subtract(_ other: borrowing Self) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] - other.lanes[k] }
+        return result
+    }
+}
+extension Strided: core.Multiply {
+    public func multiply(_ other: borrowing Self) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] * other.lanes[k] }
+        return result
+    }
+}
+extension Strided: core.Divide {
+    public func divide(_ other: borrowing Self) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] / other.lanes[k] }
+        return result
+    }
+}
+extension Strided: core.MultiplyScalar {
+    public func multiply_scalar(_ scalar: borrowing T) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] * scalar }
+        return result
+    }
+}
+extension Strided: core.DivideScalar {
+    public func divide_scalar(_ scalar: borrowing T) -> Self {
+        var result = self
+        const for k in 0..<N / Threads { result.lanes[k] = self.lanes[k] / scalar }
+        return result
+    }
+}
+
+public struct RowRead<T: core.Floating, const Threads: Int> {
+    let first: *T
+    let remaining: Int
+    unsafe static func of(_ base: *T, _ start: Int, _ count: Int, _ t: gpu.ThreadInfo)
+        -> RowRead<T, Threads> {
+        if Int(t.local_index.count) != Threads {
+            builtin.trap("a row view needs a group of its threads")
+        }
+        let l = Int(t.local_index.value)
+        if l >= count {
+            return RowRead<T, Threads>(first: builtin.raw_offset_const<T>(base, start), remaining: 0)
+        }
+        return RowRead<T, Threads>(first: builtin.raw_offset_const<T>(base, start + l),
+            remaining: count - l)
+    }
+    public func load<const N: Int>(at column: Int, padding: T) -> Strided<T, N, Threads> {
+        var result = Strided<T, N, Threads>.filled(padding)
+        const for k in 0..<N / Threads {
+            if inside(column + k * Threads, self.remaining) {
+                unsafe {
+                    result.lanes[k] = builtin.raw_read_copy<T>(
+                        builtin.raw_offset_const<T>(self.first, column + k * Threads))
+                }
+            }
+        }
+        return result
+    }
+}
+public func span_view<T: core.Floating, const Threads: Int>(_ span: ReadSpan<T>, _ t: gpu.ThreadInfo)
+    -> RowRead<T, Threads> {
+    unsafe { return RowRead<T, Threads>.of(builtin.raw_span_base<T>(span), 0, span.count, t) }
+}
+
+public struct RowWrite<T: core.Floating> {
+    let base: *mut T
+    let length: Int
+    let columns: Int
+    public func row_out<const Threads: Int>(_ t: gpu.ThreadInfo) -> RowOut<T, Threads> {
+        let start = Int(t.group_index.value) * self.columns
+        if start + self.columns > self.length {
+            builtin.trap("the group's row is outside the matrix")
+        }
+        if Int(t.local_index.count) != Threads {
+            builtin.trap("a row view needs a group of its threads")
+        }
+        let l = Int(t.local_index.value)
+        unsafe {
+            if l >= self.columns {
+                return RowOut<T, Threads>(first: builtin.raw_offset<T>(self.base, start), remaining: 0)
+            }
+            return RowOut<T, Threads>(first: builtin.raw_offset<T>(self.base, start + l),
+                remaining: self.columns - l)
+        }
+    }
+}
+public struct RowOut<T: core.Floating, const Threads: Int> {
+    let first: *mut T
+    let remaining: Int
+    public func store<const N: Int>(_ values: Strided<T, N, Threads>, at column: Int) {
+        const for k in 0..<N / Threads {
+            let c = column + k * Threads
+            if inside(c, self.remaining) {
+                unsafe { builtin.raw_replace<T>(builtin.raw_offset<T>(self.first, c), values.lanes[k]) }
+            }
+        }
+    }
+}
+// With nonnegative count, flipping sign bits maps unsigned order onto Int order,
+// allowing one comparison to check both bounds.
+func inside(_ c: Int, _ count: Int) -> Bool {
+    let sign = -9223372036854775807 - 1
+    return (c ^ sign) < (count ^ sign)
+}
+
+// Combine subgroup extrema sequentially so uniformity analysis can prove the
+// result group-wide; the value is unchanged because extrema are order-independent.
+func sum_in_place<T: core.Floating, const N: Int>(_ value: T, _ scratch: inout gpu.GroupWrite<T, N>,
+    _ t: gpu.ThreadInfo) -> T {
+    let partial = gpu.subgroup_sum(value)
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    var total: T = 0
+    unsafe {
+        let base = gpu.group_memory_base(scratch)
+        builtin.raw_gpu_barrier(builtin.raw_erase<T>(base))
+        var k = 0
+        while k < N {
+            total = total + builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(base, k)))
+            k += Int(t.subgroup_size)
+        }
+        builtin.raw_gpu_barrier(builtin.raw_erase<T>(base))
+    }
+    return total
+}
+func choose_in_place<T: core.Floating, const N: Int>(_ partial: T, _ scratch: inout gpu.GroupWrite<T, N>,
+    _ t: gpu.ThreadInfo, _ maximum: Bool) -> T {
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    var best = partial
+    unsafe {
+        let base = gpu.group_memory_base(scratch)
+        builtin.raw_gpu_barrier(builtin.raw_erase<T>(base))
+        best = builtin.raw_read_copy<T>(builtin.raw_as_const<T>(base))
+        var k = Int(t.subgroup_size)
+        while k < N {
+            let next = builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(base, k)))
+            best = if maximum { core.maximum(best, next) } else { core.minimum(best, next) }
+            k += Int(t.subgroup_size)
+        }
+        builtin.raw_gpu_barrier(builtin.raw_erase<T>(base))
+    }
+    return best
+}

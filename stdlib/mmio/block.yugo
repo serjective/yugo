@@ -1,0 +1,44 @@
+import builtin
+import core
+
+public struct Block<B: Bus> {
+    private let base_: UInt
+    private let size_: UInt
+    // Requires mapped device registers for the lifetime of every derived handle,
+    // accessed only with the declared register kind.
+    @inline(.always)
+    public unsafe static func at(_ base: VirtAddr, size: UInt) -> Block<B> {
+        if base.value > UInt.max_value - size {
+            builtin.trap("mmio.Block wraps around the address space")
+        }
+        return Block<B>(base_: base.value, size_: size)
+    }
+    @inline(.always)
+    public func base() -> VirtAddr {
+        return VirtAddr(value: self.base_)
+    }
+    @inline(.always)
+    public func size() -> UInt {
+        return self.size_
+    }
+    @inline(.always)
+    public func register<T: core.UnsignedInteger & AtomicValue, A>(_ offset: UInt) -> Register<T, A, B> {
+        let width = UInt(#size_of(T))
+        if offset > self.size_ || width > self.size_ - offset {
+            builtin.trap("mmio.Block register lies outside the block")
+        }
+        // Inside the block, so the address cannot wrap.
+        if (self.base_ + offset) & (width - 1) != 0 {
+            builtin.trap("mmio.Block register is not aligned to its size")
+        }
+        unsafe {
+            return Register<T, A, B>.at(VirtAddr(value: self.base_ + offset))
+        }
+    }
+    public func sub_block(_ offset: UInt, size: UInt) -> Block<B> {
+        if offset > self.size_ || size > self.size_ - offset {
+            builtin.trap("mmio.Block sub-block lies outside the block")
+        }
+        return Block<B>(base_: self.base_ + offset, size_: size)
+    }
+}

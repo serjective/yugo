@@ -1,0 +1,158 @@
+import builtin
+import core
+import gpu
+
+// These abstract block values must be replaced by per-thread representations before lowering.
+const group_only = "block values exist only in group programs"
+
+@group_block
+public struct Row<T: core.Floating, const N: Int> {
+    public typealias Scalar = T
+    public static func filled(_ value: T) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public static func zeros() -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public static func load(_ span: ReadSpan<T>, at column: Int, padding: T) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func add_scalar(_ value: T) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func subtract_scalar(_ value: T) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func exp() -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func maximum(_ other: Row<T, N>) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func minimum(_ other: Row<T, N>) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+    public func max() -> T {
+        builtin.trap(group_only)
+    }
+    public func sum() -> T {
+        builtin.trap(group_only)
+    }
+    public func min() -> T {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.Add {
+    public func add(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.Subtract {
+    public func subtract(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.Multiply {
+    public func multiply(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.Divide {
+    public func divide(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.MultiplyScalar {
+    public func multiply_scalar(_ scalar: borrowing T) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Row: core.DivideScalar {
+    public func divide_scalar(_ scalar: borrowing T) -> Self {
+        builtin.trap(group_only)
+    }
+}
+
+@group_block
+public struct MatrixRow<T: core.Floating> {
+    public func load<const N: Int>(at column: Int, padding: T) -> Row<T, N> {
+        builtin.trap(group_only)
+    }
+}
+
+@group_block
+public struct Block<T: core.Floating, const R: Int, const C: Int> {
+    public typealias Scalar = T
+    public static func filled(_ value: T) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public static func zeros() -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func maximum(_ other: Block<T, R, C>) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func replacing(_ value: T, with replacement: T) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func exp2<E: ExpPolicy>() -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func convert<U: core.Floating>() -> Block<U, R, C> {
+        builtin.trap(group_only)
+    }
+    public func row_sum() -> Block<T, R, 1> {
+        builtin.trap(group_only)
+    }
+    public func row_max() -> Block<T, R, 1> {
+        builtin.trap(group_only)
+    }
+    public func row_min() -> Block<T, R, 1> {
+        builtin.trap(group_only)
+    }
+    public func subtract_rows(_ rows: Block<T, R, 1>) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func multiply_rows(_ rows: Block<T, R, 1>) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func divide_rows(_ rows: Block<T, R, 1>) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func mask_outside(rows: Int, columns: Int, row: Int, column: Int, _ value: T)
+        -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func mask_causal(query: Int, key: Int, _ value: T) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func transposed() -> Block<T, C, R> {
+        builtin.trap(group_only)
+    }
+}
+extension Block: core.Add {
+    public func add(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Block: core.Subtract {
+    public func subtract(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Block: core.Multiply {
+    public func multiply(_ other: borrowing Self) -> Self {
+        builtin.trap(group_only)
+    }
+}
+extension Block: core.MultiplyScalar {
+    public func multiply_scalar(_ scalar: borrowing T) -> Self {
+        builtin.trap(group_only)
+    }
+}
+// acc += a @ b accumulates directly, while acc = acc + a @ b rounds a separate
+// product before addition.
+public func product<T: core.Floating, A: core.Floating, const M: Int, const K: Int, const N: Int>(
+    _ a: Block<T, M, K>, _ b: Block<T, K, N>) -> Block<A, M, N> {
+    builtin.trap(group_only)
+}

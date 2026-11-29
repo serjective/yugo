@@ -1,0 +1,242 @@
+// Closed compiler primitives. The declaration and MIR signature are checked
+// independently; importing another module cannot manufacture a primitive.
+YUGO_RAW(Size, "raw_size", "public func raw_size<T: ?Storable & ?Movable>() -> Int", 1, None, true, Int)
+YUGO_RAW(Alignment, "raw_alignment", "public func raw_alignment<T: ?Storable & ?Movable>() -> Int", 1, None, true, Int)
+YUGO_RAW(Stride, "raw_stride", "public func raw_stride<T: ?Storable & ?Movable>() -> Int", 1, None, true, Int)
+YUGO_RAW(Cast, "raw_cast", "public unsafe func raw_cast<T: ?Storable & ?Movable & ?Sized & Thin, U: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut U", 2, None, false, PointerU, PointerT)
+YUGO_RAW(CastConst, "raw_cast_const", "public unsafe func raw_cast_const<T: ?Storable & ?Movable & ?Sized & Thin, U: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *T) -> *U", 2, None, false, ConstPointerU, ConstPointerT)
+YUGO_RAW(Erase, "raw_erase", "public func raw_erase<T: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut Void", 1, None, true, VoidPointer, PointerT)
+YUGO_RAW(FromVoid, "raw_from_void", "public unsafe func raw_from_void<T: ?Movable & ?Sized & Thin>(_ pointer: *mut Void) -> *mut T", 1, None, false, PointerT, VoidPointer)
+YUGO_RAW(AsConst, "raw_as_const", "public func raw_as_const<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *T", 1, None, true, ConstPointerT, PointerT)
+YUGO_RAW(Offset, "raw_offset", "public unsafe func raw_offset<T: ?Movable>(_ pointer: *mut T, _ delta: Int) -> *mut T", 1, None, false, PointerT, PointerT, Int)
+YUGO_RAW(OffsetConst, "raw_offset_const", "public unsafe func raw_offset_const<T: ?Movable>(_ pointer: *T, _ delta: Int) -> *T", 1, None, false, ConstPointerT, ConstPointerT, Int)
+YUGO_RAW(Initialize, "raw_initialize", "public unsafe func raw_initialize<T: ?Storable>(_ pointer: *mut T, _ value: T)", 1, None, false, Void, PointerT, T)
+YUGO_RAW(ReadCopy, "raw_read_copy", "public unsafe func raw_read_copy<T: Copyable>(_ pointer: *T) -> T", 1, Copyable, false, T, ConstPointerT)
+YUGO_RAW(Take, "raw_take", "public unsafe func raw_take<T: ?Owned & ?Movable>(_ pointer: *mut T) -> T from pointer", 1, None, false, T, PointerT)
+YUGO_RAW(Replace, "raw_replace", "public unsafe func raw_replace<T>(_ pointer: *mut T, _ value: T)", 1, None, false, Void, PointerT, T)
+YUGO_RAW(Destroy, "raw_destroy", "public unsafe func raw_destroy<T: ?Storable & ?Movable>(_ pointer: *mut T)", 1, None, false, Void, PointerT)
+YUGO_RAW(Uninit, "raw_uninit", "public func raw_uninit<T: ?Owned>() -> Uninit<T> from ()", 1, None, true, UninitT)
+YUGO_RAW(Zeroed, "raw_zeroed", "public func raw_zeroed<T>() -> Uninit<T>", 1, None, true, UninitT)
+YUGO_RAW(UninitPointer, "raw_uninit_pointer", "public unsafe func raw_uninit_pointer<T>(_ storage: inout Uninit<T>) -> *mut T", 1, None, false, PointerT, InoutUninitT)
+YUGO_RAW(AssumeInit, "raw_assume_init", "public unsafe func raw_assume_init<T>(_ storage: Uninit<T>) -> T", 1, None, false, T, UninitT)
+YUGO_RAW(Manual, "raw_manual", "public func raw_manual<T>(_ value: T) -> Manual<T>", 1, None, true, ManualT, T)
+YUGO_RAW(ManualPointer, "raw_manual_pointer", "public unsafe func raw_manual_pointer<T>(_ storage: inout Manual<T>) -> *mut T", 1, None, false, PointerT, InoutManualT)
+YUGO_RAW(ManualTake, "raw_manual_take", "public func raw_manual_take<T>(_ storage: Manual<T>) -> T", 1, None, true, T, ManualT)
+YUGO_RAW(ManualDestroy, "raw_manual_destroy", "public func raw_manual_destroy<T>(_ storage: Manual<T>)", 1, None, true, Void, ManualT)
+YUGO_RAW(SystemAllocate, "raw_system_allocate", "public unsafe func raw_system_allocate(_ size: UInt, _ alignment: UInt) -> *mut Void", 0, None, false, VoidPointer, UInt, UInt)
+YUGO_RAW(SystemDeallocate, "raw_system_deallocate", "public unsafe func raw_system_deallocate(_ pointer: *mut Void, _ size: UInt, _ alignment: UInt)", 0, None, false, Void, VoidPointer, UInt, UInt)
+YUGO_RAW(FillBytes, "raw_fill_bytes", "public unsafe func raw_fill_bytes(_ pointer: *mut u8, _ byte: u8, _ count: Int)", 0, None, false, Void, BytePointer, Byte, Int)
+YUGO_RAW(CopyBytes, "raw_copy_bytes", "public unsafe func raw_copy_bytes(_ destination: *mut u8, _ source: *u8, _ count: Int)", 0, None, false, Void, BytePointer, ConstBytePointer, Int)
+YUGO_RAW(MoveBytes, "raw_move_bytes", "public unsafe func raw_move_bytes(_ destination: *mut u8, _ source: *u8, _ count: Int)", 0, None, false, Void, BytePointer, ConstBytePointer, Int)
+YUGO_RAW(ReadUnaligned, "raw_read_unaligned", "public unsafe func raw_read_unaligned<T: BitwiseCopyable>(_ source: *T) -> T", 1, Bitwise, false, T, ConstPointerT)
+YUGO_RAW(WriteUnaligned, "raw_write_unaligned", "public unsafe func raw_write_unaligned<T: BitwiseCopyable>(_ destination: *mut T, _ value: T)", 1, Bitwise, false, Void, PointerT, T)
+YUGO_RAW(StringBytes, "raw_string_bytes", "public func raw_string_bytes(_ string: StaticString) -> *u8", 0, None, true, ConstBytePointer, String)
+YUGO_RAW(StringCount, "raw_string_count", "public func raw_string_count(_ string: StaticString) -> Int", 0, None, true, Int, String)
+YUGO_RAW(ManualCopy, "raw_manual_copy", "public func raw_manual_copy<T: Copyable>(_ storage: borrowing Manual<T>) -> Manual<T>", 1, Copyable, true, ManualT, BorrowManualT)
+YUGO_RAW(AllocatorBorrow, "raw_allocator_borrow", "public unsafe func raw_allocator_borrow(_ allocator: borrowing Allocator) -> *mut Void", 0, None, false, VoidPointer, BorrowAllocator)
+YUGO_RAW(AllocatorAllocate, "raw_allocator_allocate", "public unsafe func raw_allocator_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void", 0, None, false, VoidPointer, VoidPointer, UInt, UInt)
+YUGO_RAW(AllocatorDeallocate, "raw_allocator_deallocate", "public unsafe func raw_allocator_deallocate(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt)", 0, None, false, Void, VoidPointer, VoidPointer, UInt, UInt)
+YUGO_RAW(Ref, "raw_ref", "public unsafe func raw_ref<T: ?Movable>(_ pointer: *T) -> Ref<T> from pointer", 1, None, false, RefT, ConstPointerT)
+YUGO_RAW(MutRef, "raw_mut_ref", "public unsafe func raw_mut_ref<T: ?Movable>(_ pointer: *mut T) -> MutRef<T> from pointer", 1, None, false, MutRefT, PointerT)
+YUGO_RAW(ReadSpan, "raw_read_span", "public unsafe func raw_read_span<T>(_ pointer: *T, _ count: Int) -> ReadSpan<T> from pointer", 1, None, false, ReadSpanT, ConstPointerT, Int)
+YUGO_RAW(WriteSpan, "raw_write_span", "public unsafe func raw_write_span<T>(_ pointer: *mut T, _ count: Int) -> WriteSpan<T> from pointer", 1, None, false, WriteSpanT, PointerT, Int)
+YUGO_RAW(AnchoredRef, "raw_anchored_ref", "public unsafe func raw_anchored_ref<T: ?Storable & ?Movable, A: ?Storable & ?Movable>(_ pointer: *T, _ anchor: borrowing A) -> Ref<T> from anchor", 2, None, false, RefT, ConstPointerT, BorrowU)
+YUGO_RAW(AnchoredMutRef, "raw_anchored_mut_ref", "public unsafe func raw_anchored_mut_ref<T: ?Storable & ?Movable, A: ?Storable & ?Movable>(_ pointer: *mut T, _ anchor: inout A) -> MutRef<T> from anchor", 2, None, false, MutRefT, PointerT, InoutU)
+YUGO_RAW(AnchoredReadSpan, "raw_anchored_read_span", "public unsafe func raw_anchored_read_span<T: ?Storable, A: ?Storable>(_ pointer: *T, _ anchor: borrowing A, _ count: Int) -> ReadSpan<T> from anchor", 2, None, false, ReadSpanT, ConstPointerT, BorrowU, Int)
+YUGO_RAW(AnchoredWriteSpan, "raw_anchored_write_span", "public unsafe func raw_anchored_write_span<T, A>(_ pointer: *mut T, _ anchor: inout A, _ count: Int) -> WriteSpan<T> from anchor", 2, None, false, WriteSpanT, PointerT, InoutU, Int)
+// Takes the value a raw slot of `anchor` holds; its views come from what the anchor holds.
+YUGO_RAW(AnchoredTake, "raw_anchored_take", "public unsafe func raw_anchored_take<T: ?Storable, A: ?Storable>(_ pointer: *mut T, _ anchor: inout A) -> T from anchor", 2, None, false, T, PointerT, InoutU)
+YUGO_RAW(OffsetOf, "raw_offset_of", "public func raw_offset_of<T: ?Movable>(_ field: StaticString) -> Int", 1, None, true, Int, String)
+
+YUGO_RAW(BytesPointer, "raw_bytes_pointer", "public func raw_bytes_pointer(_ bytes: StaticBytes) -> *u8", 0, None, true, ConstBytePointer, Bytes)
+YUGO_RAW(BytesCount, "raw_bytes_count", "public func raw_bytes_count(_ bytes: StaticBytes) -> Int", 0, None, true, Int, Bytes)
+YUGO_RAW(SliceRead, "slice_read", "public func slice_read<T>(_ view: ReadSpan<T>, _ start: Int, _ count: Int) -> ReadSpan<T> from view", 1, None, true, ReadSpanT, ReadSpanT, Int, Int)
+// A view's first element, for operations on its memory as a whole (tile fragment loads); the
+// caller keeps every access inside the view while it lives.
+YUGO_RAW(SpanBase, "raw_span_base", "public unsafe func raw_span_base<T: ?Storable>(_ view: ReadSpan<T>) -> *T", 1, None, false, ConstPointerT, ReadSpanT)
+
+YUGO_RAW(CollectionRandomWord, "collection_random_word", "public func collection_random_word() -> UInt", 0, None, true, UInt)
+// Context slots are thread-local Optionals: initially none, at most 32 bytes and
+// 16-byte aligned. Taking one claims it for that thread.
+YUGO_RAW(ContextSlot, "raw_context_slot", "public unsafe func raw_context_slot<T>(_ slot: Int) -> *mut T", 1, None, false, PointerT, Int)
+YUGO_RAW(ConsoleWrite, "raw_console_write", "public unsafe func raw_console_write(_ stream: Int, _ bytes: *u8, _ count: Int)", 0, None, false, Void, Int, ConstBytePointer, Int)
+
+// Inline cells. Atomic operations borrow their storage; mutation is interior and
+// synchronized. Orderings are C11 codes checked at execution: 0 relaxed,
+// 2 acquire, 3 release, 4 acquire-release, 5 sequentially consistent.
+YUGO_RAW(AtomicNew, "raw_atomic", "public func raw_atomic<T: AtomicValue>(_ value: T) -> AtomicStorage<T>", 1, Atomic, true, AtomicT, T)
+YUGO_RAW(AtomicTake, "raw_atomic_take", "public func raw_atomic_take<T: AtomicValue>(_ cell: AtomicStorage<T>) -> T", 1, Atomic, true, T, AtomicT)
+YUGO_RAW(AtomicMutRef, "raw_atomic_mut_ref", "public func raw_atomic_mut_ref<T: AtomicValue>(_ cell: inout AtomicStorage<T>) -> MutRef<T> from cell", 1, Atomic, true, MutRefT, InoutAtomicT)
+YUGO_RAW(AtomicLoad, "raw_atomic_load", "public func raw_atomic_load<T: AtomicValue>(_ cell: borrowing AtomicStorage<T>, _ ordering: u32) -> T", 1, Atomic, true, T, BorrowAtomicT, U32)
+YUGO_RAW(AtomicStore, "raw_atomic_store", "public func raw_atomic_store<T: AtomicValue>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32)", 1, Atomic, true, Void, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicExchange, "raw_atomic_exchange", "public func raw_atomic_exchange<T: AtomicValue>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, Atomic, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicCompareExchange, "raw_atomic_compare_exchange", "public func raw_atomic_compare_exchange<T: AtomicValue>(_ cell: borrowing AtomicStorage<T>, _ expected: T, _ desired: T, _ success: u32, _ failure: u32) -> (T, Bool)", 1, Atomic, true, ExchangeT, BorrowAtomicT, T, T, U32, U32)
+YUGO_RAW(AtomicCompareExchangeWeak, "raw_atomic_compare_exchange_weak", "public func raw_atomic_compare_exchange_weak<T: AtomicValue>(_ cell: borrowing AtomicStorage<T>, _ expected: T, _ desired: T, _ success: u32, _ failure: u32) -> (T, Bool)", 1, Atomic, true, ExchangeT, BorrowAtomicT, T, T, U32, U32)
+YUGO_RAW(AtomicFetchAdd, "raw_atomic_fetch_add", "public func raw_atomic_fetch_add<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchSubtract, "raw_atomic_fetch_subtract", "public func raw_atomic_fetch_subtract<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchAnd, "raw_atomic_fetch_and", "public func raw_atomic_fetch_and<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchOr, "raw_atomic_fetch_or", "public func raw_atomic_fetch_or<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchXor, "raw_atomic_fetch_xor", "public func raw_atomic_fetch_xor<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchMax, "raw_atomic_fetch_max", "public func raw_atomic_fetch_max<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFetchMin, "raw_atomic_fetch_min", "public func raw_atomic_fetch_min<T: AtomicInteger>(_ cell: borrowing AtomicStorage<T>, _ value: T, _ ordering: u32) -> T", 1, AtomicInteger, true, T, BorrowAtomicT, T, U32)
+YUGO_RAW(AtomicFence, "raw_atomic_fence", "public func raw_atomic_fence(_ ordering: u32)", 0, None, true, Void, U32)
+// Returns true when a finite timeout (nanoseconds; negative waits indefinitely)
+// expires. Spurious wakeups return false; callers recheck their condition.
+YUGO_RAW(AtomicWait, "raw_atomic_wait", "public func raw_atomic_wait(_ cell: borrowing AtomicStorage<u32>, _ expected: u32, _ timeout: Int) -> Bool", 0, None, true, Bool, BorrowAtomicU32, U32, Int)
+YUGO_RAW(AtomicWake, "raw_atomic_wake", "public func raw_atomic_wake(_ cell: borrowing AtomicStorage<u32>, _ all: Bool)", 0, None, true, Void, BorrowAtomicU32, Bool)
+YUGO_RAW(SpinHint, "raw_spin_hint", "public func raw_spin_hint()", 0, None, true, Void)
+YUGO_RAW(ThreadYield, "raw_thread_yield", "public func raw_thread_yield()", 0, None, true, Void)
+YUGO_RAW(MonotonicNanoseconds, "raw_monotonic_nanoseconds", "public func raw_monotonic_nanoseconds() -> Int", 0, None, true, Int)
+YUGO_RAW(AvailableParallelism, "raw_available_parallelism", "public func raw_available_parallelism() -> Int", 0, None, true, Int)
+YUGO_RAW(CellNew, "raw_cell", "public func raw_cell<T>(_ value: T) -> UnsafeCell<T>", 1, None, true, CellT, T)
+YUGO_RAW(CellTake, "raw_cell_take", "public func raw_cell_take<T>(_ cell: UnsafeCell<T>) -> T", 1, None, true, T, CellT)
+YUGO_RAW(CellMutRef, "raw_cell_mut_ref", "public func raw_cell_mut_ref<T>(_ cell: inout UnsafeCell<T>) -> MutRef<T> from cell", 1, None, true, MutRefT, InoutCellT)
+YUGO_RAW(CellPointer, "raw_cell_pointer", "public unsafe func raw_cell_pointer<T>(_ cell: borrowing UnsafeCell<T>) -> *mut T", 1, None, false, PointerT, BorrowCellT)
+YUGO_RAW(GpuAvailable, "raw_gpu_available", "public func raw_gpu_available() -> Bool", 0, None, true, Bool)
+YUGO_RAW(GpuAllocate, "raw_gpu_allocate", "public unsafe func raw_gpu_allocate(_ size: UInt, _ alignment: UInt) -> *mut Void", 0, None, false, VoidPointer, UInt, UInt)
+YUGO_RAW(GpuRelease, "raw_gpu_release", "public unsafe func raw_gpu_release(_ pointer: *mut Void, _ size: UInt, _ alignment: UInt)", 0, None, false, Void, VoidPointer, UInt, UInt)
+YUGO_RAW(GpuDispatch, "raw_gpu_dispatch", "public unsafe func raw_gpu_dispatch<A: ?Owned>(_ kernel: u32, _ grid_x: Int, _ grid_y: Int, _ grid_z: Int, _ group_x: Int, _ group_y: Int, _ group_z: Int, _ arguments: A) -> u32", 1, None, false, U32, U32, Int, Int, Int, Int, Int, Int, T)
+// Batch failures stick: a batch with an error runs nothing. Keep host operations
+// contiguous for raw_gpu_host.
+YUGO_RAW(GpuEncode, "raw_gpu_encode", "public unsafe func raw_gpu_encode<A: ?Owned>(_ batch: UInt, _ kernel: u32, _ grid_x: Int, _ grid_y: Int, _ grid_z: Int, _ group_x: Int, _ group_y: Int, _ group_z: Int, _ arguments: A) -> u32", 1, None, false, U32, UInt, U32, Int, Int, Int, Int, Int, Int, T)
+YUGO_RAW(GpuQueue, "raw_gpu_queue", "public unsafe func raw_gpu_queue() -> UInt", 0, None, false, UInt)
+YUGO_RAW(GpuQueueRelease, "raw_gpu_queue_release", "public unsafe func raw_gpu_queue_release(_ queue: UInt)", 0, None, false, Void, UInt)
+YUGO_RAW(GpuWait, "raw_gpu_wait", "public unsafe func raw_gpu_wait(_ batch: UInt) -> u32", 0, None, false, U32, UInt)
+YUGO_RAW(GpuFinished, "raw_gpu_finished", "public unsafe func raw_gpu_finished(_ batch: UInt) -> Bool", 0, None, false, Bool, UInt)
+YUGO_RAW(GpuWatch, "raw_gpu_watch", "public unsafe func raw_gpu_watch(_ batch: UInt) -> UInt", 0, None, false, UInt, UInt)
+YUGO_RAW(GpuNextCompletion, "raw_gpu_next_completion", "public unsafe func raw_gpu_next_completion() -> UInt", 0, None, false, UInt)
+YUGO_RAW(GpuAddress, "raw_gpu_address", "public unsafe func raw_gpu_address(_ pointer: *mut Void) -> UInt", 0, None, false, UInt, VoidPointer)
+YUGO_RAW(GpuPointer, "raw_gpu_pointer", "public unsafe func raw_gpu_pointer<T>(_ address: UInt) -> *mut T", 1, None, false, PointerT, UInt)
+// Keep device operations contiguous for raw_device_only. Host lowering traps. Atomics
+// are relaxed at pointer-address-space scope; compare-exchange is strong and bitwise.
+YUGO_RAW(GpuAtomic, "raw_gpu_atomic", "public unsafe func raw_gpu_atomic<T: BitwiseCopyable>(_ kind: u32, _ pointer: *mut T, _ value: T) -> T", 1, Bitwise, false, T, U32, PointerT, T)
+YUGO_RAW(GpuAtomicCompareExchange, "raw_gpu_atomic_compare_exchange", "public unsafe func raw_gpu_atomic_compare_exchange<T: BitwiseCopyable>(_ pointer: *mut T, _ expected: T, _ desired: T) -> (T, Bool)", 1, Bitwise, false, ExchangeT, PointerT, T, T)
+YUGO_RAW(GpuAtomicLoad, "raw_gpu_atomic_load", "public unsafe func raw_gpu_atomic_load<T: BitwiseCopyable>(_ pointer: *mut T) -> T", 1, Bitwise, false, T, PointerT)
+YUGO_RAW(GpuAtomicStore, "raw_gpu_atomic_store", "public unsafe func raw_gpu_atomic_store<T: BitwiseCopyable>(_ pointer: *mut T, _ value: T)", 1, Bitwise, false, Void, PointerT, T)
+// Waits until every thread of the group arrives; group memory written before it is visible
+// after it. `memory` names the group memory a phase change covers (null: unsafe barriers).
+YUGO_RAW(GpuBarrier, "raw_gpu_barrier", "public unsafe func raw_gpu_barrier(_ memory: *mut Void)", 0, None, false, Void, VoidPointer)
+// Subgroup operations: a subgroup's threads combine values in lockstep, deterministically.
+// `kind` is a literal: 0 sum, 1 min, 2 max, 3 and, 4 or, 5 xor, 6 broadcast from lane
+// `lane`, 7 broadcast from the first lane, 8 shuffle from lane `lane`, 9 shuffle down, 10
+// shuffle up and 11 shuffle xor by `lane`, 12 inclusive sum, 13 exclusive sum.
+YUGO_RAW(GpuSubgroup, "raw_gpu_subgroup", "public unsafe func raw_gpu_subgroup<T: BitwiseCopyable>(_ kind: u32, _ value: T, _ lane: u32) -> T", 1, Bitwise, false, T, U32, T, U32)
+YUGO_RAW(GpuSubgroupBallot, "raw_gpu_subgroup_ballot", "public unsafe func raw_gpu_subgroup_ballot(_ value: Bool) -> UInt", 0, None, false, UInt, Bool)
+// Matrix operations require a full subgroup under uniform control, with identical
+// pointer, stride and transpose operands. Only coordinate queries may diverge.
+YUGO_RAW(GpuMatrixMultiply, "raw_gpu_matrix_multiply", "public unsafe func raw_gpu_matrix_multiply<T: BitwiseCopyable, U>(_ operands: T, _ accumulator: U) -> U", 2, Bitwise, false, U, T, U)
+YUGO_RAW(GpuMatrixConvert, "raw_gpu_matrix_convert", "public unsafe func raw_gpu_matrix_convert<T: BitwiseCopyable, U>(_ value: T) -> U", 2, Bitwise, false, U, T)
+YUGO_RAW(GpuMatrixReduce, "raw_gpu_matrix_reduce", "public unsafe func raw_gpu_matrix_reduce<T: BitwiseCopyable>(_ kind: u32, _ value: T) -> T", 1, Bitwise, false, T, U32, T)
+YUGO_RAW(GpuMatrixLoad, "raw_gpu_matrix_load", "public unsafe func raw_gpu_matrix_load<T: BitwiseCopyable, U>(_ pointer: *U, _ stride: Int, _ transposed: Bool) -> T", 2, Bitwise, false, T, ConstPointerU, Int, Bool)
+YUGO_RAW(GpuMatrixStore, "raw_gpu_matrix_store", "public unsafe func raw_gpu_matrix_store<T: BitwiseCopyable, U>(_ value: T, _ pointer: *mut U, _ stride: Int, _ transposed: Bool)", 2, Bitwise, false, Void, T, PointerU, Int, Bool)
+YUGO_RAW(GpuMatrixCoordinate, "raw_gpu_matrix_coordinate", "public unsafe func raw_gpu_matrix_coordinate<T: BitwiseCopyable>(_ element: Int) -> u32", 1, Bitwise, false, U32, Int)
+YUGO_RAW(GpuAligned, "raw_gpu_aligned", "public unsafe func raw_gpu_aligned<T>(_ pointer: *T, _ bytes: Int) -> Bool", 1, None, false, Bool, ConstPointerT, Int)
+// Zero counts mean the full width; rotation amounts are modulo the width.
+// Keep these operations last and contiguous for raw_bits.
+YUGO_RAW(CountOnes, "raw_count_ones", "public const func raw_count_ones<T: IntegerBits>(_ value: T) -> Int", 1, Integer, true, Int, T)
+YUGO_RAW(LeadingZeros, "raw_leading_zeros", "public const func raw_leading_zeros<T: IntegerBits>(_ value: T) -> Int", 1, Integer, true, Int, T)
+YUGO_RAW(TrailingZeros, "raw_trailing_zeros", "public const func raw_trailing_zeros<T: IntegerBits>(_ value: T) -> Int", 1, Integer, true, Int, T)
+YUGO_RAW(ByteSwap, "raw_byte_swap", "public const func raw_byte_swap<T: IntegerBits>(_ value: T) -> T", 1, Integer, true, T, T)
+YUGO_RAW(RotateLeft, "raw_rotate_left", "public const func raw_rotate_left<T: IntegerBits>(_ value: T, _ amount: Int) -> T", 1, Integer, true, T, T, Int)
+YUGO_RAW(RotateRight, "raw_rotate_right", "public const func raw_rotate_right<T: IntegerBits>(_ value: T, _ amount: Int) -> T", 1, Integer, true, T, T, Int)
+// Keep floating operations contiguous and last for raw_float. Sign operations preserve
+// all non-sign bits; conversions round once to the destination format.
+YUGO_RAW(FloatSqrt, "raw_float_sqrt", "public const func raw_float_sqrt<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatFma, "raw_float_fma", "public const func raw_float_fma<T: FloatingBits>(_ x: T, _ y: T, _ z: T) -> T", 1, Floating, true, T, T, T, T)
+YUGO_RAW(FloatFloor, "raw_float_floor", "public const func raw_float_floor<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatCeil, "raw_float_ceil", "public const func raw_float_ceil<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatTrunc, "raw_float_trunc", "public const func raw_float_trunc<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatRound, "raw_float_round", "public const func raw_float_round<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatRoundEven, "raw_float_round_even", "public const func raw_float_round_even<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatAbs, "raw_float_abs", "public const func raw_float_abs<T: FloatingBits>(_ x: T) -> T", 1, Floating, true, T, T)
+YUGO_RAW(FloatCopySign, "raw_float_copy_sign", "public const func raw_float_copy_sign<T: FloatingBits>(_ magnitude: T, _ sign: T) -> T", 1, Floating, true, T, T, T)
+YUGO_RAW(FloatMinimum, "raw_float_minimum", "public const func raw_float_minimum<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
+YUGO_RAW(FloatMaximum, "raw_float_maximum", "public const func raw_float_maximum<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
+YUGO_RAW(FloatMinimumNumber, "raw_float_minimum_number", "public const func raw_float_minimum_number<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
+YUGO_RAW(FloatMaximumNumber, "raw_float_maximum_number", "public const func raw_float_maximum_number<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
+YUGO_RAW(FloatBits, "raw_float_bits", "public const func raw_float_bits<T: FloatingBits>(_ x: T) -> UInt", 1, Floating, true, UInt, T)
+YUGO_RAW(FloatFromBits, "raw_float_from_bits", "public const func raw_float_from_bits<T: FloatingBits>(_ bits: UInt) -> T", 1, Floating, true, T, UInt)
+YUGO_RAW(CpuSupports, "raw_cpu_supports", "public func raw_cpu_supports(_ feature: u32) -> Bool", 0, None, true, Bool, U32)
+// Keep arm64 operations contiguous for raw_arm64. Required CPU features must be enabled
+// before LLVM instruction selection; generic vectors avoid a builtin-to-simd dependency.
+YUGO_RAW(Arm64Crc32, "raw_arm64_crc32", "public func raw_arm64_crc32<T: IntegerBits>(_ crc: u32, _ data: T) -> u32", 1, Integer, true, U32, U32, T)
+YUGO_RAW(Arm64Crc32c, "raw_arm64_crc32c", "public func raw_arm64_crc32c<T: IntegerBits>(_ crc: u32, _ data: T) -> u32", 1, Integer, true, U32, U32, T)
+YUGO_RAW(Arm64Sdot, "raw_arm64_sdot", "public func raw_arm64_sdot<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+YUGO_RAW(Arm64Udot, "raw_arm64_udot", "public func raw_arm64_udot<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+// usdot and usmmla take b's signed bytes as the bits of a u8 vector.
+YUGO_RAW(Arm64Usdot, "raw_arm64_usdot", "public func raw_arm64_usdot<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+YUGO_RAW(Arm64Smmla, "raw_arm64_smmla", "public func raw_arm64_smmla<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+YUGO_RAW(Arm64Ummla, "raw_arm64_ummla", "public func raw_arm64_ummla<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+YUGO_RAW(Arm64Usmmla, "raw_arm64_usmmla", "public func raw_arm64_usmmla<T: BitwiseCopyable, U>(_ acc: T, _ a: U, _ b: U) -> T", 2, Bitwise, true, T, T, U, U)
+YUGO_RAW(Arm64Tbl, "raw_arm64_tbl", "public func raw_arm64_tbl<T: BitwiseCopyable, U>(_ table: U, _ indices: T) -> T", 2, Bitwise, true, T, U, T)
+YUGO_RAW(Arm64Tbx, "raw_arm64_tbx", "public func raw_arm64_tbx<T: BitwiseCopyable, U>(_ fallback: T, _ table: U, _ indices: T) -> T", 2, Bitwise, true, T, T, U, T)
+YUGO_RAW(Arm64Sqrdmulh, "raw_arm64_sqrdmulh", "public func raw_arm64_sqrdmulh<T: BitwiseCopyable>(_ a: T, _ b: T) -> T", 1, Bitwise, true, T, T, T)
+YUGO_RAW(Arm64Frecpe, "raw_arm64_frecpe", "public func raw_arm64_frecpe<T: BitwiseCopyable>(_ x: T) -> T", 1, Bitwise, true, T, T)
+YUGO_RAW(Arm64Frsqrte, "raw_arm64_frsqrte", "public func raw_arm64_frsqrte<T: BitwiseCopyable>(_ x: T) -> T", 1, Bitwise, true, T, T)
+YUGO_RAW(Arm64Aese, "raw_arm64_aese", "public func raw_arm64_aese<T: BitwiseCopyable>(_ state: T, _ key: T) -> T", 1, Bitwise, true, T, T, T)
+YUGO_RAW(Arm64Aesd, "raw_arm64_aesd", "public func raw_arm64_aesd<T: BitwiseCopyable>(_ state: T, _ key: T) -> T", 1, Bitwise, true, T, T, T)
+YUGO_RAW(Arm64Aesmc, "raw_arm64_aesmc", "public func raw_arm64_aesmc<T: BitwiseCopyable>(_ state: T) -> T", 1, Bitwise, true, T, T)
+YUGO_RAW(Arm64Aesimc, "raw_arm64_aesimc", "public func raw_arm64_aesimc<T: BitwiseCopyable>(_ state: T) -> T", 1, Bitwise, true, T, T)
+YUGO_RAW(Arm64Pmull, "raw_arm64_pmull", "public func raw_arm64_pmull<T: BitwiseCopyable>(_ a: UInt, _ b: UInt) -> T", 1, Bitwise, true, T, UInt, UInt)
+// The virtual counter reads time without the Clock effect: unsafe, like sync's clock.
+YUGO_RAW(Arm64VirtualCounter, "raw_arm64_virtual_counter", "public unsafe func raw_arm64_virtual_counter() -> UInt", 0, None, false, UInt)
+YUGO_RAW(Arm64CounterFrequency, "raw_arm64_counter_frequency", "public func raw_arm64_counter_frequency() -> UInt", 0, None, true, UInt)
+YUGO_RAW(Arm64Isb, "raw_arm64_isb", "public func raw_arm64_isb()", 0, None, true, Void)
+// Data memory and data synchronization barriers: `domain` is the instruction's 4-bit option
+// (15 sy, 14 st, 13 ld, 11 ish, 10 ishst, 9 ishld, 7 nsh, 6 nshst, 5 nshld, 3 osh, 2 oshst,
+// 1 oshld), checked at execution like atomic orderings. They order memory accesses for the
+// compiler too; the interpreter runs them as no-ops.
+YUGO_RAW(Arm64Dmb, "raw_arm64_dmb", "public func raw_arm64_dmb(_ domain: u32)", 0, None, true, Void, U32)
+YUGO_RAW(Arm64Dsb, "raw_arm64_dsb", "public func raw_arm64_dsb(_ domain: u32)", 0, None, true, Void, U32)
+// An address grants no access: only exposed storage or environment-mapped foreign memory
+// is reachable from it. Other pointer operations preserve allocation provenance.
+YUGO_RAW(Address, "raw_address", "public func raw_address<T: ?Movable>(_ pointer: *T) -> UInt", 1, None, true, UInt, ConstPointerT)
+YUGO_RAW(FromAddress, "raw_from_address", "public unsafe func raw_from_address<T: ?Movable>(_ address: UInt) -> *mut T", 1, None, false, PointerT, UInt)
+YUGO_RAW(WithAddress, "raw_with_address", "public unsafe func raw_with_address<T: ?Movable>(_ pointer: *mut T, _ address: UInt) -> *mut T", 1, None, false, PointerT, PointerT, UInt)
+YUGO_RAW(WithAddressConst, "raw_with_address_const", "public unsafe func raw_with_address_const<T: ?Movable>(_ pointer: *T, _ address: UInt) -> *T", 1, None, false, ConstPointerT, ConstPointerT, UInt)
+YUGO_RAW(ByteOffset, "raw_byte_offset", "public unsafe func raw_byte_offset<T: ?Movable>(_ pointer: *mut T, _ delta: Int) -> *mut T", 1, None, false, PointerT, PointerT, Int)
+YUGO_RAW(ByteOffsetConst, "raw_byte_offset_const", "public unsafe func raw_byte_offset_const<T: ?Movable>(_ pointer: *T, _ delta: Int) -> *T", 1, None, false, ConstPointerT, ConstPointerT, Int)
+YUGO_RAW(IsAligned, "raw_is_aligned", "public func raw_is_aligned<T: ?Movable>(_ pointer: *T, _ alignment: UInt) -> Bool", 1, None, true, Bool, ConstPointerT, UInt)
+YUGO_RAW(Distance, "raw_distance", "public unsafe func raw_distance<T: ?Movable>(_ pointer: *T, _ origin: *T) -> Int", 1, None, false, Int, ConstPointerT, ConstPointerT)
+YUGO_RAW(ContainerOf, "raw_container_of", "public unsafe func raw_container_of<T: ?Movable, U: ?Movable>(_ pointer: *mut U, _ field: StaticString) -> *mut T", 2, None, false, PointerT, PointerU, String)
+YUGO_RAW(ContainerOfConst, "raw_container_of_const", "public unsafe func raw_container_of_const<T: ?Movable, U: ?Movable>(_ pointer: *U, _ field: StaticString) -> *T", 2, None, false, ConstPointerT, ConstPointerU, String)
+// One naturally aligned access the compiler never merges, splits, pairs, repeats or removes
+// (on arm64 a plain load or store a hypervisor can emulate). Relaxed: barriers order them.
+YUGO_RAW(VolatileLoad, "raw_volatile_load", "public unsafe func raw_volatile_load<T: AtomicValue>(_ pointer: *T) -> T", 1, Atomic, false, T, ConstPointerT)
+YUGO_RAW(VolatileStore, "raw_volatile_store", "public unsafe func raw_volatile_store<T: AtomicValue>(_ pointer: *mut T, _ value: T)", 1, Atomic, false, Void, PointerT, T)
+// Orders memory accesses for the compiler only (signal handlers, interrupts on this CPU): an
+// ordering code as for atomics, no instruction.
+YUGO_RAW(CompilerFence, "raw_compiler_fence", "public func raw_compiler_fence(_ ordering: u32)", 0, None, true, Void, U32)
+YUGO_RAW(EnumBits, "raw_enum_bits", "public func raw_enum_bits<T, U>(_ value: T) -> U", 2, None, true, U, T)
+// Asserts foreign code initialized out storage; emits no instruction.
+YUGO_RAW(AssumeInitialized, "raw_assume_initialized", "public unsafe func raw_assume_initialized<T: ?Movable>(_ storage: out T)", 1, None, false, Void, OutT)
+YUGO_RAW(BytesEqual, "bytes_equal", "public func bytes_equal(_ a: ReadSpan<u8>, _ b: ReadSpan<u8>) -> Bool", 0, None, true, Bool, ByteSpan, ByteSpan)
+YUGO_RAW(CompareBytes, "compare_bytes", "public func compare_bytes(_ a: ReadSpan<u8>, _ b: ReadSpan<u8>) -> Int", 0, None, true, Int, ByteSpan, ByteSpan)
+YUGO_RAW(FindByte, "find_byte", "public func find_byte(_ bytes: ReadSpan<u8>, _ from: Int, _ byte: u8) -> Int", 0, None, true, Int, ByteSpan, Int, Byte)
+YUGO_RAW(FindNonAscii, "find_non_ascii", "public func find_non_ascii(_ bytes: ReadSpan<u8>, _ from: Int) -> Int", 0, None, true, Int, ByteSpan, Int)
+YUGO_RAW(LaneBits, "raw_lane_bits", "public func raw_lane_bits<T>(_ mask: T) -> UInt", 1, None, true, UInt, T)
+// Group masks use bit 4*i for byte i, leaving other bits clear; arm64 forms this nibble
+// layout directly. Both operations require 16 readable bytes.
+YUGO_RAW(ByteGroup, "byte_group", "public func byte_group(_ bytes: ReadSpan<u8>, _ at: Int, _ byte: u8) -> UInt", 0, None, true, UInt, ByteSpan, Int, Byte)
+YUGO_RAW(ByteGroupHigh, "byte_group_high", "public func byte_group_high(_ bytes: ReadSpan<u8>, _ at: Int) -> UInt", 0, None, true, UInt, ByteSpan, Int)
+YUGO_RAW(MultiplyHigh, "raw_multiply_high", "public func raw_multiply_high(_ a: UInt, _ b: UInt) -> UInt", 0, None, true, UInt, UInt, UInt)
+// Whether any thread has taken context slot `slot` (0 to 3) with raw_context_slot. Until one
+// has, every thread's slot holds none, so readers need not look at this thread's block.
+YUGO_RAW(ContextClaimed, "raw_context_claimed", "public func raw_context_claimed(_ slot: Int) -> Bool", 0, None, true, Bool, Int)
+// A Local destroys its payload without freeing anchor-owned storage. Sharing relinquishes
+// destruction, so the payload must need no cleanup.
+YUGO_RAW(AnchoredLocal, "raw_anchored_local", "public unsafe func raw_anchored_local<T: ?Storable, A: ?Storable & ?Movable>(_ pointer: *mut T, _ anchor: borrowing A) -> Local<T> from anchor", 2, None, false, LocalT, PointerT, BorrowU)
+YUGO_RAW(LocalShare, "raw_local_share", "public func raw_local_share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local", 1, None, true, RefT, LocalT)
+// The result must borrow its anchor exclusively even when it contains several raw views.
+YUGO_RAW(Anchor, "raw_anchor", "public unsafe func raw_anchor<T: ?Storable, A: ?Storable & ?Movable>(_ value: T, _ anchor: inout A) -> T from anchor", 2, None, false, T, T, InoutU)
+
+// Raw operation IDs are append-only.
+YUGO_RAW(X86Crc32c, "raw_x86_crc32c", "public func raw_x86_crc32c<T: IntegerBits>(_ crc: u32, _ data: T) -> u32", 1, Integer, true, U32, U32, T)
+YUGO_RAW(X86Pdep, "raw_x86_pdep", "public func raw_x86_pdep<T: IntegerBits>(_ value: T, _ mask: T) -> T", 1, Integer, true, T, T, T)
+YUGO_RAW(X86Pext, "raw_x86_pext", "public func raw_x86_pext<T: IntegerBits>(_ value: T, _ mask: T) -> T", 1, Integer, true, T, T, T)
+YUGO_RAW(X86Pause, "raw_x86_pause", "public func raw_x86_pause()", 0, None, true, Void)
+YUGO_RAW(X86Lfence, "raw_x86_lfence", "public func raw_x86_lfence()", 0, None, true, Void)
+YUGO_RAW(X86Sfence, "raw_x86_sfence", "public func raw_x86_sfence()", 0, None, true, Void)
+YUGO_RAW(X86Mfence, "raw_x86_mfence", "public func raw_x86_mfence()", 0, None, true, Void)
+YUGO_RAW(X86Rdtsc, "raw_x86_rdtsc", "public unsafe func raw_x86_rdtsc() -> u64", 0, None, false, UInt)
+YUGO_RAW(X86Rdtscp, "raw_x86_rdtscp", "public unsafe func raw_x86_rdtscp() -> (u64, u32)", 0, None, false, UIntU32)

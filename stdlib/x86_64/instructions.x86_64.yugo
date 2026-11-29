@@ -1,0 +1,25 @@
+import builtin
+import core
+
+@target_features(.sse4_2)
+public func crc32c<T: core.UnsignedInteger>(_ crc: u32, _ data: T) -> u32 {
+    return builtin.raw_x86_crc32c<T>(crc, data)
+}
+@target_features(.bmi2)
+public func pdep<T: core.UnsignedInteger>(_ value: T, _ mask: T) -> T {
+    return builtin.raw_x86_pdep<T>(value, mask)
+}
+@target_features(.bmi2)
+public func pext<T: core.UnsignedInteger>(_ value: T, _ mask: T) -> T {
+    return builtin.raw_x86_pext<T>(value, mask)
+}
+public func pause() { builtin.raw_x86_pause() }
+public func lfence() { builtin.raw_x86_lfence() }
+public func sfence() { builtin.raw_x86_sfence() }
+public func mfence() { builtin.raw_x86_mfence() }
+
+// Hardware time bypasses the Clock effect. The deterministic model uses nanosecond
+// ticks and an auxiliary ID of zero. Native ticks have a CPU-dependent frequency.
+public unsafe func rdtsc() -> u64 { return builtin.raw_x86_rdtsc() }
+@target_features(.rdtscp)
+public unsafe func rdtscp() -> (u64, u32) { return builtin.raw_x86_rdtscp() }

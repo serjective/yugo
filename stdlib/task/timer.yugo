@@ -1,0 +1,106 @@
+import builtin
+import core
+import sync
+
+struct Deadline {
+    let at: Int
+    let waker: core.Waker
+}
+func earlier(_ a: borrowing Deadline, _ b: borrowing Deadline) -> Bool {
+    return a.at < b.at
+}
+struct TimerService {
+    let pending: Mutex<core.PriorityQueue<Deadline,
+        (borrowing Deadline, borrowing Deadline) -> Bool>>
+    let changed: sync.Condvar
+    func register(_ at: Int, _ waker: core.Waker) {
+        let held = core.lock_mutex(self.pending)
+        held.pointee.push(Deadline(at: at, waker: waker))
+        drop(held)
+        self.changed.notify_one()
+    }
+}
+let timers: sync.OnceCell<sync.Shared<TimerService>> = sync.once_cell<sync.Shared<TimerService>>()
+
+// Wakes due deadlines in order and sleeps until the earliest remaining one. Each
+// round re-locks and rescans, so a registration during the wait is never missed.
+func serve_timers(_ service: sync.Shared<TimerService>) -> () {
+    while true {
+        let held = core.lock_mutex(service.pointee.pending)
+        let now = monotonic()
+        var next = -1
+        var scanning = true
+        while scanning {
+            var at = -1
+            switch held.pointee.peek() {
+                case .some(let top): at = top.pointee.at
+                case .none: {}
+            }
+            if at < 0 {
+                scanning = false
+            } else if at <= now {
+                switch held.pointee.pop() {
+                    case .some(let due): due.waker.wake()
+                    case .none: {}
+                }
+            } else {
+                next = at - now
+                scanning = false
+            }
+        }
+        if next < 0 {
+            let back = service.pointee.changed.wait(consume held, service.pointee.pending)
+            drop(back)
+        } else {
+            let (back, _) = service.pointee.changed.wait_timeout(
+                consume held, service.pointee.pending, nanoseconds: next)
+            drop(back)
+        }
+    }
+}
+func timer_service() -> sync.Shared<TimerService> {
+    let service = timers.get_or_init { [] in
+        let created = sync.shared(TimerService(
+            pending: core.mutex(
+                core.priority_queue<Deadline, (borrowing Deadline, borrowing Deadline) -> Bool>(
+                    capacity: 16, before: earlier)),
+            changed: sync.condvar()))
+        let thread = core.spawn<sync.Shared<TimerService>, ()>(serve_timers, created)
+        drop(thread)
+        return created
+    }
+    return service.pointee
+}
+
+// Cancellation leaves a stale timer registration; it may cause one extra wake
+// but must not retain or access the cancelled future.
+public struct Sleep: core.Future {
+    public typealias Output = ()
+    let deadline: Int
+    var registered: Bool
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<()> {
+        if monotonic() >= self.deadline {
+            return .ready(())
+        }
+        if !self.registered {
+            timer_service().pointee.register(self.deadline, context.waker)
+            self.registered = true
+        }
+        return .pending
+    }
+}
+public func sleep(nanoseconds: Int) -> Sleep {
+    return Sleep(deadline: monotonic() + nanoseconds, registered: false)
+}
+public async func timeout<F: ?Owned & core.Future>(
+    nanoseconds: Int, _ future: F
+) -> Optional<F.Output> {
+    select {
+        case let value = await consume future:
+            return .some(consume value)
+        case await sleep(nanoseconds: nanoseconds):
+            return .none
+    }
+}
+// Timer deadlines read the clock directly (task timers do not use system.Clock yet).
+func monotonic() -> Int { unsafe { return sync.monotonic_nanoseconds() } }

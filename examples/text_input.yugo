@@ -1,0 +1,39 @@
+import core
+import text
+import unicode
+import io
+import system
+
+// A bounded stdin text filter: normalize each line to NFC and write it to stdout.
+func run() -> Result<(), io.Error> uses system.Input {
+    let allocator = core.system_allocator()
+    var input = io.buffered_reader<io.Stdin>(io.stdin(), capacity: 4096, allocator: allocator)?
+    var output = io.buffered_writer<io.Output>(io.stdout(), capacity: 4096, allocator: allocator)?
+    var finished = false
+    while !finished {
+        switch input.read_line(max_bytes: 65536, allocator: allocator)? {
+        case .none: finished = true
+        case .some(let line):
+            switch unicode.normalize(line.view(), form: .nfc, max_bytes: 65536, allocator: allocator) {
+            case .err(let error):
+                var kind = io.ErrorKind.allocation
+                switch error.kind { case .limit: kind = .limit; default: {} }
+                return .err(io.Error(kind: kind, native_code: 0, transferred: 0, offset: error.offset))
+            case .ok(let normalized):
+                io.write_text<io.BufferedWriter<io.Output>>(&output, normalized.view())?
+                io.write_literal<io.BufferedWriter<io.Output>>(&output, "\n")?
+            }
+        }
+    }
+    return output.flush()
+}
+func main() -> Int {
+    switch run() {
+    case .ok(_): return 0
+    case .err(let error):
+        var stream = io.stderr()
+        _ = io.write_literal<io.Output>(&stream, io.message(error))
+        _ = io.write_literal<io.Output>(&stream, "\n")
+        return 1
+    }
+}

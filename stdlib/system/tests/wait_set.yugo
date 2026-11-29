@@ -1,0 +1,165 @@
+import core
+import sync
+import system
+import test
+
+struct OhridQueueState {
+    var old: u64 = 0
+    var current: u64 = 0
+    var wake: Bool = false
+    var deliver: Bool = false
+}
+struct OhridQueue: system.ReactorBackend {
+    let state: sync.Shared<sync.Lock<OhridQueueState>>
+    let clock: test.ManualClock
+    func scripted() -> Bool {
+        return true
+    }
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> {
+        self.state.pointee.with { [token] state in
+            state.old = state.current
+            state.current = token
+        }
+        return .ok(())
+    }
+    func remove(descriptor: Int) -> Result<(), system.Error> {
+        return .ok(())
+    }
+    func wake() -> Result<(), system.Error> {
+        self.state.pointee.with { [] state in state.wake = true }
+        return .ok(())
+    }
+    func poll(_ events: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int,
+        system.Error> {
+        let count = self.state.pointee.with { [events = consume events] state in
+            if state.wake {
+                state.wake = false
+                events[0] = system.ReactorEvent(token: 0, events: 0, error: 0)
+                return 1
+            }
+            if !state.deliver {
+                return 0
+            }
+            state.deliver = false
+            events[0] = system.ReactorEvent(token: state.old, events: 1, error: 0)
+            events[1] = system.ReactorEvent(token: state.current, events: 2, error: 0)
+            return 2
+        }
+        if count == 0 {
+            self.clock.advance(seconds: 0, nanoseconds: timeout_nanoseconds)
+        }
+        return .ok(count)
+    }
+}
+@test func ohrid_wait_set_rejects_stale_arms_and_cross_set_tokens() -> Result<(), system.Error> {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let state = sync.shared(sync.lock(OhridQueueState()))
+    provide system.Clock = clock {
+        var waits = system.wait_set_from_backend(
+            OhridQueue(state: state, clock: clock),
+            capacity: 1,
+            allocator: core.allocator()
+        )?
+        var other = system.wait_set_from_backend(
+            OhridQueue(state: state, clock: clock),
+            capacity: 1,
+            allocator: core.allocator()
+        )?
+        let old = waits.register_scripted(67, readable: true, writable: false)?
+        test.expect_equal(
+            test.expect_err(waits.at(67)).kind,
+            system.ErrorKind.resource_exhausted
+        )
+        let current = waits.rearm(old, readable: false, writable: true)?
+        test.expect_equal(test.expect_err(waits.remove(old)).kind, system.ErrorKind.invalid)
+        test.expect_equal(
+            test.expect_err(other.remove(current)).kind,
+            system.ErrorKind.invalid
+        )
+        state.pointee.with { [] state in state.deliver = true }
+        var events: [system.WaitEvent; 1] = [system.WaitEvent()]
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 67)?, 1)
+        test.expect_equal(events[0].token, current)
+        test.expect_false(events[0].readable, "discard readiness from the old arm")
+        test.expect_true(events[0].writable, "deliver current arm")
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 0)?, 0)
+        waits.remove(current)?
+        let timer = waits.at(waits.deadline(timeout_nanoseconds: 67)?)?
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 134)?, 1)
+        test.expect_equal(events[0].token, timer)
+        test.expect_true(events[0].timed_out, "timer uses the queue clock")
+        waits.remove(timer)?
+        let wake = waits.wake_handle()
+        wake.wake()?
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 67)?, 0)
+        waits.close()?
+        test.expect_equal(
+            test.expect_err(waits.wait(core.write_span(&events), timeout_nanoseconds: 0)).kind,
+            system.ErrorKind.bad_descriptor
+        )
+    }
+    return .ok(())
+}
+
+@test func edirne_wait_set_delivers_pending_timers_fairly() -> Result<(), system.Error> {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let state = sync.shared(sync.lock(OhridQueueState()))
+    provide system.Clock = clock {
+        var waits = system.wait_set_from_backend(
+            OhridQueue(state: state, clock: clock),
+            capacity: 2,
+            allocator: core.allocator()
+        )?
+        let first = waits.at(0)?
+        let second = waits.at(0)?
+        var events: [system.WaitEvent; 1] = [system.WaitEvent()]
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 0)?, 1)
+        test.expect_equal(events[0].token, first)
+        let rearmed = waits.rearm(first, readable: false, writable: false, deadline: 0)?
+        test.expect_equal(waits.wait(core.write_span(&events), timeout_nanoseconds: 0)?, 1)
+        test.expect_equal(events[0].token, second)
+        waits.remove(second)?
+        waits.remove(rearmed)?
+        test.expect_equal(
+            test.expect_err(waits.rearm(first, readable: false, writable: false)).kind,
+            system.ErrorKind.invalid
+        )
+    }
+    return .ok(())
+}
+unsafe func ohrid_refuse(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    return nil
+}
+unsafe func ohrid_free(
+    _ context: *mut Void,
+    _ pointer: *mut Void,
+    _ size: UInt,
+    _ alignment: UInt
+) {
+}
+unsafe func ohrid_context(_ context: *mut Void) {
+}
+@test func skopje_wait_set_reports_allocation_failure() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let state = sync.shared(sync.lock(OhridQueueState()))
+    unsafe {
+        let failed = test.expect_some(
+            core.make_allocator(
+                nil,
+                allocate: ohrid_refuse,
+                deallocate: ohrid_free,
+                destroy: ohrid_context
+            )
+        )
+        test.expect_equal(
+            test.expect_err(
+                system.wait_set_from_backend(
+                    OhridQueue(state: state, clock: clock),
+                    capacity: 67,
+                    allocator: failed
+                )
+            ).kind,
+            system.ErrorKind.allocation
+        )
+    }
+}

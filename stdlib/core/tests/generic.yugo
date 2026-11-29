@@ -1,0 +1,33 @@
+import core
+import test
+
+noncopyable struct Tapija {
+    let vlasnik: Int
+}
+
+@test func identity_returns_its_input() {
+    test.expect_equal(core.identity(67), 67)
+    let tapija = core.identity(Tapija(vlasnik: 67))
+    test.expect_equal(tapija.vlasnik, 67)
+}
+@test func replace_returns_the_old_value() {
+    var grad = 60
+    test.expect_equal(core.replace(&grad, 67), 60)
+    test.expect_equal(grad, 67)
+    var tapija = Tapija(vlasnik: 1)
+    let stara = core.replace(&tapija, Tapija(vlasnik: 67))
+    test.expect_equal(stara.vlasnik, 1)
+    test.expect_equal(tapija.vlasnik, 67)
+}
+@test func swap_exchanges_owned_values() {
+    var prvi = Tapija(vlasnik: 6)
+    var drugi = Tapija(vlasnik: 7)
+    core.swap(&prvi, &drugi)
+    test.expect_equal(prvi.vlasnik, 7)
+    test.expect_equal(drugi.vlasnik, 6)
+    var a = core.unique(60)
+    var b = core.unique(7)
+    core.swap(&a, &b)
+    test.expect_equal(a.pointee + b.pointee * 1, 67)
+    test.expect_equal(a.pointee, 7)
+}

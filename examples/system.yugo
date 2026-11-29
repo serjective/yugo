@@ -1,0 +1,12 @@
+import system
+import target
+
+func main() -> Int {
+    const if target.is_linux { print("Linux arm64") } else { print("macOS arm64") }
+    print(system.page_size())
+    switch system.Clock.monotonic() {
+    case .ok(let belgrade): print(belgrade.seconds)
+    case .err(let izmir): return 1
+    }
+    return 0
+}

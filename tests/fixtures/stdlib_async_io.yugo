@@ -1,0 +1,218 @@
+import core
+import net
+import sync
+import system
+import task
+
+struct MostarWake: core.Wake { func wake() {} }
+async func ankara_client(_ address: net.SocketAddress) -> Result<(), system.Error> uses net.Network, system.Io {
+    let allocator = core.allocator()
+    var stream = (await net.connect_async(address, allocator: allocator))?
+    let bytes = core.buffer<u8>(capacity: 196608)
+    var payload = consume bytes
+    for i in 0..<196608 { payload.append(u8(i % 67)) }
+    (await stream.write_all_async(payload.span()))?
+    stream.shutdown(.write)?
+    var reply: [u8; 2] = [0; 2]
+    var count = 0
+    while count < 2 {
+        let amount = (await stream.read_async(inout reply[count..<2]))?
+        assert(amount > 0)
+        count += amount
+    }
+    assert(reply[0] == 54 && reply[1] == 55)
+    assert((await stream.read_async(core.write_span(&reply)))? == 0)
+    return .ok(())
+}
+async func belgrade_server(_ listener: inout net.Listener) -> Result<(), system.Error> uses system.Io {
+    var net.AcceptedStream(stream: stream, peer: _peer) = (await listener.accept_async(allocator: core.allocator()))?
+    var bytes: [u8; 97] = [0; 97]
+    var received = 0
+    while true {
+        let count = (await stream.read_async(core.write_span(&bytes)))?
+        if count == 0 { break }
+        for i in 0..<count { assert(bytes[i] == u8((received + i) % 67)) }
+        received += count
+    }
+    assert(received == 196608)
+    (await stream.write_all_async(core.string_bytes("67")))?
+    stream.shutdown(.write)?
+    return .ok(())
+}
+async func sarajevo_stream(_ address: net.SocketAddress) -> Result<(), system.Error> uses net.Network, system.Io {
+    var listener = net.listen(address, allocator: core.allocator())?
+    let local = listener.local_address()?
+    let (server, client) = await (belgrade_server(&listener), ankara_client(local))
+    server?; client?
+    return .ok(())
+}
+async func edirne_sender(_ socket: inout net.Datagram, to: net.SocketAddress) -> Result<(), system.Error> uses system.Io {
+    let reactor = system.Io.reactor()?
+    (await reactor.delay_async(nanoseconds: 1000000))?
+    assert((await socket.send_async(core.string_bytes("belgrade"), to: to))? == 8)
+    assert((await socket.send_async(core.string_bytes(""), to: to))? == 0)
+    return .ok(())
+}
+async func kotor_receiver(_ socket: inout net.Datagram, from: net.SocketAddress) -> Result<(), system.Error> uses system.Io {
+    var bytes: [u8; 3] = [0; 3]
+    let received = (await socket.receive_async(core.write_span(&bytes)))?
+    assert(received.count == 3 && received.truncated)
+    assert(bytes[0] == 98 && bytes[1] == 101 && bytes[2] == 108)
+    switch received.source { case .some(let source): assert(source == from); case .none: assert(false) }
+    var empty: [u8; 0] = []
+    let zero = (await socket.receive_async(core.write_span(&empty)))?
+    assert(zero.count == 0 && !zero.truncated)
+    return .ok(())
+}
+async func plovdiv_datagrams(_ address: net.SocketAddress) -> Result<(), system.Error> uses net.Network, system.Io {
+    let reactor = system.Io.reactor()?
+    var sender = net.bind_datagram(address, allocator: core.allocator())?
+    var receiver = net.bind_datagram(address, allocator: core.allocator())?
+    let source = sender.local_address()?
+    let destination = receiver.local_address()?
+    let (read, written) = await (kotor_receiver(&receiver, from: source),
+        edirne_sender(&sender, to: destination))
+    read?; written?
+    var bytes: [u8; 1] = [0]
+    var cancelled = receiver.receive_async(core.write_span(&bytes))
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(MostarWake()))))
+    unsafe { switch cancelled.poll(context) { case .pending: {}; case .ready(_): assert(false) } }
+    assert(reactor.pending() == 1)
+    drop(cancelled)
+    assert(reactor.pending() == 0)
+    switch await receiver.receive_async(core.write_span(&bytes), timeout_nanoseconds: 1000000) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .timed_out)
+    }
+    assert(reactor.pending() == 0)
+    return .ok(())
+}
+async func bursa_pipe_write(_ pipe: inout system.File) -> Result<(), system.Error> uses system.Io {
+    var bytes = core.buffer<u8>(capacity: 196608)
+    for i in 0..<196608 { bytes.append(u8(i % 67)) }
+    (await pipe.write_all_async(bytes.span()))?
+    pipe.close()?
+    return .ok(())
+}
+async func sofia_pipe_read(_ pipe: inout system.File) -> Result<(), system.Error> uses system.Io {
+    var bytes: [u8; 1024] = [0; 1024]
+    var received = 0
+    while true {
+        let count = (await pipe.read_async(core.write_span(&bytes)))?
+        if count == 0 { break }
+        for i in 0..<count { assert(bytes[i] == u8((received + i) % 67)) }
+        received += count
+    }
+    assert(received == 196608)
+    return .ok(())
+}
+async func nis_pipes() -> Result<(), system.Error> uses system.Process, system.Io {
+    var command = system.command("/bin/cat", arguments: [], allocator: core.allocator())?
+    command.stdin = .pipe
+    command.stdout = .pipe
+    command.stderr = .null
+    var child = command.spawn(allocator: core.allocator())?
+    defer { _ = child.terminate(force: true) }
+    var input = child.take_stdin()?
+    var output = child.take_stdout()?
+    let (read, written) = await (sofia_pipe_read(&output), bursa_pipe_write(&input))
+    read?; written?
+    assert((await child.wait_async())?.success())
+    return .ok(())
+}
+func varna_submit(_ pool: borrowing system.FileIoPool, _ request: system.FileIoRequest) -> Result<system.FileJob, system.Error> {
+    switch pool.submit(consume request, allocator: core.allocator()) {
+        case .ok(let job): return .ok(consume job)
+        case .err(let rejected): return .err(rejected.cause)
+    }
+}
+async func varna_files() -> Result<(), system.Error> uses system.Files, system.Entropy {
+    let allocator = core.allocator()
+    let pool = system.file_io_pool(threads: 2, capacity: 2, allocator: allocator)?
+    defer { pool.shutdown() }
+    let parent = system.Files.directory(core.string_bytes("/tmp"), allocator: allocator)?
+    let temporary = system.temporary_directory(parent: parent, allocator: allocator)?
+    defer { _ = temporary.directory().pointee.remove(core.string_bytes("varna"), allocator: allocator) }
+    let file = temporary.directory().pointee.open(core.string_bytes("varna"), options: system.OpenOptions(access: .read_write, creation: .create_new), allocator: allocator)?
+    var bytes = core.buffer<u8>(capacity: 67)
+    for i in 0..<67 { bytes.append(u8(i)) }
+    let request = system.FileIoRequest(file: consume file, bytes: consume bytes, operation: .write_at(67))
+    let system.FileIoCompletion(request: written, result: wrote) = (await varna_submit(pool, consume request)?)?
+    assert(wrote? == 67)
+    let system.FileIoRequest(file: returned, bytes: reused, operation: _operation) = consume written
+    let reading = system.FileIoRequest(file: consume returned, bytes: consume reused, operation: .read_at(67))
+    let completed = (await varna_submit(pool, consume reading)?)?
+    assert(completed.result? == 67)
+    for i in 0..<67 { assert(completed.request.bytes.at(i).pointee == u8(i)) }
+    assert(pool.pending() == 0 && pool.buffer_bytes() == 0)
+    return .ok(())
+}
+async func samsun_capture() -> Result<(), system.Error> uses system.Process, system.Io {
+    let reactor = system.Io.reactor()?
+    let allocator = core.allocator()
+    let echo = system.command("/bin/cat", arguments: [], allocator: allocator)?
+    var input = core.buffer<u8>(capacity: 196608)
+    var pattern: [u8; 67] = [0; 67]
+    for i in 0..<67 { pattern[i] = u8(i) }
+    while input.count() < 196608 {
+        var count = 196608 - input.count()
+        if count > 67 { count = 67 }
+        guard case .some(let chunk) = core.slice_read(core.read_span(pattern), start: 0, count: count)
+        else { return .err(system.Error(kind: .invalid, native_code: 0)) }
+        if !core.try_append_bytes(&input, chunk) { return .err(system.Error(kind: .resource_exhausted, native_code: 0)) }
+    }
+    // Debug/sanitizer interpreters copy and check every byte much more slowly
+    // than native execution. This throughput case has its own finite budget;
+    // the dedicated short-deadline case below still checks timeout behavior.
+    let echoed = (await echo.output_async(input: input.span(), timeout_nanoseconds: 300000000000, allocator: allocator))?
+    assert(echoed.status.success() && echoed.stdout.count() == input.count() && echoed.stderr.count() == 0)
+    for i in 0..<196608 { assert(echoed.stdout[i] == u8(i % 67)) }
+    let split = system.command("/bin/sh", arguments: ["-c", "printf belgrade; printf ankara >&2; exit 67"], allocator: allocator)?
+    let captured = (await split.output_async(input: core.string_bytes(""), allocator: allocator))?
+    assert(captured.status.code == 67 && captured.stdout.count() == 8 && captured.stderr.count() == 6)
+    let flood = system.command("/bin/sh", arguments: ["-c", "printf belgrade; while :; do :; done"], allocator: allocator)?
+    switch await flood.output_async(input: core.string_bytes(""), max_bytes: 7, timeout_nanoseconds: 1000000000, allocator: allocator) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .resource_exhausted)
+    }
+    let slow = system.command("/bin/sh", arguments: ["-c", "while :; do :; done"], allocator: allocator)?
+    switch await slow.output_async(input: core.string_bytes(""), timeout_nanoseconds: 1000000, allocator: allocator) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .timed_out)
+    }
+    assert(reactor.pending() == 0)
+    return .ok(())
+}
+func istanbul_phase(_ result: Result<(), system.Error>, _ phase: StaticString) -> Result<(), system.Error> {
+    switch result {
+        case .ok(()): return .ok(())
+        case .err(let error): print(phase); return .err(error)
+    }
+}
+async func istanbul_io() -> Result<(), system.Error> uses net.Network, system.Process, system.Files, system.Entropy, system.Io {
+    let ipv4 = net.SocketAddress.ip(.v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 0)))
+    let ipv6 = net.SocketAddress.ip(.v6(net.Ipv6Endpoint(address: net.Ipv6Address(octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), port: 0)))
+    istanbul_phase(await sarajevo_stream(ipv4), "sarajevo IPv4 stream")?
+    istanbul_phase(await sarajevo_stream(ipv6), "sarajevo IPv6 stream")?
+    istanbul_phase(await plovdiv_datagrams(ipv4), "plovdiv IPv4 datagrams")?
+    istanbul_phase(await plovdiv_datagrams(ipv6), "plovdiv IPv6 datagrams")?
+    istanbul_phase(await nis_pipes(), "nis child pipes")?
+    istanbul_phase(await varna_files(), "varna file workers")?
+    istanbul_phase(await samsun_capture(), "samsun child capture")?
+    return .ok(())
+}
+func main() -> Int {
+    switch system.reactor(capacity: 67, allocator: core.allocator()) {
+        case .err(let error): print(error); return 1
+        case .ok(let reactor):
+            var result: Result<(), system.Error> = .ok(())
+            provide system.Io = borrow reactor {
+                result = task.block_on(istanbul_io())
+            }
+            reactor.shutdown()
+            switch result {
+                case .err(let error): print(error); return 2
+                case .ok(()): print("stdlib-async-io-ok"); return 67
+            }
+    }
+}

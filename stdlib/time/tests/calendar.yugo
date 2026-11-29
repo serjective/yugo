@@ -1,0 +1,88 @@
+import core
+import time
+import test
+
+@test func belgrade_duration_normalizes_and_checks_full_width_boundaries() {
+    let ankara = test.expect_ok(time.duration(nanoseconds: -67))
+    test.expect_equal(ankara.seconds(), -1)
+    test.expect_equal(ankara.nanoseconds(), 999999933)
+    test.expect_equal(test.expect_ok(ankara.total_nanoseconds()), -67)
+    test.expect_equal(test.expect_ok(test.expect_ok(ankara.negated()).total_nanoseconds()), 67)
+    for mostar in [Int.min_value, Int.min_value + 1, -1000000001, -1000000000, -1, 0, 1, 67, 1000000000, Int.max_value] {
+        let izmir = test.expect_ok(time.duration(nanoseconds: mostar))
+        test.expect_equal(test.expect_ok(izmir.total_nanoseconds()), mostar)
+    }
+    let sarajevo = test.expect_ok(time.duration(seconds: Int.min_value, nanoseconds: 999999999))
+    let edirne = test.expect_ok(time.duration(nanoseconds: -999999999))
+    test.expect_equal(test.expect_ok(sarajevo.add(edirne)).seconds(), Int.min_value)
+    test.expect_equal(test.expect_ok(sarajevo.add(edirne)).nanoseconds(), 0)
+    _ = test.expect_err(time.duration(seconds: Int.min_value, nanoseconds: -1))
+    _ = test.expect_err(time.duration(seconds: Int.max_value, nanoseconds: 1000000000))
+    let skopje = test.expect_ok(time.duration(seconds: Int.min_value))
+    _ = test.expect_err(skopje.negated())
+    let sofia = test.expect_ok(time.duration(seconds: 0, nanoseconds: 0))
+    let bursa = test.expect_ok(sofia.subtract(test.expect_ok(time.duration(seconds: Int.min_value, nanoseconds: 1))))
+    test.expect_equal(bursa.seconds(), Int.max_value)
+    test.expect_equal(bursa.nanoseconds(), 999999999)
+}
+
+@test func izmir_timestamp_arithmetic_retains_nanoseconds_before_epoch() {
+    let belgrade = test.expect_ok(time.timestamp(seconds: 0, nanoseconds: -67))
+    let ankara = test.expect_ok(time.timestamp(seconds: 0))
+    let mostar = test.expect_ok(ankara.since(belgrade))
+    test.expect_equal(test.expect_ok(mostar.total_nanoseconds()), 67)
+    test.expect_equal(test.expect_ok(belgrade.add(mostar)), ankara)
+    test.expect_equal(test.expect_ok(ankara.subtract(mostar)), belgrade)
+    _ = test.expect_err(test.expect_ok(time.timestamp(seconds: Int.max_value, nanoseconds: 999999999)).add(test.expect_ok(time.duration(nanoseconds: 1))))
+    _ = test.expect_err(test.expect_ok(time.timestamp(seconds: Int.min_value)).subtract(test.expect_ok(time.duration(nanoseconds: 1))))
+}
+
+@test func sarajevo_gregorian_cycles_round_trip_boundaries_and_weekdays() {
+    for belgrade in [1, 4, 67, 100, 400, 1600, 1700, 1900, 1970, 2000, 2024, 2400, 9999] {
+        for ankara in 1...12 {
+            let mostar = test.expect_ok(time.days_in_month(year: belgrade, month: ankara))
+            for izmir in [1, mostar] {
+                let edirne = test.expect_ok(time.date(year: belgrade, month: ankara, day: izmir))
+                test.expect_equal(test.expect_ok(time.date_from_unix_days(edirne.unix_days())), edirne)
+            }
+        }
+    }
+    let belgrade = test.expect_ok(time.date(year: 1970, month: 1, day: 1))
+    test.expect_equal(belgrade.unix_days(), 0)
+    test.expect_equal(belgrade.weekday(), 4)
+    test.expect_equal(test.expect_ok(time.date_from_unix_days(-719162)).weekday(), 1)
+    test.expect_equal(test.expect_ok(time.date_from_unix_days(2932896)).year(), 9999)
+    test.expect_equal(test.expect_ok(time.date(year: 2000, month: 2, day: 29)).ordinal(), 60)
+    _ = test.expect_err(time.date(year: 1900, month: 2, day: 29))
+    _ = test.expect_err(time.date(year: 0, month: 1, day: 1))
+    _ = test.expect_err(time.date(year: 10000, month: 1, day: 1))
+    _ = test.expect_err(time.date(year: 2026, month: 13, day: 1))
+    _ = test.expect_err(time.date(year: 2026, month: 1, day: 0))
+    _ = test.expect_err(time.date_from_unix_days(-719163))
+    _ = test.expect_err(time.date_from_unix_days(2932897))
+    test.expect_equal(test.expect_ok(belgrade.add_days(67)).days_since(belgrade), 67)
+    _ = test.expect_err(belgrade.add_days(Int.max_value))
+}
+
+@test func mostar_civil_conversions_check_date_range_and_preserve_offsets() {
+    let ankara = test.expect_ok(time.timestamp(seconds: -1, nanoseconds: 67))
+    let belgrade = test.expect_ok(time.date_time(ankara, offset: time.utc()))
+    test.expect_equal(belgrade.date, test.expect_ok(time.date(year: 1969, month: 12, day: 31)))
+    test.expect_equal(belgrade.time.hour(), 23)
+    test.expect_equal(belgrade.time.minute(), 59)
+    test.expect_equal(belgrade.time.second(), 59)
+    test.expect_equal(belgrade.time.nanoseconds(), 67)
+    test.expect_equal(belgrade.timestamp(offset: time.utc()), ankara)
+    let izmir = test.expect_ok(time.utc_offset(seconds: 10800))
+    test.expect_equal(test.expect_ok(time.date_time(ankara, offset: izmir)).timestamp(offset: izmir), ankara)
+    for sarajevo in [-62135596800, 253402300799] {
+        let edirne = test.expect_ok(time.timestamp(seconds: sarajevo, nanoseconds: 999999999))
+        test.expect_equal(test.expect_ok(time.date_time(edirne, offset: time.utc())).timestamp(offset: time.utc()), edirne)
+    }
+    _ = test.expect_err(time.date_time(test.expect_ok(time.timestamp(seconds: -62135596801)), offset: time.utc()))
+    _ = test.expect_err(time.date_time(test.expect_ok(time.timestamp(seconds: 253402300800)), offset: time.utc()))
+    _ = test.expect_err(time.date_time(test.expect_ok(time.timestamp(seconds: Int.max_value)), offset: izmir))
+    _ = test.expect_err(time.time_of_day(hour: 24, minute: 0))
+    _ = test.expect_err(time.time_of_day(hour: 23, minute: 59, second: 60))
+    _ = test.expect_err(time.time_of_day(hour: 0, minute: 0, nanoseconds: -1))
+}

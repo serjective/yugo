@@ -1,0 +1,206 @@
+import core
+import text
+
+struct FormatOutput {
+    var text: text.MutableString
+    let limit: Int
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), Error> {
+        if bytes.count > self.limit - self.text.byte_count() { return .err(Error(kind: .limit, offset: 0)) }
+        switch self.text.put(bytes) {
+            case .ok(_): return .ok(())
+            case .err(let cause): return .err(Error(kind: if cause.code == 2 { .allocation } else { .invalid_text }, offset: 0))
+        }
+    }
+    mutating func scalar(_ value: u32) -> Result<(), Error> {
+        return append_scalar(&self.text, value, self.limit, 0)
+    }
+    mutating func key(_ locale: Int, _ key: Int) -> Result<(), Error> {
+        let (start, count) = format_range(locale, key)
+        let pool = cldr_text_pool()
+        guard case .some(let bytes) = core.slice_read(core.static_bytes(pool), start: start, count: count)
+        else { return .err(Error(kind: .invalid_option, offset: 0)) }
+        return self.put(bytes)
+    }
+    mutating func digits(_ value: Int, _ width: Int) -> Result<(), Error> {
+        var bytes: [u8; 20] = [48; 20]
+        var cursor = 20
+        var remaining = value
+        while cursor == 20 || remaining > 0 || 20 - cursor < width {
+            cursor -= 1
+            bytes[cursor] = u8(remaining % 10) + 48
+            remaining /= 10
+        }
+        guard case .some(let span) = core.slice_read(core.read_span(bytes), start: cursor, count: 20 - cursor)
+        else { return .err(Error(kind: .invalid_option, offset: 0)) }
+        return self.put(span)
+    }
+}
+func make_output(_ limit: Int, _ allocator: borrowing Allocator) -> Result<FormatOutput, Error> {
+    if limit < 0 { return .err(Error(kind: .limit, offset: 0)) }
+    switch text.make_mutable(capacity: core.min(67, limit), allocator: allocator) {
+        case .ok(let value): return .ok(FormatOutput(text: consume value, limit: limit))
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+}
+func finish_output(_ output: inout FormatOutput) -> Result<text.String, Error> {
+    let allocator = output.text.allocator()
+    let empty = switch text.make_mutable(capacity: 0, allocator: allocator) {
+        case .ok(let value): consume value
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+    let result = core.replace(&output.text, consume empty)
+    switch text.share(consume result) {
+        case .ok(let result): return .ok(consume result)
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+}
+func format_range(_ locale: Int, _ key: Int) -> (Int, Int) {
+    let table = cldr_text_index()
+    let data = core.static_bytes(table)
+    let position = (locale * cldr_key_count + key) * 6
+    return (data_word(data, position), Int(data[position + 4]) | (Int(data[position + 5]) << 8))
+}
+
+// A binary64 fixed decimal needs at most 309 integer and 767 fractional digits.
+struct AsciiNumber: core.Sink {
+    var bytes: [u8; 1100]
+    var count: Int
+    mutating func put(_ input: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        if input.count > 1100 - self.count { return .err(core.FormatError(code: 1)) }
+        for index in 0..<input.count { self.bytes[self.count + index] = input[index] }
+        self.count += input.count
+        return .ok(())
+    }
+}
+func ascii_number<F: core.Format>(_ value: F) -> Result<AsciiNumber, Error> {
+    var output = AsciiNumber(bytes: [0; 1100], count: 0)
+    let sink = MutRef<any core.Sink>(inout output)
+    switch value.format(&sink.pointee) {
+        case .ok(_): return .ok(output)
+        case .err(_): return .err(Error(kind: .invalid_option, offset: 0))
+    }
+}
+func currency_index(_ code: StaticString) -> Result<Int, Error> {
+    let input = core.string_bytes(code)
+    if input.count != 3 { return .err(Error(kind: .invalid_currency, offset: 0)) }
+    for index in 0..<3 {
+        if input[index] < 65 || input[index] > 90 { return .err(Error(kind: .invalid_currency, offset: index)) }
+    }
+    let table = cldr_currency_codes()
+    let codes = core.static_bytes(table)
+    var low = 0
+    var high = codes.count / 3
+    while low < high {
+        let middle = low + (high - low) / 2
+        var order = 0
+        for index in 0..<3 {
+            if input[index] != codes[middle * 3 + index] {
+                order = Int(codes[middle * 3 + index]) - Int(input[index])
+                break
+            }
+        }
+        if order < 0 { low = middle + 1 } else { high = middle }
+    }
+    if low == codes.count / 3 { return .err(Error(kind: .invalid_currency, offset: 0)) }
+    for index in 0..<3 {
+        if input[index] != codes[low * 3 + index] { return .err(Error(kind: .invalid_currency, offset: 0)) }
+    }
+    return .ok(low)
+}
+func number_body(_ output: inout FormatOutput, _ locale: Int, _ number: borrowing AsciiNumber,
+    _ minimum: Int, _ grouping: Bool) -> Result<(), Error> {
+    let start = if number.bytes[0] == 45 { 1 } else { 0 }
+    if number.bytes[start] == 110 { return output.key(locale, cldr_number_nan) }
+    if number.bytes[start] == 105 { return output.key(locale, cldr_number_infinity) }
+    var decimal = start
+    while decimal < number.count && number.bytes[decimal] != 46 { decimal += 1 }
+    var end = number.count
+    while end > decimal + 1 + minimum && number.bytes[end - 1] == 48 { end -= 1 }
+    var position = start
+    let grouping_table = cldr_minimum_grouping()
+    let grouped = grouping && decimal - start >= 3 + Int(core.static_bytes(grouping_table)[locale])
+    while position < decimal {
+        var count = decimal - position
+        if grouped { count = (count - 1) % 3 + 1 }
+        guard case .some(let chunk) = core.slice_read(core.read_span(number.bytes), start: position, count: count)
+        else { return .err(Error(kind: .invalid_option, offset: 0)) }
+        output.put(chunk)?
+        position += count
+        if position < decimal { output.key(locale, cldr_number_group)? }
+    }
+    if end > decimal + 1 {
+        output.key(locale, cldr_number_decimal)?
+        guard case .some(let fraction) = core.slice_read(core.read_span(number.bytes), start: decimal + 1, count: end - decimal - 1)
+        else { return .err(Error(kind: .invalid_option, offset: 0)) }
+        output.put(fraction)?
+    }
+    return .ok(())
+}
+func format_numeric(_ locale: Int, _ number: borrowing AsciiNumber, _ minimum: Int, _ grouping: Bool,
+    _ currency: Int, _ accounting: Bool, _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    var output = make_output(limit, allocator)?
+    let negative = number.bytes[0] == 45
+    let first = if negative { 1 } else { 0 }
+    let finite = number.bytes[first] >= 48 && number.bytes[first] <= 57
+    let pattern_key = if currency < 0 { cldr_decimal_pattern } else if accounting { cldr_accounting_pattern } else { cldr_currency_pattern }
+    let (start, count) = format_range(locale, pattern_key)
+    let pool = cldr_text_pool()
+    let data = core.static_bytes(pool)
+    var separator = start
+    while separator < start + count && data[separator] != 59 { separator += 1 }
+    var position = start
+    var end = separator
+    if negative {
+        if separator < start + count { position = separator + 1; end = start + count }
+        else { output.key(locale, cldr_number_minus_sign)? }
+    }
+    var previous_number = false
+    let spacing_table = cldr_currency_spacing()
+    let spacing = core.static_bytes(spacing_table)
+    let digits_table = cldr_currency_digits()
+    let currency_count = core.static_bytes(digits_table).count
+    while position < end {
+        let current = data[position]
+        if current == 35 || current == 48 {
+            while position < end && (data[position] == 35 || data[position] == 48 || data[position] == 44 || data[position] == 46) { position += 1 }
+            number_body(&output, locale, number, minimum, grouping)?
+            previous_number = true
+        } else if current == 0xC2 && position + 1 < end && data[position + 1] == 0xA4 {
+            if currency < 0 { return .err(Error(kind: .invalid_option, offset: 0)) }
+            let flags = spacing[locale * currency_count + currency]
+            if finite && previous_number && (flags & 1) != 0 { output.scalar(0xA0)? }
+            output.key(locale, cldr_currency_start + currency)?
+            position += 2
+            if finite && position < end && (data[position] == 35 || data[position] == 48) && (flags & 2) != 0 { output.scalar(0xA0)? }
+            previous_number = false
+        } else {
+            let step = switch text.decode_scalar(data, at: position) {
+                case .ok(let value): value
+                case .err(let cause): return .err(from_text_error(cause))
+            }
+            output.scalar(u32(step.value))?
+            position = step.next
+            previous_number = false
+        }
+    }
+    return finish_output(&output)
+}
+func decimal_format<T: core.Floating>(_ locale: Int, _ value: T, _ minimum: Int, _ maximum: Int,
+    _ grouping: Bool, _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    if minimum < 0 || maximum < minimum || maximum > 767 { return .err(Error(kind: .invalid_option, offset: 0)) }
+    let number = ascii_number(core.fixed(value, digits: maximum))?
+    return format_numeric(locale, number, minimum, grouping, -1, false, limit, allocator)
+}
+func integer_format<T: core.Integer & core.Format>(_ locale: Int, _ value: T, _ grouping: Bool,
+    _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    let number = ascii_number(value)?
+    return format_numeric(locale, number, 0, grouping, -1, false, limit, allocator)
+}
+func currency_format<T: core.Floating>(_ locale: Int, _ value: T, _ code: StaticString, _ accounting: Bool,
+    _ grouping: Bool, _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    let currency = currency_index(code)?
+    let table = cldr_currency_digits()
+    let digits = Int(core.static_bytes(table)[currency])
+    let number = ascii_number(core.fixed(value, digits: digits))?
+    return format_numeric(locale, number, digits, grouping, currency, accounting, limit, allocator)
+}

@@ -1,0 +1,91 @@
+import core
+import builtin
+
+func sink_failure(_ failure: Error) -> core.FormatError {
+    var kind = 0
+    switch failure.kind {
+    case .os: kind = 1
+    case .closed: kind = 2
+    case .allocation: kind = 3
+    case .limit: kind = 4
+    case .invalid_path: kind = 5
+    case .invalid_utf8: kind = 6
+    case .no_progress: kind = 7
+    case .invalid_count: kind = 8
+    }
+    return core.FormatError(code: (kind << 32) | (failure.native_code & 0xFFFF_FFFF))
+}
+func format_failure(_ failure: core.FormatError) -> Error {
+    var kind = ErrorKind.os
+    switch failure.code >> 32 {
+    case 2: kind = .closed
+    case 3: kind = .allocation
+    case 4: kind = .limit
+    case 5: kind = .invalid_path
+    case 6: kind = .invalid_utf8
+    case 7: kind = .no_progress
+    case 8: kind = .invalid_count
+    default: kind = .os
+    }
+    return Error(kind: kind, native_code: failure.code & 0xFFFF_FFFF, transferred: 0, offset: 0)
+}
+
+public func write<W: Writer, F: ?Owned & core.Format>(_ writer: inout W, _ value: F) -> Result<(), Error> {
+    let sink = MutRef<any core.Sink>(inout writer)
+    switch value.format(&sink.pointee) {
+    case .ok(_): return .ok(())
+    case .err(let failure): return .err(format_failure(failure))
+    }
+}
+
+struct LineSink: core.Sink {
+    var output: Output
+    var buffer: [u8; 512]
+    var used: Int
+    mutating func drain() -> Result<(), core.FormatError> {
+        if self.used == 0 { return .ok(()) }
+        let count = self.used
+        self.used = 0
+        switch self.output.write_all(builtin.slice_read<u8>(core.read_span<u8, 512>(self.buffer), 0, count)) {
+        case .ok(_): return .ok(())
+        case .err(let failure): return .err(sink_failure(failure))
+        }
+    }
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        var offset = 0
+        while offset < bytes.count {
+            if self.used == 512 { self.drain()? }
+            var count = bytes.count - offset
+            if count > 512 - self.used { count = 512 - self.used }
+            for i in 0..<count { self.buffer[self.used + i] = bytes[offset + i] }
+            self.used += count
+            offset += count
+        }
+        return .ok(())
+    }
+}
+
+func format_line<F: ?Owned & core.Format>(_ output: Output, _ value: F) -> Result<(), Error> {
+    var line = LineSink(output: output, buffer: [0; 512], used: 0)
+    let sink = MutRef<any core.Sink>(inout line)
+    switch value.format(&sink.pointee) {
+    case .err(let failure): return .err(format_failure(failure))
+    case .ok(_): {}
+    }
+    let newline: StaticString = "\n"
+    switch line.put(core.string_bytes(newline)) {
+    case .err(let failure): return .err(format_failure(failure))
+    case .ok(_): {}
+    }
+    switch line.drain() {
+    case .err(let failure): return .err(format_failure(failure))
+    case .ok(_): return .ok(())
+    }
+}
+
+public func print_line<F: ?Owned & core.Format>(_ value: F) {
+    let _ = format_line(stdout(), consume value)
+}
+public func eprint_line<F: ?Owned & core.Format>(_ value: F) {
+    let _ = format_line(stderr(), consume value)
+}

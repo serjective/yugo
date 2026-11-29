@@ -1,0 +1,86 @@
+import builtin
+import core
+
+// Register before reading the sequence; notify bumps the sequence before reading
+// the count. Sequential consistency ensures either a wake or observation of the
+// new sequence, preventing sleep on a missed notification.
+public struct Condvar {
+    let sequence: Atomic<u32>
+    let waiters: Atomic<u32>
+    public func notify_one() {
+        self.sequence.fetch_add(1, ordering: .sequentially_consistent)
+        if self.waiters.load(ordering: .sequentially_consistent) != 0 {
+            wake_one(self.sequence)
+        }
+    }
+    public func notify_all() {
+        self.sequence.fetch_add(1, ordering: .sequentially_consistent)
+        if self.waiters.load(ordering: .sequentially_consistent) != 0 {
+            wake_all(self.sequence)
+        }
+    }
+    func register() -> u32 {
+        self.waiters.fetch_add(1, ordering: .sequentially_consistent)
+        return self.sequence.load(ordering: .sequentially_consistent)
+    }
+    func unregister() {
+        self.waiters.fetch_subtract(1, ordering: .relaxed)
+    }
+    // A single wait; it may return without a notification.
+    public func wait<T>(_ held: MutexGuard<T>, _ mutex: borrowing Mutex<T>) -> MutexGuard<T> from mutex {
+        let observed = self.register()
+        let original = payload(held)
+        drop(held)
+        wait(self.sequence, expected: observed, timeout_nanoseconds: -1)
+        self.unregister()
+        let next = core.lock_mutex(mutex)
+        check_guard(original, payload(next))
+        return consume next
+    }
+    public func wait_while<T, F: ?Owned & CallMut<(borrowing T) -> Bool>>(
+        _ held: MutexGuard<T>, _ mutex: borrowing Mutex<T>, _ condition: inout F
+    ) -> MutexGuard<T> from (held, mutex) {
+        if !condition(held.pointee) {
+            return consume held
+        }
+        var observed = self.register()
+        let original = payload(held)
+        drop(held)
+        while true {
+            wait(self.sequence, expected: observed, timeout_nanoseconds: -1)
+            self.unregister()
+            let next = core.lock_mutex(mutex)
+            check_guard(original, payload(next))
+            if !condition(next.pointee) {
+                return consume next
+            }
+            observed = self.register()
+            drop(next)
+        }
+    }
+    public func wait_timeout<T>(
+        _ held: MutexGuard<T>, _ mutex: borrowing Mutex<T>, nanoseconds: Int
+    ) -> (MutexGuard<T>, Bool) from mutex {
+        let observed = self.register()
+        let original = payload(held)
+        drop(held)
+        let expired = wait(self.sequence, expected: observed, timeout_nanoseconds: nanoseconds)
+        self.unregister()
+        let next = core.lock_mutex(mutex)
+        check_guard(original, payload(next))
+        return (consume next, expired)
+    }
+}
+func check_guard<T>(_ original: *T, _ current: *T) {
+    if current != original {
+        builtin.trap("condition variable waited with a guard of a different mutex")
+    }
+}
+func payload<T>(_ held: borrowing MutexGuard<T>) -> *T {
+    var address: *T = nil
+    unsafe { address = &held.pointee }
+    return address
+}
+public func condvar() -> Condvar {
+    return Condvar(sequence: atomic(u32(0)), waiters: atomic(u32(0)))
+}

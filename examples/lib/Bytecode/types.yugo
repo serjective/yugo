@@ -1,0 +1,157 @@
+import core
+
+// Ranges are zero-based, half-open byte offsets. EOF has an empty range.
+public struct Range {
+    public let start: Int
+    public let end: Int
+}
+public struct Diagnostic {
+    public let code: Int
+    public let range: Range
+}
+func failure(_ code: Int, _ range: Range) -> Diagnostic {
+    return Diagnostic(code: code, range: range)
+}
+public func message(_ error: Diagnostic) -> StaticString {
+    if error.code == 1001 { return "unexpected byte; use ASCII identifiers and operators" }
+    if error.code == 1002 { return "integer literal exceeds signed 64-bit range" }
+    if error.code == 1003 { return "expected an expression" }
+    if error.code == 1004 { return "expected a name after let" }
+    if error.code == 1005 { return "expected '='" }
+    if error.code == 1006 { return "expected ';'" }
+    if error.code == 1007 { return "expected ')'" }
+    if error.code == 1008 { return "expected '{'" }
+    if error.code == 1009 { return "expected '}' before end of input" }
+    if error.code == 1010 { return "unknown variable; declare it before use" }
+    if error.code == 1011 { return "duplicate variable in this scope" }
+    if error.code == 1012 { return "expected a declaration, assignment, if, while or return" }
+    if error.code == 1013 { return "expected '('" }
+    if error.code == 1100 { return "source exceeds 65536 bytes" }
+    if error.code == 1101 { return "token limit exceeded" }
+    if error.code == 1102 { return "parser nesting limit exceeded" }
+    if error.code == 1103 { return "local variable limit exceeded" }
+    if error.code == 1104 { return "bytecode size limit exceeded" }
+    if error.code == 1105 { return "allocation failed" }
+    if error.code == 2001 { return "integer arithmetic overflow" }
+    if error.code == 2002 { return "division by zero" }
+    if error.code == 2003 { return "execution instruction limit exceeded" }
+    if error.code == 2004 { return "invalid bytecode" }
+    if error.code == 2005 { return "VM stack limit exceeded" }
+    return "unknown bytecode diagnostic"
+}
+public struct Location {
+    public let line: Int
+    public let column: Int
+}
+public func location(_ source: ReadSpan<u8>, _ offset: Int) -> Location {
+    var line = 1
+    var column = 1
+    var cursor = 0
+    while cursor < offset && cursor < source.count {
+        if source[cursor] == 10 { line += 1; column = 1 }
+        else { column += 1 }
+        cursor += 1
+    }
+    return Location(line: line, column: column)
+}
+
+enum TokenKind {
+    case end
+    case integer(Int)
+    case name
+    case symbol(Int)
+    case let_keyword
+    case if_keyword
+    case else_keyword
+    case while_keyword
+    case return_keyword
+}
+// A token views its source text; the lexer's token buffer depends on the source.
+scoped struct Token {
+    let kind: TokenKind
+    let range: Range
+    let text: ReadSpan<u8>
+    static func make(_ kind: TokenKind, _ source: ReadSpan<u8>, _ range: Range)
+        -> Token from source {
+        switch core.slice_read<u8>(source, start: range.start, count: range.end - range.start) {
+        case .some(let text): return Token(kind: kind, range: range, text: text)
+        case .none: return Token(kind: kind, range: range, text: source)
+        }
+    }
+}
+// Single-byte symbols use their ASCII code; 256/257/258/259 mean ==/!=/<=/>=.
+func symbol_is(_ token: Token, _ symbol: Int) -> Bool {
+    switch token.kind {
+    case .symbol(let value): return value == symbol
+    default: return false
+    }
+}
+func is_end(_ token: Token) -> Bool {
+    switch token.kind {
+    case .end: return true
+    default: return false
+    }
+}
+
+// Heap collections hold owned token facts; only these short-lived views borrow.
+scoped struct Lexeme {
+    let source: ReadSpan<u8>
+    let range: Range
+    static func make(_ source: ReadSpan<u8>, _ range: Range) -> Lexeme from source {
+        return Lexeme(source: source, range: range)
+    }
+    func same_name(_ other: Lexeme) -> Bool {
+        let length = self.range.end - self.range.start
+        if length != other.range.end - other.range.start { return false }
+        for index in 0..<length {
+            if self.source[self.range.start + index] != other.source[other.range.start + index] {
+                return false
+            }
+        }
+        return true
+    }
+}
+scoped struct ParseInput {
+    let source: ReadSpan<u8>
+    let tokens: ReadSpan<Token>
+    static func make(_ source: ReadSpan<u8>, _ tokens: ReadSpan<Token>)
+        -> ParseInput from (source: source, tokens: tokens) {
+        return ParseInput(source: source, tokens: tokens)
+    }
+    // The stored token span designates the lexer's buffer, not this descriptor's own
+    // storage, so it is returned from a consuming method (a copy of the descriptor).
+    consuming func token_span() -> ReadSpan<Token> from self { return self.tokens }
+}
+
+enum Opcode {
+    case constant(Int)
+    case load(Int)
+    case store(Int)
+    case add
+    case subtract
+    case multiply
+    case divide
+    case remainder
+    case negate
+    case logical_not
+    case equal
+    case not_equal
+    case less
+    case less_equal
+    case greater
+    case greater_equal
+    case jump(Int)
+    case jump_false(Int)
+    case result
+}
+struct Instruction {
+    let op: Opcode
+    let range: Range
+}
+public struct Program {
+    // Internal mutation is confined to compilation. Public execution borrows this
+    // noncopyable owner; no token or source view escapes into it.
+    var code: core.Buffer<Instruction>
+    var constants: core.Buffer<Int>
+    var local_count: Int
+}

@@ -1,0 +1,56 @@
+import core
+import sync
+import test
+
+struct Carsija { var ducani: Int }
+
+func saberi(_ ulaz: (sync.Shared<Carsija>, Int)) -> Int {
+    return ulaz.0.pointee.ducani + ulaz.1
+}
+
+@test func sync_shared_copies_cross_threads() {
+    let bascarsija = sync.shared(Carsija(ducani: 60))
+    let radnik = core.spawn(saberi, (bascarsija, 7))
+    test.expect_equal(core.join(consume radnik), 67)
+    test.expect_equal(bascarsija.pointee.ducani, 60)
+}
+
+@test func sync_weak_expires_with_the_last_strong_handle() {
+    let sebilj = sync.shared(Carsija(ducani: 67))
+    let slaba: sync.Weak<Carsija> = sync.downgrade(sebilj)
+    switch sync.upgrade(slaba) {
+    case .some(let jaka): test.expect_equal(jaka.pointee.ducani, 67)
+    case .none: test.fail("unexpected owner outcome")
+    }
+    drop(sebilj)
+    switch sync.upgrade(slaba) {
+    case .some(_): test.fail("unexpected owner outcome")
+    case .none: return
+    }
+}
+
+@test func sync_unique_conversions_keep_the_payload() {
+    var jedina = core.unique(Carsija(ducani: 60))
+    jedina.pointee.ducani += 7
+    switch sync.share_unique(consume jedina) {
+    case .err(_): test.fail("unexpected owner outcome")
+    case .ok(let dijeljena):
+        let kopija = dijeljena
+        switch sync.take_unique(consume dijeljena) {
+        case .ok(_): test.fail("unexpected owner outcome")
+        case .err(let i_dalje):
+            drop(kopija)
+            switch sync.take_unique(consume i_dalje) {
+            case .ok(let opet): test.expect_equal(opet.pointee.ducani, 67)
+            case .err(_): test.fail("unexpected owner outcome")
+            }
+        }
+    }
+}
+
+@test func sync_try_shared_returns_the_value_on_failure_or_an_owner() {
+    switch sync.try_shared(Carsija(ducani: 67), allocator: core.system_allocator()) {
+    case .ok(let vlasnik): test.expect_equal(vlasnik.pointee.ducani, 67)
+    case .err(_): test.fail("unexpected owner outcome")
+    }
+}

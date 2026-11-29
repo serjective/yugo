@@ -1,0 +1,761 @@
+import builtin
+import core
+import sync
+
+public enum Error: core.Equatable, core.Format {
+    case unavailable
+    case out_of_memory
+    case invalid_grid
+    case not_device_memory
+    case execution_failed
+}
+func error(_ code: u32) -> Error {
+    switch code {
+    case 1: return .unavailable
+    case 2: return .out_of_memory
+    case 3: return .invalid_grid
+    case 4: return .not_device_memory
+    default: return .execution_failed
+    }
+}
+
+public struct Index3: core.Equatable, core.Format {
+    public let x: u32
+    public let y: u32
+    public let z: u32
+}
+struct Seal {}
+// Only the compiler creates indexes; uniqueness is what makes GridWrite race-free.
+public struct ThreadIndex {
+    public let value: u32
+    let seal: Seal
+}
+// Index and count use the clipped group extent at grid edges, not nominal size.
+// Only compiler-created values may establish disjoint group-memory access.
+public struct LocalIndex {
+    public let value: u32
+    public let count: u32
+    let seal: Seal
+}
+// Only compiler-created group indexes establish disjoint storage per group.
+public struct GroupIndex {
+    public let value: u32
+    let seal: Seal
+}
+// What the compiler passes each GPU thread as a kernel's first parameter. The field order
+// is part of the compiler's contract.
+public struct ThreadInfo {
+    public let position: Index3
+    public let local_position: Index3
+    public let group_position: Index3
+    public let grid_size: Index3
+    public let group_size: Index3
+    public let global_index: ThreadIndex
+    public let local_index: LocalIndex
+    public let subgroup_lane: u32
+    public let subgroup_index: u32
+    public let subgroup_size: u32
+    public let group_index: GroupIndex
+}
+public struct GroupInfo {
+    let position: Index3
+    let local_position: Index3
+    public let group_position: Index3
+    let grid_size: Index3
+    let group_size: Index3
+    let global_index: ThreadIndex
+    let local_index: LocalIndex
+    let subgroup_lane: u32
+    let subgroup_index: u32
+    let subgroup_size: u32
+    public let group_index: GroupIndex
+    public func groups() -> Index3 {
+        return Index3(x: (self.grid_size.x + self.group_size.x - 1) / self.group_size.x,
+            y: (self.grid_size.y + self.group_size.y - 1) / self.group_size.y,
+            z: (self.grid_size.z + self.group_size.z - 1) / self.group_size.z)
+    }
+    public func subgroups() -> Int {
+        return Int(self.group_size.x * self.group_size.y * self.group_size.z) / Int(self.subgroup_size)
+    }
+    public func block_origin(_ rows: Int, _ block_columns: Int, columns: Int) -> (Int, Int) {
+        if rows < 1 || block_columns < 1 || columns < 1 {
+            builtin.trap("a block and its matrix have at least one row and one column")
+        }
+        let per_row = (columns + block_columns - 1) / block_columns
+        let g = Int(self.group_index.value)
+        return ((g / per_row) * rows, (g % per_row) * block_columns)
+    }
+}
+public func group_of(_ t: ThreadInfo) -> GroupInfo {
+    return GroupInfo(position: t.position, local_position: t.local_position,
+        group_position: t.group_position, grid_size: t.grid_size,
+        group_size: t.group_size, global_index: t.global_index,
+        local_index: t.local_index, subgroup_lane: t.subgroup_lane,
+        subgroup_index: t.subgroup_index, subgroup_size: t.subgroup_size,
+        group_index: t.group_index)
+}
+// Every thread must preserve the same group-program control flow; uniformity
+// validation still applies to this unsafe access.
+public unsafe func group_thread(_ g: GroupInfo) -> ThreadInfo {
+    return ThreadInfo(position: g.position, local_position: g.local_position,
+        group_position: g.group_position, grid_size: g.grid_size,
+        group_size: g.group_size, global_index: g.global_index,
+        local_index: g.local_index, subgroup_lane: g.subgroup_lane,
+        subgroup_index: g.subgroup_index, subgroup_size: g.subgroup_size,
+        group_index: g.group_index)
+}
+
+public struct GridWrite<T: BitwiseCopyable> {
+    let base: *mut T
+    let length: Int
+    public func count() -> Int { return self.length }
+    public func write(_ index: ThreadIndex, _ value: T) {
+        let slot = Int(index.value)
+        if slot >= self.length { builtin.trap("span index out of bounds") }
+        unsafe { builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, slot), value) }
+    }
+    public func read(_ index: ThreadIndex) -> T {
+        let slot = Int(index.value)
+        if slot >= self.length { builtin.trap("span index out of bounds") }
+        unsafe { return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, slot))) }
+    }
+}
+
+// These relaxed atomics order no other memory. Integer arithmetic wraps, and
+// f32 sums depend on thread arrival order.
+public struct AtomicSpan<T: BitwiseCopyable> {
+    let base: *mut T
+    let length: Int
+    public func count() -> Int { return self.length }
+    func slot(_ index: Int) -> *mut T {
+        if index < 0 || index >= self.length { builtin.trap("span index out of bounds") }
+        unsafe { return builtin.raw_offset<T>(self.base, index) }
+    }
+    public func load(_ index: Int) -> T {
+        unsafe { return builtin.raw_gpu_atomic_load<T>(self.slot(index)) }
+    }
+    public func store(_ index: Int, _ value: T) {
+        unsafe { builtin.raw_gpu_atomic_store<T>(self.slot(index), value) }
+    }
+    public func exchange(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(7, self.slot(index), value) }
+    }
+    public func compare_exchange(_ index: Int, expected: T, desired: T) -> Result<T, T> {
+        unsafe {
+            let (previous, exchanged) = builtin.raw_gpu_atomic_compare_exchange<T>(
+                self.slot(index), expected, desired)
+            if exchanged { return .ok(previous) }
+            return .err(previous)
+        }
+    }
+    public func fetch_add(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(0, self.slot(index), value) }
+    }
+    public func fetch_subtract(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(1, self.slot(index), value) }
+    }
+    public func fetch_min(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(2, self.slot(index), value) }
+    }
+    public func fetch_max(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(3, self.slot(index), value) }
+    }
+    public func fetch_and(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(4, self.slot(index), value) }
+    }
+    public func fetch_or(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(5, self.slot(index), value) }
+    }
+    public func fetch_xor(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(6, self.slot(index), value) }
+    }
+}
+
+public noncopyable struct GridChunks<T: BitwiseCopyable, const C: Int> {
+    let base: *mut T
+    let length: Int
+    public func count() -> Int { return self.length }
+    public mutating func chunk(_ index: ThreadIndex) -> WriteSpan<T> from self {
+        var start = Int(index.value) * C
+        if start > self.length { start = self.length }
+        var count = self.length - start
+        if count > C { count = C }
+        let base = self.base
+        unsafe {
+            return builtin.raw_anchored_write_span<T, GridChunks<T, C>>(builtin.raw_offset<T>(base, start),
+                &self, count)
+        }
+    }
+}
+
+// Concurrent access to one element races if either thread writes; callers must
+// provide synchronization.
+public struct UnsafeGridWrite<T: BitwiseCopyable> {
+    let base: *mut T
+    let length: Int
+    public func count() -> Int { return self.length }
+    public unsafe func pointer() -> *mut T { return self.base }
+    public unsafe func write(_ index: Int, _ value: T) {
+        if index < 0 || index >= self.length { builtin.trap("span index out of bounds") }
+        builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, index), value)
+    }
+    public unsafe func read(_ index: Int) -> T {
+        if index < 0 || index >= self.length { builtin.trap("span index out of bounds") }
+        return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, index)))
+    }
+}
+
+// Every group thread must reach each barrier with the same memory phase; otherwise
+// accesses across read/write phases could race.
+public protocol GroupPhase {
+    associatedtype Next
+    static func advance(_ phase: Self) -> Self.Next
+}
+public func barrier<P: GroupPhase>(_ phase: P) -> P.Next {
+    return P.advance(consume phase)
+}
+public noncopyable struct GroupWrite<T: BitwiseCopyable, const N: Int>: GroupPhase {
+    public typealias Next = GroupRead<T, N>
+    let base: *mut T
+    public func count() -> Int { return N }
+    public func write(_ index: LocalIndex, _ value: T) {
+        let slot = Int(index.value)
+        if slot >= N { builtin.trap("group memory index out of bounds") }
+        unsafe { builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, slot), value) }
+    }
+    public func read(_ index: LocalIndex) -> T {
+        let slot = Int(index.value)
+        if slot >= N { builtin.trap("group memory index out of bounds") }
+        unsafe { return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, slot))) }
+    }
+    public static func advance(_ phase: GroupWrite<T, N>) -> GroupRead<T, N> {
+        unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+        return GroupRead<T, N>(base: phase.base)
+    }
+}
+public noncopyable struct GroupRead<T: BitwiseCopyable, const N: Int>: GroupPhase {
+    public typealias Next = GroupWrite<T, N>
+    let base: *mut T
+    public func count() -> Int { return N }
+    public func read(_ index: Int) -> T {
+        if index < 0 || index >= N { builtin.trap("group memory index out of bounds") }
+        unsafe { return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, index))) }
+    }
+    public func span() -> ReadSpan<T> from self {
+        unsafe {
+            return builtin.raw_anchored_read_span<T, GroupRead<T, N>>(builtin.raw_as_const<T>(self.base),
+                self, N)
+        }
+    }
+    public static func advance(_ phase: GroupRead<T, N>) -> GroupWrite<T, N> {
+        unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+        return GroupWrite<T, N>(base: phase.base)
+    }
+}
+public noncopyable struct GroupAtomics<T: BitwiseCopyable, const N: Int>: GroupPhase {
+    public typealias Next = GroupRead<T, N>
+    let base: *mut T
+    public func count() -> Int { return N }
+    func slot(_ index: Int) -> *mut T {
+        if index < 0 || index >= N { builtin.trap("group memory index out of bounds") }
+        unsafe { return builtin.raw_offset<T>(self.base, index) }
+    }
+    public func load(_ index: Int) -> T {
+        unsafe { return builtin.raw_gpu_atomic_load<T>(self.slot(index)) }
+    }
+    public func store(_ index: Int, _ value: T) {
+        unsafe { builtin.raw_gpu_atomic_store<T>(self.slot(index), value) }
+    }
+    public func exchange(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(7, self.slot(index), value) }
+    }
+    public func compare_exchange(_ index: Int, expected: T, desired: T) -> Result<T, T> {
+        unsafe {
+            let (previous, exchanged) = builtin.raw_gpu_atomic_compare_exchange<T>(
+                self.slot(index), expected, desired)
+            if exchanged { return .ok(previous) }
+            return .err(previous)
+        }
+    }
+    public func fetch_add(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(0, self.slot(index), value) }
+    }
+    public func fetch_subtract(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(1, self.slot(index), value) }
+    }
+    public func fetch_min(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(2, self.slot(index), value) }
+    }
+    public func fetch_max(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(3, self.slot(index), value) }
+    }
+    public func fetch_and(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(4, self.slot(index), value) }
+    }
+    public func fetch_or(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(5, self.slot(index), value) }
+    }
+    public func fetch_xor(_ index: Int, _ value: T) -> T {
+        unsafe { return builtin.raw_gpu_atomic<T>(6, self.slot(index), value) }
+    }
+    public static func advance(_ phase: GroupAtomics<T, N>) -> GroupRead<T, N> {
+        unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+        return GroupRead<T, N>(base: phase.base)
+    }
+}
+public func barrier_pair<P: GroupPhase, Q: GroupPhase>(_ first: P, _ second: Q) -> (P.Next, Q.Next) {
+    return (P.advance(consume first), Q.advance(consume second))
+}
+public func barrier_to_atomics<T: BitwiseCopyable, const N: Int>(_ phase: GroupRead<T, N>) -> GroupAtomics<T, N> {
+    unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+    return GroupAtomics<T, N>(base: phase.base)
+}
+
+// Accesses between barriers race if either thread writes the same element.
+// Every thread must reach the same group_barrier call.
+public noncopyable struct UnsafeGroupMemory<T: BitwiseCopyable, const N: Int> {
+    let base: *mut T
+    public func count() -> Int { return N }
+    public unsafe func write(_ index: Int, _ value: T) {
+        if index < 0 || index >= N { builtin.trap("group memory index out of bounds") }
+        builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, index), value)
+    }
+    public unsafe func read(_ index: Int) -> T {
+        if index < 0 || index >= N { builtin.trap("group memory index out of bounds") }
+        return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, index)))
+    }
+}
+// Every group thread must reach the same barrier call, not just some barrier.
+public unsafe func group_barrier() {
+    builtin.raw_gpu_barrier(nil)
+}
+
+// All active subgroup lanes must participate. Fixed combination order preserves
+// deterministic floating-point results, including partial subgroups.
+public func subgroup_sum<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(0, value, 0) }
+}
+public func subgroup_min<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(1, value, 0) }
+}
+public func subgroup_max<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(2, value, 0) }
+}
+public func subgroup_and<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(3, value, 0) }
+}
+public func subgroup_or<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(4, value, 0) }
+}
+public func subgroup_xor<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(5, value, 0) }
+}
+public func subgroup_all(_ value: Bool) -> Bool {
+    unsafe { return builtin.raw_gpu_subgroup<Bool>(3, value, 0) }
+}
+public func subgroup_any(_ value: Bool) -> Bool {
+    unsafe { return builtin.raw_gpu_subgroup<Bool>(4, value, 0) }
+}
+public func subgroup_ballot(_ value: Bool) -> u64 {
+    unsafe { return u64(builtin.raw_gpu_subgroup_ballot(value)) }
+}
+public func subgroup_broadcast<T: BitwiseCopyable>(_ value: T, lane: u32) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(6, value, lane) }
+}
+public func subgroup_broadcast_first<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(7, value, 0) }
+}
+public func subgroup_shuffle<T: BitwiseCopyable>(_ value: T, lane: u32) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(8, value, lane) }
+}
+public func subgroup_shuffle_down<T: BitwiseCopyable>(_ value: T, _ delta: u32) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(9, value, delta) }
+}
+public func subgroup_shuffle_up<T: BitwiseCopyable>(_ value: T, _ delta: u32) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(10, value, delta) }
+}
+public func subgroup_shuffle_xor<T: BitwiseCopyable>(_ value: T, mask: u32) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(11, value, mask) }
+}
+public func subgroup_inclusive_sum<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(12, value, 0) }
+}
+public func subgroup_exclusive_sum<T: BitwiseCopyable>(_ value: T) -> T {
+    unsafe { return builtin.raw_gpu_subgroup<T>(13, value, 0) }
+}
+
+public func group_sum<T: core.Numeric, const N: Int>(_ value: T, _ scratch: GroupWrite<T, N>, _ t: ThreadInfo) -> (T, GroupWrite<T, N>) {
+    let partial = subgroup_sum(value)
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    let r = barrier(consume scratch)
+    var total: T = 0
+    var k = 0
+    while k < N {
+        total = total + r.read(k)
+        k += Int(t.subgroup_size)
+    }
+    return (total, barrier(consume r))
+}
+public func group_exclusive_sum<T: core.Numeric, const N: Int>(_ value: T, _ scratch: GroupWrite<T, N>, _ t: ThreadInfo) -> (T, T, GroupWrite<T, N>) {
+    let below = subgroup_exclusive_sum(value)
+    let partial = subgroup_sum(value)
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    let r = barrier(consume scratch)
+    var offset: T = 0
+    var total: T = 0
+    var k = 0
+    while k < N {
+        let subgroup = r.read(k)
+        if k < Int(t.subgroup_index) * Int(t.subgroup_size) { offset = offset + subgroup }
+        total = total + subgroup
+        k += Int(t.subgroup_size)
+    }
+    return (offset + below, total, barrier(consume r))
+}
+
+// Tile reductions retain the write phase across their own barriers; callers must enforce
+// the synchronization that ordinary phase transitions would provide.
+public unsafe func group_memory_base<T: BitwiseCopyable, const N: Int>(_ memory: borrowing GroupWrite<T, N>)
+    -> *mut T {
+    return memory.base
+}
+public func group_max<T: BitwiseCopyable, const N: Int>(_ value: T, _ scratch: GroupWrite<T, N>, _ t: ThreadInfo) -> (T, GroupWrite<T, N>) {
+    let partial = subgroup_max(value)
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    let r = barrier(consume scratch)
+    let best = subgroup_max(r.read(subgroup_slot(t, N)))
+    return (best, barrier(consume r))
+}
+public func group_min<T: BitwiseCopyable, const N: Int>(_ value: T, _ scratch: GroupWrite<T, N>, _ t: ThreadInfo) -> (T, GroupWrite<T, N>) {
+    let partial = subgroup_min(value)
+    if t.subgroup_lane == 0 { scratch.write(t.local_index, partial) }
+    let r = barrier(consume scratch)
+    let best = subgroup_min(r.read(subgroup_slot(t, N)))
+    return (best, barrier(consume r))
+}
+func subgroup_slot(_ t: ThreadInfo, _ count: Int) -> Int {
+    let width = Int(t.subgroup_size)
+    let subgroups = (Int(t.local_index.count) + width - 1) / width
+    let lane = Int(t.subgroup_lane)
+    if lane < subgroups && lane * width < count { return lane * width }
+    return 0
+}
+@kernel
+func sum_blocks<T: core.Numeric>(_ t: ThreadInfo, _ x: ReadSpan<T>, _ partials: UnsafeGridWrite<T>, _ scratch: GroupWrite<T, 256>) {
+    let base = Int(t.group_position.x) * 2048 + Int(t.local_index.value)
+    var v: T = 0
+    for k in 0..<8 {
+        if base + k * 256 < x.count { v = v + x[base + k * 256] }
+    }
+    let (total, _) = group_sum(v, consume scratch, t)
+    if t.local_index.value == 0 { unsafe { partials.write(Int(t.group_position.x), total) } }
+}
+public func sum<T: core.Numeric>(_ device: Device, _ values: ReadSpan<T>) -> Result<T, Error> {
+    if values.count == 0 { return .ok(0) }
+    let groups = (values.count + 2047) / 2048
+    var first = device.buffer<T>(count: groups)?
+    var second = device.buffer<T>(count: (groups + 2047) / 2048)?
+    var in_first = true
+    let pending = device.submit { [values, a = inout first, b = inout second, inout in_first] batch in
+        var count = (values.count + 2047) / 2048
+        batch.run(sum_blocks<T>, grid: (count * 256, 1, 1), group: (256, 1, 1), (values, a.pointee.write()))
+        while count > 1 {
+            let next = (count + 2047) / 2048
+            if in_first.pointee {
+                let r = a.pointee.read()
+                batch.run(sum_blocks<T>, grid: (next * 256, 1, 1), group: (256, 1, 1), (r[0..<count], b.pointee.write()))
+            } else {
+                let r = b.pointee.read()
+                batch.run(sum_blocks<T>, grid: (next * 256, 1, 1), group: (256, 1, 1), (r[0..<count], a.pointee.write()))
+            }
+            in_first.pointee = !in_first.pointee
+            count = next
+        }
+    }
+    wait(consume pending)?
+    if in_first { return .ok(first.read()[0]) }
+    return .ok(second.read()[0])
+}
+
+@kernel
+func scan_blocks<T: core.Numeric>(_ t: ThreadInfo, _ x: ReadSpan<T>, _ out: UnsafeGridWrite<T>, _ totals: UnsafeGridWrite<T>, _ scratch: GroupWrite<T, 256>) {
+    let i = Int(t.global_index.value)
+    var v: T = 0
+    if i < x.count { v = x[i] }
+    let (below, total, _) = group_exclusive_sum(v, consume scratch, t)
+    unsafe {
+        if i < x.count { out.write(i, below) }
+        if t.local_index.value == 0 { totals.write(Int(t.group_position.x), total) }
+    }
+}
+@kernel
+func add_offsets<T: core.Numeric>(_ t: ThreadInfo, _ offsets: ReadSpan<T>, _ out: GridWrite<T>) {
+    let i = t.global_index
+    if Int(i.value) < out.count() { out.write(i, out.read(i) + offsets[Int(t.group_position.x)]) }
+}
+public func exclusive_scan<T: core.Numeric>(_ device: Device, _ values: ReadSpan<T>, _ out: WriteSpan<T>) -> Result<(), Error> {
+    if values.count != out.count { builtin.trap("exclusive_scan needs out.count == values.count") }
+    if values.count == 0 { return .ok(()) }
+    var scratch = device.buffer<T>(count: scan_scratch(values.count))?
+    let pending = device.submit { [values, consume out, s = inout scratch] batch in
+        encode_scan<T>(&batch, values, consume out, s.pointee.write())
+    }
+    return wait(consume pending)
+}
+func scan_scratch(_ count: Int) -> Int {
+    var groups = (count + 255) / 256
+    var total = 1
+    while groups > 1 {
+        total += 2 * groups
+        groups = (groups + 255) / 256
+    }
+    return total
+}
+func encode_scan<T: core.Numeric>(_ batch: inout Batch, _ values: ReadSpan<T>, _ out: WriteSpan<T>, _ scratch: WriteSpan<T>) {
+    let groups = (values.count + 255) / 256
+    var (totals, rest) = core.split_write(consume scratch, at: groups)
+    batch.run(scan_blocks<T>, grid: (groups * 256, 1, 1), group: (256, 1, 1),
+        (values, inout out[0...], inout totals[0...]))
+    if groups == 1 { return }
+    let (offsets, deeper) = core.split_write(consume rest, at: groups)
+    encode_scan<T>(&batch, totals[0...], inout offsets[0...], consume deeper)
+    batch.run(add_offsets<T>, grid: (groups * 256, 1, 1), group: (256, 1, 1), (offsets[0...], consume out))
+}
+
+@kernel
+func histogram_groups<T: core.UnsignedInteger, const B: Int>(_ t: ThreadInfo, _ x: ReadSpan<T>, _ counts: AtomicSpan<u32>, _ bins: GroupAtomics<u32, B>) {
+    var i = Int(t.global_index.value)
+    let stride = Int(t.grid_size.x)
+    while i < x.count {
+        if x[i] < T(counts.count()) { let _ = bins.fetch_add(Int(x[i]), 1) }
+        i += stride
+    }
+    let r = barrier(consume bins)
+    var b = Int(t.local_index.value)
+    while b < counts.count() && b < B {
+        let n = r.read(b)
+        if n != 0 { let _ = counts.fetch_add(b, n) }
+        b += Int(t.group_size.x)
+    }
+}
+@kernel
+func histogram_direct<T: core.UnsignedInteger>(_ t: ThreadInfo, _ x: ReadSpan<T>, _ counts: AtomicSpan<u32>) {
+    let i = Int(t.global_index.value)
+    if i < x.count && x[i] < T(counts.count()) { let _ = counts.fetch_add(Int(x[i]), 1) }
+}
+public func histogram<T: core.UnsignedInteger>(_ device: Device, _ values: ReadSpan<T>, _ counts: WriteSpan<u32>) -> Result<(), Error> {
+    if counts.count <= 256 {
+        var groups = (values.count + 2047) / 2048
+        if groups > 1024 { groups = 1024 }
+        if groups < 1 { groups = 1 }
+        return device.run(histogram_groups<T, 256>, grid: (groups * 256, 1, 1), group: (256, 1, 1),
+            (values, consume counts))
+    }
+    return device.run(histogram_direct<T>, grid: (values.count, 1, 1), group: (256, 1, 1),
+        (values, consume counts))
+}
+
+public struct Kernel<A: ?Owned> {
+    let index: u32
+}
+public struct GroupKernel<A: ?Owned, const Threads: Int> {
+    let index: u32
+}
+
+public struct DeviceBuffer<T: BitwiseCopyable> {
+    let handle: UInt
+    let length: Int
+    deinit {
+        unsafe {
+            builtin.raw_gpu_release(builtin.raw_erase<T>(builtin.raw_gpu_pointer<T>(self.handle)),
+                UInt(storage_bytes<T>(self.length)), UInt(builtin.raw_alignment<T>()))
+        }
+    }
+    public func count() -> Int { return self.length }
+    public func read() -> ReadSpan<T> from self {
+        unsafe {
+            let base = builtin.raw_as_const<T>(builtin.raw_gpu_pointer<T>(self.handle))
+            return builtin.raw_anchored_read_span<T, DeviceBuffer<T>>(base, self, self.length)
+        }
+    }
+    public mutating func write() -> WriteSpan<T> from self {
+        let handle = self.handle
+        let length = self.length
+        unsafe {
+            let base = builtin.raw_gpu_pointer<T>(handle)
+            return builtin.raw_anchored_write_span<T, DeviceBuffer<T>>(base, &self, length)
+        }
+    }
+}
+// Bytes a buffer of `count` elements allocates: never zero, so every buffer has an address.
+func storage_bytes<T>(_ count: Int) -> Int {
+    let bytes = count * builtin.raw_stride<T>()
+    if bytes == 0 { return builtin.raw_alignment<T>() }
+    return bytes
+}
+
+public struct Device {
+    let seal: Seal
+    public static func system() -> Result<Device, Error> {
+        if builtin.raw_gpu_available() { return .ok(Device(seal: Seal())) }
+        return .err(.unavailable)
+    }
+    public func buffer<T: BitwiseCopyable>(count: Int) -> Result<DeviceBuffer<T>, Error> {
+        if count < 0 { return .err(.invalid_grid) }
+        let stride = builtin.raw_stride<T>()
+        if stride > 0 && count > 9223372036854775807 / stride { return .err(.out_of_memory) }
+        let bytes = storage_bytes<T>(count)
+        unsafe {
+            let pointer = builtin.raw_gpu_allocate(UInt(bytes), UInt(builtin.raw_alignment<T>()))
+            if pointer == nil { return .err(.out_of_memory) }
+            return .ok(DeviceBuffer<T>(handle: builtin.raw_gpu_address(pointer), length: count))
+        }
+    }
+    // Dropping the pending submission waits so its captured loans cannot end while
+    // GPU work still uses them.
+    public func submit<F: ?Owned & CallOnce<(inout Batch) -> Void>>(_ encode: F) -> Pending from encode {
+        unsafe { return builtin.gpu_submit<F, Batch>(run_encoder<F>, consume encode, 0) }
+    }
+    public func queue() -> Result<Queue, Error> {
+        unsafe {
+            let handle = builtin.raw_gpu_queue()
+            if handle == 0 { return .err(.unavailable) }
+            return .ok(Queue(handle: handle))
+        }
+    }
+    public func run<A: ?Owned>(_ kernel: Kernel<A>, grid: (Int, Int, Int), group: (Int, Int, Int),
+        _ arguments: A) -> Result<(), Error> {
+        var code: u32 = 0
+        unsafe {
+            code = builtin.raw_gpu_dispatch<A>(kernel.index, grid.0, grid.1, grid.2, group.0,
+                group.1, group.2, consume arguments)
+        }
+        if code == 0 { return .ok(()) }
+        return .err(error(code))
+    }
+    public func run_groups<A: ?Owned, const Threads: Int>(_ kernel: GroupKernel<A, Threads>,
+        groups: (Int, Int, Int),
+        _ arguments: A) -> Result<(), Error> {
+        var code: u32 = 0
+        unsafe {
+            code = builtin.raw_gpu_dispatch<A>(kernel.index, groups.0 * Threads, groups.1, groups.2,
+                Threads, 1, 1, consume arguments)
+        }
+        if code == 0 { return .ok(()) }
+        return .err(error(code))
+    }
+}
+
+// Dispatch views must outlive the encoding closure: execution starts only after
+// it returns.
+public scoped struct Batch {
+    let handle: UInt
+    let anchor: WriteSpan<u8>
+    public mutating func run<A: ?Owned>(_ kernel: Kernel<A>, grid: (Int, Int, Int), group: (Int, Int, Int),
+        _ arguments: A) {
+        unsafe {
+            let _ = builtin.raw_gpu_encode<A>(self.handle, kernel.index, grid.0, grid.1, grid.2,
+                group.0, group.1, group.2, consume arguments)
+        }
+    }
+    public mutating func run_groups<A: ?Owned, const Threads: Int>(_ kernel: GroupKernel<A, Threads>,
+        groups: (Int, Int, Int),
+        _ arguments: A) {
+        unsafe {
+            let _ = builtin.raw_gpu_encode<A>(self.handle, kernel.index, groups.0 * Threads, groups.1,
+                groups.2, Threads, 1, 1, consume arguments)
+        }
+    }
+}
+public unsafe func batch_handle(_ batch: borrowing Batch) -> UInt { return batch.handle }
+func run_encoder<F: ?Owned & CallOnce<(inout Batch) -> Void>>(_ encode: F, _ handle: UInt) {
+    var anchor: [u8; 1] = [0]
+    var batch = Batch(handle: handle, anchor: builtin.write_span<u8, 1>(&anchor))
+    (consume encode)(&batch)
+    if batch.handle != handle { builtin.trap("a gpu.Batch was swapped inside an encoding closure") }
+}
+
+public typealias Pending = GpuPending
+
+public func wait(_ pending: Pending) -> Result<(), Error> {
+    var code: u32 = 0
+    unsafe { code = builtin.raw_gpu_wait(builtin.gpu_pending_handle(pending)) }
+    if code == 0 { return .ok(()) }
+    return .err(error(code))
+}
+public func is_finished(_ pending: borrowing Pending) -> Bool {
+    unsafe { return builtin.raw_gpu_finished(builtin.gpu_pending_handle(pending)) }
+}
+public async func finished(_ pending: Pending) -> Result<(), Error> {
+    return await Completion(handle: builtin.gpu_pending_handle(pending), registered: false)
+}
+
+struct Waiting {
+    let serial: UInt
+    let waker: core.Waker
+}
+struct CompletionService {
+    let waiting: Mutex<core.Buffer<Waiting>>
+}
+let completions: sync.OnceCell<sync.Shared<CompletionService>> = sync.once_cell<sync.Shared<CompletionService>>()
+func serve_completions(_ service: sync.Shared<CompletionService>) -> () {
+    while true {
+        var serial: UInt = 0
+        unsafe { serial = builtin.raw_gpu_next_completion() }
+        var woken = core.buffer<core.Waker>(capacity: 0)
+        var kept = core.buffer<Waiting>(capacity: 0)
+        let held = core.lock_mutex(service.pointee.waiting)
+        var draining = true
+        while draining {
+            switch held.pointee.pop() {
+            case .some(let entry):
+                if entry.serial == serial { woken.append(entry.waker) } else { kept.append(entry) }
+            case .none: draining = false
+            }
+        }
+        for entry in consume kept { held.pointee.append(entry) }
+        drop(held)
+        // Outside the lock: a woken task may poll, and register, at once.
+        for waker in consume woken { waker.wake() }
+    }
+}
+func completion_service() -> sync.Shared<CompletionService> {
+    let service = completions.get_or_init { [] in
+        let created = sync.shared(CompletionService(waiting: core.mutex(core.buffer<Waiting>(capacity: 4))))
+        let thread = core.spawn<sync.Shared<CompletionService>, ()>(serve_completions, created)
+        drop(thread)
+        return created
+    }
+    return service.pointee
+}
+// Register the waker and watch the batch under the completion thread's lock to
+// avoid missed wakeups; stale registrations only cause an extra poll.
+struct Completion: core.Future {
+    typealias Output = Result<(), Error>
+    let handle: UInt
+    var registered: Bool
+    unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Result<(), Error>> {
+        if !builtin.raw_gpu_finished(self.handle) {
+            if self.registered { return .pending }
+            let service = completion_service()
+            let held = core.lock_mutex(service.pointee.waiting)
+            let serial = builtin.raw_gpu_watch(self.handle)
+            if serial != 0 {
+                held.pointee.append(Waiting(serial: serial, waker: context.waker))
+                self.registered = true
+                return .pending
+            }
+        }
+        let code = builtin.raw_gpu_wait(self.handle)
+        if code == 0 { return .ready(.ok(())) }
+        return .ready(.err(error(code)))
+    }
+}
+
+public struct Queue {
+    let handle: UInt
+    deinit { unsafe { builtin.raw_gpu_queue_release(self.handle) } }
+    public func submit<F: ?Owned & CallOnce<(inout Batch) -> Void>>(_ encode: F) -> Pending from encode {
+        unsafe { return builtin.gpu_submit<F, Batch>(run_encoder<F>, consume encode, self.handle) }
+    }
+}

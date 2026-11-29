@@ -1,0 +1,26 @@
+// Set to false and recompile to include Albanian and Romanian as well.
+const languages_i_know = true
+
+attribute KnownLanguage()
+
+struct BalkanGreetings: Reflectable {
+    // Zdravo is also used in Croatian, Bosnian and Montenegrin.
+    @KnownLanguage
+    let serbian: StaticString = "Zdravo"
+    let albanian: StaticString = "Përshëndetje"
+    let romanian: StaticString = "Salut"
+    @KnownLanguage
+    let turkish: StaticString = "Merhaba"
+    @KnownLanguage
+    let ottoman_turkish: StaticString = "مرحبا"
+}
+
+func main() -> Int {
+    let balkan = BalkanGreetings()
+    const for language in #fields(BalkanGreetings) {
+        const if !languages_i_know || #has_attribute(language, KnownLanguage) {
+            print(#field(balkan, language))
+        }
+    }
+    return 0
+}

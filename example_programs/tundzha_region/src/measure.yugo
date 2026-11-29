@@ -1,0 +1,29 @@
+import core
+
+struct Edirne {
+    let initial: Int
+    let after_byte: Int
+    let after_word: Int
+    let after_failure: Int
+    let byte: u8
+    let word: u64
+    let denied: u64
+}
+
+func measure(_ byte: u8, _ word: u64, _ denied: u64) -> Result<Edirne, u8> {
+    var stone: [UInt; 6] = [0; 6]
+    region nis(over: &stone) {
+        let initial = nis.remaining()
+        guard case .ok(let first) = nis.try_new(byte) else { return .err(1) }
+        let after_byte = nis.remaining()
+        guard case .ok(let second) = nis.try_new(word) else { return .err(2) }
+        let after_word = nis.remaining()
+        switch nis.try_new(denied) {
+        case .ok(_): return .err(3)
+        case .err(let original):
+            return .ok(Edirne(initial: initial, after_byte: after_byte,
+                after_word: after_word, after_failure: nis.remaining(),
+                byte: first.pointee, word: second.pointee, denied: original))
+        }
+    }
+}

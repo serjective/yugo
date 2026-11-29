@@ -1,0 +1,93 @@
+import core
+import sync
+import test
+import text
+
+func zbir(_ sokak: sync.Array<Int>) -> Int {
+    var ukupno = 0
+    for kuca in sokak { ukupno += kuca }
+    return ukupno
+}
+func duzina(_ ulaz: (sync.Array<u8>, sync.String)) -> Int {
+    return ulaz.0.count() + ulaz.1.byte_count()
+}
+
+@test func sync_array_matches_core_array_member_for_member() {
+    let lokalni: core.Array<Int> = [10, 20, 37]
+    let dijeljeni: sync.Array<Int> = [10, 20, 37]
+    test.expect_equal(dijeljeni.count(), lokalni.count())
+    test.expect_equal(dijeljeni.at(2).pointee, lokalni.at(2).pointee)
+    test.expect_equal(dijeljeni.span()[1], lokalni.span()[1])
+    test.expect_equal(zbir(dijeljeni), 67)
+    test.expect_true(dijeljeni.equals(sync.array_from([10, 20, 37])), "equal contents")
+    test.expect_false(dijeljeni.equals(sync.array_from([10, 20])), "different contents")
+    let seed = core.HashSeed(low: 67, high: 7)
+    var prvi = core.hasher(seed)
+    var drugi = core.hasher(seed)
+    dijeljeni.hash_into(&prvi)
+    lokalni.hash_into(&drugi)
+    test.expect_equal(prvi.finish(), drugi.finish())
+    var izmjena = sync.copy_to_buffer(dijeljeni)
+    izmjena.append(0)
+    test.expect_equal(sync.freeze(consume izmjena).count(), 4)
+}
+
+@test func sync_array_and_string_cross_threads() {
+    let sirok: sync.Array<Int> = [60, 7]
+    let radnik = core.spawn(zbir, sirok)
+    test.expect_equal(core.join(consume radnik), 67)
+    let rijec = test.expect_ok(sync.string("cevapi"))
+    let bajtovi: sync.Array<u8> = [1]
+    let drugi = core.spawn(duzina, (bajtovi, rijec))
+    test.expect_equal(core.join(consume drugi), 7)
+    test.expect_true(text.equal(rijec.view(), text.literal("cevapi")), "the string is unchanged")
+}
+
+@test func arrays_move_between_families_in_place_only_when_unique() {
+    let lokalni: core.Array<Int> = [1, 2, 3]
+    let kopija = lokalni
+    switch sync.try_share_array(consume lokalni) {
+    case .ok(_): test.fail("an array with another handle must stay local")
+    case .err(let nazad): test.expect_equal(nazad.count(), 3)
+    }
+    drop(kopija)
+    let jedini: core.Array<Int> = [4, 5]
+    switch sync.try_share_array(consume jedini) {
+    case .err(_): test.fail("a unique array converts")
+    case .ok(let dijeljen):
+        test.expect_equal(zbir(dijeljen), 9)
+        switch sync.try_local_array(consume dijeljen) {
+        case .err(_): test.fail("a unique sync array converts back")
+        case .ok(let opet): test.expect_equal(opet.count(), 2)
+        }
+    }
+    let prepis = sync.copy_array(core.array_from([7, 8, 9]))
+    test.expect_equal(sync.copy_local_array(prepis).count(), 3)
+}
+
+@test func strings_move_between_families() {
+    let lokalna = test.expect_ok(text.string("burek"))
+    let dijeljena = test.expect_ok(sync.try_share_string(consume lokalna))
+    test.expect_equal(dijeljena.byte_count(), 5)
+    let kopija = dijeljena
+    switch sync.try_local_string(consume dijeljena) {
+    case .ok(_): test.fail("a string with another handle must stay shared")
+    case .err(let nazad): test.expect_equal(nazad.byte_count(), 5)
+    }
+    let prepis = test.expect_ok(sync.copy_local_string(kopija))
+    test.expect_true(text.equal(prepis.view(), kopija.view()), "copies keep the bytes")
+    test.expect_true(test.expect_ok(sync.copy_string(prepis)).equals(kopija), "and compare equal")
+}
+
+@test func move_or_copy_conversions_always_produce_the_other_family() {
+    let jedini: core.Array<Int> = [60, 7]
+    test.expect_equal(zbir(sync.share_array(consume jedini)), 67)
+    let zajednicki: core.Array<Int> = [60, 7]
+    let dijeljen = sync.share_array(zajednicki)       // zajednicki still holds it: copied
+    test.expect_equal(zbir(dijeljen) + zajednicki.count(), 69)
+    test.expect_equal(sync.local_array(consume dijeljen).count(), 2)
+    let rijec = test.expect_ok(text.string("somun"))
+    let dijeljena = test.expect_ok(sync.share_text_string(rijec))
+    test.expect_equal(dijeljena.byte_count() + rijec.byte_count(), 10)
+    test.expect_equal(test.expect_ok(sync.local_text_string(consume dijeljena)).byte_count(), 5)
+}

@@ -1,0 +1,218 @@
+#include "device_toolchain.h"
+#include "yugo/frontend.h"
+#include "yugo/gpu_runtime.h"
+#include "yugo/sha256.h"
+#include <chrono>
+#include <mutex>
+#include <sstream>
+
+namespace yugo {
+namespace {
+struct MetalToolchain {
+    std::string metal, metallib, version;
+    bool empty() const {
+        return version.empty();
+    }
+};
+const MetalToolchain& metal_toolchain() {
+    static std::once_flag probed;
+    static MetalToolchain toolchain;
+    std::call_once(probed, [] {
+        const char* selected = std::getenv("DEVELOPER_DIR");
+        std::error_code ignored;
+        auto developer =
+            selected ? std::string(selected)
+                     : std::filesystem::read_symlink("/var/db/xcode_select_link", ignored).string();
+        auto stamp = [](const std::string& path) {
+            std::error_code error;
+            auto size = std::filesystem::file_size(path, error);
+            auto time = std::filesystem::last_write_time(path, error);
+            return error ? std::string()
+                         : std::to_string(size) + ":" +
+                               std::to_string(
+                                   static_cast<long long>(time.time_since_epoch().count()));
+        };
+        auto cache = user_cache_directory(process_environment);
+        auto record = cache ? *cache / "v1" / "metal" / "toolchain" : std::filesystem::path{};
+        std::string error;
+        if (!record.empty()) {
+            if (auto text = read_file(record, error)) {
+                std::vector<std::string> lines;
+                std::string line;
+                std::istringstream in(*text);
+                while (std::getline(in, line)) {
+                    lines.push_back(line);
+                }
+                if (lines.size() == 5 && lines[0] == developer && !lines[3].empty() &&
+                    stamp(lines[1]) == lines[3] && std::filesystem::exists(lines[2], ignored)) {
+                    toolchain = {lines[1], lines[2], lines[4]};
+                    return;
+                }
+            }
+        }
+        auto metal = run_process({"/usr/bin/xcrun", "-sdk", "macosx", "-f", "metal"}, 60);
+        auto library = run_process({"/usr/bin/xcrun", "-sdk", "macosx", "-f", "metallib"}, 60);
+        if (!metal.ok() || !library.ok()) {
+            return;
+        }
+        auto path = metal.out.substr(0, metal.out.find('\n'));
+        auto version = run_process({path, "--version"}, 60);
+        if (!version.ok() || !version.out.starts_with("Apple metal")) {
+            return;
+        }
+        toolchain = {path, library.out.substr(0, library.out.find('\n')),
+                     version.out.substr(0, version.out.find('\n'))};
+        if (!record.empty()) {
+            std::filesystem::create_directories(record.parent_path(), ignored);
+            write_file(record,
+                       developer + "\n" + toolchain.metal + "\n" + toolchain.metallib + "\n" +
+                           stamp(toolchain.metal) + "\n" + toolchain.version + "\n",
+                       error);
+        }
+    });
+    return toolchain;
+}
+std::optional<std::string> metallib(Compilation& c, const std::string& source,
+                                    const std::string& language) {
+    const auto& toolchain = metal_toolchain();
+    // Precompiled libraries must use the same precise math as runtime compilation.
+    // Include the flags in the cache key so older approximate libraries are not reused.
+    const std::vector<std::string> math = {"-fmetal-math-mode=safe",
+                                           "-fmetal-math-fp32-functions=precise"};
+    std::string flags;
+    for (const auto& flag : math) {
+        flags += flag + "\n";
+    }
+    auto key = sha256_hex("yugo-metallib-2\n" + toolchain.version + "\n" + language + "\n" + flags +
+                          source);
+    auto cache = user_cache_directory(process_environment);
+    auto cached = cache ? *cache / "v1" / "metal" / (key + ".metallib") : std::filesystem::path{};
+    std::string error;
+    if (!cached.empty()) {
+        if (auto bytes = read_file(cached, error)) {
+            return bytes;
+        }
+    }
+    TempDirectory temporary;
+    auto metal = temporary.path() / "kernels.metal";
+    auto air = temporary.path() / "kernels.air";
+    auto library = temporary.path() / "kernels.metallib";
+    if (!write_file(metal, source, error)) {
+        c.diagnostics.error("E0002", {}, error);
+        return std::nullopt;
+    }
+    for (const auto& command : std::vector<std::vector<std::string>>{
+             [&] {
+                 std::vector<std::string> compile{toolchain.metal, "-std=" + language};
+                 compile.insert(compile.end(), math.begin(), math.end());
+                 compile.insert(compile.end(), {"-c", metal.string(), "-o", air.string()});
+                 return compile;
+             }(),
+             {toolchain.metallib, air.string(), "-o", library.string()}}) {
+        auto result = run_process(command, 300);
+        if (!result.ok()) {
+            c.diagnostics.emit({Severity::Error,
+                                "E0307",
+                                "the Metal toolchain could not compile the kernels",
+                                {},
+                                {},
+                                {result.error, result.err.substr(0, 4000),
+                                 "this is a compiler defect; --gpu-library=source embeds the "
+                                 "source instead"},
+                                {}});
+            return std::nullopt;
+        }
+    }
+    auto bytes = read_file(library, error);
+    if (!bytes) {
+        c.diagnostics.error("E0307", {}, "the Metal toolchain produced no library: " + error);
+        return std::nullopt;
+    }
+    if (!cached.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(cached.parent_path(), ec);
+        std::string ignored;
+        write_file_atomic(cached, *bytes, ignored);
+    }
+    return bytes;
+}
+std::filesystem::path installed(const std::string& compiler, std::string_view relative) {
+    if (compiler.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    auto path =
+        std::filesystem::weakly_canonical(compiler, ec).parent_path().parent_path() / relative;
+    return !ec && std::filesystem::is_regular_file(path) ? path : std::filesystem::path{};
+}
+class Metal final : public DeviceToolchain {
+  public:
+    bool finish(Compilation& c, GpuLibrary mode, const DeviceTarget& device,
+                DeviceCode& code) const override {
+        if (mode == GpuLibrary::Source) {
+            return true;
+        }
+        if (metal_toolchain().empty()) {
+            if (mode == GpuLibrary::Metallib) {
+                c.diagnostics.emit({Severity::Error,
+                                    "E0307",
+                                    "the Metal toolchain is not installed",
+                                    {},
+                                    {},
+                                    {"install it with `xcodebuild -downloadComponent "
+                                     "MetalToolchain`, or use --gpu-library=source to compile "
+                                     "kernels at run time"},
+                                    {}});
+                return false;
+            }
+            return true;
+        }
+        auto start = std::chrono::steady_clock::now();
+        auto compiled = metallib(c, code.bytes, device.name);
+        c.timings.push_back({"metallib", std::chrono::duration<double, std::milli>(
+                                             std::chrono::steady_clock::now() - start)
+                                             .count()});
+        if (!compiled) {
+            return false;
+        }
+        code.format = YUGO_GPU_FORMAT_METALLIB;
+        code.bytes = std::move(*compiled);
+        return true;
+    }
+    std::filesystem::path runtime_archive(const BuildOptions& options) const override {
+        auto runtime = options.gpu_runtime.empty()
+                           ? installed(options.compiler, YUGO_INSTALL_LIBDIR "/libyugo_gpu_metal.a")
+                           : options.gpu_runtime;
+#ifdef YUGO_BUILD_GPU_RUNTIME
+        if (runtime.empty()) {
+            runtime = YUGO_BUILD_GPU_RUNTIME;
+        }
+#endif
+        return runtime;
+    }
+    bool link(Compilation& c, const BuildOptions& options,
+              std::vector<std::string>& arguments) const override {
+        auto runtime = runtime_archive(options);
+        if (!std::filesystem::is_regular_file(runtime)) {
+            c.diagnostics.error("E0301", {}, "the GPU runtime archive was not found");
+            return false;
+        }
+        // Before the runtime archive, whose trap functions the GPU runtime calls.
+        arguments.insert(arguments.end(), {runtime.string(), "-framework", "Metal", "-framework",
+                                           "Foundation", "-lc++"});
+        return true;
+    }
+};
+}
+const DeviceToolchain* device_toolchain(DeviceApi api) {
+    static const Metal metal;
+    switch (api) {
+    case DeviceApi::Metal:
+        return &metal;
+    case DeviceApi::Cuda:
+    case DeviceApi::Vulkan:
+        break;
+    }
+    return nullptr;
+}
+}

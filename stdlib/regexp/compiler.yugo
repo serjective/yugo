@@ -1,0 +1,258 @@
+import core
+import text
+
+func take_buffer<T>(_ values: inout core.Buffer<T>) -> Result<core.Buffer<T>, Error> {
+    let allocator = values.allocator()
+    let empty = empty_buffer<T>(allocator)?
+    return .ok(core.replace(&values, consume empty))
+}
+struct EmitTask {
+    let node: NodeId
+    let target: StateId
+    let next: StateId
+    let reverse: Bool
+}
+struct Compiler {
+    var code: core.Buffer<Instruction>
+    var tasks: core.Buffer<EmitTask>
+    var memory: Memory
+    let limit: Int
+    mutating func state(_ instruction: Instruction) -> Result<StateId, Error> {
+        if self.code.count() >= self.limit {
+            return .err(problem(.compile_limit, .pattern, 0, 0))
+        }
+        let id = StateId(value: self.code.count())
+        push(&self.code, instruction, &self.memory)?
+        return .ok(id)
+    }
+    mutating func schedule(_ node: Int, _ target: StateId, _ next: StateId, _ reverse: Bool)
+        -> Result<(), Error> {
+        return push(
+            &self.tasks,
+            EmitTask(node: NodeId(value: node), target: target, next: next, reverse: reverse),
+            &self.memory
+        )
+    }
+    // Targets are allocated before tasks are scheduled. Every task fills exactly one
+    // placeholder, so long concatenations and expanded repeats never recurse.
+    mutating func program(
+        _ nodes: ReadSpan<Node>,
+        _ root: NodeId,
+        _ reverse: Bool,
+        _ captures: Bool
+    ) -> Result<StateId, Error> {
+        let accept = self.state(Instruction(op: .accept))?
+        var end = accept
+        if captures {
+            end = self.state(Instruction(op: .save, next: accept, argument: 1))?
+        }
+        let entry = self.state(Instruction())?
+        self.schedule(root.value, entry, end, reverse)?
+        while let task = self.tasks.pop() {
+            let node = nodes[task.node.value]
+            let target = task.target.value
+            let next = task.next
+            switch node.kind {
+                case .empty:
+                    self.code[target] = Instruction(op: .jump, next: next)
+                case .character:
+                    self.code[target] = Instruction(
+                        op: .character,
+                        next: next,
+                        argument: node.left
+                    )
+                case .boundary:
+                    self.code[target] = Instruction(
+                        op: .boundary,
+                        next: next,
+                        argument: node.left
+                    )
+                case .assertion:
+                    self.code[target] = Instruction(
+                        op: .assertion,
+                        next: next,
+                        argument: node.left
+                    )
+                case .concatenate:
+                    let middle = self.state(Instruction())?
+                    let first = if reverse { node.right } else { node.left }
+                    let second = if reverse { node.left } else { node.right }
+                    self.schedule(second, middle, next, reverse)?
+                    self.schedule(first, task.target, middle, reverse)?
+                case .alternate:
+                    let a = self.state(Instruction())?
+                    let b = self.state(Instruction())?
+                    self.code[target] = Instruction(op: .split, next: a, other: b)
+                    self.schedule(node.right, b, next, reverse)?
+                    self.schedule(node.left, a, next, reverse)?
+                case .capture:
+                    let finish = self.state(
+                        Instruction(op: .save, next: next, argument: node.right * 2 + 1)
+                    )?
+                    let child = self.state(Instruction())?
+                    self.code[target] = Instruction(
+                        op: .save,
+                        next: child,
+                        argument: node.right * 2
+                    )
+                    self.schedule(node.left, child, finish, reverse)?
+                case .repeat:
+                    var continuation = next
+                    if node.high < 0 {
+                        let branch = self.state(Instruction())?
+                        let child = self.state(Instruction())?
+                        self.code[branch.value] = Instruction(
+                            op: .split,
+                            next: if node.lazy { next } else { child },
+                            other: if node.lazy { child } else { next }
+                        )
+                        self.schedule(node.left, child, branch, reverse)?
+                        continuation = branch
+                    } else {
+                        for _ in node.low..<node.high {
+                            let child = self.state(Instruction())?
+                            let branch = self.state(
+                                Instruction(
+                                    op: .split,
+                                    next: if node.lazy { continuation } else { child },
+                                    other: if node.lazy { child } else { continuation }
+                                )
+                            )?
+                            self.schedule(node.left, child, continuation, reverse)?
+                            continuation = branch
+                        }
+                    }
+                    for _ in 0..<node.low {
+                        let child = self.state(Instruction())?
+                        self.schedule(node.left, child, continuation, reverse)?
+                        continuation = child
+                    }
+                    self.code[target] = Instruction(op: .jump, next: continuation)
+                case .grapheme:
+                    // G any (!G any)* G, reversed to G (any !G)* any G.
+                    // G is a boundary in the original text, not a segmentation restart.
+                    let finish = self.state(Instruction(op: .boundary, next: next, argument: 6))?
+                    let branch = self.state(Instruction())?
+                    let more = self.state(Instruction())?
+                    let more_guard = self.state(Instruction())?
+                    let first = self.state(
+                        Instruction(op: .character, next: branch, argument: -1)
+                    )?
+                    if reverse {
+                        self.code[target] = Instruction(op: .boundary, next: branch, argument: 6)
+                        self.code[first.value] = Instruction(
+                            op: .character,
+                            next: finish,
+                            argument: -1
+                        )
+                        self.code[more.value] = Instruction(
+                            op: .character,
+                            next: more_guard,
+                            argument: -1
+                        )
+                        self.code[more_guard.value] = Instruction(
+                            op: .boundary,
+                            next: branch,
+                            argument: 7
+                        )
+                        self.code[branch.value] = Instruction(
+                            op: .split,
+                            next: first,
+                            other: more
+                        )
+                    } else {
+                        self.code[target] = Instruction(op: .boundary, next: first, argument: 6)
+                        self.code[more_guard.value] = Instruction(
+                            op: .boundary,
+                            next: more,
+                            argument: 7
+                        )
+                        self.code[more.value] = Instruction(
+                            op: .character,
+                            next: branch,
+                            argument: -1
+                        )
+                        self.code[branch.value] = Instruction(
+                            op: .split,
+                            next: finish,
+                            other: more_guard
+                        )
+                    }
+            }
+        }
+        if captures {
+            return self.state(Instruction(op: .save, next: entry, argument: 0))
+        }
+        return .ok(entry)
+    }
+}
+
+public func compile(
+    _ pattern: text.View,
+    allocator: borrowing Allocator,
+    options: Options = Options(),
+    limits: CompileLimits = CompileLimits()
+) -> Result<Regex, CompileError> {
+    // Hard arithmetic/stack ceilings are distinct from the configurable working limits.
+    if limits.pattern_bytes < 0 || limits.nesting < 0 || limits.nesting > 256 || limits.captures <
+        0 || limits.captures > 65535 || limits.states < 1 || limits.states > 16777216 ||
+        limits.memory_bytes < 0 || limits.lookbehind_scalars < 0 ||
+        limits.lookbehind_scalars > 1073741823 {
+        return .err(problem(.invalid_limits, .pattern, 0, 0))
+    }
+    if text.byte_count(pattern) > limits.pattern_bytes {
+        return .err(problem(.compile_limit, .pattern, 0, text.byte_count(pattern)))
+    }
+    var parser = Parser(
+        source: pattern,
+        bytes: text.bytes(pattern),
+        limits: limits,
+        memory: Memory(remaining: limits.memory_bytes),
+        nodes: empty_buffer<Node>(allocator)?,
+        terms: empty_buffer<Term>(allocator)?,
+        classes: empty_buffer<CharacterClass>(allocator)?,
+        names: empty_buffer<CaptureName>(allocator)?,
+        assertions: empty_buffer<Assertion>(allocator)?
+    )
+    let root = parser.expression(0, false)?
+    if parser.position != text.byte_count(pattern) {
+        return .err(problem(.syntax, .pattern, parser.position, parser.position + 1))
+    }
+    var compiler = Compiler(
+        code: empty_buffer<Instruction>(allocator)?,
+        tasks: empty_buffer<EmitTask>(allocator)?,
+        memory: parser.memory,
+        limit: limits.states
+    )
+    for index in 0..<parser.assertions.count() {
+        let assertion = parser.assertions[index]
+        let start = compiler.program(
+            parser.nodes.span(),
+            assertion.node,
+            !assertion.behind,
+            false
+        )?
+        parser.assertions[index].start = start
+    }
+    let start = compiler.program(parser.nodes.span(), root, false, true)?
+    compiler.memory.take(text.byte_count(pattern), 1, .pattern)?
+    let saved = text.copy(pattern, allocator: allocator)
+    switch consume saved {
+        case .err(_):
+            return .err(problem(.allocation, .pattern, 0, 0))
+        case .ok(let source):
+            return .ok(
+                Regex(
+                    pattern: consume source,
+                    options: options,
+                    names: take_buffer(&parser.names)?,
+                    terms: take_buffer(&parser.terms)?,
+                    classes: take_buffer(&parser.classes)?,
+                    instructions: take_buffer(&compiler.code)?,
+                    assertions: take_buffer(&parser.assertions)?,
+                    start: start,
+                    graphemes: parser.graphemes
+                )
+            )
+    }
+}

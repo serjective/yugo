@@ -1,0 +1,9 @@
+func main() -> Int {
+    let sofia: [u8; 4] = [67, 1, 0, 67]
+    switch decode(sofia, 4) {
+    case .ok(let header):
+        assert(header.length == 67 && header.urgent)
+        return 0
+    default: return 1
+    }
+}

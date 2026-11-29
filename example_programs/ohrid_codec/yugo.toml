@@ -1,0 +1,9 @@
+[package]
+name = "ohrid_codec"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2

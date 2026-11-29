@@ -1,0 +1,79 @@
+import core
+import gpu
+import test
+
+@kernel
+func sarajevo_saxpy(_ t: gpu.ThreadInfo, _ a: f32, _ x: ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    guard Int(i.value) < x.count else { return }
+    y.write(i, a * x[i.value] + y.read(i))
+}
+struct Konak: core.Equatable, core.Format { let x: u32; let y: u32; let local: u32; let group: u32 }
+@kernel
+func plovdiv_grid(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<Konak>) {
+    out.write(t.global_index, Konak(x: t.position.x, y: t.position.y, local: t.local_position.x,
+        group: t.group_position.y))
+}
+@kernel
+func bitola_copy(_ t: gpu.ThreadInfo, _ x: ReadSpan<Int>, _ y: gpu.GridWrite<Int>) {
+    y.write(t.global_index, x[t.global_index.value])
+}
+@kernel
+func ohrid_empty(_ t: gpu.ThreadInfo) {}
+
+@test func buffers_start_zeroed_and_keep_writes() {
+    let device = test.expect_ok(gpu.Device.system())
+    var konya = test.expect_ok(device.buffer<i32>(count: 67))
+    test.expect_equal(konya.count(), 67)
+    let w = konya.write()
+    test.expect_equal(w[66], 0)
+    w[66] = 67
+    test.expect_equal(konya.read()[66], 67)
+    var empty = test.expect_ok(device.buffer<u8>(count: 0))
+    test.expect_equal(empty.write().count, 0)
+    test.expect_err(device.buffer<u8>(count: -1))
+}
+@test func kernels_run_once_per_thread() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<f32>(count: 100))
+    var ys = test.expect_ok(device.buffer<f32>(count: 100))
+    let w = xs.write()
+    for i in 0..<100 { w[i] = f32(i) }
+    let v = ys.write()
+    for i in 0..<100 { v[i] = 1.0 }
+    test.expect_ok(device.run(sarajevo_saxpy, grid: (100, 1, 1), group: (32, 1, 1),
+        (2.0, xs.read(), ys.write())))
+    let r = ys.read()
+    for i in 0..<100 { test.expect_true(r[i] == 2.0 * f32(i) + 1.0, "saxpy element") }
+}
+@test func threads_see_their_grid_position() {
+    let device = test.expect_ok(gpu.Device.system())
+    var cells = test.expect_ok(device.buffer<Konak>(count: 15))
+    test.expect_ok(device.run(plovdiv_grid, grid: (5, 3, 1), group: (2, 2, 1), cells.write()))
+    let r = cells.read()
+    test.expect_equal(r[13], Konak(x: 3, y: 2, local: 1, group: 1))
+}
+@test func dispatch_rejects_invalid_grids_and_host_memory() {
+    let device = test.expect_ok(gpu.Device.system())
+    let xs = test.expect_ok(device.buffer<Int>(count: 4))
+    var ys = test.expect_ok(device.buffer<Int>(count: 4))
+    let local = [1, 2, 3, 4]
+    test.expect_equal(test.expect_err(device.run(bitola_copy, grid: (4, 1, 1), group: (4, 1, 1),
+        (core.read_span(local), ys.write()))),
+        gpu.Error.not_device_memory)
+    test.expect_equal(test.expect_err(device.run(bitola_copy, grid: (4, 1, 1), group: (0, 1, 1),
+        (xs.read(), ys.write()))),
+        gpu.Error.invalid_grid)
+    test.expect_equal(test.expect_err(device.run(bitola_copy, grid: (-4, 1, 1), group: (4, 1, 1),
+        (xs.read(), ys.write()))),
+        gpu.Error.invalid_grid)
+    test.expect_ok(device.run(bitola_copy, grid: (0, 1, 1), group: (4, 1, 1), (xs.read(), ys.write())))
+    test.expect_ok(device.run(ohrid_empty, grid: (67, 1, 1), group: (8, 1, 1), ()))
+}
+@test(traps: "span index out of bounds")
+func gpu_traps_name_the_thread() {
+    let device = test.expect_ok(gpu.Device.system())
+    let xs = test.expect_ok(device.buffer<Int>(count: 2))
+    var ys = test.expect_ok(device.buffer<Int>(count: 3))
+    _ = device.run(bitola_copy, grid: (3, 1, 1), group: (4, 1, 1), (xs.read(), ys.write()))
+}

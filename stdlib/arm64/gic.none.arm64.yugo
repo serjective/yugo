@@ -1,0 +1,21 @@
+
+@no_trap @no_alloc
+public unsafe func gic3_cpu_init() {
+    write_system_register(.icc_sre_el1, read_system_register(.icc_sre_el1) | 1)
+    isb()
+    write_system_register(.icc_pmr_el1, 0xff)
+    write_system_register(.icc_igrpen1_el1, 1)
+    isb()
+}
+@no_trap @no_alloc
+public unsafe func gic3_acknowledge() -> Optional<u32> {
+    let intid = u32(truncating: read_system_register(.icc_iar1_el1) & 0xff_ffff)
+    if intid >= 1020 {
+        return .none
+    }
+    return .some(intid)
+}
+@no_trap @no_alloc
+public unsafe func gic3_end(_ intid: u32) {
+    write_system_register(.icc_eoir1_el1, u64(intid))
+}

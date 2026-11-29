@@ -1,0 +1,41 @@
+import builtin
+
+public struct Box<T, A: Heap> {
+    private var pointer_: *mut T
+    public safe static func try_new(_ value: T, flags: A.Flags) -> Result<Box<T, A>, AllocError> {
+        switch allocate_array<T, A>(1, flags: flags) {
+            case .none:
+                return .err(AllocError())
+            case .some(let pointer):
+                unsafe { builtin.raw_initialize<T>(pointer, consume value) }
+                return .ok(Box<T, A>(pointer_: pointer))
+        }
+    }
+    @no_alloc public safe func get() -> Ref<T> from self {
+        unsafe {
+            return builtin.raw_anchored_ref<T, Box<T, A>>(builtin.raw_as_const<T>(self.pointer_),
+                self)
+        }
+    }
+    @no_alloc public safe mutating func get_mut() -> MutRef<T> from self {
+        unsafe { return builtin.raw_anchored_mut_ref<T, Box<T, A>>(self.pointer_, &self) }
+    }
+    public safe consuming func into_inner() -> T {
+        unsafe {
+            let pointer = self.pointer_
+            let value = builtin.raw_take<T>(pointer)
+            deallocate_array<T, A>(pointer, 1)
+            // The block is gone and the value moved out: the deinit must not run.
+            _ = builtin.raw_manual<Box<T, A>>(consume self)
+            return consume value
+        }
+    }
+    deinit {
+        unsafe {
+            builtin.raw_destroy<T>(self.pointer_)
+            deallocate_array<T, A>(self.pointer_, 1)
+        }
+    }
+}
+unsafe extension Box: Send where T: Send {}
+unsafe extension Box: Sync where T: Sync {}

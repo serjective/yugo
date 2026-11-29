@@ -1,0 +1,133 @@
+import core
+
+// Appends `next` to a sorted buffer whose last element is not greater than `next`, keeping
+// it sorted. False when allocation fails.
+@verify
+func try_push_sorted<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ merged: inout core.Buffer<T>, _ next: T, _ less: borrowing F) -> Bool
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < core.contents(merged).count ==>
+            less.ensures(trigger(core.contents(merged)[j]),
+                         trigger(core.contents(merged)[i]), false)
+    }
+    requires core.contents(merged).count > 0 ==>
+        less.ensures(next, core.contents(merged)[core.contents(merged).count - 1], false)
+    modifies merged
+    ensures result ==> core.contents(merged).count == core.contents(old(merged)).count + 1
+    ensures result ==> core.contents(merged)[core.contents(merged).count - 1] == next
+    ensures !result ==> core.contents(merged) == core.contents(old(merged))
+    ensures result ==> forall (x: T) {
+        trigger(occurrences(core.contents(merged), x, core.contents(merged).count)) ==
+            occurrences(core.contents(old(merged)), x, core.contents(old(merged)).count) +
+                indicator(next, x)
+    }
+    ensures result ==> forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < core.contents(merged).count ==>
+            less.ensures(trigger(core.contents(merged)[j]),
+                         trigger(core.contents(merged)[i]), false)
+    }
+{
+    ghost let before = core.contents(merged)
+    switch merged.try_append(next) {
+    case .ok(_):
+        proof {
+            same_prefix(core.contents(merged), before, before.count)
+            occurrences_step(core.contents(merged), before.count)
+        }
+        return true
+    case .err(_):
+        return false
+    }
+}
+
+// Merges two sorted spans into a new buffer, or returns none when allocation fails at any
+// point. Sorted means no element is less than the one before it, stated over neighbouring
+// index pairs so that instantiation needs no index arithmetic; `less` must be total on the
+// inputs and asymmetric.
+@verify
+public func try_merge_by<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ a: ReadSpan<T>, _ b: ReadSpan<T>, _ less: borrowing F, _ allocator: borrowing Allocator)
+    -> Optional<core.Buffer<T>>
+    requires a.count <= 1000000000 && b.count <= 1000000000
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false) }
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < MathInt(a.count) ==>
+            less.ensures(trigger(a[j]), trigger(a[i]), false)
+    }
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < MathInt(b.count) ==>
+            less.ensures(trigger(b[j]), trigger(b[i]), false)
+    }
+    ensures core.has_value(result) ==> exists (merged: core.Buffer<T>) {
+        result == .some(merged) &&
+            core.contents(merged).count == MathInt(a.count) + MathInt(b.count) &&
+            forall (i: MathInt, j: MathInt) {
+                0 <= i && j == i + 1 && j < core.contents(merged).count ==>
+                    less.ensures(trigger(core.contents(merged)[j]),
+                                 trigger(core.contents(merged)[i]), false)
+            }
+    }
+{
+    switch core.try_buffer<T>(capacity: a.count + b.count, allocator: allocator) {
+    case .none:
+        return .none
+    case .some(var merged):
+        proof {
+            occurrences_zero(snapshot(a))
+            occurrences_zero(snapshot(b))
+            occurrences_zero(core.contents(merged))
+        }
+        var i = 0
+        var j = 0
+        while i < a.count || j < b.count
+            invariant 0 <= i && i <= a.count && 0 <= j && j <= b.count
+            invariant core.contents(merged).count == MathInt(i) + MathInt(j)
+            invariant forall (x: T) {
+                trigger(occurrences(core.contents(merged), x, core.contents(merged).count)) ==
+                    occurrences(snapshot(a), x, MathInt(i)) +
+                        occurrences(snapshot(b), x, MathInt(j))
+            }
+            invariant forall (i: MathInt, j: MathInt) {
+                0 <= i && j == i + 1 && j < core.contents(merged).count ==>
+                    less.ensures(trigger(core.contents(merged)[j]),
+                                 trigger(core.contents(merged)[i]), false)
+            }
+            invariant core.contents(merged).count > 0 && i < a.count ==>
+                less.ensures(a[MathInt(i)], core.contents(merged)[core.contents(merged).count - 1],
+                             false)
+            invariant core.contents(merged).count > 0 && j < b.count ==>
+                less.ensures(b[MathInt(j)], core.contents(merged)[core.contents(merged).count - 1],
+                             false)
+            decreases MathInt(a.count) + MathInt(b.count) - MathInt(i) - MathInt(j)
+        {
+            if j == b.count || (i < a.count && !less(b[j], a[i])) {
+                if !try_push_sorted(&merged, a[i], less) {
+                    return .none
+                }
+                proof { occurrences_step(snapshot(a), MathInt(i)) }
+                i += 1
+                continue
+            }
+            if !try_push_sorted(&merged, b[j], less) {
+                return .none
+            }
+            proof { occurrences_step(snapshot(b), MathInt(j)) }
+            j += 1
+        }
+        return .some(consume merged)
+    }
+}
+
+// Result-facing client; the existing Optional API remains available.
+public enum MergeError { case allocation_failed }
+
+public func try_merge_result_by<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ a: ReadSpan<T>, _ b: ReadSpan<T>, _ less: borrowing F, _ allocator: borrowing Allocator)
+    -> Result<core.Buffer<T>, MergeError>
+{
+    switch try_merge_by(a, b, less, allocator) {
+    case .none: return .err(.allocation_failed)
+    case .some(let merged): return .ok(consume merged)
+    }
+}

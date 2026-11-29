@@ -1,0 +1,23 @@
+[package]
+name = "struma"
+version = "0.1.0"
+kind = "library"
+yugo = "0.1"
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["struma.reclaim"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+    { theorem = "Proofs:Struma.reclaim_refines", goal = "Goals:Struma.ReclaimRefines", digest = "7f542d27d9c3895124b50ae5d49a5fa38764819dd22156da0ade12838b500ca6" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+    { theorem = "Proofs:reclaim_refines", goal = "Goals:reclaim_refines_goal", digest = "59f5a06a170c4ee1bf8b02f6e7c60ce7f5944bcb9c4803df301e1942881413c1" },
+]

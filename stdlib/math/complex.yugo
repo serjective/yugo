@@ -1,0 +1,176 @@
+import core
+
+// Finite products retain their exponent separately, so large intermediate products
+// can cancel before scaling and tiny products can contribute before rounding.
+struct ComplexProduct<T: core.Floating> {
+    var high: T
+    var low: T
+    var exponent: Int
+}
+const func complex_product<T: core.Floating>(_ first: T, _ second: T) -> ComplexProduct<T> {
+    if first == 0.0 || second == 0.0 {
+        return ComplexProduct<T>(high: first * second, low: 0.0, exponent: 0)
+    }
+    let left = core.frexp(first)
+    let right = core.frexp(second)
+    let high = left.fraction * right.fraction
+    return ComplexProduct<T>(high: high, low: core.fma(left.fraction, right.fraction, -high),
+        exponent: left.exponent + right.exponent)
+}
+const func complex_products<T: core.Floating>(_ a: T, _ b: T, _ c: T, _ d: T) -> ComplexProduct<T> {
+    let first = complex_product(a, b)
+    let second = complex_product(c, d)
+    if first.high == 0.0 {
+        if second.high == 0.0 {
+            return ComplexProduct<T>(high: first.high + second.high, low: 0.0, exponent: 0)
+        }
+        return second
+    }
+    if second.high == 0.0 { return first }
+    var exponent = first.exponent
+    if second.exponent > exponent { exponent = second.exponent }
+    let first_high = core.ldexp(first.high, first.exponent - exponent)
+    let second_high = core.ldexp(second.high, second.exponent - exponent)
+    let high = first_high + second_high
+    let second_part = high - first_high
+    let first_part = high - second_part
+    let low = ((first_high - first_part) + (second_high - second_part)) +
+        (core.ldexp(first.low, first.exponent - exponent) + core.ldexp(second.low, second.exponent - exponent))
+    let normalized = high + low
+    return ComplexProduct<T>(high: normalized, low: (high - normalized) + low, exponent: exponent)
+}
+const func complex_result<T: core.Floating>(_ value: ComplexProduct<T>) -> T {
+    // Preserve a zero sign; adding a positive zero tail would erase negative zero.
+    if value.low == 0.0 { return core.ldexp(value.high, value.exponent) }
+    return core.ldexp(value.high + value.low, value.exponent)
+}
+const func complex_quotient<T: core.Floating>(_ numerator: ComplexProduct<T>, _ denominator: ComplexProduct<T>) -> T {
+    if numerator.high == 0.0 { return numerator.high }
+    let quotient = numerator.high / denominator.high
+    let correction = (core.fma(-quotient, denominator.high, numerator.high) +
+            (numerator.low - quotient * denominator.low)) / denominator.high
+    return core.ldexp(quotient + correction, numerator.exponent - denominator.exponent)
+}
+const func infinite_component<T: core.Floating>(_ value: T) -> T {
+    if core.is_infinite(value) { return core.copy_sign(T(1.0), value) }
+    return core.copy_sign(T(0.0), value)
+}
+const func finite_component<T: core.Floating>(_ value: T) -> T {
+    if value != value { return core.copy_sign(T(0.0), value) }
+    return value
+}
+const func complex_multiply<T: core.Floating>(_ a: T, _ b: T, _ c: T, _ d: T) -> Complex<T> {
+    if core.is_finite(a) && core.is_finite(b) && core.is_finite(c) && core.is_finite(d) {
+        return Complex<T>(real: complex_result(complex_products(a, c, -b, d)),
+            imaginary: complex_result(complex_products(a, d, b, c)))
+    }
+    let real = a * c - b * d
+    let imaginary = a * d + b * c
+    if real == real || imaginary == imaginary { return Complex<T>(real: real, imaginary: imaginary) }
+    var left_real = a
+    var left_imaginary = b
+    var right_real = c
+    var right_imaginary = d
+    var recover = false
+    if core.is_infinite(a) || core.is_infinite(b) {
+        left_real = infinite_component(a)
+        left_imaginary = infinite_component(b)
+        right_real = finite_component(c)
+        right_imaginary = finite_component(d)
+        recover = true
+    }
+    if core.is_infinite(c) || core.is_infinite(d) {
+        right_real = infinite_component(c)
+        right_imaginary = infinite_component(d)
+        left_real = finite_component(left_real)
+        left_imaginary = finite_component(left_imaginary)
+        recover = true
+    }
+    if recover {
+        return Complex<T>(real: T.infinity * (left_real * right_real - left_imaginary * right_imaginary),
+            imaginary: T.infinity * (left_real * right_imaginary + left_imaginary * right_real))
+    }
+    return Complex<T>(real: real, imaginary: imaginary)
+}
+const func complex_divide<T: core.Floating>(_ a: T, _ b: T, _ c: T, _ d: T) -> Complex<T> {
+    if core.is_finite(a) && core.is_finite(b) && core.is_finite(c) && core.is_finite(d) && (c != 0.0 || d != 0.0) {
+        let denominator = complex_products(c, c, d, d)
+        return Complex<T>(real: complex_quotient(complex_products(a, c, b, d), denominator),
+            imaginary: complex_quotient(complex_products(b, c, -a, d), denominator))
+    }
+    if c == 0.0 && d == 0.0 && (a == a || b == b) {
+        let infinity = core.copy_sign(T.infinity, c)
+        return Complex<T>(real: infinity * a, imaginary: infinity * b)
+    }
+    if (core.is_infinite(a) || core.is_infinite(b)) && core.is_finite(c) && core.is_finite(d) {
+        let left_real = infinite_component(a)
+        let left_imaginary = infinite_component(b)
+        return Complex<T>(real: T.infinity * (left_real * c + left_imaginary * d),
+            imaginary: T.infinity * (left_imaginary * c - left_real * d))
+    }
+    if (core.is_infinite(c) || core.is_infinite(d)) && core.is_finite(a) && core.is_finite(b) {
+        let right_real = infinite_component(c)
+        let right_imaginary = infinite_component(d)
+        let largest = core.maximum(core.abs(a), core.abs(b))
+        let exponent = core.frexp(largest).exponent
+        let left_real = core.ldexp(a, -exponent)
+        let left_imaginary = core.ldexp(b, -exponent)
+        return Complex<T>(real: T(0.0) * (left_real * right_real + left_imaginary * right_imaginary),
+            imaginary: T(0.0) * (left_imaginary * right_real - left_real * right_imaginary))
+    }
+    return Complex<T>(real: T.nan, imaginary: T.nan)
+}
+
+public struct Complex<T: core.Floating> {
+    public var real: T
+    public var imaginary: T
+
+    public const func conjugate() -> Self {
+        return Self(real: self.real, imaginary: -self.imaginary)
+    }
+    public const func magnitude() -> T { return hypot(self.real, self.imaginary) }
+    public const func phase() -> T { return atan2(self.imaginary, self.real) }
+    public const func plus(_ other: Self) -> Self {
+        return Self(real: self.real + other.real, imaginary: self.imaginary + other.imaginary)
+    }
+    public const func minus(_ other: Self) -> Self {
+        return Self(real: self.real - other.real, imaginary: self.imaginary - other.imaginary)
+    }
+    public const func negated() -> Self { return Self(real: -self.real, imaginary: -self.imaginary) }
+    public const func multiplied(_ other: Self) -> Self {
+        const if T == f64 {
+            let result = complex_multiply(f64(self.real), f64(self.imaginary), f64(other.real), f64(other.imaginary))
+            return Self(real: T(result.real), imaginary: T(result.imaginary))
+        } else {
+            let result = complex_multiply(f32(self.real), f32(self.imaginary), f32(other.real), f32(other.imaginary))
+            return Self(real: T(result.real), imaginary: T(result.imaginary))
+        }
+    }
+    public const func divided(_ other: Self) -> Self {
+        const if T == f64 {
+            let result = complex_divide(f64(self.real), f64(self.imaginary), f64(other.real), f64(other.imaginary))
+            return Self(real: T(result.real), imaginary: T(result.imaginary))
+        } else {
+            let result = complex_divide(f32(self.real), f32(self.imaginary), f32(other.real), f32(other.imaginary))
+            return Self(real: T(result.real), imaginary: T(result.imaginary))
+        }
+    }
+}
+extension Complex: core.Add {
+    public func add(_ other: borrowing Self) -> Self { return self.plus(other) }
+}
+extension Complex: core.Subtract {
+    public func subtract(_ other: borrowing Self) -> Self { return self.minus(other) }
+}
+extension Complex: core.Multiply {
+    public func multiply(_ other: borrowing Self) -> Self { return self.multiplied(other) }
+}
+extension Complex: core.Divide {
+    public func divide(_ other: borrowing Self) -> Self { return self.divided(other) }
+}
+extension Complex: core.Negate {
+    public func negate() -> Self { return self.negated() }
+}
+public const func polar<T: core.Floating>(_ magnitude: T, _ phase: T) -> Complex<T> {
+    return Complex<T>(real: magnitude * cos(phase), imaginary: magnitude * sin(phase))
+}

@@ -1,0 +1,4 @@
+public func char_from_u32(_ value: u32) -> Optional<Char> {
+    if value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) { return .none }
+    return .some(Char(value))
+}

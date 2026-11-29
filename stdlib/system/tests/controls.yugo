@@ -1,0 +1,94 @@
+import core
+import system
+import test
+
+@test func plovdiv_scripted_group_lifetime() -> Result<(), system.Error> {
+    var plovdiv_command = system.command("/plovdiv", arguments: [], allocator: core.allocator())?
+    plovdiv_command.new_process_group = true
+    var plovdiv_script = test.child_script(
+        command: plovdiv_command,
+        stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""),
+        status: system.ExitStatus(kind: .exited, code: 67)
+    )
+    plovdiv_script.duration_nanoseconds = 67
+    let plovdiv_clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let plovdiv_scripts = [plovdiv_script]
+    let plovdiv_process = test.scripted_process(
+        core.read_span(plovdiv_scripts),
+        clock: plovdiv_clock
+    )?
+    provide system.Process = plovdiv_process {
+        var plovdiv_child = plovdiv_command.spawn(allocator: core.allocator())?
+        plovdiv_child.terminate_group(force: true)?
+        let plovdiv_status = plovdiv_child.wait()?
+        test.expect_equal(plovdiv_status.kind, system.ExitKind.signaled)
+        test.expect_equal(plovdiv_status.code, 9)
+        test.expect_equal(
+            test.expect_err(plovdiv_child.terminate_group()).kind,
+            system.ErrorKind.not_found
+        )
+        test.expect_equal(
+            test.expect_err(system.Process.resource_limit(.open_files)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(
+                system.Process.set_resource_limit(
+                    .core_dump_bytes,
+                    system.ResourceLimits(soft: .finite(0), hard: .unlimited)
+                )
+            ).kind,
+            system.ErrorKind.unsupported
+        )
+    }
+    return .ok(())
+}
+@test func kotor_virtual_space_is_explicitly_unsupported() -> Result<(), system.Error> {
+    let kotor_files = test.virtual_files()
+    kotor_files.add("kotor", "67")
+    provide system.Files = kotor_files {
+        var kotor_file = system.Files.open_with(
+            core.string_bytes("kotor"),
+            options: system.OpenOptions(access: .read_write),
+            allocator: core.allocator()
+        )?
+        test.expect_equal(
+            test.expect_err(kotor_file.allocate_range(offset: 0, length: 67)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(kotor_file.zero_range(offset: 0, length: 67)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(kotor_file.punch_hole(offset: 0, length: 67)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(kotor_file.preallocate(additional_bytes: 67)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(system.shared_memory(size: 67)).kind,
+            system.ErrorKind.unsupported
+        )
+        test.expect_equal(
+            test.expect_err(kotor_file.zero_range(offset: 0, length: 0)).kind,
+            system.ErrorKind.invalid
+        )
+        test.expect_equal(
+            test.expect_err(kotor_file.preallocate(additional_bytes: -1)).kind,
+            system.ErrorKind.invalid
+        )
+    }
+    test.expect_false(
+        system.ResourceLimits(soft: .unlimited, hard: .finite(67)).is_valid(),
+        "soft cannot exceed hard"
+    )
+    test.expect_false(
+        system.ResourceLimits(soft: .finite(68), hard: .finite(67)).is_valid(),
+        "finite ordering"
+    )
+    return .ok(())
+}

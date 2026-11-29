@@ -1,0 +1,127 @@
+import core
+
+public struct FileIdentity: core.Equatable, core.Format {
+    public let device: UInt
+    public let inode: UInt
+}
+public struct FileTimestamp: core.Equatable, core.Format {
+    public let seconds: Int
+    public let nanoseconds: Int
+    public func is_valid() -> Bool {
+        return self.nanoseconds >= 0 && self.nanoseconds < 1000000000
+    }
+}
+public struct FileMetadata: core.Equatable, core.Format {
+    public let identity: FileIdentity
+    public let size: Int
+    public let allocated_bytes: Int
+    public let link_count: UInt
+    public let accessed: FileTimestamp
+    public let modified: FileTimestamp
+    public let changed: FileTimestamp
+    public let permissions: Int
+    public let kind: FileKind
+}
+@repr("C") struct NativeFileMetadata {
+    var device: UInt = 0
+    var inode: UInt = 0
+    var size: Int = 0
+    var allocated: Int = 0
+    var links: UInt = 0
+    var accessed_seconds: Int = 0
+    var accessed_nanoseconds: Int = 0
+    var modified_seconds: Int = 0
+    var modified_nanoseconds: Int = 0
+    var changed_seconds: Int = 0
+    var changed_nanoseconds: Int = 0
+    var permissions: Int = 0
+    var kind: Int = 0
+}
+@extern("C") unsafe func _yugo_sys_file_metadata(
+    _ descriptor: Int,
+    _ output: *mut NativeFileMetadata
+) -> i32
+@extern("C") unsafe func _yugo_sys_file_lock(_ descriptor: Int, _ operation: i32, _ blocking: i32)
+    -> i32
+@extern("C") unsafe func _yugo_sys_file_permissions(_ descriptor: Int, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_file_times(
+    _ descriptor: Int,
+    _ accessed_seconds: Int,
+    _ accessed_nanoseconds: Int,
+    _ modified_seconds: Int,
+    _ modified_nanoseconds: Int
+) -> i32
+func native_metadata(_ descriptor: Int) -> Result<FileMetadata, Error> {
+    var value = NativeFileMetadata()
+    unsafe {
+        status(_yugo_sys_file_metadata(descriptor, &value))?
+    }
+    return .ok(decoded_metadata(value))
+}
+func decoded_metadata(_ value: NativeFileMetadata) -> FileMetadata {
+    return FileMetadata(
+        identity: FileIdentity(device: value.device, inode: value.inode),
+        size: value.size,
+        allocated_bytes: value.allocated,
+        link_count: value.links,
+        accessed: FileTimestamp(
+            seconds: value.accessed_seconds,
+            nanoseconds: value.accessed_nanoseconds
+        ),
+        modified: FileTimestamp(
+            seconds: value.modified_seconds,
+            nanoseconds: value.modified_nanoseconds
+        ),
+        changed: FileTimestamp(
+            seconds: value.changed_seconds,
+            nanoseconds: value.changed_nanoseconds
+        ),
+        permissions: value.permissions,
+        kind: decoded_kind(i32(value.kind))
+    )
+}
+public enum FileLock {
+    case unlocked
+    case shared
+    case exclusive
+}
+func native_lock(_ descriptor: Int, _ lock: FileLock, _ blocking: Bool) -> Result<(), Error> {
+    let operation: i32 = switch lock { case .unlocked: 0 case .shared: 1 case .exclusive: 2 }
+    let wait: i32 = if blocking { 1 } else { 0 }
+    unsafe {
+        return status(_yugo_sys_file_lock(descriptor, operation, wait))
+    }
+}
+func native_file_times(_ descriptor: Int, _ accessed: FileTimestamp, _ modified: FileTimestamp)
+    -> Result<(), Error> {
+    if !accessed.is_valid() || !modified.is_valid() {
+        return .err(invalid())
+    }
+    unsafe {
+        return status(
+            _yugo_sys_file_times(
+                descriptor,
+                accessed.seconds,
+                accessed.nanoseconds,
+                modified.seconds,
+                modified.nanoseconds
+            )
+        )
+    }
+}
+func native_sparse_seek(_ descriptor: Int, _ offset: Int, _ hole: Bool) -> Result<Optional<Int>,
+    Error> {
+    if offset < 0 {
+        return .err(invalid())
+    }
+    let origin: i32 = if hole { 4 } else { 3 }
+    var result = 0
+    unsafe {
+        result = _yugo_sys_seek(descriptor, offset, origin)
+    }
+    // ENXIO is 6 on all supported hosts: no such data/hole at or after offset.
+    if result == -6 {
+        return .ok(.none)
+    }
+    return .ok(.some(amount(result)?))
+}

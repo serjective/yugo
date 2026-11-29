@@ -1,0 +1,103 @@
+import core
+import sync
+
+// The parent directory must prevent other users from replacing our entries
+// (e.g. a private directory or correctly configured sticky directory).
+public struct TemporaryFile {
+    private let parent_: Directory
+    // Thread-safe, so a temporary file or directory can be owned by a worker thread.
+    private let name_: sync.Array<u8>
+    private let allocator_: Allocator
+    private var file_: File
+    private var remove_: Bool
+    public func name() -> ReadSpan<u8> from self { return self.name_.span() }
+    public mutating func file() -> MutRef<File> from self { return inout self.file_ }
+    public mutating func keep() { self.remove_ = false }
+    public mutating func cleanup() -> Result<(), Error> {
+        _ = self.file_.close()
+        if self.remove_ {
+            self.parent_.remove(self.name_.span(), allocator: self.allocator_)?
+            self.remove_ = false
+        }
+        return .ok(())
+    }
+    deinit {
+        _ = self.file_.close()
+        if self.remove_ { _ = self.parent_.remove(self.name_.span(), allocator: self.allocator_) }
+    }
+}
+// Cleanup removes only an empty directory. Populate it explicitly and empty it before
+// cleanup(); a failed destructor cleanup leaves the directory for the caller to inspect.
+public struct TemporaryDirectory {
+    private let parent_: Directory
+    // Thread-safe, so a temporary file or directory can be owned by a worker thread.
+    private let name_: sync.Array<u8>
+    private let allocator_: Allocator
+    private let directory_: Directory
+    private var remove_: Bool
+    public func name() -> ReadSpan<u8> from self { return self.name_.span() }
+    public func directory() -> Ref<Directory> from self { return borrow self.directory_ }
+    public mutating func keep() { self.remove_ = false }
+    public mutating func cleanup() -> Result<(), Error> {
+        if self.remove_ {
+            self.parent_.remove(self.name_.span(), directory: true, allocator: self.allocator_)?
+            self.remove_ = false
+        }
+        return .ok(())
+    }
+    deinit {
+        if self.remove_ {
+            _ = self.parent_.remove(self.name_.span(), directory: true, allocator: self.allocator_)
+        }
+    }
+}
+func temporary_name(_ allocator: borrowing Allocator) -> Result<sync.Array<u8>, Error> uses Entropy {
+    var entropy: [u8; 16] = [0; 16]
+    Entropy.fill(core.write_span(&entropy))?
+    let digits = core.string_bytes("0123456789abcdef")
+    switch core.try_buffer<u8>(capacity: 37, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var name):
+            if !core.try_append_bytes(&name, core.string_bytes("yugo-")) { return .err(allocation()) }
+            for byte in entropy {
+                name.append(digits[Int(byte / 16)])
+                name.append(digits[Int(byte % 16)])
+            }
+            return .ok(sync_freeze_result(consume name)?)
+    }
+}
+public func temporary_file(parent: borrowing Directory, allocator: borrowing Allocator)
+    -> Result<TemporaryFile, Error> uses Entropy {
+    let retained = parent.directory(core.string_bytes("."), allocator: allocator)?
+    for _attempt in 0..<128 {
+        let name = temporary_name(allocator)?
+        switch retained.open(name.span(), options: OpenOptions(access: .read_write,
+            creation: .create_new, permissions: 384), allocator: allocator) {
+            case .ok(let file):
+                return .ok(TemporaryFile(parent_: consume retained, name_: consume name,
+                    allocator_: allocator, file_: consume file, remove_: true))
+            case .err(let failure): if failure.kind != .exists { return .err(failure) }
+        }
+    }
+    return .err(Error(kind: .resource_exhausted, native_code: 0))
+}
+public func temporary_directory(parent: borrowing Directory, allocator: borrowing Allocator)
+    -> Result<TemporaryDirectory, Error> uses Entropy {
+    let retained = parent.directory(core.string_bytes("."), allocator: allocator)?
+    for _attempt in 0..<128 {
+        let name = temporary_name(allocator)?
+        switch retained.create_directory(name.span(), permissions: 448, allocator: allocator) {
+            case .err(let failure): if failure.kind != .exists { return .err(failure) }
+            case .ok(_):
+                switch retained.directory(name.span(), allocator: allocator) {
+                    case .err(let failure):
+                        _ = retained.remove(name.span(), directory: true, allocator: allocator)
+                        return .err(failure)
+                    case .ok(let opened):
+                        return .ok(TemporaryDirectory(parent_: consume retained, name_: consume name,
+                            allocator_: allocator, directory_: consume opened, remove_: true))
+                }
+        }
+    }
+    return .err(Error(kind: .resource_exhausted, native_code: 0))
+}

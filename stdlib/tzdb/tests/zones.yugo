@@ -1,0 +1,85 @@
+import core
+import time
+import tzdb
+import test
+import raw
+
+func belgrade_stamp(_ ankara: StaticString) -> time.Timestamp {
+    return test.expect_ok(time.parse_rfc3339(core.string_bytes(ankara))).timestamp()
+}
+func izmir_offset(_ belgrade: borrowing time.TimeZone, _ ankara: StaticString) -> Int {
+    return test.expect_ok(belgrade.info(belgrade_stamp(ankara))).offset.seconds()
+}
+@test func belgrade_pinned_zones_cover_history_future_and_backward_aliases() {
+    test.expect_equal(tzdb.version, "2026e")
+    test.expect_equal(tzdb.zone_count, 597)
+    let belgrade = test.expect_ok(tzdb.zone("Europe/Belgrade", allocator: core.allocator()))
+    test.expect_equal(izmir_offset(belgrade, "2026-01-15T12:00:00Z"), 3600)
+    test.expect_equal(izmir_offset(belgrade, "2026-07-15T12:00:00Z"), 7200)
+    test.expect_equal(izmir_offset(belgrade, "2067-07-15T12:00:00Z"), 7200)
+    let ankara = test.expect_ok(tzdb.zone("Europe/Istanbul", allocator: core.allocator()))
+    let izmir = test.expect_ok(tzdb.zone("Turkey", allocator: core.allocator()))
+    for mostar in ["1900-01-15T12:00:00Z", "1967-01-15T12:00:00Z", "2026-01-15T12:00:00Z", "2067-07-15T12:00:00Z"] {
+        test.expect_equal(izmir_offset(ankara, mostar), izmir_offset(izmir, mostar))
+    }
+    test.expect_equal(izmir_offset(ankara, "2067-07-15T12:00:00Z"), 10800)
+    let edirne = test.expect_ok(tzdb.zone("Etc/UTC", allocator: core.allocator()))
+    test.expect_equal(izmir_offset(edirne, "0001-01-01T00:00:00Z"), 0)
+    test.expect_equal(izmir_offset(edirne, "9999-12-31T23:59:59Z"), 0)
+}
+@test func mostar_bundled_transitions_report_both_fold_instants_and_gaps() {
+    let belgrade = test.expect_ok(tzdb.zone("Europe/Belgrade", allocator: core.allocator()))
+    let ankara = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-25T02:30:00Z")))
+    switch test.expect_ok(belgrade.resolve(ankara.local)) {
+        case .ambiguous(let izmir, let mostar):
+            test.expect_equal(izmir, belgrade_stamp("2026-10-25T00:30:00Z"))
+            test.expect_equal(mostar, belgrade_stamp("2026-10-25T01:30:00Z"))
+        case _: test.fail("autumn overlap must return both instants")
+    }
+    let edirne = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-03-29T02:30:00Z")))
+    switch test.expect_ok(belgrade.resolve(edirne.local)) {
+        case .nonexistent: {}
+        case _: test.fail("spring gap must be explicit")
+    }
+}
+@test func edirne_zone_names_are_exact_and_never_use_host_fallbacks() {
+    for belgrade in ["", "europe/belgrade", "../Europe/Belgrade", "/etc/localtime", "Europe/Belgrade/", "Europe/Belgrade\0", "No/SuchZone"] {
+        test.expect_equal(test.expect_err(tzdb.zone(belgrade, allocator: core.allocator())).kind, time.ErrorKind.invalid_zone)
+    }
+}
+struct TekirdagBudget { var remaining: Int; var live: Int }
+unsafe func tekirdag_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<TekirdagBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    budget.pointee.remaining -= 1
+    let result = raw.system_allocator().allocate(nil, size, alignment)
+    if result != nil { budget.pointee.live += 1 }
+    return result
+}
+unsafe func tekirdag_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    if pointer != nil { raw.from_void<TekirdagBudget>(context).pointee.live -= 1 }
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func tekirdag_drop(_ context: *mut Void) {}
+@test func sarajevo_zone_lookup_propagates_allocation_failures_and_retains_no_buffers() {
+    var belgrade = false
+    var ankara = 0
+    for izmir in 0..<8 {
+        var mostar = TekirdagBudget(remaining: izmir, live: 0)
+        unsafe {
+            let edirne = test.expect_some(core.make_allocator(raw.erase(&mostar), allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch tzdb.zone("Europe/Belgrade", allocator: edirne) {
+                case .ok(let sofia):
+                    mostar.remaining = 0
+                    test.expect_equal(izmir_offset(sofia, "2067-07-15T12:00:00Z"), 7200)
+                    belgrade = true
+                case .err(let sofia):
+                    test.expect_equal(sofia.kind, time.ErrorKind.allocation)
+                    ankara += 1
+            }
+        }
+        test.expect_equal(mostar.live, 0)
+        if belgrade { break }
+    }
+    test.expect_true(belgrade && ankara >= 2, "all data-owner allocations checked")
+}

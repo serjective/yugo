@@ -1,0 +1,1282 @@
+import builtin
+
+// Regions are not Sync: even shared-borrow allocation advances an unsynchronized cursor.
+
+// Fixed regions store only the first four fields and have no grow callback.
+// Keep allocation behind callbacks so fixed-region code needs no runtime allocator.
+struct RegionState {
+    // The next free byte of the current storage, which ends at the address `limit`. A zero
+    // limit marks a region frozen by an open sub-region.
+    var cursor: *mut u8
+    var limit: UInt
+    var alignment: UInt
+    var grow: unsafe (*mut RegionState, UInt, UInt) -> *mut u8
+    var free: unsafe (*mut RegionState) -> Void
+    var context: *mut Void
+    var chunks: *mut RegionChunk
+    var next_capacity: Int
+}
+struct RegionChunk {
+    var previous: *mut RegionChunk
+    var capacity: Int
+    var alignment: Int
+    var header: Int
+}
+const region_default_capacity: Int = 4096
+const region_maximum_step: Int = 1048576
+const region_chunk_header: Int = 32
+const region_chunk_alignment: Int = 16
+const region_state_bytes: Int = 64
+const fixed_state_bytes: Int = 32
+
+public noncopyable struct Region {
+    private let state_: *mut RegionState
+    private let upstream_: Allocator
+    // Written by reset(): the bump state is reached through a raw pointer, so this write is
+    // what tells callers' borrow checking that reset() invalidates the region's contents.
+    private var resets_: Int
+
+    @inline(.always)
+    public safe func try_new<T: ?Storable>(_ value: T) -> Result<Local<T>, T> from (self, value) {
+        unsafe {
+            let pointer = region_allocate(
+                self.state_,
+                UInt(builtin.raw_size<T>()),
+                UInt(builtin.raw_alignment<T>())
+            )
+            if pointer == nil {
+                return .err(consume value)
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return .ok(builtin.raw_anchored_local<T, Region>(slot, self))
+        }
+    }
+    @inline(.always)
+    public safe func new<T: ?Storable>(_ value: T) -> Local<T> from (self, value) {
+        unsafe {
+            let pointer = region_allocate(
+                self.state_,
+                UInt(builtin.raw_size<T>()),
+                UInt(builtin.raw_alignment<T>())
+            )
+            if pointer == nil {
+                drop(value)
+                builtin.trap("region allocation failed")
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return builtin.raw_anchored_local<T, Region>(slot, self)
+        }
+    }
+    public safe func share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local {
+        return builtin.raw_local_share<T>(consume local)
+    }
+    public safe func vector<T: ?Storable>(capacity: Int = 0) -> LocalVector<T> from self {
+        unsafe {
+            // The header first, so the elements are the region's last allocation and can
+            // grow in place.
+            let storage = self.new(
+                LocalVectorStorage<T>(elements: nil, count: 0, capacity: 0, state: self.state_)
+            )
+            let header: *mut LocalVectorStorage<T> = &storage.pointee
+            if capacity > 0 && !local_reserve<T>(header, capacity) {
+                builtin.trap("region allocation failed")
+            }
+            return LocalVector<T>(storage_: consume storage)
+        }
+    }
+    public safe func sub_region() -> SubRegion from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, Region>(
+                builtin.raw_cast_const<RegionState,
+                    u8>(builtin.raw_as_const<RegionState>(self.state_)),
+                self
+            )
+            return open_sub_region(self.state_, anchor)
+        }
+    }
+    @inline(.always)
+    public safe func handle() -> RegionHandle from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, Region>(
+                builtin.raw_cast_const<RegionState,
+                    u8>(builtin.raw_as_const<RegionState>(self.state_)),
+                self
+            )
+            return RegionHandle(state_: self.state_, anchor_: anchor)
+        }
+    }
+    // Forgets every allocation and keeps the first chunk. Exclusive access to the region
+    // means no Local or view of it is still in use.
+    public safe mutating func reset() {
+        self.resets_ = self.resets_ &+ 1
+        unsafe {
+            region_reset(self.state_)
+        }
+    }
+    deinit {
+        unsafe {
+            region_free_chunks(self.state_)
+        }
+    }
+}
+
+unsafe func region_chunk(_ context: *mut Void, _ capacity: Int, _ alignment: Int)
+    -> *mut RegionChunk {
+    var header = region_chunk_header
+    if alignment > header {
+        header = alignment
+    }
+    if capacity > Int.max_value - header {
+        return nil
+    }
+    let block = builtin.raw_allocator_allocate(
+        context,
+        UInt(capacity + header),
+        UInt(alignment)
+    )
+    if block == nil {
+        return nil
+    }
+    let chunk = builtin.raw_from_void<RegionChunk>(block)
+    chunk.pointee.previous = nil
+    chunk.pointee.capacity = capacity
+    chunk.pointee.alignment = alignment
+    chunk.pointee.header = header
+    return chunk
+}
+unsafe func region_chunk_bytes(_ chunk: *mut RegionChunk) -> *mut u8 {
+    return builtin.raw_offset<u8>(
+        builtin.raw_cast<RegionChunk, u8>(chunk),
+        chunk.pointee.header
+    )
+}
+@inline(.always)
+unsafe func region_allocate(_ state: *mut RegionState, _ size: UInt, _ alignment: UInt) -> *mut u8 {
+    if alignment > 8 && alignment > state.pointee.alignment {
+        return region_slow(state, size, alignment)
+    }
+    let cursor = state.pointee.cursor
+    let mask = alignment &- 1
+    let address = builtin.raw_address<u8>(builtin.raw_as_const<u8>(cursor))
+    let start = (address &+ mask) & ~mask
+    let end = start &+ size
+    if start >= address && end >= start && end <= state.pointee.limit {
+        state.pointee.cursor = builtin.raw_with_address<u8>(cursor, end)
+        return builtin.raw_with_address<u8>(cursor, start)
+    }
+    return region_slow(state, size, alignment)
+}
+@cold
+@inline(.never)
+unsafe func region_slow(_ state: *mut RegionState, _ size: UInt, _ alignment: UInt) -> *mut u8 {
+    if state.pointee.limit == 0 {
+        // Only region_empty has no cursor; every other state with a zero limit is frozen.
+        if state.pointee.cursor == nil {
+            return nil
+        }
+        builtin.trap("a region cannot allocate while a sub-region of it is open")
+    }
+    if state.pointee.grow == nil || size > 4611686018427387904 {
+        return nil
+    }
+    return state.pointee.grow(state, size, alignment)
+}
+unsafe func region_grow(_ state: *mut RegionState, _ size: UInt, _ alignment: UInt) -> *mut u8 {
+    var chunk_alignment = region_chunk_alignment
+    if Int(alignment) > chunk_alignment {
+        chunk_alignment = Int(alignment)
+    }
+    var capacity = state.pointee.next_capacity
+    if capacity < Int(size) {
+        capacity = Int(size)
+    }
+    let chunk = region_chunk(state.pointee.context, capacity, chunk_alignment)
+    if chunk == nil {
+        return nil
+    }
+    chunk.pointee.previous = state.pointee.chunks
+    state.pointee.chunks = chunk
+    region_enter_chunk(state, chunk, 0)
+    if state.pointee.next_capacity < region_maximum_step {
+        state.pointee.next_capacity = state.pointee.next_capacity * 2
+    }
+    return region_allocate(state, size, alignment)
+}
+// Frees every chunk the state took. A Region's state lives in its oldest chunk, so nothing
+// reads the state after this.
+unsafe func region_free_chunks(_ state: *mut RegionState) {
+    let context = state.pointee.context
+    var chunk = state.pointee.chunks
+    while chunk != nil {
+        let previous = chunk.pointee.previous
+        builtin.raw_allocator_deallocate(
+            context,
+            builtin.raw_erase<RegionChunk>(chunk),
+            UInt(chunk.pointee.capacity + chunk.pointee.header),
+            UInt(chunk.pointee.alignment)
+        )
+        chunk = previous
+    }
+}
+unsafe func region_extend(_ state: *mut RegionState, _ pointer: *mut u8, _ old: UInt, _ new: UInt)
+    -> Bool {
+    let start = builtin.raw_address<u8>(builtin.raw_as_const<u8>(pointer))
+    let cursor = builtin.raw_address<u8>(builtin.raw_as_const<u8>(state.pointee.cursor))
+    let end = start &+ new
+    if start &+ old != cursor || end < start || end > state.pointee.limit {
+        return false
+    }
+    state.pointee.cursor = builtin.raw_with_address<u8>(state.pointee.cursor, end)
+    return true
+}
+unsafe func region_enter_chunk(_ state: *mut RegionState, _ chunk: *mut RegionChunk, _ used: Int) {
+    let bytes = region_chunk_bytes(chunk)
+    state.pointee.cursor = builtin.raw_offset<u8>(bytes, used)
+    state.pointee.limit = builtin.raw_address<u8>(builtin.raw_as_const<u8>(bytes)) &+
+        UInt(chunk.pointee.capacity)
+    state.pointee.alignment = UInt(chunk.pointee.alignment)
+}
+unsafe func region_reset(_ state: *mut RegionState) {
+    let context = state.pointee.context
+    var chunk = state.pointee.chunks
+    while chunk.pointee.previous != nil {
+        let previous = chunk.pointee.previous
+        builtin.raw_allocator_deallocate(
+            context,
+            builtin.raw_erase<RegionChunk>(chunk),
+            UInt(chunk.pointee.capacity + chunk.pointee.header),
+            UInt(chunk.pointee.alignment)
+        )
+        chunk = previous
+    }
+    state.pointee.chunks = chunk
+    region_enter_chunk(state, chunk, region_state_bytes)
+}
+
+public func try_region(capacity: Int, allocator: Allocator) -> Optional<Region> {
+    // Both the first chunk and its doubled growth request must fit in Int.
+    if capacity > Int.max_value / 2 {
+        return .none
+    }
+    var bytes = capacity
+    if bytes < region_state_bytes {
+        bytes = region_state_bytes
+    }
+    unsafe {
+        let context = builtin.raw_allocator_borrow(allocator)
+        let chunk = region_chunk(context, bytes + region_state_bytes, region_chunk_alignment)
+        if chunk == nil {
+            return .none
+        }
+        let state = builtin.raw_cast<u8, RegionState>(region_chunk_bytes(chunk))
+        builtin.raw_initialize<RegionState>(
+            state,
+            RegionState(
+                cursor: nil,
+                limit: 0,
+                alignment: 0,
+                grow: region_grow,
+                free: region_free_chunks,
+                context: context,
+                chunks: chunk,
+                next_capacity: bytes * 2
+            )
+        )
+        region_enter_chunk(state, chunk, region_state_bytes)
+        return .some(Region(state_: state, upstream_: consume allocator, resets_: 0))
+    }
+}
+public func region(capacity: Int = region_default_capacity) -> Region {
+    switch try_region(capacity: capacity, allocator: allocator()) {
+        case .some(let made):
+            return consume made
+        case .none:
+            builtin.trap("region allocation failed")
+    }
+}
+
+public scoped struct FixedRegion {
+    private let state_: *mut RegionState
+    // Keeps the caller's storage borrowed: it cannot be written or moved while the region
+    // lives. The region itself writes it only through its state.
+    private let anchor_: Ref<u8>
+
+    @inline(.always)
+    public safe func try_new<T: ?Storable>(_ value: T) -> Result<Local<T>, T> from (self, value) {
+        unsafe {
+            let pointer = fixed_allocate(
+                self.state_,
+                UInt(builtin.raw_size<T>()),
+                UInt(builtin.raw_alignment<T>())
+            )
+            if pointer == nil {
+                return .err(consume value)
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return .ok(builtin.raw_anchored_local<T, FixedRegion>(slot, self))
+        }
+    }
+    @inline(.always)
+    public safe func new<T: ?Storable>(_ value: T) -> Local<T> from (self, value) {
+        switch self.try_new<T>(consume value) {
+            case .ok(let local):
+                return consume local
+            case .err(let original):
+                drop(original)
+                builtin.trap("fixed region is full")
+        }
+    }
+    public safe func share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local {
+        return builtin.raw_local_share<T>(consume local)
+    }
+    public safe func try_vector<T: ?Storable>(capacity: Int = 0) -> Optional<LocalVector<T>>
+        from self {
+        unsafe {
+            let empty = LocalVectorStorage<T>(
+                elements: nil,
+                count: 0,
+                capacity: 0,
+                state: self.state_
+            )
+            switch self.try_new<LocalVectorStorage<T>>(consume empty) {
+                case .ok(let storage):
+                    let header: *mut LocalVectorStorage<T> = &storage.pointee
+                    if capacity > 0 && !local_reserve<T>(header, capacity) {
+                        return .none
+                    }
+                    return .some(LocalVector<T>(storage_: consume storage))
+                case .err(let back):
+                    _ = builtin.raw_manual<LocalVectorStorage<T>>(consume back)
+                    return .none
+            }
+        }
+    }
+    public safe func sub_region() -> SubRegion from self {
+        unsafe {
+            // The state can be nil. The backing anchor always supplies an address.
+            let anchor = builtin.raw_anchored_ref<u8, FixedRegion>(&self.anchor_.pointee, self)
+            return open_sub_region(self.state_, anchor)
+        }
+    }
+    @inline(.always)
+    public safe func handle() -> RegionHandle from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, FixedRegion>(&self.anchor_.pointee, self)
+            return RegionHandle(state_: handle_state(self.state_), anchor_: anchor)
+        }
+    }
+    public safe func remaining() -> Int {
+        unsafe {
+            if self.state_ == nil || self.state_.pointee.limit == 0 {
+                return 0
+            }
+            let cursor = builtin.raw_address<u8>(
+                builtin.raw_as_const<u8>(self.state_.pointee.cursor)
+            )
+            return Int(self.state_.pointee.limit &- cursor)
+        }
+    }
+}
+// A fixed region's allocation: the bump of region_allocate without growth, so that code
+// using only fixed regions never reaches an allocator (@no_alloc).
+@inline(.always)
+unsafe func fixed_allocate(_ state: *mut RegionState, _ size: UInt, _ alignment: UInt) -> *mut u8 {
+    if state == nil {
+        return nil
+    }
+    let cursor = state.pointee.cursor
+    let mask = alignment &- 1
+    let address = builtin.raw_address<u8>(builtin.raw_as_const<u8>(cursor))
+    let start = (address &+ mask) & ~mask
+    let end = start &+ size
+    if alignment > state.pointee.alignment || start < address || end < start ||
+        end > state.pointee.limit {
+        if state.pointee.limit == 0 {
+            builtin.trap("a region cannot allocate while a sub-region of it is open")
+        }
+        return nil
+    }
+    state.pointee.cursor = builtin.raw_with_address<u8>(cursor, end)
+    return builtin.raw_with_address<u8>(cursor, start)
+}
+public func fixed_region<S: AnyBitsValid>(over storage: inout S) -> FixedRegion from storage {
+    unsafe {
+        let whole: *mut S = &storage
+        let base = builtin.raw_cast<S, u8>(whole)
+        let anchor = builtin.raw_anchored_ref<u8, S>(builtin.raw_as_const<u8>(base), storage)
+        let size = builtin.raw_size<S>()
+        let alignment = builtin.raw_alignment<S>()
+        if size < fixed_state_bytes || alignment < 8 {
+            return FixedRegion(state_: nil, anchor_: anchor)
+        }
+        let state = builtin.raw_cast<u8, RegionState>(base)
+        state.pointee.cursor = builtin.raw_offset<u8>(base, fixed_state_bytes)
+        state.pointee.limit = builtin.raw_address<u8>(builtin.raw_as_const<u8>(base)) &+
+            UInt(size)
+        state.pointee.alignment = UInt(alignment)
+        // No growth: a nil `grow`, and the fields after it never exist.
+        state.pointee.grow = nil
+        return FixedRegion(state_: state, anchor_: anchor)
+    }
+}
+
+// A zero limit freezes parent allocation while a sub-region is open; existing parent
+// values remain valid until the sub-region returns its storage.
+public scoped struct SubRegion {
+    private let state_: *mut RegionState
+    private let parent_: *mut RegionState
+    private let saved_cursor_: *mut u8
+    private let saved_limit_: UInt
+    private let saved_alignment_: UInt
+    // Keeps the parent borrowed until the sub-region closes.
+    private let anchor_: Ref<u8>
+    // Its deinit makes it a scoped owner: values allocated in it, and sub-regions of it,
+    // borrow the sub-region itself, whose memory ends when it closes, not only its parent.
+
+    @inline(.always)
+    public safe func try_new<T: ?Storable>(_ value: T) -> Result<Local<T>, T> from (self, value) {
+        unsafe {
+            if self.state_ == nil {
+                return .err(consume value)
+            }
+            let pointer = region_allocate(
+                self.state_,
+                UInt(builtin.raw_size<T>()),
+                UInt(builtin.raw_alignment<T>())
+            )
+            if pointer == nil {
+                return .err(consume value)
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return .ok(builtin.raw_anchored_local<T, SubRegion>(slot, self))
+        }
+    }
+    @inline(.always)
+    public safe func new<T: ?Storable>(_ value: T) -> Local<T> from (self, value) {
+        switch self.try_new<T>(consume value) {
+            case .ok(let local):
+                return consume local
+            case .err(let original):
+                drop(original)
+                builtin.trap("region allocation failed")
+        }
+    }
+    public safe func share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local {
+        return builtin.raw_local_share<T>(consume local)
+    }
+    public safe func try_vector<T: ?Storable>(capacity: Int = 0) -> Optional<LocalVector<T>>
+        from self {
+        unsafe {
+            if self.state_ == nil {
+                return .none
+            }
+            let empty = LocalVectorStorage<T>(
+                elements: nil,
+                count: 0,
+                capacity: 0,
+                state: self.state_
+            )
+            switch self.try_new<LocalVectorStorage<T>>(consume empty) {
+                case .ok(let storage):
+                    let header: *mut LocalVectorStorage<T> = &storage.pointee
+                    if capacity > 0 && !local_reserve<T>(header, capacity) {
+                        return .none
+                    }
+                    return .some(LocalVector<T>(storage_: consume storage))
+                case .err(let back):
+                    _ = builtin.raw_manual<LocalVectorStorage<T>>(consume back)
+                    return .none
+            }
+        }
+    }
+    public safe func vector<T: ?Storable>(capacity: Int = 0) -> LocalVector<T> from self {
+        switch self.try_vector<T>(capacity: capacity) {
+            case .some(let made):
+                return consume made
+            case .none:
+                builtin.trap("region allocation failed")
+        }
+    }
+    public safe func sub_region() -> SubRegion from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, SubRegion>(&self.anchor_.pointee, self)
+            return open_sub_region(self.state_, anchor)
+        }
+    }
+    @inline(.always)
+    public safe func handle() -> RegionHandle from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, SubRegion>(&self.anchor_.pointee, self)
+            return RegionHandle(state_: handle_state(self.state_), anchor_: anchor)
+        }
+    }
+    deinit {
+        unsafe {
+            close_sub_region(
+                self.state_,
+                self.parent_,
+                self.saved_cursor_,
+                self.saved_limit_,
+                self.saved_alignment_
+            )
+        }
+    }
+}
+const sub_state_bytes: Int = 64
+
+unsafe func open_sub_region(_ parent: *mut RegionState, _ anchor: Ref<u8>) -> SubRegion
+    from anchor {
+    if parent == nil {
+        return SubRegion(
+            state_: nil,
+            parent_: nil,
+            saved_cursor_: nil,
+            saved_limit_: 0,
+            saved_alignment_: 0,
+            anchor_: anchor
+        )
+    }
+    let limit = parent.pointee.limit
+    if limit == 0 {
+        builtin.trap("a region has one open sub-region at a time")
+    }
+    let cursor = parent.pointee.cursor
+    let alignment = parent.pointee.alignment
+    let bytes = region_allocate(parent, UInt(sub_state_bytes), 8)
+    var state: *mut RegionState = nil
+    if bytes != nil {
+        state = builtin.raw_cast<u8, RegionState>(bytes)
+        let growable = parent.pointee.grow != nil
+        var context: *mut Void = nil
+        var next_capacity = 0
+        if growable {
+            context = parent.pointee.context
+            next_capacity = parent.pointee.next_capacity
+        }
+        builtin.raw_initialize<RegionState>(
+            state,
+            RegionState(
+                cursor: parent.pointee.cursor,
+                limit: parent.pointee.limit,
+                alignment: parent.pointee.alignment,
+                grow: parent.pointee.grow,
+                free: nil,
+                context: context,
+                chunks: nil,
+                next_capacity: next_capacity
+            )
+        )
+        if growable {
+            state.pointee.free = parent.pointee.free
+        }
+    }
+    parent.pointee.limit = 0
+    return SubRegion(
+        state_: state,
+        parent_: parent,
+        saved_cursor_: cursor,
+        saved_limit_: limit,
+        saved_alignment_: alignment,
+        anchor_: anchor
+    )
+}
+unsafe func close_sub_region(
+    _ state: *mut RegionState,
+    _ parent: *mut RegionState,
+    _ cursor: *mut u8,
+    _ limit: UInt,
+    _ alignment: UInt
+) {
+    // The chunks the sub-region took; its state may live in the parent's storage, which the
+    // rewind below gives back.
+    if state != nil && state.pointee.grow != nil && state.pointee.chunks != nil {
+        state.pointee.free(state)
+    }
+    if parent != nil {
+        parent.pointee.cursor = cursor
+        parent.pointee.limit = limit
+        parent.pointee.alignment = alignment
+    }
+}
+
+public scoped struct RegionHandle {
+    // Never nil: a region without state (too small fixed storage, a sub-region with nowhere
+    // to put its state) hands out region_empty.
+    private let state_: *mut RegionState
+    // Keeps the region borrowed while the handle, or anything allocated through it, lives.
+    private let anchor_: Ref<u8>
+
+    @inline(.always)
+    public safe func try_new<T: ?Storable>(_ value: T) -> Result<Local<T>, T> from (self, value) {
+        unsafe {
+            // A zero-size value takes no bytes, which region_empty's fast path would accept
+            // (the test folds away for every other type).
+            if builtin.raw_size<T>() == 0 && self.state_.pointee.cursor == nil {
+                return .err(consume value)
+            }
+            let pointer = region_allocate(
+                self.state_,
+                UInt(builtin.raw_size<T>()),
+                UInt(builtin.raw_alignment<T>())
+            )
+            if pointer == nil {
+                return .err(consume value)
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return .ok(builtin.raw_anchored_local<T, RegionHandle>(slot, self))
+        }
+    }
+    @inline(.always)
+    public safe func new<T: ?Storable>(_ value: T) -> Local<T> from (self, value) {
+        unsafe {
+            var pointer: *mut u8 = nil
+            if builtin.raw_size<T>() != 0 || self.state_.pointee.cursor != nil {
+                pointer = region_allocate(
+                    self.state_,
+                    UInt(builtin.raw_size<T>()),
+                    UInt(builtin.raw_alignment<T>())
+                )
+            }
+            if pointer == nil {
+                drop(value)
+                builtin.trap("region allocation failed")
+            }
+            let slot = builtin.raw_cast<u8, T>(pointer)
+            builtin.raw_initialize<T>(slot, consume value)
+            return builtin.raw_anchored_local<T, RegionHandle>(slot, self)
+        }
+    }
+    public safe func share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local {
+        return builtin.raw_local_share<T>(consume local)
+    }
+    public safe func try_vector<T: ?Storable>(capacity: Int = 0) -> Optional<LocalVector<T>>
+        from self {
+        unsafe {
+            let empty = LocalVectorStorage<T>(
+                elements: nil,
+                count: 0,
+                capacity: 0,
+                state: self.state_
+            )
+            switch self.try_new<LocalVectorStorage<T>>(consume empty) {
+                case .ok(let storage):
+                    let header: *mut LocalVectorStorage<T> = &storage.pointee
+                    if capacity > 0 && !local_reserve<T>(header, capacity) {
+                        return .none
+                    }
+                    return .some(LocalVector<T>(storage_: consume storage))
+                case .err(let back):
+                    _ = builtin.raw_manual<LocalVectorStorage<T>>(consume back)
+                    return .none
+            }
+        }
+    }
+    public safe func vector<T: ?Storable>(capacity: Int = 0) -> LocalVector<T> from self {
+        switch self.try_vector<T>(capacity: capacity) {
+            case .some(let made):
+                return consume made
+            case .none:
+                builtin.trap("region allocation failed")
+        }
+    }
+    public safe func sub_region() -> SubRegion from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, RegionHandle>(&self.anchor_.pointee, self)
+            if self.state_.pointee.cursor == nil {
+                return open_sub_region(nil, anchor)
+            }
+            return open_sub_region(self.state_, anchor)
+        }
+    }
+    @inline(.always)
+    public safe func handle() -> RegionHandle from self {
+        return self
+    }
+    public unsafe func allocate_bytes(count: Int, alignment: Int) -> *mut u8 {
+        if count < 0 || alignment <= 0 || (alignment & (alignment - 1)) != 0 {
+            return nil
+        }
+        // A region without state never allocates (and its shared state is never written).
+        if self.state_.pointee.cursor == nil {
+            return nil
+        }
+        return region_allocate(self.state_, UInt(count), UInt(alignment))
+    }
+    public unsafe func extend_bytes(_ pointer: *mut u8, from old: Int, to new: Int) -> Bool {
+        if old < 0 || new < old || pointer == nil || self.state_.pointee.cursor == nil {
+            return false
+        }
+        return region_extend(self.state_, pointer, UInt(old), UInt(new))
+    }
+
+    public safe func try_map_seeded<K: Hashable, V: ?Storable>(capacity: Int, seed: HashSeed)
+        -> Optional<LocalMap<K, V>> from self {
+        unsafe {
+            let empty = LocalMapStorage<K, V>(
+                keys: nil,
+                values: nil,
+                hashes: nil,
+                controls: nil,
+                size: 0,
+                buckets: 0,
+                seed: seed,
+                state: self.state_
+            )
+            switch self.try_new<LocalMapStorage<K, V>>(consume empty) {
+                case .ok(let storage):
+                    let header: *mut LocalMapStorage<K, V> = &storage.pointee
+                    if capacity > 0 && !local_map_grow<K, V>(header, capacity) {
+                        return .none
+                    }
+                    return .some(LocalMap<K, V>(storage_: consume storage))
+                case .err(let back):
+                    _ = builtin.raw_manual<LocalMapStorage<K, V>>(consume back)
+                    return .none
+            }
+        }
+    }
+    public safe func try_map<K: Hashable, V: ?Storable>(capacity: Int = 0)
+        -> Optional<LocalMap<K, V>> from self {
+        return self.try_map_seeded<K, V>(capacity: capacity, seed: random_hash_seed())
+    }
+    public safe func map<K: Hashable, V: ?Storable>(capacity: Int = 0) -> LocalMap<K, V> from self {
+        switch self.try_map<K, V>(capacity: capacity) {
+            case .some(let made):
+                return consume made
+            case .none:
+                builtin.trap("region allocation failed")
+        }
+    }
+}
+// All allocation paths must leave this shared empty state untouched.
+static var region_empty: RegionState = RegionState(
+    cursor: nil,
+    limit: 0,
+    alignment: 0,
+    grow: nil,
+    free: nil,
+    context: nil,
+    chunks: nil,
+    next_capacity: 0
+)
+@inline(.always)
+unsafe func handle_state(_ state: *mut RegionState) -> *mut RegionState {
+    if state == nil {
+        return &region_empty
+    }
+    return state
+}
+
+@needs_drop(T)
+noncopyable struct LocalVectorStorage<T: ?Storable> {
+    var elements: *mut T
+    var count: Int
+    var capacity: Int
+    var state: *mut RegionState
+    deinit {
+        unsafe {
+            var index = self.count
+            while index > 0 {
+                index -= 1
+                builtin.raw_destroy<T>(local_element<T>(self.elements, index))
+            }
+        }
+    }
+}
+@inline(.always)
+unsafe func local_element<T: ?Storable>(_ elements: *mut T, _ index: Int) -> *mut T {
+    return builtin.raw_cast<u8, T>(
+        builtin.raw_offset<u8>(
+            builtin.raw_cast<T, u8>(elements),
+            index * builtin.raw_stride<T>()
+        )
+    )
+}
+unsafe func local_reserve<T: ?Storable>(_ storage: *mut LocalVectorStorage<T>, _ minimum: Int)
+    -> Bool {
+    let count = storage.pointee.count
+    let capacity = storage.pointee.capacity
+    if minimum <= capacity {
+        return true
+    }
+    let stride = builtin.raw_stride<T>()
+    var grown = Int.max_value
+    if capacity <= Int.max_value / 2 {
+        grown = capacity * 2
+    }
+    if grown < minimum {
+        grown = minimum
+    }
+    if grown < 4 {
+        grown = 4
+    }
+    if stride != 0 && grown > 4611686018427387903 / stride {
+        return false
+    }
+    let elements = builtin.raw_cast<T, u8>(storage.pointee.elements)
+    if elements != nil && region_extend(
+        storage.pointee.state,
+        elements,
+        UInt(capacity * stride),
+        UInt(grown * stride)
+    ) {
+        storage.pointee.capacity = grown
+        return true
+    }
+    let moved = region_allocate(
+        storage.pointee.state,
+        UInt(grown * stride),
+        UInt(builtin.raw_alignment<T>())
+    )
+    if moved == nil {
+        return false
+    }
+    if count > 0 {
+        builtin.raw_move_bytes(moved, builtin.raw_as_const<u8>(elements), count * stride)
+    }
+    storage.pointee.elements = builtin.raw_cast<u8, T>(moved)
+    storage.pointee.capacity = grown
+    return true
+}
+
+public scoped struct LocalVector<T: ?Storable> {
+    private var storage_: Local<LocalVectorStorage<T>>
+
+    public safe func count() -> Int {
+        return self.storage_.pointee.count
+    }
+    public safe func is_empty() -> Bool {
+        return self.storage_.pointee.count == 0
+    }
+    public safe mutating func try_append(_ value: T) -> Result<(), T> from value {
+        unsafe {
+            let storage: *mut LocalVectorStorage<T> = &self.storage_.pointee
+            if storage.pointee.count == Int.max_value ||
+                !local_reserve<T>(storage, storage.pointee.count + 1) {
+                return .err(consume value)
+            }
+            let count = storage.pointee.count
+            builtin.raw_initialize<T>(
+                local_element<T>(storage.pointee.elements, count),
+                consume value
+            )
+            storage.pointee.count = count + 1
+            return .ok(())
+        }
+    }
+    public safe mutating func append(_ value: T) {
+        switch self.try_append(consume value) {
+            case .ok(_):
+                return
+            case .err(let back):
+                drop(back)
+                builtin.trap("region allocation failed")
+        }
+    }
+    public safe func at(_ index: Int) -> Ref<T> from self {
+        unsafe {
+            if index < 0 || index >= self.storage_.pointee.count {
+                builtin.trap("LocalVector index out of range")
+            }
+            let element = local_element<T>(self.storage_.pointee.elements, index)
+            return builtin.raw_anchored_ref<T,
+                LocalVector<T>>(builtin.raw_as_const<T>(element), self)
+        }
+    }
+    public safe mutating func at_mut(_ index: Int) -> MutRef<T> from self {
+        unsafe {
+            let count = self.storage_.pointee.count
+            if index < 0 || index >= count {
+                builtin.trap("LocalVector index out of range")
+            }
+            let element = local_element<T>(self.storage_.pointee.elements, index)
+            return builtin.raw_anchored_mut_ref<T, LocalVector<T>>(element, &self)
+        }
+    }
+    public safe mutating func pop() -> Optional<T> from self {
+        unsafe {
+            let count = self.storage_.pointee.count
+            if count == 0 {
+                return .none
+            }
+            let element = local_element<T>(self.storage_.pointee.elements, count - 1)
+            self.storage_.pointee.count = count - 1
+            return .some(builtin.raw_anchored_take<T, LocalVector<T>>(element, &self))
+        }
+    }
+}
+extension LocalVector where T: BitwiseCopyable {
+    public safe mutating func try_append_all(_ values: ReadSpan<T>) -> Bool {
+        unsafe {
+            let storage: *mut LocalVectorStorage<T> = &self.storage_.pointee
+            let count = storage.pointee.count
+            if values.count == 0 {
+                return true
+            }
+            if values.count > Int.max_value - count ||
+                !local_reserve<T>(storage, count + values.count) {
+                return false
+            }
+            let stride = builtin.raw_stride<T>()
+            builtin.raw_copy_bytes(
+                builtin.raw_cast<T,
+                    u8>(local_element<T>(storage.pointee.elements, count)),
+                builtin.raw_cast_const<T, u8>(builtin.raw_span_base<T>(values)),
+                values.count * stride
+            )
+            storage.pointee.count = count + values.count
+            return true
+        }
+    }
+    public safe mutating func append_all(_ values: ReadSpan<T>) {
+        if !self.try_append_all(values) {
+            builtin.trap("region allocation failed")
+        }
+    }
+    public safe func span() -> ReadSpan<T> from self {
+        unsafe {
+            let count = self.storage_.pointee.count
+            if count == 0 {
+                return builtin.raw_anchored_read_span<T, LocalVector<T>>(nil, self, 0)
+            }
+            return builtin.raw_anchored_read_span<T,
+                LocalVector<T>>(
+                    builtin.raw_as_const<T>(self.storage_.pointee.elements),
+                    self,
+                    count
+                )
+        }
+    }
+}
+
+// Scratch stacks are never inherited by threads. Choose the stack not holding the
+// ambient region so that region can keep growing inside the block.
+const scratch_slot: Int = 3
+const scratch_first_chunk: Int = 65536
+const scratch_retained: Int = 1048576
+
+struct ScratchStack {
+    var root: *mut RegionState
+    var top: *mut RegionState
+    var open: Int
+    var spare: *mut RegionChunk
+    var spare_bytes: Int
+}
+struct ScratchPair {
+    var first: ScratchStack
+    var second: ScratchStack
+    var innermost: *mut ScratchStack
+}
+
+public scoped immovable struct Scratch {
+    private let state_: *mut RegionState
+    private let parent_: *mut RegionState
+    private let saved_cursor_: *mut u8
+    private let saved_limit_: UInt
+    private let saved_alignment_: UInt
+    private let stack_: *mut ScratchStack
+    private let depth_: Int
+    private let pair_: *mut ScratchPair
+    private let innermost_: *mut ScratchStack
+
+    @inline(.always)
+    public safe func handle() -> RegionHandle from self {
+        unsafe {
+            let anchor = builtin.raw_anchored_ref<u8, Scratch>(
+                builtin.raw_cast_const<ScratchStack, u8>(builtin.raw_as_const<ScratchStack>(
+                    self.stack_)),
+                self
+            )
+            return RegionHandle(state_: self.state_, anchor_: anchor)
+        }
+    }
+    @inline(.always)
+    public safe func new<T: ?Storable>(_ value: T) -> Local<T> from (self, value) {
+        return self.handle().new<T>(consume value)
+    }
+    @inline(.always)
+    public safe func try_new<T: ?Storable>(_ value: T) -> Result<Local<T>, T> from (self, value) {
+        return self.handle().try_new<T>(consume value)
+    }
+    public safe func share<T: ?Storable>(_ local: Local<T>) -> Ref<T> from local {
+        return builtin.raw_local_share<T>(consume local)
+    }
+    public safe func vector<T: ?Storable>(capacity: Int = 0) -> LocalVector<T> from self {
+        return self.handle().vector<T>(capacity: capacity)
+    }
+    public safe func map<K: Hashable, V: ?Storable>(capacity: Int = 0) -> LocalMap<K, V> from self {
+        return self.handle().map<K, V>(capacity: capacity)
+    }
+    deinit {
+        unsafe {
+            if self.stack_.pointee.open != self.depth_ {
+                builtin.trap("scratch blocks close in the order they opened")
+            }
+            self.stack_.pointee.open = self.depth_ - 1
+            self.stack_.pointee.top = self.parent_
+            self.pair_.pointee.innermost = self.innermost_
+            close_sub_region(
+                self.state_,
+                self.parent_,
+                self.saved_cursor_,
+                self.saved_limit_,
+                self.saved_alignment_
+            )
+        }
+    }
+}
+
+public func scratch_region() -> Scratch from () {
+    unsafe {
+        return scratch_open(nil)
+    }
+}
+public func scratch_region_beside(_ region: borrowing RegionHandle) -> Scratch from () {
+    unsafe {
+        return scratch_open(region.state_)
+    }
+}
+// Use the other scratch stack so a callee does not freeze the innermost block
+// whose data its caller may still grow.
+unsafe func scratch_open(_ avoid: *mut RegionState) -> Scratch from () {
+    let pair = scratch_pair()
+    let first: *mut ScratchStack = &pair.pointee.first
+    let second: *mut ScratchStack = &pair.pointee.second
+    var taken = pair.pointee.innermost
+    // A fixed state has no fields past `grow`, so `context` is read only for growable ones.
+    if avoid != nil && avoid.pointee.grow != nil {
+        let context = avoid.pointee.context
+        if context == builtin.raw_erase<ScratchStack>(first) {
+            taken = first
+        } else if context == builtin.raw_erase<ScratchStack>(second) {
+            taken = second
+        }
+    }
+    var stack = first
+    if taken == first {
+        stack = second
+    }
+    if stack.pointee.root == nil {
+        scratch_root(stack)
+    }
+    let parent = stack.pointee.top
+    let limit = parent.pointee.limit
+    if limit == 0 {
+        builtin.trap("a region has one open sub-region at a time")
+    }
+    let cursor = parent.pointee.cursor
+    let alignment = parent.pointee.alignment
+    let bytes = region_allocate(parent, UInt(sub_state_bytes), 8)
+    if bytes == nil {
+        builtin.trap("scratch allocation failed")
+    }
+    let state = builtin.raw_cast<u8, RegionState>(bytes)
+    builtin.raw_initialize<RegionState>(
+        state,
+        RegionState(
+            cursor: parent.pointee.cursor,
+            limit: parent.pointee.limit,
+            alignment: parent.pointee.alignment,
+            grow: parent.pointee.grow,
+            free: parent.pointee.free,
+            context: parent.pointee.context,
+            chunks: nil,
+            next_capacity: parent.pointee.next_capacity
+        )
+    )
+    parent.pointee.limit = 0
+    stack.pointee.top = state
+    stack.pointee.open = stack.pointee.open + 1
+    let innermost = pair.pointee.innermost
+    pair.pointee.innermost = stack
+    return Scratch(
+        state_: state,
+        parent_: parent,
+        saved_cursor_: cursor,
+        saved_limit_: limit,
+        saved_alignment_: alignment,
+        stack_: stack,
+        depth_: stack.pointee.open,
+        pair_: pair,
+        innermost_: innermost
+    )
+}
+unsafe func scratch_pair() -> *mut ScratchPair {
+    let slot = builtin.raw_context_slot<Optional<*mut ScratchPair>>(scratch_slot)
+    switch builtin.raw_read_copy<Optional<*mut ScratchPair>>(
+        builtin.raw_as_const<Optional<*mut ScratchPair>>(slot)) {
+        case .some(let found):
+            return found
+        case .none: {}
+    }
+    let block = builtin.raw_system_allocate(
+        UInt(builtin.raw_size<ScratchPair>()),
+        UInt(builtin.raw_alignment<ScratchPair>())
+    )
+    if block == nil {
+        builtin.trap("scratch allocation failed")
+    }
+    let pair = builtin.raw_from_void<ScratchPair>(block)
+    let empty = ScratchStack(root: nil, top: nil, open: 0, spare: nil, spare_bytes: 0)
+    builtin.raw_initialize<ScratchPair>(
+        pair,
+        ScratchPair(first: empty, second: empty, innermost: nil)
+    )
+    builtin.raw_replace<Optional<*mut ScratchPair>>(slot, .some(pair))
+    return pair
+}
+unsafe func scratch_chunk(_ capacity: Int, _ alignment: Int) -> *mut RegionChunk {
+    var header = region_chunk_header
+    if alignment > header {
+        header = alignment
+    }
+    if capacity > Int.max_value - header {
+        return nil
+    }
+    let block = builtin.raw_system_allocate(UInt(capacity + header), UInt(alignment))
+    if block == nil {
+        return nil
+    }
+    let chunk = builtin.raw_from_void<RegionChunk>(block)
+    chunk.pointee.previous = nil
+    chunk.pointee.capacity = capacity
+    chunk.pointee.alignment = alignment
+    chunk.pointee.header = header
+    return chunk
+}
+unsafe func scratch_release_chunk(_ chunk: *mut RegionChunk) {
+    builtin.raw_system_deallocate(
+        builtin.raw_erase<RegionChunk>(chunk),
+        UInt(chunk.pointee.capacity + chunk.pointee.header),
+        UInt(chunk.pointee.alignment)
+    )
+}
+unsafe func scratch_root(_ stack: *mut ScratchStack) {
+    let chunk = scratch_chunk(scratch_first_chunk + region_state_bytes, region_chunk_alignment)
+    if chunk == nil {
+        builtin.trap("scratch allocation failed")
+    }
+    let state = builtin.raw_cast<u8, RegionState>(region_chunk_bytes(chunk))
+    builtin.raw_initialize<RegionState>(
+        state,
+        RegionState(
+            cursor: nil,
+            limit: 0,
+            alignment: 0,
+            grow: scratch_grow,
+            free: scratch_free,
+            context: builtin.raw_erase<ScratchStack>(stack),
+            chunks: chunk,
+            next_capacity: scratch_first_chunk
+        )
+    )
+    region_enter_chunk(state, chunk, region_state_bytes)
+    stack.pointee.root = state
+    stack.pointee.top = state
+}
+unsafe func scratch_grow(_ state: *mut RegionState, _ size: UInt, _ alignment: UInt)
+    -> *mut u8 {
+    let stack = builtin.raw_from_void<ScratchStack>(state.pointee.context)
+    var chunk_alignment = region_chunk_alignment
+    if Int(alignment) > chunk_alignment {
+        chunk_alignment = Int(alignment)
+    }
+    var capacity = state.pointee.next_capacity
+    if capacity < Int(size) {
+        capacity = Int(size)
+    }
+    var chunk: *mut RegionChunk = nil
+    var previous: *mut RegionChunk = nil
+    var candidate = stack.pointee.spare
+    while candidate != nil && chunk == nil {
+        if candidate.pointee.capacity >= Int(size) &&
+            candidate.pointee.alignment >= chunk_alignment {
+            chunk = candidate
+            if previous == nil {
+                stack.pointee.spare = candidate.pointee.previous
+            } else {
+                previous.pointee.previous = candidate.pointee.previous
+            }
+            stack.pointee.spare_bytes = stack.pointee.spare_bytes - candidate.pointee.capacity
+        } else {
+            previous = candidate
+            candidate = candidate.pointee.previous
+        }
+    }
+    if chunk == nil {
+        chunk = scratch_chunk(capacity, chunk_alignment)
+        if chunk == nil {
+            return nil
+        }
+    }
+    chunk.pointee.previous = state.pointee.chunks
+    state.pointee.chunks = chunk
+    region_enter_chunk(state, chunk, 0)
+    if state.pointee.next_capacity < region_maximum_step {
+        state.pointee.next_capacity = state.pointee.next_capacity * 2
+    }
+    return region_allocate(state, size, alignment)
+}
+unsafe func scratch_free(_ state: *mut RegionState) {
+    let stack = builtin.raw_from_void<ScratchStack>(state.pointee.context)
+    var chunk = state.pointee.chunks
+    while chunk != nil {
+        let previous = chunk.pointee.previous
+        if stack.pointee.spare_bytes + chunk.pointee.capacity <= scratch_retained {
+            chunk.pointee.previous = stack.pointee.spare
+            stack.pointee.spare = chunk
+            stack.pointee.spare_bytes = stack.pointee.spare_bytes + chunk.pointee.capacity
+        } else {
+            scratch_release_chunk(chunk)
+        }
+        chunk = previous
+    }
+}
+unsafe func scratch_release_stack(_ stack: *mut ScratchStack) {
+    if stack.pointee.open != 0 {
+        builtin.trap("release_scratch() while a scratch block is open")
+    }
+    var spare = stack.pointee.spare
+    while spare != nil {
+        let previous = spare.pointee.previous
+        scratch_release_chunk(spare)
+        spare = previous
+    }
+    if stack.pointee.root != nil {
+        // The root's state lives in its oldest chunk, which goes last.
+        var chunk = stack.pointee.root.pointee.chunks
+        while chunk != nil {
+            let previous = chunk.pointee.previous
+            scratch_release_chunk(chunk)
+            chunk = previous
+        }
+    }
+}
+// Foreign-created threads must release scratch stacks before exit; core workers
+// do so automatically. No scratch block may remain open.
+public func release_scratch() {
+    unsafe {
+        if !builtin.raw_context_claimed(scratch_slot) {
+            return
+        }
+        let slot = builtin.raw_context_slot<Optional<*mut ScratchPair>>(scratch_slot)
+        switch builtin.raw_read_copy<Optional<*mut ScratchPair>>(
+            builtin.raw_as_const<Optional<*mut ScratchPair>>(slot)) {
+            case .some(let pair):
+                scratch_release_stack(&pair.pointee.first)
+                scratch_release_stack(&pair.pointee.second)
+                builtin.raw_system_deallocate(
+                    builtin.raw_erase<ScratchPair>(pair),
+                    UInt(builtin.raw_size<ScratchPair>()),
+                    UInt(builtin.raw_alignment<ScratchPair>())
+                )
+                builtin.raw_replace<Optional<*mut ScratchPair>>(slot, .none)
+            case .none: {}
+        }
+    }
+}

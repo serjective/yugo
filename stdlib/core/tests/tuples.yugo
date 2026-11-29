@@ -1,0 +1,30 @@
+import core
+import test
+import text
+
+struct Polje: core.Hashable { let p: (Int, Int) }
+
+@test func tuples_compare_lexicographically() {
+    test.expect_equal((1, "Beograd"), (1, "Beograd"))
+    test.expect_not_equal((1, 2), (2, 1))
+    test.expect_less((1, 9), (2, 0))
+    test.expect_less(((1, 2), 'a'), ((1, 2), 'b'))
+    test.expect_equal((), ())
+}
+@test func tuples_key_maps_and_sets() {
+    var mapa = core.hash_map<(Int, Int), Int>(capacity: 0)
+    mapa[0, 1] = 60
+    mapa[(0, 1)] += 7
+    test.expect_equal(mapa[0, 1], 67)
+    test.expect_true(mapa.contains((0, 1)), "the pair is a key")
+    let skup = core.hash_set_from([(1, "Ankara"), (2, "Izmir"), (1, "Ankara")])
+    test.expect_equal(skup.count(), 2)
+}
+@test func tuples_hash_like_their_fields() {
+    let seed = core.HashSeed(low: 67, high: 7)
+    test.expect_equal(core.hash_value((1, 2), seed: seed), core.hash_value(Polje(p: (1, 2)), seed: seed))
+}
+@test func tuples_format_their_elements() {
+    test.expect_equal(tekst((1, "Sarajevo", (true, 'c'))), doslovno("(1, Sarajevo, (true, c))"))
+    test.expect_equal(tekst((67,)), doslovno("(67)"))
+}

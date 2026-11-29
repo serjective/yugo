@@ -1,0 +1,144 @@
+import core
+import raw
+import system
+
+@extern("C") unsafe func _yugo_sys_jit_supported() -> i32
+@extern("C") unsafe func _yugo_sys_jit_arena(_ capacity: UInt, _ output: *mut *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_jit_arena_close(_ arena: *mut Void)
+@extern("C") unsafe func _yugo_sys_jit_allocate(
+    _ arena: *mut Void,
+    _ size: UInt,
+    _ output: *mut *mut Void
+) -> i32
+@extern("C") unsafe func _yugo_sys_jit_release(_ allocation: *mut Void)
+@extern("C") unsafe func _yugo_sys_jit_write(
+    _ allocation: *mut Void,
+    _ offset: UInt,
+    _ bytes: *u8,
+    _ size: UInt,
+    _ patch: i32
+) -> i32
+@extern("C") unsafe func _yugo_sys_jit_publish(_ allocation: *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_jit_entry(
+    _ allocation: *mut Void,
+    _ offset: UInt,
+    _ output: *mut *mut Void
+) -> i32
+@extern("C") unsafe func _yugo_sys_jit_synchronize()
+func status(_ code: i32) -> Result<(), system.Error> {
+    if code != 0 {
+        return .err(system.native_error(Int(code)))
+    }
+    return .ok(())
+}
+func invalid() -> system.Error {
+    return system.Error(kind: .invalid, native_code: 0)
+}
+// Mechanism availability, not a promise that executable-memory policy permits
+// the requested allocation. The interpreter always reports false.
+public func supported() -> Bool {
+    unsafe {
+        return _yugo_sys_jit_supported() != 0
+    }
+}
+public struct CodeArena {
+    private let handle_: *mut Void
+    private let capacity_: Int
+    deinit {
+        unsafe {
+            _yugo_sys_jit_arena_close(self.handle_)
+        }
+    }
+    public func capacity() -> Int {
+        return self.capacity_
+    }
+    public func allocate(size: Int) -> Result<Code, system.Error> {
+        if size <= 0 || size > self.capacity_ {
+            return .err(invalid())
+        }
+        var handle: *mut Void = nil
+        unsafe {
+            status(_yugo_sys_jit_allocate(self.handle_, UInt(size), &handle))?
+        }
+        return .ok(Code(handle_: handle, size_: size))
+    }
+}
+// macOS shares one process-wide MAP_JIT reservation. The first capacity is fixed
+// until exit; dropping Code recycles pages, not the reservation.
+public func arena(capacity: Int) -> Result<CodeArena, system.Error> {
+    let page = system.page_size()
+    if capacity <= 0 || capacity > 4294967296 || page <= 0 || capacity % page != 0 {
+        return .err(invalid())
+    }
+    var handle: *mut Void = nil
+    unsafe {
+        status(_yugo_sys_jit_arena(UInt(capacity), &handle))?
+    }
+    return .ok(CodeArena(handle_: handle, capacity_: capacity))
+}
+public struct Code {
+    private let handle_: *mut Void
+    private let size_: Int
+    deinit {
+        unsafe {
+            _yugo_sys_jit_release(self.handle_)
+        }
+    }
+    public func count() -> Int {
+        return self.size_
+    }
+    public mutating func write(_ bytes: ReadSpan<u8>, offset: Int = 0) -> Result<(), system.Error> {
+        if offset < 0 || offset > self.size_ || bytes.count > self.size_ - offset {
+            return .err(invalid())
+        }
+        var pointer: *u8 = nil
+        unsafe {
+            if bytes.count != 0 {
+                pointer = &bytes[0]
+            }
+            return status(
+                _yugo_sys_jit_write(self.handle_, UInt(offset), pointer, UInt(bytes.count), 0)
+            )
+        }
+    }
+    // Flushes instruction caches and publishes executable code. The caller still
+    // proves emitted instructions, ABI, dependencies and entry offsets are valid.
+    public mutating func publish() -> Result<(), system.Error> {
+        unsafe {
+            return status(_yugo_sys_jit_publish(self.handle_))
+        }
+    }
+    // Unsafe: all executions must be stopped, including other threads and any
+    // cached entry pointers. A failed patch can leave the allocation unpublished.
+    public unsafe mutating func patch(_ bytes: ReadSpan<u8>, offset: Int = 0) -> Result<(),
+        system.Error> {
+        if offset < 0 || offset > self.size_ || bytes.count > self.size_ - offset {
+            return .err(invalid())
+        }
+        var pointer: *u8 = nil
+        if bytes.count != 0 {
+            pointer = &bytes[0]
+        }
+        return status(
+            _yugo_sys_jit_write(self.handle_, UInt(offset), pointer, UInt(bytes.count), 1)
+        )
+    }
+    // The pointer is valid only while this Code lives and remains published.
+    // The caller proves ABI/code validity, quiescence before patch/drop, and an
+    // acquire/release handoff before another thread obtains or uses an entry.
+    public unsafe func entry(offset: Int = 0) -> Result<*Void, system.Error> {
+        if offset < 0 || offset >= self.size_ {
+            return .err(invalid())
+        }
+        var pointer: *mut Void = nil
+        status(_yugo_sys_jit_entry(self.handle_, UInt(offset), &pointer))?
+        return .ok(raw.as_const(pointer))
+    }
+}
+// After an application synchronizes with a publisher/patcher, synchronize this
+// thread's instruction stream before using a previously cached entry pointer.
+public func synchronize() {
+    unsafe {
+        _yugo_sys_jit_synchronize()
+    }
+}

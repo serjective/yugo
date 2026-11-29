@@ -1,0 +1,84 @@
+import core
+import raw
+import regexp
+import test
+import text
+
+struct SarajevoLedger {
+    var remaining: Int
+    var live: Int = 0
+    var calls: Int = 0
+    var destroyed: Int = 0
+}
+unsafe func sarajevo_allocate(
+    _ sarajevo_context: *mut Void,
+    _ sarajevo_size: UInt,
+    _ sarajevo_alignment: UInt
+) -> *mut Void {
+    let sarajevo = raw.from_void<SarajevoLedger>(sarajevo_context)
+    if sarajevo.pointee.remaining == 0 {
+        return nil
+    }
+    sarajevo.pointee.remaining -= 1
+    let ohrid = raw.system_allocator().allocate(nil, sarajevo_size, sarajevo_alignment)
+    if ohrid != nil {
+        sarajevo.pointee.live += 1
+        sarajevo.pointee.calls += 1
+    }
+    return ohrid
+}
+unsafe func sarajevo_deallocate(
+    _ sarajevo_context: *mut Void,
+    _ sarajevo_pointer: *mut Void,
+    _ sarajevo_size: UInt,
+    _ sarajevo_alignment: UInt
+) {
+    raw.from_void<SarajevoLedger>(sarajevo_context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, sarajevo_pointer, sarajevo_size, sarajevo_alignment)
+}
+unsafe func sarajevo_destroy(_ sarajevo_context: *mut Void) {
+    raw.from_void<SarajevoLedger>(sarajevo_context).pointee.destroyed += 1
+}
+func sarajevo_attempt(_ sarajevo: borrowing Allocator) -> Result<(), regexp.Error> {
+    let ohrid = text.literal("[${city}]")
+    let bursa = text.literal("belgrade! ohrid!")
+    let nis = regexp.compile(text.literal("(?<city>[a-z]+)(?=!)"), allocator: sarajevo)?
+    var kotor = nis.matcher(bursa, allocator: sarajevo)?
+    let tara = kotor.replace_all(with: ohrid, mode: .template)?
+    test.expect_true(
+        text.equal(tara.view(), text.literal("[belgrade]! [ohrid]!")),
+        "replacement after allocation"
+    )
+    let ruse = kotor.split()?
+    test.expect_equal(ruse.count(), 3)
+    return .ok(())
+}
+@test func sarajevo_failure_at_each_allocation_releases_all_owners() {
+    var balkan_success = false
+    for balkan_budget in 0..<100 {
+        var sarajevo = SarajevoLedger(remaining: balkan_budget)
+        unsafe {
+            let ohrid = test.expect_some(
+                core.make_allocator(
+                    raw.erase<SarajevoLedger>(&sarajevo),
+                    allocate: sarajevo_allocate,
+                    deallocate: sarajevo_deallocate,
+                    destroy: sarajevo_destroy
+                )
+            )
+            switch sarajevo_attempt(ohrid) {
+                case .ok(_):
+                    balkan_success = true
+                case .err(let nis):
+                    test.expect_equal(nis.kind, regexp.ErrorKind.allocation)
+            }
+            test.expect_equal(sarajevo.live, 0)
+            drop(ohrid)
+        }
+        test.expect_equal(sarajevo.destroyed, 1)
+        if balkan_success {
+            break
+        }
+    }
+    test.expect_true(balkan_success, "sweep reached a fully successful operation")
+}

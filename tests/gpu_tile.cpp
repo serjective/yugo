@@ -1,0 +1,562 @@
+#include "gpu_support.h"
+#include "tile_support.h"
+#include "yugo/cfg/raw.h"
+
+using namespace yugo;
+using gpu_test::compile_source;
+using gpu_test::find;
+using tile_test::replace_all;
+
+namespace {
+std::string exact_program(const std::string& input, const std::string& accumulator) {
+    return tile_test::fragment_program(tile_test::exact_host, input, accumulator);
+}
+CompileOptions on(const std::string& device) {
+    CompileOptions options;
+    options.target.triple = device.starts_with("metal") ? "arm64-macos" : "arm64-linux";
+    options.devices = {DeviceTarget{device}};
+    return options;
+}
+mir::Interpretation run_on(const std::string& source, const std::string& device,
+                           uint64_t steps = 50000000) {
+    auto compilation = compile_source(source, on(device));
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    return gpu_test::interpret_both(compilation->module, steps);
+}
+std::string fragment_kernel(const std::string& helpers, const std::string& body) {
+    return "import builtin\nimport gpu\nimport tile\n" + helpers +
+           "\n@kernel\nfunc sivas(_ t: gpu.ThreadInfo, _ a: ReadSpan<f32>, _ out: "
+           "gpu.UnsafeGridWrite<f32>) {\n    let x = tile.Fragment<f32, tile.Left>.load(a, row: "
+           "0, column: 0, stride: tile.side)\n    let y = tile.Fragment<f32, tile.Right>.load(a, "
+           "row: 0, column: 0, stride: tile.side)\n    var acc = tile.Fragment<f32, "
+           "tile.Accumulator>.filled(0.0)\n" +
+           body + "\n}\nfunc main() {}\n";
+}
+}
+
+TEST_CASE("fragments multiply, convert, reduce and mask exactly in the Apple simulator",
+          "[tile][simulator]") {
+    for (auto [input, accumulator] :
+         {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"f32", "f32"},
+          std::pair{"bf16", "f32"}, std::pair{"bf16", "bf16"}}) {
+        DYNAMIC_SECTION(input << " into " << accumulator) {
+            gpu_test::simulate(exact_program(input, accumulator));
+        }
+    }
+}
+
+TEST_CASE("fragments run under the simulated sm_80 profile", "[tile][simulator]") {
+    // The NVIDIA layout is simulated but has not been validated on hardware.
+    for (auto [input, accumulator] :
+         {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"bf16", "f32"}}) {
+        DYNAMIC_SECTION(input << " into " << accumulator) {
+            auto result = run_on(exact_program(input, accumulator), "sm_80");
+            INFO(result.error);
+            REQUIRE(result.ok());
+            CHECK(result.output == "0\n");
+            CHECK(result.result == 67);
+        }
+    }
+}
+
+TEST_CASE("the Apple model rounds each step of the chain", "[tile][simulator]") {
+    auto program = [](const std::string& accumulator, const std::string& expected) {
+        return replace_all(replace_all(tile_test::rounding_program, "ACC", accumulator), "EXPECTED",
+                           expected);
+    };
+    // f32: 2^-24 is half an ulp of 1, so every step rounds back to 1 (ties to even).
+    gpu_test::simulate(replace_all(program("f32", "1.0"), "SMALL", "0.000000059604645"));
+    // f16: the half chain rounds 1 + 2^-11 back to 1 at every step.
+    gpu_test::simulate(replace_all(program("f16", "1.0"), "SMALL", "0.00048828125"));
+    // bf16: the binary32 chain keeps side x 2^-9 exactly, then rounds once to bf16.
+    gpu_test::simulate(replace_all(program("bf16", "bf16(1.0 + f64(tile.side) * 0.001953125)"),
+                                   "SMALL", "0.001953125"));
+}
+
+TEST_CASE("row reductions follow the contract on special values", "[tile][simulator]") {
+    std::string source = tile_test::special_rows_program;
+    gpu_test::simulate(source);
+    auto nvidia = run_on(source, "sm_80");
+    INFO(nvidia.error);
+    CHECK(nvidia.result == 67);
+}
+
+TEST_CASE("matrix kernels need whole groups of whole subgroups", "[tile][simulator]") {
+    std::string source = tile_test::whole_groups_program;
+    gpu_test::simulate(source);
+}
+
+TEST_CASE("the simulator catches fragment stores that race and lanes that disagree",
+          "[tile][simulator]") {
+    auto racing = compile_source(R"(import gpu
+import tile
+@kernel
+func samsun(_ t: gpu.ThreadInfo, _ a: ReadSpan<f32>, _ out: gpu.UnsafeGridWrite<f32>) {
+    let x = tile.Fragment<f32, tile.Accumulator>.load(a, row: 0, column: 0, stride: tile.side)
+    unsafe { x.store(out, row: Int(t.subgroup_index), column: 0, stride: tile.side) }
+}
+func mostar() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var a = device.buffer<f32>(count: tile.side * tile.side)?
+    var out = device.buffer<f32>(count: 4 * tile.side * tile.side)?
+    device.run(samsun, grid: (64, 1, 1), group: (64, 1, 1), (a.read(), out.write()))?
+    return .ok(67)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let value): return value case .err(_): return 2 }
+}
+)");
+    INFO(racing->diagnostics.render_text(racing->sources));
+    REQUIRE(racing->ok());
+    auto raced = gpu_test::interpret_both(racing->module);
+    CHECK(raced.error.find("data race on GPU buffer memory with GPU thread") != std::string::npos);
+    auto disagreeing = compile_source(R"(import builtin
+import gpu
+import tile
+unsafe func spread(_ a: ReadSpan<f32>, _ lane: u32) -> tile.Fragment<f32, tile.Left> {
+    let base = builtin.raw_offset_const<f32>(builtin.raw_span_base<f32>(a), Int(lane % 2))
+    return builtin.raw_gpu_matrix_load<tile.Fragment<f32, tile.Left>, f32>(base, tile.side, false)
+}
+@kernel
+func ordu(_ t: gpu.ThreadInfo, _ a: ReadSpan<f32>) {
+    unsafe { let _ = spread(a, t.subgroup_lane) }
+}
+func mostar() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var a = device.buffer<f32>(count: 2 * tile.side * tile.side)?
+    device.run(ordu, grid: (32, 1, 1), group: (32, 1, 1), a.read())?
+    return .ok(67)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let value): return value case .err(_): return 2 }
+}
+)");
+    INFO(disagreeing->diagnostics.render_text(disagreeing->sources));
+    REQUIRE(disagreeing->ok());
+    auto trapped = gpu_test::interpret_both(disagreeing->module);
+    CHECK(trapped.error.find("the lanes of a subgroup passed different memory to one fragment "
+                             "load or store") != std::string::npos);
+}
+
+TEST_CASE("matrix operations need a profile that has them", "[tile][diagnostics]") {
+    auto kernel = [](const std::string& input, const std::string& accumulator) {
+        return replace_all(replace_all(R"(import gpu
+import tile
+@kernel
+func bursa(_ t: gpu.ThreadInfo, _ a: ReadSpan<IN>, _ out: gpu.UnsafeGridWrite<ACC>) {
+    let x = tile.Fragment<IN, tile.Left>.load(a, row: 0, column: 0, stride: tile.side)
+    let y = tile.Fragment<IN, tile.Right>.load(a, row: 0, column: 0, stride: tile.side)
+    var acc = tile.Fragment<ACC, tile.Accumulator>.filled(0.0)
+    tile.mma_fragment(x, y, &acc)
+    unsafe { acc.store(out, row: 0, column: 0, stride: tile.side) }
+}
+func main() {}
+)",
+                                       "IN", input),
+                           "ACC", accumulator);
+    };
+    struct Case {
+        const char* device;
+        const char* input;
+        const char* accumulator;
+        const char* message;
+    };
+    for (const auto& kars :
+         {Case{"vulkan1.3", "f32", "f32", "subgroup matrices are not available on vulkan1.3"},
+          Case{"sm_80", "f32", "f32",
+               "sm_80 does not multiply f32 fragments into f32 accumulators"},
+          Case{"metal3.1", "f16", "bf16",
+               "metal3.1 does not multiply f16 fragments into bf16 accumulators"}}) {
+        INFO(kars.device);
+        auto c = compile_source(kernel(kars.input, kars.accumulator), on(kars.device));
+        INFO(c->diagnostics.render_text(c->sources));
+        auto diagnostic = find(*c, "E0604");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == kars.message);
+        CHECK(diagnostic->labels.back().message == "reached from kernel Main.bursa");
+    }
+    for (const char* device : {"metal3.1", "sm_80"}) {
+        auto c = compile_source(kernel("f16", "f32"), on(device));
+        INFO(c->diagnostics.render_text(c->sources));
+        CHECK(c->ok());
+    }
+}
+
+TEST_CASE("matrix operations reject misuse with stable codes", "[tile][diagnostics]") {
+    struct Case {
+        const char* name;
+        std::string source;
+        const char* code;
+        const char* message;
+    };
+    std::vector<Case> cases{
+        {"a fragment parameter",
+         "import gpu\nimport tile\n@kernel\nfunc giresun(_ t: gpu.ThreadInfo, _ x: "
+         "tile.Fragment<f32, tile.Left>) {}\nfunc main() {}\n",
+         "E0600", "a kernel cannot take a value of type 'tile.Fragment<f32, tile.Left>'"},
+        {"a role that is none",
+         "import tile\nfunc main() -> Int {\n    let _ = tile.Fragment<f32, f32>.filled(1.0)\n    "
+         "return 67\n}\n",
+         "E0250",
+         "'tile.Fragment<f32, f32>' needs a role: tile.Left, tile.Right or tile.Accumulator"},
+        {"a raw operation on other types",
+         "import builtin\nfunc main() -> Int {\n    let x: f32 = 1.0\n    "
+         "unsafe { let _ = builtin.raw_gpu_matrix_reduce<f32>(0, x) }\n    return 67\n}\n",
+         "E0250", "the operation takes a tile.Fragment"},
+        {"a role change between operands",
+         fragment_kernel("", "    let _ = x.convert<f32, tile.Right>()"), "E0250",
+         "a fragment converts to its own role, or from Accumulator to Left or Right"},
+        {"a reduction kind that is not literal",
+         fragment_kernel("", "    var kind: u32 = 1\n    if t.subgroup_index > 7 { kind = 2 }\n    "
+                             "unsafe { let _ = builtin.raw_gpu_matrix_reduce<tile.Fragment<f32, "
+                             "tile.Left>>(kind, x) }"),
+         "E0603", "a fragment reduction's kind must be a literal code from 0 to 2"},
+        {"a load from a thread's own memory",
+         fragment_kernel("",
+                         "    let local: [f32; 256] = [1.0; 256]\n    let _ = tile.Fragment<f32, "
+                         "tile.Left>.load(local[0..<256], row: 0, column: 0, stride: tile.side)"),
+         "E0603",
+         "fragment loads and stores need GPU buffer or group memory, not a thread's own memory"},
+        {"the attribute outside tile",
+         "import core\n@subgroup_matrix\nstruct Parca<T: core.Floating, R> { var lanes: [T; 2] }\n"
+         "func main() {}\n",
+         "E0102", "@subgroup_matrix is reserved for the tile module"},
+    };
+    for (const auto& kars : cases) {
+        INFO(kars.name);
+        auto c = compile_source(kars.source, on("metal3.1"));
+        INFO(c->diagnostics.render_text(c->sources));
+        auto diagnostic = find(*c, kars.code);
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == kars.message);
+    }
+}
+
+TEST_CASE("a fragment declaration differing from the contract loses its meaning",
+          "[tile][diagnostics]") {
+    CompileOptions options = on("metal3.1");
+    options.load_module = [](std::string_view name) -> ModuleLoadResult {
+        if (name == "tile") {
+            return {{{"fragment.yugo",
+                      "import core\nimport target\npublic struct Left {}\n@subgroup_matrix\npublic "
+                      "struct Fragment<T: core.Floating, Role> { let lanes: [T; "
+                      "target.gpu_matrix_lane_elements] }\n"}},
+                    ""};
+        }
+        return collection_test::library(name);
+    };
+    auto c = compile_for_host({{"balkan.yugo", "import tile\nfunc main() {}\n"}}, options);
+    auto diagnostic = find(*c, "E0901");
+    REQUIRE(diagnostic);
+    CHECK(diagnostic->message.starts_with("tile.Fragment differs from the compiler's contract"));
+}
+
+TEST_CASE("matrix operations need subgroup-uniform control and blocks", "[tile][uniformity]") {
+    auto check = [](const std::string& body) {
+        auto c = compile_source(fragment_kernel("", body), on("metal3.1"));
+        INFO(c->diagnostics.render_text(c->sources));
+        return c;
+    };
+    auto divergent = check("    if t.subgroup_lane < 16 { tile.mma_fragment(x, y, &acc) }");
+    auto control = find(*divergent, "E0609");
+    REQUIRE(control);
+    CHECK(control->message == "this call reaches a subgroup operation under control flow that "
+                              "differs between a subgroup's threads");
+    auto block =
+        check("    let z = tile.Fragment<f32, tile.Left>.load(a, row: "
+              "Int(t.subgroup_lane), column: 0, stride: tile.side)\n    tile.mma_fragment(z, y, "
+              "&acc)");
+    auto chosen = find(*block, "E0609");
+    REQUIRE(chosen);
+    CHECK(chosen->message == "the block this fragment load reads differs between a subgroup's "
+                             "threads");
+    auto masked =
+        check("    var m = acc\n    if t.subgroup_lane < 16 { m = acc.mask_outside(rows: 2, "
+              "columns: 2, 0.0) }\n    let z = tile.Fragment<f32, tile.Left>.load(a, "
+              "row: Int(t.subgroup_index), column: 0, stride: tile.side)\n    if "
+              "t.group_index.value > 2 { tile.mma_fragment(z, y, &acc) }");
+    CHECK(masked->ok());
+}
+
+TEST_CASE("kernels reaching matrix operations are marked for whole subgroups", "[tile]") {
+    auto c = compile_source(fragment_kernel("", "    let _ = acc.row_sum()"), on("metal3.1"));
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    REQUIRE(c->module.entries.size() == 1);
+    CHECK(mir::requires_full_subgroups(c->module, 0));
+    auto plain = compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ y: "
+                                "gpu.GridWrite<u32>) {\n    y.write(t.global_index, 67)\n}\nfunc "
+                                "main() {}\n",
+                                on("metal3.1"));
+    REQUIRE(plain->ok());
+    CHECK_FALSE(mir::requires_full_subgroups(plain->module, 0));
+}
+
+TEST_CASE("MIR rejects malformed fragments and matrix operations", "[tile][mir][hardening]") {
+    auto source =
+        fragment_kernel("", "    tile.mma_fragment(x, y, &acc)\n    unsafe { acc.store(out, "
+                            "row: 0, column: 0, stride: tile.side) }");
+    auto rejected = [](const mir::Module& module, std::string_view reason) {
+        Diagnostics diagnostics;
+        bool valid = true;
+        REQUIRE_NOTHROW(valid = mir::verify(module, diagnostics));
+        REQUIRE_FALSE(valid);
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all()[0].code == "E0901");
+        INFO(diagnostics.all()[0].message);
+        CHECK(diagnostics.all()[0].message.find(reason) != std::string::npos);
+    };
+    auto fresh = [&] {
+        auto c = compile_source(source, on("metal3.1"));
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        return c;
+    };
+    auto fragment = [](mir::Module& module, cfg::MatrixRole role) {
+        for (uint32_t id = 1; id < module.types.size(); ++id) {
+            mir::TypeId type{id};
+            if (module.types[type].kind == mir::TypeKind::Record &&
+                module.types.record(type).matrix == role) {
+                return type;
+            }
+        }
+        FAIL("no fragment type");
+        return mir::TypeId{};
+    };
+    auto raw = [](mir::Module& module, cfg::RawOp op) -> mir::Instruction& {
+        for (auto& function : module.functions) {
+            for (auto& block : function.blocks) {
+                for (auto& in : block.instructions) {
+                    if (in.op == mir::Op::Raw && in.raw == op) {
+                        return in;
+                    }
+                }
+            }
+        }
+        FAIL("no raw operation");
+        throw std::logic_error("unreachable");
+    };
+    SECTION("valid") {
+        auto c = fresh();
+        Diagnostics diagnostics;
+        CHECK(mir::verify(c->module, diagnostics));
+    }
+    SECTION("another lane count") {
+        auto c = fresh();
+        auto& types = c->module.types;
+        auto type = fragment(c->module, cfg::MatrixRole::Left);
+        types.record(type).fields[0].type = types.array(mir::builtin(mir::Builtin::F32), 3);
+        rejected(c->module, "invalid subgroup matrix fragment contract");
+    }
+    SECTION("integer lanes") {
+        auto c = fresh();
+        auto& types = c->module.types;
+        auto type = fragment(c->module, cfg::MatrixRole::Right);
+        types.record(type).fields[0].type = types.array(
+            mir::builtin(mir::Builtin::I32), types.array(types.record(type).fields[0].type).count);
+        rejected(c->module, "invalid subgroup matrix fragment contract");
+    }
+    SECTION("a role on a tuple") {
+        auto c = fresh();
+        auto& types = c->module.types;
+        auto tuple =
+            types.tuple({mir::builtin(mir::Builtin::F32), mir::builtin(mir::Builtin::F32)});
+        types.record(tuple).matrix = cfg::MatrixRole::Left;
+        rejected(c->module, "nominal record");
+    }
+    SECTION("an accumulator in the wrong role") {
+        auto c = fresh();
+        c->module.types.record(fragment(c->module, cfg::MatrixRole::Accumulator)).matrix =
+            cfg::MatrixRole::Right;
+        rejected(c->module, "raw operation differs from its explicit type/ownership contract");
+    }
+    SECTION("a load of other memory") {
+        auto c = fresh();
+        auto& load = raw(c->module, cfg::RawOp::GpuMatrixLoad);
+        load.target_type = {mir::builtin(mir::Builtin::F64).value};
+        rejected(c->module, "raw operation differs from its explicit type/ownership contract");
+    }
+    SECTION("a store of a plain value") {
+        auto c = fresh();
+        auto& store = raw(c->module, cfg::RawOp::GpuMatrixStore);
+        store.element_type = {mir::builtin(mir::Builtin::F32).value};
+        rejected(c->module, "raw operation differs from its explicit type/ownership contract");
+    }
+}
+
+TEST_CASE("group tiles and block writes are kernel parameters with sizes", "[tile][diagnostics]") {
+    auto kernel = [](const std::string& parameter) {
+        return "import gpu\nimport tile\n@kernel\nfunc kastamonu(_ t: gpu.ThreadInfo, _ p: " +
+               parameter + ") {}\nfunc main() {}\n";
+    };
+    struct Case {
+        std::string parameter;
+        const char* message;
+    };
+    for (const auto& kars :
+         {Case{"tile.GroupTileRead<f16, 16, 8, 8>", "a group tile starts in its write phase"},
+          Case{"tile.GroupTile<f16, 16, 8, 4>",
+               "a group tile's stride (4) is below its columns (8)"},
+          Case{"tile.GroupTile<f16, 0, 8, 8>", "a group tile has at least one row and one column"},
+          Case{"tile.BlockWrite<f32, 2, 0, 1, 1>",
+               "a block holds at least one tile of one fragment"}}) {
+        INFO(kars.parameter);
+        auto c = compile_source(kernel(kars.parameter), on("metal3.1"));
+        INFO(c->diagnostics.render_text(c->sources));
+        auto diagnostic = find(*c, "E0600");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == kars.message);
+    }
+    auto big = compile_source(kernel("tile.GroupTile<f32, 64, 64, 129>"), on("metal3.1"));
+    auto limit = find(*big, "E0604");
+    REQUIRE(limit);
+    CHECK(limit->message == "kernel Main.kastamonu needs 33024 bytes of group memory; metal3.1 "
+                            "has 32768");
+    auto generic = compile_source(R"(import gpu
+import tile
+@kernel
+func sinop<const S: Int>(_ t: gpu.ThreadInfo, _ p: tile.GroupTile<f16, 8, 8, S>) {}
+func main() -> Int {
+    let device = gpu.Device.system()
+    switch device {
+    case .ok(let d): let _ = d.run(sinop<4>, grid: (32, 1, 1), group: (32, 1, 1), ())
+    case .err(_): return 1
+    }
+    return 67
+}
+)",
+                                  on("metal3.1"));
+    auto instance = find(*generic, "E0600");
+    REQUIRE(instance);
+    CHECK(instance->message == "a group tile's stride (4) is below its columns (8)");
+}
+
+TEST_CASE("group tiles and block writes multiply odd sizes without races", "[tile][simulator]") {
+    for (auto [m, n, k] : {std::tuple{37, 29, 23}, std::tuple{8, 8, 8}, std::tuple{1, 1, 1}}) {
+        DYNAMIC_SECTION(m << " x " << n << " x " << k) {
+            for (const char* device : {"metal3.1", "sm_80"}) {
+                INFO(device);
+                auto result = run_on(tile_test::block_gemm(m, n, k), device, 200000000);
+                INFO(result.error);
+                REQUIRE(result.ok());
+                CHECK(result.output == "0\n");
+                CHECK(result.result == 67);
+            }
+        }
+    }
+}
+
+TEST_CASE("block writes trap outside their tiles and group tiles read back", "[tile][simulator]") {
+    auto program = [](const std::string& body) {
+        return R"(import gpu
+import tile
+@kernel
+func izmit(_ t: gpu.ThreadInfo, _ a: ReadSpan<f32>, _ c: tile.BlockWrite<f32, 1, 2, 1, 1>,
+           _ g: tile.GroupTile<f32, tile.side, tile.side, 9>) {
+    let s = tile.side
+    var acc = tile.Fragment<f32, tile.Accumulator>.filled(67.0)
+)" + body + R"(
+}
+func mostar() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var a = device.buffer<f32>(count: tile.side * tile.side)?
+    let w = a.write()
+    for i in 0..<tile.side * tile.side { w[i] = f32(i) }
+    var c = device.buffer<f32>(count: 4 * tile.side * tile.side)?
+    device.run(izmit, grid: (GRID, 1, 1), group: (GROUP, 1, 1),
+               (a.read(), tile.MatrixWrite<f32>.of(c.write(), columns: 2 * tile.side)))?
+    let r = c.read()
+    print(r[0])
+    print(r[tile.side + 1])
+    return .ok(67)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let value): return value case .err(_): return 2 }
+}
+)";
+    };
+    auto run = [&](const std::string& body, int grid, int group) {
+        auto source = replace_all(replace_all(program(body), "GRID", std::to_string(grid)), "GROUP",
+                                  std::to_string(group));
+        auto c = compile_source(source, on("metal3.1"));
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        return gpu_test::interpret_both(c->module, 50000000);
+    };
+    auto stored =
+        run("    c.store(acc, i: 0, j: 0, local: t.local_index, group: t.group_index)", 64, 64);
+    INFO(stored.error);
+    CHECK(stored.output == "67.0\n67.0\n");
+    auto outside =
+        run("    c.store(acc, i: 1, j: 0, local: t.local_index, group: t.group_index)", 64, 64);
+    CHECK(outside.error.find("fragment outside its subgroup's tile") != std::string::npos);
+    auto crowded =
+        run("    c.store(acc, i: 0, j: 0, local: t.local_index, group: t.group_index)", 96, 96);
+    CHECK(crowded.error.find("the group has more subgroups than its block has tiles") !=
+          std::string::npos);
+    auto copied =
+        run(R"(    g.copy(from: a, rows: s, columns: s, row: 0, column: 1, local: t.local_index)
+    let r = gpu.barrier(consume g)
+    assert(r.element(1, 0) == f32(s + 1))
+    assert(r.element(0, s - 1) == 0.0)
+    let x = r.load<tile.Accumulator>(row: 0, column: 0)
+    c.store(x, i: 0, j: 0, local: t.local_index, group: t.group_index))",
+            64, 64);
+    INFO(copied.error);
+    CHECK(copied.output == "1.0\n2.0\n");
+}
+
+TEST_CASE("register tiles multiply, reduce and mask exactly in both profiles",
+          "[tile][simulator]") {
+    for (const char* device : {"metal3.1", "sm_80"}) {
+        INFO(device);
+        auto result = run_on(tile_test::register_program, device, 400000000);
+        INFO(result.error);
+        REQUIRE(result.ok());
+        CHECK(result.output == "0\n");
+        CHECK(result.result == 67);
+    }
+}
+
+TEST_CASE("online softmax attends over masked blocks", "[tile][simulator]") {
+    for (const char* device : {"metal3.1", "sm_80"}) {
+        INFO(device);
+        auto result = run_on(tile_test::attention_program, device, 400000000);
+        INFO(result.error);
+        REQUIRE(result.ok());
+        CHECK(result.output.ends_with("\ntrue\ntrue\n"));
+        CHECK(result.result == 67);
+    }
+}
+
+TEST_CASE("16-bit subgroup operations and group extremes keep their rules",
+          "[tile][simulator][f16]") {
+    for (const char* device : {"metal3.1", "sm_80"}) {
+        INFO(device);
+        auto result = run_on(tile_test::sixteen_program, device, 200000000);
+        INFO(result.error);
+        CHECK(result.result == 67);
+    }
+}
+
+TEST_CASE("the tile examples check themselves in both simulator profiles",
+          "[tile][simulator][examples]") {
+    auto root = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";
+    for (const char* name :
+         {"gpu_gemm.yugo", "gpu_attention.yugo", "gpu_softmax.yugo", "gpu_layernorm.yugo"}) {
+        for (const char* device : {"metal3.1", "sm_80"}) {
+            DYNAMIC_SECTION(name << " on " << device) {
+                std::string error;
+                auto source = read_file(root / name, error);
+                REQUIRE(source);
+                auto result = run_on(*source, device, 100000000);
+                INFO(result.error);
+                REQUIRE(result.ok());
+                CHECK(result.result == 0);
+                CHECK(result.output.find("false") == std::string::npos);
+                CHECK(result.output.find("true") != std::string::npos);
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+import core
+
+@export("C", name: "kars_sum")
+func kars_sum(_ count: Int) -> Int {
+    let table: [Int; 4] = [60, 7, 0, 0]
+    var total = 0
+    for i in 0..<count {
+        total += table[i]
+    }
+    return total
+}
+
+@export("C", name: "kars_check")
+func kars_check(_ a: Int) -> Int {
+    assert(a == 67)
+    return a
+}
+
+@export("C", name: "kars_stop")
+func kars_stop(_ a: Int) -> Int {
+    if a < 0 {
+        core.panic("kars stopped")
+    }
+    return a
+}

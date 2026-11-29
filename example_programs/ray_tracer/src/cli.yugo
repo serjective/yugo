@@ -1,0 +1,257 @@
+import core
+import io
+import system
+import text
+
+enum AppError {
+    case unknown_option
+    case missing_value
+    case invalid_text
+    case dimensions
+    case samples
+    case bounces
+    case seed
+    case mode
+    case output
+    case allocation
+    case io(io.Error)
+    case environment(system.Error)
+}
+
+struct Options {
+    var render: RenderOptions = RenderOptions()
+    // Zero selects the default path; otherwise this is an index into the owned argv.
+    var output_index: Int = 0
+    var help: Bool = false
+}
+
+func error_message(_ error: AppError) -> StaticString {
+    switch consume error {
+    case .unknown_option:
+        return "unknown option; use --help for usage"
+    case .missing_value:
+        return "option requires a value; use --help for usage"
+    case .invalid_text:
+        return "arguments must be valid UTF-8"
+    case .dimensions:
+        return "--width and --height must be integers from 1 to 4096"
+    case .samples:
+        return "--samples must be an integer from 1 to 4096"
+    case .bounces:
+        return "--max-bounces must be an integer from 1 to 128"
+    case .seed:
+        return "--seed must be an unsigned 64-bit decimal integer"
+    case .mode:
+        return "--mode must be sequential or parallel"
+    case .output:
+        return "--output must be a nonempty path without NUL bytes"
+    case .allocation:
+        return "image allocation failed"
+    case .io(let problem):
+        return io.message(problem)
+    case .environment(_):
+        return "could not read process arguments"
+    }
+}
+
+func bounded_number(_ value: text.View, _ maximum: Int,
+    _ error: AppError) -> Result<Int, AppError> {
+    switch text.parse_integer<Int>(value) {
+    case .err(_):
+        return .err(error)
+    case .ok(let number):
+        if number < 1 || number > maximum {
+            return .err(error)
+        }
+        return .ok(number)
+    }
+}
+
+func argument_text(_ value: ReadSpan<u8>) -> Result<text.View, AppError> from value {
+    switch text.validate(value) {
+    case .ok(let view):
+        return .ok(view)
+    case .err(_):
+        return .err(.invalid_text)
+    }
+}
+
+enum OptionKey {
+    case width
+    case height
+    case samples
+    case bounces
+    case seed
+    case mode
+    case output
+    case help
+}
+
+func option_key(_ key: text.View) -> Result<OptionKey, AppError> {
+    if text.equal(key, text.literal("--width")) {
+        return .ok(.width)
+    }
+    if text.equal(key, text.literal("--height")) {
+        return .ok(.height)
+    }
+    if text.equal(key, text.literal("--samples")) {
+        return .ok(.samples)
+    }
+    if text.equal(key, text.literal("--max-bounces")) {
+        return .ok(.bounces)
+    }
+    if text.equal(key, text.literal("--seed")) {
+        return .ok(.seed)
+    }
+    if text.equal(key, text.literal("--mode")) {
+        return .ok(.mode)
+    }
+    if text.equal(key, text.literal("--output")) {
+        return .ok(.output)
+    }
+    if text.equal(key, text.literal("--help")) {
+        return .ok(.help)
+    }
+    return .err(.unknown_option)
+}
+
+func apply_option(_ options: inout Options, _ key: OptionKey, _ value: text.View,
+    _ value_index: Int) -> Result<(), AppError> {
+    switch key {
+    case .width:
+        options.render.width = bounded_number(value, 4096, .dimensions)?
+    case .height:
+        options.render.height = bounded_number(value, 4096, .dimensions)?
+    case .samples:
+        options.render.samples = bounded_number(value, 4096, .samples)?
+    case .bounces:
+        options.render.max_bounces = bounded_number(value, 128, .bounces)?
+    case .seed:
+        switch text.parse_integer<u64>(value) {
+        case .err(_):
+            return .err(.seed)
+        case .ok(let seed):
+            options.render.seed = seed
+        }
+    case .mode:
+        if text.equal(value, text.literal("sequential")) {
+            options.render.mode = .sequential
+        } else if text.equal(value, text.literal("parallel")) {
+            options.render.mode = .parallel
+        } else {
+            return .err(.mode)
+        }
+    case .output:
+        let bytes = text.bytes(value)
+        if bytes.count == 0 {
+            return .err(.output)
+        }
+        for byte in bytes {
+            if byte == 0 {
+                return .err(.output)
+            }
+        }
+        options.output_index = value_index
+    case .help:
+        options.help = true
+    }
+    return .ok(())
+}
+
+// argv includes the executable at index zero. Output keeps an index, not a dangling view.
+func parse_arguments(_ arguments: ReadSpan<core.Array<u8>>) -> Result<Options, AppError> {
+    var options = Options()
+    var index = 1
+    while index < arguments.count {
+        let key = option_key(argument_text(arguments[index].span())?)?
+        switch key {
+        case .help:
+            options.help = true
+            index += 1
+            continue
+        default:
+            {}
+        }
+        if index + 1 == arguments.count {
+            return .err(.missing_value)
+        }
+        apply_option(&options, key, argument_text(arguments[index + 1].span())?, index + 1)?
+        index += 2
+    }
+    return .ok(options)
+}
+
+func validated_pixel_count(_ options: RenderOptions) -> Result<Int, AppError> {
+    if options.width < 1 || options.width > 4096 || options.height < 1 || options.height > 4096 {
+        return .err(.dimensions)
+    }
+    if options.samples < 1 || options.samples > 4096 {
+        return .err(.samples)
+    }
+    if options.max_bounces < 1 || options.max_bounces > 128 {
+        return .err(.bounces)
+    }
+    guard let count = core.checked_multiply(options.width, options.height) else {
+        return .err(.dimensions)
+    }
+    guard let _ = core.checked_multiply(count, 3) else {
+        return .err(.dimensions)
+    }
+    return .ok(count)
+}
+
+func print_help() -> Result<(), io.Error> {
+    var out = io.stdout()
+    io.write_literal(&out, "Usage: ray_tracer [options]\n")?
+    io.write_literal(&out, "  --width N         Image width, 1..4096 (320)\n")?
+    io.write_literal(&out, "  --height N        Image height, 1..4096 (180)\n")?
+    io.write_literal(&out, "  --samples N       Samples per pixel, 1..4096 (32)\n")?
+    io.write_literal(&out, "  --max-bounces N   Path depth, 1..128 (12)\n")?
+    io.write_literal(&out, "  --seed N          Unsigned 64-bit decimal seed (67)\n")?
+    io.write_literal(&out, "  --mode MODE       sequential or parallel (parallel)\n")?
+    io.write_literal(&out, "  --output PATH     P6 PPM file, replaced if present (render.ppm)\n")?
+    io.write_literal(&out, "  --help            Show this help\n")?
+    return out.flush()
+}
+
+func run() -> Result<(), AppError> uses system.Environment, system.Files {
+    let allocator = core.system_allocator()
+    let snapshot = system.Environment.arguments(allocator: allocator)
+    let arguments = core.map_error(consume snapshot) { [] problem in
+        AppError.environment(problem)
+    } ?
+    let options = parse_arguments(arguments.span())?
+    if options.help {
+        return core.map_error(print_help()) { [] problem in AppError.io(problem) }
+    }
+    var path = text.literal("render.ppm")
+    if options.output_index != 0 {
+        path = argument_text(arguments[options.output_index].span())?
+    }
+    // Open first so a bad destination fails before an expensive render.
+    let file = core.map_error(io.open(path, mode: .truncate, allocator: allocator)) { [] problem in
+        AppError.io(problem)
+    } ?
+    var writer = core.map_error(io.buffered_writer(consume file, capacity: 8192,
+        allocator: allocator)) { [] problem in
+        AppError.io(problem)
+    } ?
+    let pixels = make_image(options.render)?
+    core.map_error(write_ppm(&writer, options.render.width, options.render.height,
+        pixels.span())) { [] problem in AppError.io(problem) } ?
+    core.map_error(writer.underlying().pointee.close()) { [] problem in AppError.io(problem) } ?
+    return .ok(())
+}
+
+func main() -> Int {
+    switch run() {
+    case .ok(_):
+        return 0
+    case .err(let error):
+        var err = io.stderr()
+        _ = io.write_literal(&err, "ray_tracer: ")
+        _ = io.write_literal(&err, error_message(error))
+        _ = io.write_literal(&err, "\n")
+        return 1
+    }
+}

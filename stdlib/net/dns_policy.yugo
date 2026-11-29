@@ -1,0 +1,87 @@
+import core
+
+struct DnsPrepared { let name: Optional<DnsName>; var addresses: core.Buffer<IpAddress> }
+func dns_prepare(_ bytes: ReadSpan<u8>, config: borrowing DnsConfig,
+    family: AddressPreference, allocator: borrowing Allocator) -> Result<DnsPrepared, ResolveError> {
+    switch parse_ip(bytes) {
+        case .err(_): {}
+        case .ok(let address):
+            if !dns_family_matches(address, family) { return .err(dns_error(.no_addresses, 0)) }
+            guard case .some(var result) = core.try_buffer<IpAddress>(capacity: 1, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+            result.append(address)
+            return .ok(DnsPrepared(name: .none, addresses: consume result))
+    }
+    let name = dns_name(bytes, allocator: allocator)?
+    guard case .some(var addresses) = core.try_buffer<IpAddress>(capacity: 64, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var host_name = false
+    for host in config.hosts.span() {
+        if host.name.equals(name) {
+            host_name = true
+            if dns_family_matches(host.address, family) { dns_add_address(&addresses, host.address)? }
+        }
+    }
+    if host_name {
+        if addresses.count() == 0 { return .err(dns_error(.no_addresses, 0)) }
+        return .ok(DnsPrepared(name: .none, addresses: consume addresses))
+    }
+    return .ok(DnsPrepared(name: .some(name), addresses: consume addresses))
+}
+struct DnsChase {
+    var visited: core.Buffer<DnsName>
+    var current: DnsName
+    var ttl: Int
+    mutating func accept(_ reply: borrowing DnsReply, queried: borrowing DnsName,
+        kind: DnsQuestionType, allocator: borrowing Allocator) -> Result<Optional<DnsAnswer>, ResolveError> {
+        for _ in 0..<9 {
+            guard case .some(var addresses) = core.try_buffer<IpAddress>(capacity: 64, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+            var alias: Optional<DnsName> = .none
+            var has_address = false
+            for record in reply.records.span() {
+                if record.name.equals(self.current) {
+                    switch record.data {
+                        case .address(let address):
+                            has_address = true
+                            if dns_kind_matches(address, kind) {
+                                dns_add_address(&addresses, address)?
+                                if record.ttl_seconds < self.ttl { self.ttl = record.ttl_seconds }
+                            }
+                        case .alias(let name):
+                            switch alias { case .none: alias = .some(name); case .some(let old): if !old.equals(name) { return .err(dns_error(.malformed_response, 0)) } }
+                            if record.ttl_seconds < self.ttl { self.ttl = record.ttl_seconds }
+                    }
+                }
+            }
+            switch alias {
+                case .some(let target):
+                    if has_address { return .err(dns_error(.malformed_response, 0)) }
+                    for previous in self.visited.span() { if previous.equals(target) { return .err(dns_error(.alias_limit, 0)) } }
+                    if self.visited.count() == 9 { return .err(dns_error(.alias_limit, 0)) }
+                    guard case .some(let text) = target.text(allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+                    switch dns_name(text.span(), allocator: allocator) { case .err(let error): return .err(error); case .ok(_): {} }
+                    self.visited.append(target)
+                    self.current = target
+                case .none:
+                    if addresses.count() != 0 {
+                        if reply.name_error { return .err(dns_error(.malformed_response, 0)) }
+                        return .ok(.some(DnsAnswer(addresses: dns_freeze(consume addresses)?, failure: .none, ttl_seconds: self.ttl)))
+                    }
+                    var negative = 0
+                    switch reply.negative_ttl_seconds { case .none: {}; case .some(let seconds): negative = seconds }
+                    if reply.name_error || self.current.equals(queried) || negative > 0 {
+                        if negative < self.ttl { self.ttl = negative }
+                        var failure: ResolveErrorKind = .no_addresses
+                        if reply.name_error { failure = .name_not_found }
+                        return .ok(.some(DnsAnswer(addresses: dns_freeze(consume addresses)?, failure: .some(failure), ttl_seconds: self.ttl)))
+                    }
+                    // A CNAME-only answer needs another question for its target.
+                    return .ok(.none)
+            }
+        }
+        return .err(dns_error(.alias_limit, 0))
+    }
+}
+func dns_chase(_ initial: borrowing DnsName, allocator: borrowing Allocator) -> Result<DnsChase, ResolveError> {
+    guard case .some(var visited) = core.try_buffer<DnsName>(capacity: 9, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    visited.append(initial)
+    return .ok(DnsChase(visited: consume visited, current: initial, ttl: 2147483647))
+}

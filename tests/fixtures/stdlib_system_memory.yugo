@@ -1,0 +1,59 @@
+import core
+import raw
+import system
+
+struct Ohrid: core.Columnar, ZeroValid {
+    var number: Int = 67
+    var ready: Bool = true
+    var next: Optional<UInt> = .some(67)
+}
+@align(64) struct Edirne: ZeroValid {
+    var value: Int = 67
+}
+func ohrid() -> Result<(), system.Error> {
+    for _ in 0..<67 {
+        var rows = core.columns_zeroed<Ohrid>(count: 4096)
+        var links = core.buffer_zeroed<Edirne>(count: 67)
+        assert(rows.count() == 4096 && links.count() == 67)
+        assert(rows[0].number == 0 && !rows[4095].ready && rows[67].next == .none)
+        assert(links[66].value == 0)
+        unsafe {
+            assert(raw.address(raw.as_const(&links[0])) % 64 == 0)
+        }
+        rows[67].number = 67
+        rows.append(Ohrid())
+        assert(rows[67].number == 67 && rows[4096].number == 67)
+    }
+    assert(
+        core.try_buffer_zeroed<Int>(count: Int.max_value, allocator: core.allocator()) == .none
+    )
+    let page = system.page_size()
+    var mapping = system.map_anonymous(
+        size: page * 3,
+        protection: .read_write,
+        alignment: page * 4
+    )?
+    unsafe {
+        let bytes = mapping.data()
+        assert(raw.address(raw.as_const(bytes)) % UInt(page * 4) == 0)
+        bytes[0] = 67
+        bytes[page] = 67
+        bytes[page * 2] = 67
+        mapping.protect_range(offset: page, size: page, protection: .none)?
+        mapping.reset_zeroed(offset: page, size: page, protection: .read)?
+        assert(bytes[0] == 67 && bytes[page] == 0 && bytes[page * 2] == 67)
+        mapping.reset_zeroed(offset: 0, size: page * 3)?
+        assert(bytes[0] == 0 && bytes[page] == 0 && bytes[page * 2] == 0)
+        mapping.unmap()?
+    }
+    return .ok(())
+}
+func main() -> Int {
+    switch ohrid() {
+        case .ok(_):
+            return 67
+        case .err(let error):
+            print(error)
+            return 1
+    }
+}

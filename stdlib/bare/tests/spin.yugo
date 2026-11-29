@@ -1,0 +1,80 @@
+import bare
+import core
+import sync
+import test
+
+static let pokrenuto: sync.Atomic<Int> = sync.atomic(0)
+
+func dodaj(_ brava: borrowing bare.SpinLock<Int>, _ koliko: Int) {
+    for _ in 0..<koliko {
+        brava.with({ [] consuming (n: inout Int) -> () in
+            n += 1
+            return ()
+        })
+    }
+}
+@test func spin_lock_counts_across_threads() {
+    let brava = bare.spin_lock(0)
+    let prvi = core.scoped_spawn({ [b = borrow brava] consuming () -> Int in
+        dodaj(b.pointee, 67)
+        return 0
+    })
+    let drugi = core.scoped_spawn({ [b = borrow brava] consuming () -> Int in
+        dodaj(b.pointee, 67)
+        return 0
+    })
+    dodaj(brava, 67)
+    let _ = core.join_scoped(consume prvi)
+    let _ = core.join_scoped(consume drugi)
+    test.expect_equal(brava.with({ [] consuming (n: inout Int) -> Int in return n }), 3 * 67)
+}
+@test func try_with_returns_the_callback_while_held() {
+    let brava = bare.spin_lock(60)
+    let vani = brava.with({ [b = borrow brava] consuming (n: inout Int) -> Int in
+        n += 7
+        switch b.pointee.try_with({ [] consuming (m: inout Int) -> Int in return m }) {
+            case .ok(_): return 0
+            case .err(let tijelo):
+                drop(tijelo)
+                return n
+        }
+    })
+    test.expect_equal(vani, 67)
+    var vlastita = bare.spin_lock(1)
+    vlastita.value_mut().pointee = 67
+    switch vlastita.try_with({ [] consuming (n: inout Int) -> Int in return n }) {
+        case .ok(let vrijednost): test.expect_equal(vrijednost, 67)
+        case .err(let tijelo):
+            drop(tijelo)
+            test.fail("an uncontended try_with")
+    }
+}
+@test func spin_once_runs_its_callback_once() {
+    let jednom = bare.spin_once()
+    let radnik = core.scoped_spawn({ [j = borrow jednom] consuming () -> Int in
+        _ = j.pointee.call({ [] consuming () -> () in
+            _ = pokrenuto.fetch_add(1, ordering: .relaxed)
+            return ()
+        })
+        return 0
+    })
+    _ = jednom.call({ [] consuming () -> () in
+        _ = pokrenuto.fetch_add(1, ordering: .relaxed)
+        return ()
+    })
+    let _ = core.join_scoped(consume radnik)
+    test.expect_true(jednom.is_completed(), "completed")
+    test.expect_equal(pokrenuto.load(ordering: .relaxed), 1)
+}
+@test func spin_once_cell_shares_one_value() {
+    let celija = bare.spin_once_cell<Int>()
+    test.expect_none(celija.get())
+    let radnik = core.scoped_spawn({ [c = borrow celija] consuming () -> Int in
+        return c.pointee.get_or_init({ [] consuming () -> Int in return 67 }).pointee
+    })
+    let ovdje = celija.get_or_init({ [] consuming () -> Int in return 67 }).pointee
+    test.expect_equal(core.join_scoped(consume radnik), 67)
+    test.expect_equal(ovdje, 67)
+    test.expect_equal(test.expect_err(celija.set(5)), 5)
+    test.expect_equal(test.expect_some(celija.get()).pointee, 67)
+}

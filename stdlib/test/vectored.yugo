@@ -1,0 +1,39 @@
+import core
+import system
+
+func io_storage(_ count: Int) -> Result<core.Buffer<u8>, system.Error> {
+    guard case .some(var bytes) = core.try_buffer<u8>(
+        capacity: count,
+        allocator: core.allocator()
+    ) else {
+        return .err(system.Error(kind: .allocation, native_code: 0))
+    }
+    if !core.try_resize_buffer(&bytes, count: count, fill: u8(0)) {
+        return .err(system.Error(kind: .allocation, native_code: 0))
+    }
+    return .ok(consume bytes)
+}
+func io_gather(_ buffers: borrowing system.IoSlices) -> Result<core.Buffer<u8>, system.Error> {
+    var bytes = io_storage(buffers.remaining())?
+    let destination = bytes.mutable_span()
+    var offset = 0
+    for i in 0..<buffers.count() {
+        let source = buffers.segment(i)?
+        for j in 0..<source.count {
+            destination[offset + j] = source[j]
+        }
+        offset += source.count
+    }
+    return .ok(consume bytes)
+}
+func io_scatter(
+    _ bytes: borrowing core.Buffer<u8>,
+    count: Int,
+    into buffers: borrowing system.IoSlicesMut
+) -> Result<(), system.Error> {
+    if count < 0 || count > buffers.remaining() || count > bytes.count() {
+        return .err(system.Error(kind: .invalid, native_code: 0))
+    }
+    let source = bytes.span()
+    return buffers.copy_from(source[0..<count])
+}

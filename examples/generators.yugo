@@ -1,0 +1,45 @@
+import core
+
+// Lazy sequences with generators. A call creates a suspended frame; each next() runs
+// it to its next `yield`. `for x in consume` drives any core.Iterator, and dropping a
+// generator early runs the cleanup of wherever it is suspended.
+struct Lantern { let city: StaticString; let toll: Int; deinit { print(self.city) } }
+
+func fibonacci(below limit: Int) -> yields Int {
+    var a = 0
+    var b = 1
+    while a < limit {
+        yield a
+        let next = a + b
+        a = b
+        b = next
+    }
+}
+
+// Generators compose: this one consumes any iterator of Int.
+func evens<I: core.Iterator>(_ source: I) -> yields Int where I.Element == Int {
+    for value in consume source {
+        if value % 2 == 0 { yield value }
+    }
+}
+
+// Borrowed parameters stay borrowed while the generator lives.
+func tour(_ stops: borrowing [StaticString; 3]) -> yields Lantern {
+    defer { print("home") }
+    for i in 0..<3 { yield Lantern(city: stops[i], toll: i + 5) }
+}
+
+func main() -> Int {
+    var total = 0
+    for value in consume evens(fibonacci(below: 100)) { total += value }
+    var numbers = fibonacci(below: 100)
+    while case .some(_) = numbers.next() { total += 1 }
+    let stops: [StaticString; 3] = ["mostar", "izmir", "sarajevo"]
+    var visited = 0
+    for lantern in consume tour(stops) {
+        total += lantern.toll
+        visited += 1
+        if visited == 2 { break }
+    }
+    return total
+}

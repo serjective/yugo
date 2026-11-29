@@ -1,0 +1,38 @@
+import bits
+import core
+import test
+
+@repr(transparent) struct Bayrak: bits.FlagSet, core.Equatable, core.Format {
+    typealias Bits = u8
+    let value: u8
+    func bits() -> u8 { return self.value }
+    static func from_bits(_ bits: u8) -> Bayrak { return Bayrak(value: bits) }
+}
+func kirmizi() -> Bayrak { return Bayrak(value: 1) }
+func beyaz() -> Bayrak { return Bayrak(value: 2) }
+func yildiz() -> Bayrak { return Bayrak(value: 64) }
+
+@test func flags_combine_and_test() {
+    let ay = kirmizi().union(beyaz()).union(yildiz())
+    test.expect_equal(ay.bits(), u8(67))
+    test.expect_true(ay.contains(kirmizi().union(yildiz())), "every flag set")
+    test.expect_false(kirmizi().contains(kirmizi().union(beyaz())), "beyaz is missing")
+    test.expect_true(kirmizi().union(beyaz()).intersects(beyaz().union(yildiz())), "beyaz shared")
+    test.expect_false(kirmizi().intersects(yildiz()), "nothing shared")
+    test.expect_equal(ay.intersection(beyaz().union(Bayrak(value: 4))), beyaz())
+    test.expect_equal(ay.subtracting(beyaz()), Bayrak(value: 65))
+    test.expect_equal(ay.toggling(Bayrak(value: 6)), Bayrak(value: 69))
+}
+@test func flags_change_in_place() {
+    var ay = Bayrak.empty()
+    test.expect_true(ay.is_empty(), "no flags")
+    ay.insert(yildiz())
+    ay.insert(kirmizi())
+    ay.insert(kirmizi())
+    test.expect_equal(ay.bits(), u8(65))
+    ay.toggle(Bayrak(value: 3))
+    test.expect_equal(ay.bits(), u8(66))
+    ay.remove(yildiz())
+    test.expect_equal(ay, beyaz())
+    test.expect_false(ay.is_empty(), "beyaz is set")
+}

@@ -1,0 +1,41 @@
+import core
+
+// Four-byte header: magic 67, flags (0 or 1), big-endian payload length.
+// The caller supplies a fixed buffer and how many bytes are available in it.
+struct Header {
+    var length: u16
+    var urgent: Bool
+}
+enum Decoded {
+    case truncated
+    case bad_magic
+    case bad_flags
+    case ok(Header)
+}
+
+func be16(_ high: u8, _ low: u8) -> u16 {
+    return u16(high) * 256 + u16(low)
+}
+
+func decode(_ bytes: borrowing [u8; 4], _ available: u8) -> Decoded {
+    if available < 4 { return .truncated }
+    if bytes[0] != 67 { return .bad_magic }
+    if bytes[1] > 1 { return .bad_flags }
+    let length = be16(bytes[2], bytes[3])
+    return .ok(Header(length: length, urgent: bytes[1] == 1))
+}
+
+func decode_span(_ bytes: ReadSpan<u8>) -> (Decoded, u8) {
+    if bytes.count < 4 { return (.truncated, 0) }
+    let header: [u8; 4] = [bytes[0], bytes[1], bytes[2], bytes[3]]
+    let decoded = decode(header, 4)
+    switch decoded {
+    case .ok(_): return (decoded, 4)
+    default: return (decoded, 0)
+    }
+}
+
+func decode_window(_ bytes: borrowing [u8; 6]) -> (Decoded, u8) {
+    let view = core.read_span(bytes)
+    return decode_span(view[1..<5])
+}

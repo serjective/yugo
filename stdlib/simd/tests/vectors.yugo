@@ -1,0 +1,16 @@
+import raw
+import simd
+import test
+
+@test func vectors_have_hardware_layout() {
+    test.expect_equal(raw.size_of<simd.Vector<f32, 3>>(), 16)
+    test.expect_equal(raw.alignment_of<simd.Vector<f32, 3>>(), 16)
+    test.expect_equal(raw.size_of<simd.Vector<u8, 3>>(), 4)
+    test.expect_equal(raw.size_of<simd.Vector<f64, 8>>(), 64)
+    test.expect_equal(raw.size_of<simd.Vector<Bool, 4>>(), 4)
+}
+@test func lanes_read_and_write() {
+    var ohrid = simd.Vector<i32, 4>(lanes: [6, 7, 0, 0])
+    ohrid.lanes[2] = ohrid.lanes[0] * 10 + ohrid.lanes[1]
+    test.expect_equal(ohrid.lanes[2], 67)
+}

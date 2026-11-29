@@ -1,0 +1,134 @@
+import builtin
+import core
+import gpu
+import target
+
+// Combining fragment operations require every lane of a full subgroup under uniform
+// control. Per-target element ownership must remain hidden behind load/store operations.
+
+public struct Left {}
+public struct Right {}
+public struct Accumulator {}
+
+public const side = target.gpu_matrix_side
+public const lane_elements = target.gpu_matrix_lane_elements
+
+@subgroup_matrix
+public struct Fragment<T: core.Floating, Role> {
+    var lanes: [T; lane_elements]
+
+    public static func filled(_ value: T) -> Fragment<T, Role> {
+        return Fragment<T, Role>(lanes: [value; lane_elements])
+    }
+    public static func load(_ matrix: ReadSpan<T>, row: Int, column: Int, stride: Int,
+        transposed: Bool = false) -> Fragment<T, Role> {
+        let start = block_start(matrix.count, row, column, stride)
+        unsafe {
+            let base = builtin.raw_offset_const<T>(builtin.raw_span_base<T>(matrix), start)
+            return builtin.raw_gpu_matrix_load<Fragment<T, Role>, T>(base, stride, transposed)
+        }
+    }
+    // Writes the fragment where load would read it. No other thread of the dispatch may touch
+    // the block meanwhile.
+    public unsafe func store(_ matrix: gpu.UnsafeGridWrite<T>, row: Int, column: Int,
+        stride: Int, transposed: Bool = false) {
+        let start = block_start(matrix.count(), row, column, stride)
+        let base = builtin.raw_offset<T>(matrix.pointer(), start)
+        builtin.raw_gpu_matrix_store<Fragment<T, Role>, T>(self, base, stride, transposed)
+    }
+    public func convert<U: core.Floating, R>() -> Fragment<U, R> {
+        unsafe { return builtin.raw_gpu_matrix_convert<Fragment<T, Role>, Fragment<U, R>>(self) }
+    }
+    // Use a balanced pairwise tree in column order for bit-identical sums across targets.
+    public func row_sum() -> Fragment<T, Role> {
+        unsafe { return builtin.raw_gpu_matrix_reduce<Fragment<T, Role>>(0, self) }
+    }
+    public func row_min() -> Fragment<T, Role> {
+        unsafe { return builtin.raw_gpu_matrix_reduce<Fragment<T, Role>>(1, self) }
+    }
+    public func row_max() -> Fragment<T, Role> {
+        unsafe { return builtin.raw_gpu_matrix_reduce<Fragment<T, Role>>(2, self) }
+    }
+    public func mask_outside(rows: Int, columns: Int, _ value: T) -> Fragment<T, Role> {
+        var masked = self
+        const for k in 0..<lane_elements {
+            var at: u32 = 0
+            unsafe { at = builtin.raw_gpu_matrix_coordinate<Fragment<T, Role>>(k) }
+            if Int(at >> 16) >= rows || Int(at & 0xffff) >= columns { masked.lanes[k] = value }
+        }
+        return masked
+    }
+    public func mask_causal(query: Int, key: Int, _ value: T) -> Fragment<T, Role> {
+        var masked = self
+        const for k in 0..<lane_elements {
+            var at: u32 = 0
+            unsafe { at = builtin.raw_gpu_matrix_coordinate<Fragment<T, Role>>(k) }
+            if key + Int(at & 0xffff) > query + Int(at >> 16) { masked.lanes[k] = value }
+        }
+        return masked
+    }
+    // Element-wise operations keep every element where it is, so any thread may run them.
+    public func add(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = self.lanes[k] + other.lanes[k] }
+        return result
+    }
+    public func subtract(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = self.lanes[k] - other.lanes[k] }
+        return result
+    }
+    public func multiply(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = self.lanes[k] * other.lanes[k] }
+        return result
+    }
+    public func divide(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = self.lanes[k] / other.lanes[k] }
+        return result
+    }
+    public func scale(_ factor: T) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = self.lanes[k] * factor }
+        return result
+    }
+    public func maximum(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = core.maximum(self.lanes[k], other.lanes[k]) }
+        return result
+    }
+    public func minimum(_ other: Fragment<T, Role>) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = core.minimum(self.lanes[k], other.lanes[k]) }
+        return result
+    }
+    public func replacing(_ value: T, with replacement: T) -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements {
+            if self.lanes[k] == value { result.lanes[k] = replacement }
+        }
+        return result
+    }
+    public func exp2<E: ExpPolicy>() -> Fragment<T, Role> {
+        var result = self
+        const for k in 0..<lane_elements { result.lanes[k] = T(E.exp2(f32(self.lanes[k]))) }
+        return result
+    }
+}
+
+public func mma_fragment<T: core.Floating, A: core.Floating>(_ a: Fragment<T, Left>, _ b: Fragment<T, Right>,
+    _ acc: inout Fragment<A, Accumulator>) {
+    unsafe {
+        acc = builtin.raw_gpu_matrix_multiply<(Fragment<T, Left>, Fragment<T, Right>),
+            Fragment<A, Accumulator>>((a, b), acc)
+    }
+}
+
+func block_start(_ count: Int, _ row: Int, _ column: Int, _ stride: Int) -> Int {
+    if row < 0 || column < 0 || column + side > stride ||
+        (row + side - 1) * stride + column + side > count {
+        builtin.trap("fragment block out of bounds")
+    }
+    return row * stride + column
+}

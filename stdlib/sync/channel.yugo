@@ -1,0 +1,189 @@
+import builtin
+import core
+
+// Shared channel state. The queue is guarded by `word`; `items` and `spaces` are
+// sequence words bumped (under the word) whenever a receiver or sender may make
+// progress, so a waiter that observed the old sequence never misses the change.
+struct ChannelState<T: Send> {
+    let word: Atomic<u32>
+    var queue: UnsafeCell<core.Deque<T>>
+    let capacity: Int
+    let senders: Atomic<u32>
+    let receivers: Atomic<u32>
+    let closed: Atomic<u32>
+    let items: Atomic<u32>
+    let spaces: Atomic<u32>
+    unsafe func queue_pointer() -> *mut core.Deque<T> {
+        return builtin.raw_cell_pointer<core.Deque<T>>(self.queue)
+    }
+    func no_receivers() -> Bool {
+        return self.receivers.load(ordering: .relaxed) == 0 || self.closed.load(ordering: .relaxed) != 0
+    }
+    func no_senders() -> Bool {
+        return self.senders.load(ordering: .relaxed) == 0 || self.closed.load(ordering: .relaxed) != 0
+    }
+    // The word must be held. Returns the value when it cannot be queued now.
+    func push(_ value: T) -> Result<(), T> {
+        unsafe {
+            let queue = self.queue_pointer()
+            if (*queue).count() >= self.capacity {
+                return .err(consume value)
+            }
+            switch (*queue).try_push_back(consume value) {
+                case .ok(_):
+                    self.items.fetch_add(1, ordering: .relaxed)
+                    return .ok(())
+                case .err(let rejected): return .err(consume rejected)
+            }
+        }
+    }
+    // The word must be held.
+    func pop() -> Optional<T> {
+        unsafe {
+            switch (*self.queue_pointer()).pop_front() {
+                case .some(let item):
+                    self.spaces.fetch_add(1, ordering: .relaxed)
+                    return .some(consume item)
+                case .none: return .none
+            }
+        }
+    }
+    func full() -> Bool {
+        unsafe { return (*self.queue_pointer()).count() >= self.capacity }
+    }
+    func send(_ value: T, _ blocking: Bool) -> Result<(), T> {
+        acquire_word(self.word)
+        let pending = consume value
+        while true {
+            if self.no_receivers() {
+                release_word(self.word)
+                return .err(consume pending)
+            }
+            if !blocking || !self.full() {
+                let pushed = self.push(consume pending)
+                release_word(self.word)
+                wake_one(self.items)
+                return consume pushed
+            }
+            let observed = self.spaces.load(ordering: .relaxed)
+            release_word(self.word)
+            wait(self.spaces, expected: observed, timeout_nanoseconds: -1)
+            acquire_word(self.word)
+        }
+    }
+    // A negative deadline waits indefinitely; zero only polls.
+    func receive(_ deadline: Int) -> Optional<T> {
+        acquire_word(self.word)
+        while true {
+            switch self.pop() {
+                case .some(let item):
+                    release_word(self.word)
+                    wake_one(self.spaces)
+                    return .some(consume item)
+                case .none:
+                    if self.no_senders() || deadline == 0 {
+                        release_word(self.word)
+                        return .none
+                    }
+            }
+            let observed = self.items.load(ordering: .relaxed)
+            release_word(self.word)
+            var timeout = -1
+            if deadline > 0 {
+                timeout = deadline - now()
+                if timeout <= 0 {
+                    return .none
+                }
+            }
+            wait(self.items, expected: observed, timeout_nanoseconds: timeout)
+            acquire_word(self.word)
+        }
+    }
+    func close() {
+        acquire_word(self.word)
+        self.closed.store(1, ordering: .relaxed)
+        self.items.fetch_add(1, ordering: .relaxed)
+        self.spaces.fetch_add(1, ordering: .relaxed)
+        release_word(self.word)
+        wake_all(self.items)
+        wake_all(self.spaces)
+    }
+    func leave(_ count: borrowing Atomic<u32>, _ sequence: borrowing Atomic<u32>) {
+        acquire_word(self.word)
+        let last = count.fetch_subtract(1, ordering: .relaxed) == 1
+        if last {
+            sequence.fetch_add(1, ordering: .relaxed)
+        }
+        release_word(self.word)
+        if last {
+            wake_all(sequence)
+        }
+    }
+}
+
+public struct Sender<T: Send> {
+    let state: AtomicShared<ChannelState<T>>
+    public func send(_ value: T) -> Result<(), T> {
+        return self.state.pointee.send(consume value, true)
+    }
+    public func try_send(_ value: T) -> Result<(), T> {
+        return self.state.pointee.send(consume value, false)
+    }
+    public func clone() -> Sender<T> {
+        self.state.pointee.senders.fetch_add(1, ordering: .relaxed)
+        return Sender<T>(state: self.state)
+    }
+    public func close() {
+        self.state.pointee.close()
+    }
+    deinit {
+        self.state.pointee.leave(self.state.pointee.senders, self.state.pointee.items)
+    }
+}
+
+public struct Receiver<T: Send> {
+    let state: AtomicShared<ChannelState<T>>
+    public func recv() -> Optional<T> {
+        return self.state.pointee.receive(-1)
+    }
+    public func try_recv() -> Optional<T> {
+        return self.state.pointee.receive(0)
+    }
+    public func recv_timeout(nanoseconds: Int) -> Optional<T> {
+        var deadline = now() + nanoseconds
+        if deadline <= 0 {
+            deadline = 1
+        }
+        return self.state.pointee.receive(deadline)
+    }
+    public func clone() -> Receiver<T> {
+        self.state.pointee.receivers.fetch_add(1, ordering: .relaxed)
+        return Receiver<T>(state: self.state)
+    }
+    public func close() {
+        self.state.pointee.close()
+    }
+    deinit {
+        self.state.pointee.leave(self.state.pointee.receivers, self.state.pointee.spaces)
+    }
+}
+func make_channel<T: Send>(_ capacity: Int, _ reserve: Int) -> (Sender<T>, Receiver<T>) {
+    let state = shared(ChannelState<T>(
+        word: atomic(u32(0)), queue: builtin.raw_cell<core.Deque<T>>(core.deque<T>(capacity: reserve)),
+        capacity: capacity, senders: atomic(u32(1)), receivers: atomic(u32(1)),
+        closed: atomic(u32(0)), items: atomic(u32(0)), spaces: atomic(u32(0))))
+    return (Sender<T>(state: state), Receiver<T>(state: state))
+}
+public func channel<T: Send>(capacity: Int) -> (Sender<T>, Receiver<T>) {
+    if capacity < 1 {
+        builtin.trap("a bounded channel needs capacity of at least one")
+    }
+    var reserve = capacity
+    if reserve > 64 {
+        reserve = 64
+    }
+    return make_channel<T>(capacity, reserve)
+}
+public func unbounded_channel<T: Send>() -> (Sender<T>, Receiver<T>) {
+    return make_channel<T>(0x7FFF_FFFF_FFFF_FFFF, 16)
+}

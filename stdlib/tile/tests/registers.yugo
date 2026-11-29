@@ -1,0 +1,42 @@
+import core
+import gpu
+import test
+import tile
+
+@kernel
+func ohrid_mean(_ t: gpu.ThreadInfo, _ values: ReadSpan<f16>, _ out: gpu.UnsafeGridWrite<f32>) {
+    let s = tile.side
+    let negative = core.f32_from_bits(0xff800000)
+    var softmax = tile.OnlineSoftmax<1>.start()
+    var o = tile.RegisterTile<f32, tile.Accumulator, 1, 1>.filled(0.0)
+    for block in 0..<2 {
+        var scores = tile.RegisterTile<f32, tile.Accumulator, 1, 1>.filled(1.0)
+        if block == 1 { scores = scores.mask_outside(rows: 1, columns: s, row: 0, column: 0, negative) }
+        let (p, factor) = softmax.update<1, tile.PreciseExp>(scores)
+        o = o.multiply_rows(factor)
+        var v = tile.RegisterTile<f16, tile.Right, 1, 1>.filled(0.0)
+        v.set_fragment(0, 0, tile.Fragment<f16, tile.Right>.load(values, row: block * s, column: 0, stride: s))
+        tile.mma(p.convert<f16, tile.Left>(), v, &o)
+    }
+    let result = softmax.finish(o)
+    unsafe { result.fragment(0, 0).store(out, row: 0, column: 0, stride: s) }
+}
+
+@test func softmax_averages_over_unmasked_keys() {
+    let device = test.expect_ok(gpu.Device.system())
+    let s = tile.side
+    var values = test.expect_ok(device.buffer<f16>(count: 2 * s * s))
+    var out = test.expect_ok(device.buffer<f32>(count: s * s))
+    let w = values.write()
+    for i in 0..<2 * s * s { w[i] = f16(i % 4) }
+    test.expect_ok(device.run(ohrid_mean, grid: (32, 1, 1), group: (32, 1, 1), (values.read(), out.write())))
+    let r = out.read()
+    for row in 0..<s {
+        let keys = if row == 0 { 2 * s } else { s }
+        for d in 0..<s {
+            var sum = 0
+            for k in 0..<keys { sum += (k * s + d) % 4 }
+            test.expect_true(core.abs(r[row * s + d] - f32(sum) / f32(keys)) < 0.0001, "the mean")
+        }
+    }
+}

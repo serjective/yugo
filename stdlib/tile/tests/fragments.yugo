@@ -1,0 +1,87 @@
+import gpu
+import test
+import tile
+
+@kernel
+func ankara_product(_ t: gpu.ThreadInfo, _ a: ReadSpan<f16>, _ b: ReadSpan<f16>,
+    _ out: gpu.UnsafeGridWrite<f32>) {
+    let s = tile.side
+    let x = tile.Fragment<f16, tile.Left>.load(a, row: 0, column: 0, stride: s)
+    let y = tile.Fragment<f16, tile.Right>.load(b, row: 0, column: 0, stride: s)
+    var acc = tile.Fragment<f32, tile.Accumulator>.filled(2.0)
+    tile.mma_fragment(x, y, &acc)
+    unsafe {
+        acc.store(out, row: 0, column: 0, stride: s)
+        acc.row_sum().store(out, row: s, column: 0, stride: s)
+        acc.row_max().store(out, row: 2 * s, column: 0, stride: s)
+        acc.mask_outside(rows: 1, columns: 2, 0.0).store(out, row: 3 * s, column: 0, stride: s)
+    }
+}
+@kernel
+func izmir_chain(_ t: gpu.ThreadInfo, _ a: ReadSpan<f16>, _ out: gpu.UnsafeGridWrite<f16>) {
+    let s = tile.side
+    let x = tile.Fragment<f16, tile.Left>.load(a, row: 0, column: 0, stride: s)
+    var acc = tile.Fragment<f16, tile.Accumulator>.filled(0.0)
+    tile.mma_fragment(x, tile.Fragment<f16, tile.Right>.filled(1.0), &acc)
+    var twice = tile.Fragment<f16, tile.Accumulator>.filled(0.0)
+    tile.mma_fragment(acc.convert<f16, tile.Left>(), tile.Fragment<f16, tile.Right>.filled(1.0), &twice)
+    unsafe { twice.store(out, row: 0, column: 0, stride: s, transposed: true) }
+}
+
+@test func products_rows_and_masks() {
+    let device = test.expect_ok(gpu.Device.system())
+    let s = tile.side
+    var a = test.expect_ok(device.buffer<f16>(count: s * s))
+    var b = test.expect_ok(device.buffer<f16>(count: s * s))
+    var out = test.expect_ok(device.buffer<f32>(count: 4 * s * s))
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<s * s {
+        wa[i] = f16(i % 3)
+        wb[i] = f16(i % 4)
+    }
+    test.expect_ok(device.run(ankara_product, grid: (32, 1, 1), group: (32, 1, 1),
+        (a.read(), b.read(), out.write())))
+    let r = out.read()
+    for i in 0..<s {
+        var sum: f32 = 0.0
+        var high: f32 = 0.0
+        for j in 0..<s {
+            var e: f32 = 2.0
+            for k in 0..<s { e = e + f32((i * s + k) % 3) * f32((k * s + j) % 4) }
+            let masked: f32 = if i < 1 && j < 2 { e } else { 0.0 }
+            test.expect_true(r[i * s + j] == e, "the product")
+            test.expect_true(r[3 * s * s + i * s + j] == masked, "the masked product")
+            sum = sum + e
+            if e > high { high = e }
+        }
+        for j in 0..<s {
+            test.expect_true(r[s * s + i * s + j] == sum, "the row sum")
+            test.expect_true(r[2 * s * s + i * s + j] == high, "the row maximum")
+        }
+    }
+}
+@test func accumulators_become_operands() {
+    let device = test.expect_ok(gpu.Device.system())
+    let s = tile.side
+    var a = test.expect_ok(device.buffer<f16>(count: s * s))
+    var out = test.expect_ok(device.buffer<f16>(count: s * s))
+    let w = a.write()
+    for i in 0..<s * s { w[i] = f16(i % 5) }
+    test.expect_ok(device.run(izmir_chain, grid: (32, 1, 1), group: (32, 1, 1), (a.read(), out.write())))
+    let r = out.read()
+    for i in 0..<s {
+        var row = 0
+        for k in 0..<s { row += (i * s + k) % 5 }
+        for j in 0..<s { test.expect_true(r[j * s + i] == f16(s * row), "the chained product") }
+    }
+}
+@test func partial_groups_are_rejected() {
+    let device = test.expect_ok(gpu.Device.system())
+    var a = test.expect_ok(device.buffer<f16>(count: tile.side * tile.side))
+    var out = test.expect_ok(device.buffer<f16>(count: tile.side * tile.side))
+    switch device.run(izmir_chain, grid: (48, 1, 1), group: (48, 1, 1), (a.read(), out.write())) {
+    case .ok(_): test.fail("a group of a partial subgroup ran")
+    case .err(let error): test.expect_equal(error, gpu.Error.invalid_grid)
+    }
+}

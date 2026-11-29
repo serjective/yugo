@@ -1,0 +1,138 @@
+import builtin
+import core
+import gpu
+import target
+
+public scoped struct MatrixWrite<T: core.Floating> {
+    let span: WriteSpan<T>
+    let columns: Int
+    public static func of(_ span: WriteSpan<T>, columns: Int) -> MatrixWrite<T> from span {
+        if columns < 1 { builtin.trap("a matrix has at least one column") }
+        return MatrixWrite<T>(span: consume span, columns: columns)
+    }
+    public func column_count() -> Int { return self.columns }
+    public func store_row<const N: Int>(_ values: Row<T, N>, at column: Int) {
+        builtin.trap(group_only)
+    }
+    public func store<U: core.Floating, const R: Int, const C: Int>(_ block: Block<U, R, C>) {
+        builtin.trap(group_only)
+    }
+}
+public scoped struct Matrix<T: core.Floating> {
+    let span: ReadSpan<T>
+    let columns: Int
+    public static func of(_ span: ReadSpan<T>, columns: Int) -> Matrix<T> from span {
+        if columns < 1 { builtin.trap("a matrix has at least one column") }
+        return Matrix<T>(span: span, columns: columns)
+    }
+    public func column_count() -> Int { return self.columns }
+    public func rows() -> Int { return self.span.count / self.columns }
+    public func element(_ row: Int, _ column: Int) -> T {
+        if row < 0 || column < 0 || column >= self.columns {
+            builtin.trap("matrix index out of bounds")
+        }
+        return self.span[row * self.columns + column]
+    }
+    public func block<const R: Int, const C: Int>(_ row: Int, _ column: Int) -> Block<T, R, C> {
+        builtin.trap(group_only)
+    }
+    public func row(_ row: Int) -> MatrixRow<T> {
+        builtin.trap(group_only)
+    }
+    public func row_view<const Threads: Int>(_ t: gpu.ThreadInfo, _ row: Int) -> RowRead<T, Threads> {
+        if row < 0 || row * self.columns + self.columns > self.span.count {
+            builtin.trap("the row is outside the matrix")
+        }
+        unsafe {
+            return RowRead<T, Threads>.of(builtin.raw_span_base<T>(self.span), row * self.columns,
+                self.columns, t)
+        }
+    }
+}
+// Each thread writes only its lane-owned elements within its subgroup's block; the
+// group/subgroup partition must prevent two threads from writing the same element.
+public struct BlockWrite<T: core.Floating, const GR: Int, const GC: Int, const TR: Int,
+    const TC: Int> {
+    let base: *mut T
+    let length: Int
+    let columns: Int
+    public func rows() -> Int { return self.length / self.columns }
+    public func column_count() -> Int { return self.columns }
+    public func block_origin(_ group: gpu.GroupIndex) -> (Int, Int) {
+        let block_columns = GC * TC * side
+        let per_row = (self.columns + block_columns - 1) / block_columns
+        let g = Int(group.value)
+        return ((g / per_row) * GR * TR * side, (g % per_row) * block_columns)
+    }
+    public func tile_position(_ subgroup: u32) -> (Int, Int) {
+        let s = Int(subgroup)
+        return (s / GC, s % GC)
+    }
+    public func store_tile<U: core.Floating>(_ tile: RegisterTile<U, Accumulator, TR, TC>,
+        local: gpu.LocalIndex, group: gpu.GroupIndex) {
+        // A subgroup's lanes have consecutive local indices, so its first lane's gives the same
+        // subgroup, in a form the uniformity analysis sees is the subgroup's (E0609).
+        let s = Int(gpu.subgroup_broadcast_first(local.value)) / target.gpu_simd_width
+        if s >= GR * GC { builtin.trap("the group has more subgroups than its block has tiles") }
+        let (block_row, block_column) = self.block_origin(group)
+        let row = block_row + (s / GC) * TR * side
+        let column = block_column + (s % GC) * TC * side
+        let rows = self.rows()
+        if row + TR * side <= rows && column + TC * side <= self.columns {
+            const for i in 0..<TR {
+                const for j in 0..<TC {
+                    let converted = tile.atoms[i][j].convert<T, Accumulator>()
+                    unsafe {
+                        let base = builtin.raw_offset<T>(self.base, (row + i * side) * self.columns +
+                                column + j * side)
+                        builtin.raw_gpu_matrix_store<Fragment<T, Accumulator>, T>(converted, base,
+                            self.columns, false)
+                    }
+                }
+            }
+            return
+        }
+        const for i in 0..<TR {
+            const for j in 0..<TC {
+                self.store_edge(tile.atoms[i][j].convert<T, Accumulator>(), row + i * side,
+                    column + j * side, rows)
+            }
+        }
+    }
+    func store_edge(_ fragment: Fragment<T, Accumulator>, _ row: Int, _ column: Int, _ rows: Int) {
+        const for k in 0..<lane_elements {
+            var at: u32 = 0
+            unsafe { at = builtin.raw_gpu_matrix_coordinate<Fragment<T, Accumulator>>(k) }
+            let r = row + Int(at >> 16)
+            let c = column + Int(at & 0xffff)
+            if r < rows && c < self.columns {
+                unsafe {
+                    builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, r * self.columns + c),
+                        fragment.lanes[k])
+                }
+            }
+        }
+    }
+    public func store<U: core.Floating>(_ fragment: Fragment<U, Accumulator>, i: Int, j: Int,
+        local: gpu.LocalIndex, group: gpu.GroupIndex) {
+        if i < 0 || i >= TR || j < 0 || j >= TC {
+            builtin.trap("fragment outside its subgroup's tile")
+        }
+        let s = Int(local.value) / target.gpu_simd_width
+        if s >= GR * GC { builtin.trap("the group has more subgroups than its block has tiles") }
+        let (block_row, block_column) = self.block_origin(group)
+        let row = block_row + (s / GC) * TR * side + i * side
+        let column = block_column + (s % GC) * TC * side + j * side
+        let rows = self.rows()
+        let converted = fragment.convert<T, Accumulator>()
+        const for k in 0..<lane_elements {
+            var at: u32 = 0
+            unsafe { at = builtin.raw_gpu_matrix_coordinate<Fragment<T, Accumulator>>(k) }
+            let r = row + Int(at >> 16)
+            let c = column + Int(at & 0xffff)
+            if r < rows && c < self.columns {
+                unsafe { builtin.raw_replace<T>(builtin.raw_offset<T>(self.base, r * self.columns + c), converted.lanes[k]) }
+            }
+        }
+    }
+}

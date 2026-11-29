@@ -1,0 +1,28 @@
+import core
+
+// Scores use the exp2 domain. Fully masked rows must keep maximum -inf, sum zero and
+// output zero without producing NaNs.
+public struct OnlineSoftmax<const R: Int> {
+    var maxima: RegisterTile<f32, Accumulator, R, 1>
+    var sums: RegisterTile<f32, Accumulator, R, 1>
+    public static func start() -> OnlineSoftmax<R> {
+        return OnlineSoftmax<R>(maxima: RegisterTile<f32, Accumulator, R, 1>.filled(core.f32_from_bits(0xff800000)),
+            sums: RegisterTile<f32, Accumulator, R, 1>.filled(0))
+    }
+    public mutating func update<const C: Int, E: ExpPolicy>(
+        _ scores: RegisterTile<f32, Accumulator, R, C>)
+        -> (RegisterTile<f32, Accumulator, R, C>, RegisterTile<f32, Accumulator, R, 1>) {
+        let maxima = self.maxima.maximum(scores.row_max())
+        // Rows still at -inf subtract 0 instead, so P and the factor are 0, not NaN.
+        let safe = maxima.replacing(core.f32_from_bits(0xff800000), with: 0)
+        let p = scores.subtract_rows(safe).exp2<E>()
+        let factor = self.maxima.subtract(safe).exp2<E>()
+        self.sums = self.sums.multiply(factor).add(p.row_sum())
+        self.maxima = maxima
+        return (p, factor)
+    }
+    public func finish<const C: Int>(_ out: RegisterTile<f32, Accumulator, R, C>)
+        -> RegisterTile<f32, Accumulator, R, C> {
+        return out.divide_rows(self.sums.replacing(0, with: 1))
+    }
+}

@@ -1,0 +1,71 @@
+import core
+import test
+
+// A format that records what it was given, to check the shape every encoder sees.
+struct Kayit: Encoder {
+    var ints: Int
+    var bools: Int
+    var records: Int
+    var nested: Int
+    mutating func put_int(_ value: Int) {
+        self.ints = self.ints + 1
+    }
+    mutating func put_bool(_ value: Bool) {
+        self.bools = self.bools + 1
+    }
+    mutating func begin(_ name: StaticString, fields: Int) {
+        self.records = self.records + 1
+    }
+    mutating func end() {
+    }
+    // Overrides the default to count nested values.
+    mutating func encode<T: Encodable>(_ value: borrowing T) {
+        self.nested = self.nested + 1
+        value.encode(into: &self)
+    }
+}
+
+@test func ohrid_every_format_sees_the_same_values() {
+    let towns = lake_towns()
+    var kayit = Kayit(ints: 0, bools: 0, records: 0, nested: 0)
+    kayit.encode(towns)
+    test.expect_equal(kayit.ints, 3)
+    test.expect_equal(kayit.bools, 4)
+    test.expect_equal(kayit.records, 7)
+    test.expect_equal(kayit.nested, 7)
+    test.expect_equal(value_count(towns), 7)
+}
+
+@test func struga_binary_is_fixed_width_big_endian() {
+    var binary = BinaryEncoder(bytes: core.buffer<u8>(capacity: 16))
+    binary.encode(Town(population: 67, lakeside: true, season: .spring))
+    let bytes = binary.bytes.span()
+    test.expect_equal(bytes.count, 11)
+    test.expect_equal(bytes[0], u8(3))
+    test.expect_equal(bytes[8], u8(67))
+    test.expect_equal(bytes[9], u8(1))
+    test.expect_equal(bytes[10], u8(0))
+}
+
+@test func bitola_text_names_records_and_fields() {
+    var encoded = text_encoder()
+    encoded.encode(Town(population: -67, lakeside: false, season: .winter(frozen: true)))
+    var expected = core.buffer<u8>(capacity: 32)
+    for byte in core.string_bytes("town(-67, false, winter(true))") {
+        expected.append(byte)
+    }
+    test.expect_equal(encoded.bytes.count(), expected.count())
+    var same = true
+    for index in 0..<expected.count() {
+        same = same && encoded.bytes.span()[index] == expected.span()[index]
+    }
+    test.expect_true(same, "text encoding")
+}
+
+@test func prespa_fingerprints_follow_the_values() {
+    let first = Town(population: 67, lakeside: true, season: .summer)
+    let same = Town(population: 67, lakeside: true, season: .summer)
+    let other = Town(population: 68, lakeside: true, season: .summer)
+    test.expect_equal(fingerprint(first), fingerprint(same))
+    test.expect_not_equal(fingerprint(first), fingerprint(other))
+}

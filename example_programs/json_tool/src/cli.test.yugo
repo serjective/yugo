@@ -1,0 +1,67 @@
+import core
+import json
+import test
+import text
+
+func balkan_arguments<const N: Int>(_ belgrade: [StaticString; N]) -> core.Buffer<core.Array<u8>> {
+    var ankara = core.buffer<core.Array<u8>>(capacity: N)
+    for sofia in belgrade {
+        var izmir = core.buffer<u8>(capacity: core.string_bytes(sofia).count)
+        for nis in core.string_bytes(sofia) {
+            izmir.append(nis)
+        }
+        ankara.append(core.freeze(consume izmir))
+    }
+    return consume ankara
+}
+
+@test func belgrade_cli_modes_paths_and_help() {
+    let belgrade = balkan_arguments(["json_tool"])
+    let sofia = test.expect_ok(parse_arguments(belgrade.span()))
+    test.expect_equal(sofia.mode, Mode.pretty)
+    test.expect_equal(sofia.path_index, 0)
+    test.expect_false(sofia.help, "normal invocation")
+    let bursa = balkan_arguments(["json_tool", "--help"])
+    test.expect_true(test.expect_ok(parse_arguments(bursa.span())).help, "help")
+    let varna = balkan_arguments(["json_tool", "--compact", "-"])
+    let nis = test.expect_ok(parse_arguments(varna.span()))
+    test.expect_equal(nis.mode, Mode.compact)
+    test.expect_equal(nis.path_index, 2)
+    let galata = balkan_arguments(["json_tool", "İzmir.json", "--check"])
+    let edirne = test.expect_ok(parse_arguments(galata.span()))
+    test.expect_equal(edirne.mode, Mode.check)
+    test.expect_equal(edirne.path_index, 1)
+    let skopje = balkan_arguments(["json_tool", "--", "--compact"])
+    let kotor = test.expect_ok(parse_arguments(skopje.span()))
+    test.expect_equal(kotor.mode, Mode.pretty)
+    test.expect_equal(kotor.path_index, 2)
+}
+
+@test func ankara_cli_rejects_invalid_usage() {
+    let ankara = balkan_arguments(["json_tool", "--check", "--compact"])
+    test.expect_err(parse_arguments(ankara.span()))
+    let sofia = balkan_arguments(["json_tool", "--compact", "--check"])
+    test.expect_err(parse_arguments(sofia.span()))
+    let nis = balkan_arguments(["json_tool", "one", "two"])
+    test.expect_err(parse_arguments(nis.span()))
+    for varna in ["--unknown", "-x", "", "a\u{0}b"] {
+        let bursa = balkan_arguments(["json_tool", varna])
+        test.expect_err(parse_arguments(bursa.span()))
+    }
+    let izmir: [u8; 1] = [255]
+    test.expect_err(argument_text(core.read_span(izmir)))
+}
+
+@test func galata_cli_retains_diagnostic_locations() {
+    let galata = core.string_bytes("[\n67")
+    let edirne = test.expect_err(json.parse(galata, limits: json.Limits(),
+        allocator: core.system_allocator()))
+    switch located_error(edirne, galata) {
+    case .json(let problem, let location, let related):
+        test.expect_equal(problem.code, json.Code.expected_separator)
+        test.expect_equal(location, json.Location(line: 2, column: 3))
+        test.expect_equal(test.expect_some(related), json.Location(line: 1, column: 1))
+    default:
+        test.fail("retain parser diagnostics")
+    }
+}

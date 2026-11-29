@@ -1,0 +1,524 @@
+import core
+import text
+
+enum ParseState {
+    case first
+    case separator
+    case required
+}
+
+struct ParseFrame {
+    let id: NodeId
+    var state: ParseState = .first
+}
+
+// Verified (README, "Verification"): no traps on any input, the limits hold, diagnostics
+// point into the input, and parse_containers terminates. The arena invariant below is
+// opaque; the lemmas after it are the only places that look inside.
+
+// A node of the arena: its source is a nonempty range ending by `bound` (the cursor), and
+// it has fewer children than `room`, the nodes from it to the end of the arena.
+spec func node_fits(_ node: Node, _ room: MathInt, _ bound: MathInt) -> Bool {
+    return 0 <= MathInt(node.source.start) && node.source.start < node.source.end &&
+        MathInt(node.source.end) <= bound && 0 <= node.children && MathInt(node.children) < room
+}
+
+// Node i fits.
+spec func fits_at(_ nodes: Seq<Node>, _ i: MathInt, _ bound: MathInt) -> Bool {
+    if i < 0 || i >= nodes.count {
+        return false
+    }
+    return node_fits(nodes[i], nodes.count - i, bound)
+}
+
+// Every node fits. Opaque, with lemmas; instances follow fits_at terms.
+@opaque
+spec func arena_ok(_ nodes: Seq<Node>, _ bound: MathInt) -> Bool {
+    return forall (i: MathInt) { 0 <= i && i < nodes.count ==> trigger(fits_at(nodes, i, bound)) }
+}
+
+proof func arena_empty(_ nodes: Seq<Node>, _ bound: MathInt)
+    requires nodes.count == 0
+    ensures arena_ok(nodes, bound)
+{
+    reveal(arena_ok)
+}
+
+proof func arena_node(_ nodes: Seq<Node>, _ bound: MathInt, _ k: MathInt)
+    requires arena_ok(nodes, bound) && 0 <= k && k < nodes.count
+    ensures node_fits(nodes[k], nodes.count - k, bound)
+{
+    reveal(arena_ok)
+    assert(fits_at(nodes, k, bound))
+}
+
+proof func arena_grown(_ nodes: Seq<Node>, _ bound: MathInt, _ larger: MathInt)
+    requires arena_ok(nodes, bound) && bound <= larger
+    ensures arena_ok(nodes, larger)
+{
+    reveal(arena_ok)
+    assert(forall (i: MathInt) {
+        0 <= i && i < nodes.count ==> (fits_at(nodes, i, bound) ==> trigger(fits_at(nodes, i, larger)))
+    })
+}
+
+// Nodes kept, then one node appended.
+proof func arena_appended(_ before: Seq<Node>, _ after: Seq<Node>, _ bound: MathInt)
+    requires arena_ok(before, bound) && after.count == before.count + 1
+    requires forall (i: MathInt) {
+        0 <= i && i < before.count ==> trigger(core.same_at(after, before, i))
+    }
+    requires node_fits(after[before.count], 1, bound)
+    ensures arena_ok(after, bound)
+{
+    reveal(arena_ok)
+    assert(forall (i: MathInt) {
+        0 <= i && i < before.count ==>
+            (core.same_at(after, before, i) && fits_at(before, i, bound) ==>
+                trigger(fits_at(after, i, bound)))
+    })
+    assert(fits_at(after, before.count, bound))
+}
+
+// Nodes kept, except node k, which still fits.
+proof func arena_updated(_ before: Seq<Node>, _ after: Seq<Node>, _ k: MathInt, _ bound: MathInt)
+    requires arena_ok(before, bound) && after.count == before.count && 0 <= k && k < before.count
+    requires forall (i: MathInt) {
+        0 <= i && i < before.count && i != k ==> trigger(core.same_at(after, before, i))
+    }
+    requires node_fits(after[k], after.count - k, bound)
+    ensures arena_ok(after, bound)
+{
+    reveal(arena_ok)
+    assert(forall (i: MathInt) {
+        0 <= i && i < before.count && i != k ==>
+            (core.same_at(after, before, i) && fits_at(before, i, bound) ==>
+                trigger(fits_at(after, i, bound)))
+    })
+    assert(fits_at(after, k, bound))
+}
+
+// An empty document, on success.
+spec func fresh(_ outcome: Result<DocumentStorage, Diagnostic>) -> Bool {
+    switch outcome {
+        case .ok(let document):
+            return core.contents(document.nodes).count == 0 &&
+                text.string_content(document.pool).count == 0
+        case .err(_):
+            return true
+    }
+}
+
+// A successful parse appended node `index`; a container only below the depth limit.
+spec func appended(_ outcome: Result<NodeId, Diagnostic>, _ nodes: Seq<Node>, _ index: MathInt,
+    _ depth: Int, _ limits: Limits) -> Bool {
+    switch outcome {
+        case .ok(let id):
+            return MathInt(id.index) == index && 0 <= index && index < nodes.count &&
+                ((nodes[index].kind == .array || nodes[index].kind == .object) ==>
+                    depth < limits.depth)
+        case .err(_):
+            return true
+    }
+}
+
+@verify
+func new_document(_ allocator: borrowing Allocator) -> Result<DocumentStorage, Diagnostic>
+    ensures fresh(result)
+    ensures error_within(result, 0)
+{
+    guard let nodes = core.try_buffer<Node>(capacity: 0, allocator: allocator) else {
+        return .err(failure(.allocation, 0, 0))
+    }
+    switch text.make_mutable(capacity: 0, allocator: allocator) {
+        case .err(_):
+            return .err(failure(.allocation, 0, 0))
+        case .ok(let pool):
+            return .ok(DocumentStorage(nodes: consume nodes, pool: consume pool))
+    }
+}
+
+// Appends one scalar or an open container. Descendants are handled by the caller's stack.
+@verify
+func parse_value(_ input: text.View, _ cursor: inout Int, _ document: inout DocumentStorage,
+    _ limits: Limits, _ depth: Int, _ key: Range, _ key_source: Range)
+    -> Result<NodeId, Diagnostic>
+    requires 0 <= cursor && MathInt(cursor) <= text.content(input).count
+    requires 0 <= limits.text_bytes &&
+        text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    requires arena_ok(core.contents(document.nodes), MathInt(cursor))
+    modifies cursor, document
+    ensures old(cursor) <= cursor && MathInt(cursor) <= text.content(input).count
+    ensures error_within(result, text.content(input).count)
+    ensures text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    ensures core.succeeded(result) ==> arena_ok(core.contents(document.nodes), MathInt(cursor))
+    ensures core.contents(old(document.nodes)).count <= core.contents(document.nodes).count
+    ensures !core.succeeded(result) ==>
+        core.contents(document.nodes).count == core.contents(old(document.nodes)).count
+    ensures core.succeeded(result) ==> old(cursor) < cursor &&
+        core.contents(document.nodes).count == core.contents(old(document.nodes)).count + 1 &&
+        core.contents(document.nodes).count <= MathInt(limits.nodes)
+    ensures appended(result, core.contents(document.nodes), core.contents(old(document.nodes)).count,
+        depth, limits)
+    ensures core.succeeded(result) ==> forall (i: MathInt) {
+        0 <= i && i < core.contents(old(document.nodes)).count ==>
+            trigger(core.same_at(core.contents(document.nodes), core.contents(old(document.nodes)), i))
+    }
+{
+    ghost let entry: MathInt = MathInt(cursor)
+    let bytes = text.bytes(input)
+    if cursor == bytes.count {
+        return .err(at_failure(.expected_value, bytes, cursor))
+    }
+    if document.nodes.count() >= limits.nodes {
+        return .err(at_failure(.node_limit, bytes, cursor))
+    }
+    let start = cursor
+    let byte = bytes[cursor]
+    var kind = Kind.null
+    var boolean = false
+    var value = Range(start: 0, end: 0)
+    if byte == b'[' || byte == b'{' {
+        if depth >= limits.depth {
+            return .err(at_failure(.depth_limit, bytes, cursor))
+        }
+        kind = .array
+        if byte == b'{' {
+            kind = .object
+        }
+        cursor += 1
+    } else if byte == b'"' {
+        kind = .string
+        value = string_token(input, &cursor, &document.pool, limits.text_bytes)?
+    } else if byte == b'-' || is_digit(byte) {
+        kind = .number
+        number_token(bytes, &cursor)?
+        let stored_start = document.pool.byte_count()
+        let source = Range(start: start, end: cursor)
+        proof {
+            text.utf8_after_ascii(text.content(input), MathInt(cursor))
+        }
+        append_text(&document.pool, stored_text(input, source), limits.text_bytes, source)?
+        value = Range(start: stored_start, end: document.pool.byte_count())
+    } else if byte == b't' {
+        kind = .boolean
+        boolean = true
+        literal_token(bytes, &cursor, "true")?
+    } else if byte == b'f' {
+        kind = .boolean
+        literal_token(bytes, &cursor, "false")?
+    } else if byte == b'n' {
+        literal_token(bytes, &cursor, "null")?
+    } else {
+        return .err(at_failure(.expected_value, bytes, cursor))
+    }
+    proof {
+        arena_grown(core.contents(document.nodes), entry, MathInt(cursor))
+    }
+    let id = NodeId(index: document.nodes.count())
+    let node = Node(kind: kind, next: id.index + 1, boolean: boolean, value: value,
+        key: key, key_source: key_source, source: Range(start: start, end: cursor))
+    ghost let before = core.contents(document.nodes)
+    switch document.nodes.try_append(node) {
+        case .ok(_):
+            proof {
+                assert(core.contents(document.nodes)[MathInt(id.index)] == node)
+                arena_appended(before, core.contents(document.nodes), MathInt(cursor))
+            }
+            return .ok(id)
+        case .err(_):
+            return .err(at_failure(.allocation, bytes, start))
+    }
+}
+
+@verify
+func push_container(_ document: borrowing DocumentStorage, _ stack: inout core.Buffer<ParseFrame>,
+    _ id: NodeId) -> Result<(), Diagnostic>
+    requires 0 <= id.index && MathInt(id.index) < core.contents(document.nodes).count
+    modifies stack
+    ensures core.contents(old(stack)).count <= core.contents(stack).count
+    ensures core.contents(stack).count <= core.contents(old(stack)).count + 1
+    ensures core.contents(stack).count == core.contents(old(stack)).count + 1 ==>
+        core.contents(document.nodes)[MathInt(id.index)].kind == .array ||
+        core.contents(document.nodes)[MathInt(id.index)].kind == .object
+    ensures forall (j: MathInt) {
+        0 <= j && j < core.contents(old(stack)).count ==>
+            trigger(core.contents(stack)[j]) == core.contents(old(stack))[j]
+    }
+    ensures core.contents(stack).count == core.contents(old(stack)).count + 1 ==>
+        core.contents(stack)[core.contents(old(stack)).count].id == id
+    ensures fails_at(result, core.contents(document.nodes)[MathInt(id.index)].source)
+{
+    let node = document.nodes.span()[id.index]
+    if node.kind == .array || node.kind == .object {
+        switch stack.try_append(ParseFrame(id: id)) {
+            case .ok(_):
+                return .ok(())
+            case .err(_):
+                return .err(Diagnostic(code: .allocation, range: node.source))
+        }
+    }
+    return .ok(())
+}
+
+@verify
+func parse_child(_ input: text.View, _ cursor: inout Int, _ document: inout DocumentStorage,
+    _ limits: Limits, _ depth: Int, _ parent: NodeId) -> Result<NodeId, Diagnostic>
+    requires 0 <= cursor && MathInt(cursor) <= text.content(input).count
+    requires 0 <= limits.text_bytes &&
+        text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    requires 0 <= parent.index && MathInt(parent.index) < core.contents(document.nodes).count
+    requires arena_ok(core.contents(document.nodes), MathInt(cursor))
+    modifies cursor, document
+    ensures old(cursor) <= cursor && MathInt(cursor) <= text.content(input).count
+    ensures error_within(result, text.content(input).count)
+    ensures text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    ensures core.succeeded(result) ==> arena_ok(core.contents(document.nodes), MathInt(cursor))
+    ensures core.contents(old(document.nodes)).count <= core.contents(document.nodes).count
+    ensures !core.succeeded(result) ==>
+        core.contents(document.nodes).count == core.contents(old(document.nodes)).count
+    ensures core.succeeded(result) ==> old(cursor) < cursor &&
+        core.contents(document.nodes).count == core.contents(old(document.nodes)).count + 1 &&
+        core.contents(document.nodes).count <= MathInt(limits.nodes)
+    ensures appended(result, core.contents(document.nodes), core.contents(old(document.nodes)).count,
+        depth, limits)
+{
+    ghost let entry: MathInt = MathInt(cursor)
+    let bytes = text.bytes(input)
+    var key = Range(start: 0, end: 0)
+    var key_source = key
+    if document.nodes.span()[parent.index].kind == .object {
+        if cursor == bytes.count || bytes[cursor] != b'"' {
+            return .err(at_failure(.expected_key, bytes, cursor))
+        }
+        let start = cursor
+        key = string_token(input, &cursor, &document.pool, limits.text_bytes)?
+        key_source = Range(start: start, end: cursor)
+        skip_space(bytes, &cursor)
+        if cursor == bytes.count || bytes[cursor] != b':' {
+            proof {
+                arena_grown(core.contents(document.nodes), entry, MathInt(cursor))
+            }
+            return .err(at_failure(.expected_colon, bytes, cursor))
+        }
+        cursor += 1
+        skip_space(bytes, &cursor)
+    }
+    ghost let original = core.contents(document.nodes)
+    proof {
+        arena_grown(original, entry, MathInt(cursor))
+        arena_node(original, MathInt(cursor), MathInt(parent.index))
+    }
+    let child = parse_value(input, &cursor, &document, limits, depth, key, key_source)?
+    ghost let before = core.contents(document.nodes)
+    proof {
+        // The parent is as it was: fewer children than the nodes after it then.
+        assert(core.same_at(before, original, MathInt(parent.index)))
+        arena_grown(original, entry, MathInt(cursor))
+    }
+    document.nodes.at_mut(parent.index).pointee.children += 1
+    proof {
+        // Only the parent changed: one more child, fewer than the nodes after it.
+        assert(forall (i: MathInt) {
+            0 <= i && i < before.count && i != MathInt(parent.index) ==>
+                trigger(core.same_at(core.contents(document.nodes), before, i))
+        })
+        arena_updated(before, core.contents(document.nodes), MathInt(parent.index),
+            MathInt(cursor))
+    }
+    return .ok(child)
+}
+
+@verify
+func parse_containers(_ input: text.View, _ cursor: inout Int, _ document: inout DocumentStorage,
+    _ limits: Limits, _ stack: inout core.Buffer<ParseFrame>) -> Result<(), Diagnostic>
+    requires 0 <= cursor && MathInt(cursor) <= text.content(input).count
+    requires 0 <= limits.text_bytes &&
+        text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    requires core.contents(document.nodes).count <= MathInt(limits.nodes)
+    requires core.contents(stack).count <= MathInt(limits.depth)
+    requires arena_ok(core.contents(document.nodes), MathInt(cursor))
+    requires forall (j: MathInt) {
+        0 <= j && j < core.contents(stack).count ==>
+            0 <= trigger(core.contents(stack)[j]).id.index &&
+                MathInt(core.contents(stack)[j].id.index) < core.contents(document.nodes).count
+    }
+    modifies cursor, document, stack
+    ensures old(cursor) <= cursor && MathInt(cursor) <= text.content(input).count
+    ensures error_within(result, text.content(input).count)
+    ensures text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+    ensures core.contents(document.nodes).count <= MathInt(limits.nodes)
+    ensures core.contents(old(document.nodes)).count <= core.contents(document.nodes).count
+    ensures core.succeeded(result) ==> arena_ok(core.contents(document.nodes), MathInt(cursor))
+    ensures core.succeeded(result) ==> core.contents(stack).count == 0
+{
+    let bytes = text.bytes(input)
+    ghost let entry: MathInt = MathInt(cursor)
+    ghost let entry_nodes: MathInt = core.contents(document.nodes).count
+    while stack.count() > 0
+        invariant 0 <= cursor && MathInt(cursor) <= text.content(input).count
+        invariant entry <= MathInt(cursor)
+        invariant text.string_content(document.pool).count <= MathInt(limits.text_bytes)
+        invariant core.contents(document.nodes).count <= MathInt(limits.nodes)
+        invariant entry_nodes <= core.contents(document.nodes).count
+        invariant core.contents(stack).count <= MathInt(limits.depth)
+        invariant arena_ok(core.contents(document.nodes), MathInt(cursor))
+        invariant forall (j: MathInt) {
+            0 <= j && j < core.contents(stack).count ==>
+                0 <= trigger(core.contents(stack)[j]).id.index &&
+                    MathInt(core.contents(stack)[j].id.index) < core.contents(document.nodes).count
+        }
+        decreases text.content(input).count - MathInt(cursor)
+    {
+        let top = stack.count() - 1
+        let frame = stack.span()[top]
+        let node = document.nodes.span()[frame.id.index]
+        ghost let at: MathInt = MathInt(cursor)
+        skip_space(bytes, &cursor)
+        proof {
+            arena_grown(core.contents(document.nodes), at, MathInt(cursor))
+            arena_node(core.contents(document.nodes), MathInt(cursor), MathInt(frame.id.index))
+            assert(0 <= node.source.start && node.source.start < node.source.end &&
+                MathInt(node.source.end) <= MathInt(cursor))
+        }
+        var closing = b']'
+        if node.kind == .object {
+            closing = b'}'
+        }
+        if cursor < bytes.count && bytes[cursor] == closing {
+            switch frame.state {
+                case .required:
+                    var code = Code.expected_value
+                    if node.kind == .object {
+                        code = .expected_key
+                    }
+                    let closed = at_failure(code, bytes, cursor)
+                    proof {
+                        assert(diagnostic_within(closed, text.content(input).count))
+                    }
+                    return .err(closed)
+                default:
+                    {}
+            }
+            cursor += 1
+            let end = document.nodes.count()
+            ghost let before = core.contents(document.nodes)
+            proof {
+                arena_grown(before, MathInt(cursor) - 1, MathInt(cursor))
+            }
+            document.nodes.at_mut(frame.id.index).pointee.next = end
+            document.nodes.at_mut(frame.id.index).pointee.source = Range(
+                start: node.source.start, end: cursor)
+            proof {
+                assert(forall (i: MathInt) {
+                    0 <= i && i < before.count && i != MathInt(frame.id.index) ==>
+                        trigger(core.same_at(core.contents(document.nodes), before, i))
+                })
+                arena_updated(before, core.contents(document.nodes), MathInt(frame.id.index),
+                    MathInt(cursor))
+            }
+            _ = stack.pop()
+            continue
+        }
+        if cursor == bytes.count {
+            let missing = Diagnostic(code: .expected_separator,
+                range: Range(start: cursor, end: cursor),
+                related: .some(Range(start: node.source.start, end: node.source.start + 1)))
+            proof {
+                assert(diagnostic_within(missing, text.content(input).count))
+            }
+            return .err(missing)
+        }
+        switch frame.state {
+            case .separator:
+                if bytes[cursor] != b',' {
+                    let unexpected = Diagnostic(code: .expected_separator,
+                        range: Range(start: cursor, end: cursor + 1),
+                        related: .some(Range(start: node.source.start, end: node.source.start + 1)))
+                    proof {
+                        assert(diagnostic_within(unexpected, text.content(input).count))
+                    }
+                    return .err(unexpected)
+                }
+                cursor += 1
+                proof {
+                    arena_grown(core.contents(document.nodes), MathInt(cursor) - 1,
+                        MathInt(cursor))
+                }
+                stack.at_mut(top).pointee.state = .required
+            default:
+                let child = parse_child(input, &cursor, &document, limits, stack.count(), frame.id)?
+                stack.at_mut(top).pointee.state = .separator
+                proof {
+                    arena_node(core.contents(document.nodes), MathInt(cursor), MathInt(child.index))
+                    assert(range_within(core.contents(document.nodes)[MathInt(child.index)].source,
+                        text.content(input).count))
+                }
+                switch push_container(document, &stack, child) {
+                    case .ok(_):
+                        {}
+                    case .err(let problem):
+                        proof {
+                            assert(diagnostic_within(problem, text.content(input).count))
+                        }
+                        return .err(problem)
+                }
+        }
+    }
+    return .ok(())
+}
+
+public func parse(_ input: ReadSpan<u8>, limits: Limits, allocator: borrowing Allocator)
+    -> Result<Document, Diagnostic>
+{
+    if limits.input_bytes < 0 || limits.text_bytes < 0 || limits.nodes < 0 || limits.depth < 0 {
+        return .err(failure(.invalid_limits, 0, 0))
+    }
+    if input.count > limits.input_bytes {
+        return .err(failure(.input_limit, limits.input_bytes, limits.input_bytes + 1))
+    }
+    if input.count >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF {
+        return .err(failure(.bom, 0, 3))
+    }
+    switch text.validate(input) {
+        case .err(let problem):
+            let invalid = failure(.invalid_utf8, problem.offset, problem.offset + 1)
+            proof {
+                assert(diagnostic_within(invalid, MathInt(input.count)))
+            }
+            return .err(invalid)
+        case .ok(let validated):
+            proof {
+                assert(text.content(validated).count == MathInt(input.count))
+            }
+            var document = new_document(allocator)?
+            guard var stack = core.try_buffer<ParseFrame>(capacity: 0, allocator: allocator) else {
+                return .err(failure(.allocation, 0, 0))
+            }
+            var cursor = 0
+            skip_space(input, &cursor)
+            proof {
+                arena_empty(core.contents(document.nodes), MathInt(cursor))
+            }
+            let empty = Range(start: 0, end: 0)
+            let root = parse_value(validated, &cursor, &document, limits, 0, empty, empty)?
+            proof {
+                arena_node(core.contents(document.nodes), MathInt(cursor), MathInt(root.index))
+            }
+            push_container(document, &stack, root)?
+            parse_containers(validated, &cursor, &document, limits, &stack)?
+            ghost let parsed_end = MathInt(cursor)
+            skip_space(input, &cursor)
+            if cursor != input.count {
+                let trailing = at_failure(.trailing_input, input, cursor)
+                proof {
+                    assert(diagnostic_within(trailing, MathInt(input.count)))
+                }
+                return .err(trailing)
+            }
+            proof {
+                arena_grown(core.contents(document.nodes), parsed_end, MathInt(input.count))
+            }
+            return .ok(Document.make(consume document))
+    }
+}

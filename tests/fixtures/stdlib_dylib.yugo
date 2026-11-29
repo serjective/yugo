@@ -1,0 +1,44 @@
+import core
+import dylib
+import raw
+import system
+
+unsafe func belgrade_load(_ path: ReadSpan<u8>) -> Result<dylib.Symbol, dylib.Error> {
+    let library = dylib.open(path, allocator: core.allocator())?
+    return library.symbol(core.string_bytes("belgrade_echo"))
+}
+func main() -> Int {
+    unsafe {
+        if !dylib.supported() {
+            switch dylib.open(core.string_bytes("/not-executed/ankara.so"), allocator: core.allocator()) {
+                case .ok(_): return 1
+                case .err(let failure): assert(failure.kind == .unsupported)
+            }
+            return 67
+        }
+        guard case .ok(let arguments) = system.Environment.arguments(allocator: core.allocator()) else { return 2 }
+        assert(arguments.count() == 2)
+        let path = arguments[1].span()
+        var retired: Int = 0
+        {
+            guard case .ok(let echo) = belgrade_load(path) else { return 3 }
+            let echo_address = echo.address()
+            let call = raw.read_copy<unsafe (Int) -> Int>(raw.cast_const<*mut Void, unsafe (Int) -> Int>(&echo_address))
+            assert(call(67) == 134)
+            guard case .ok(let library) = dylib.open(path, allocator: core.allocator()) else { return 4 }
+            guard case .ok(let value) = library.symbol(core.string_bytes("belgrade_value")) else { return 5 }
+            assert(raw.from_void<Int>(value.address()).pointee == 67)
+            guard case .err(let missing) = library.symbol(core.string_bytes("ankara_missing")) else { return 6 }
+            assert(missing.kind == .symbol && missing.message().count > 0)
+            guard case .err(let invalid) = library.symbol(core.string_bytes("belgrade\0value")) else { return 7 }
+            assert(invalid.kind == .invalid)
+            guard case .ok(let retire) = library.symbol(core.string_bytes("belgrade_retire")) else { return 8 }
+            let retire_address = retire.address()
+            let register = raw.read_copy<unsafe (*mut Int) -> Void>(raw.cast_const<*mut Void, unsafe (*mut Int) -> Void>(&retire_address))
+            register(&retired)
+            assert(retired == 0)
+        }
+        assert(retired == 67)
+    }
+    return 67
+}

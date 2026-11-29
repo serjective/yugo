@@ -1,0 +1,183 @@
+import core
+import raw
+import sync
+
+public effect Clock: Sync {
+    func monotonic() -> Result<Time, Error>
+    func wall() -> Result<Time, Error>
+    func sleep(seconds: Int, nanoseconds: Int) -> Result<(), Error>
+    func share() -> sync.Shared<any Clock & Send & Sync>
+}
+public effect Entropy: Send {
+    mutating func fill(_ destination: WriteSpan<u8>) -> Result<(), Error>
+    mutating func split() -> Unique<any Entropy & Send>
+}
+public effect Files: Sync {
+    func shared_memory(size: Int) -> Result<SharedMemory, Error> { return .err(unsupported()) }
+    func standard(_ stream: StandardStream, allocator: borrowing Allocator) -> Result<File, Error> { return .err(unsupported()) }
+    func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error> {
+        return .err(unsupported())
+    }
+    func current_directory(allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+        return .err(unsupported())
+    }
+    func change_directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        return .err(unsupported())
+    }
+    func open(_ path: ReadSpan<u8>, mode: OpenMode, allocator: borrowing Allocator)
+        -> Result<File, Error>
+    // Existing handlers keep supporting their original modes without modification.
+    func open_with(_ path: ReadSpan<u8>, options: OpenOptions, allocator: borrowing Allocator)
+        -> Result<File, Error> {
+        if !options.is_valid() { return .err(invalid()) }
+        if options.access == .read && options.creation == .existing {
+            return self.open(path, mode: .read, allocator: allocator)
+        }
+        if options.access == .write && options.permissions == 438 {
+            if options.creation == .create_new && !options.append && !options.truncate {
+                return self.open(path, mode: .create_new, allocator: allocator)
+            }
+            if options.creation == .create && options.truncate && !options.append {
+                return self.open(path, mode: .truncate, allocator: allocator)
+            }
+            if options.creation == .create && options.append && !options.truncate {
+                return self.open(path, mode: .append, allocator: allocator)
+            }
+        }
+        return .err(unsupported())
+    }
+    func share() -> sync.Shared<any Files & Send & Sync>
+}
+public effect Process: Sync {
+    func resource_limit(_ resource: Resource) -> Result<ResourceLimits, Error> { return .err(unsupported()) }
+    func set_resource_limit(_ resource: Resource, _ limits: ResourceLimits) -> Result<(), Error> { return .err(unsupported()) }
+    func signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> { return .err(unsupported()) }
+    func spawn(_ command: borrowing Command, allocator: borrowing Allocator) -> Result<Child, Error> {
+        return .err(unsupported())
+    }
+    func id() -> Int
+    func exit(_ code: i32)
+    func share() -> sync.Shared<any Process & Send & Sync>
+}
+public effect Environment: Sync {
+    func arguments(allocator: borrowing Allocator) -> Result<core.Array<core.Array<u8>>, Error>
+    func variables(allocator: borrowing Allocator) -> Result<core.Array<core.Array<u8>>, Error>
+    func share() -> sync.Shared<any Environment & Send & Sync>
+}
+public effect Input: Sync {
+    func read(_ destination: WriteSpan<u8>) -> Result<Int, Error>
+    func share() -> sync.Shared<any Input & Send & Sync>
+}
+
+public struct OsClock: Clock {
+    private let seal_: Int
+    public func monotonic() -> Result<Time, Error> { return time(0) }
+    public func wall() -> Result<Time, Error> { return time(1) }
+    public func sleep(seconds: Int, nanoseconds: Int) -> Result<(), Error> {
+        unsafe { return status(_yugo_sys_sleep(seconds, nanoseconds)) }
+    }
+    public func share() -> sync.Shared<any Clock & Send & Sync> {
+        return sync.Shared<any Clock & Send & Sync>(sync.shared(OsClock(seal_: 0)))
+    }
+}
+public struct OsEntropy: Entropy {
+    private let seal_: Int
+    public mutating func fill(_ destination: WriteSpan<u8>) -> Result<(), Error> {
+        if destination.count == 0 { return .ok(()) }
+        unsafe {
+            return status(_yugo_sys_random(raw.erase(&destination[0]), UInt(destination.count)))
+        }
+    }
+    public mutating func split() -> Unique<any Entropy & Send> {
+        return Unique<any Entropy & Send>(core.unique(OsEntropy(seal_: 0)))
+    }
+}
+public struct OsFiles: Files {
+    public func shared_memory(size: Int) -> Result<SharedMemory, Error> { return native_shared_memory(size) }
+    public func standard(_ stream: StandardStream, allocator: borrowing Allocator) -> Result<File, Error> { return native_standard(stream, allocator: allocator) }
+    private let seal_: Int
+    public func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error> {
+        return native_directory(-1, path, allocator)
+    }
+    public func current_directory(allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+        var bytes: [u8; 4096] = [0; 4096]
+        var count = 0
+        unsafe { count = amount(_yugo_sys_cwd(raw.erase(&bytes[0]), 4096))? }
+        return copy_path_bytes(core.read_span(bytes), count, allocator)
+    }
+    public func change_directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        unsafe { return status(_yugo_sys_chdir(&bytes[0])) }
+    }
+    public func open_with(_ path: ReadSpan<u8>, options: OpenOptions, allocator: borrowing Allocator)
+        -> Result<File, Error> {
+        var owner = file_owner()?
+        unsafe { owner.pointee.descriptor = open_with(path, options: options, allocator: allocator)? }
+        return .ok(owned_file(consume owner))
+    }
+    public func open(_ path: ReadSpan<u8>, mode: OpenMode, allocator: borrowing Allocator)
+        -> Result<File, Error> {
+        var owner = file_owner()?
+        unsafe { owner.pointee.descriptor = open(path, mode: mode, allocator: allocator)? }
+        return .ok(owned_file(consume owner))
+    }
+    public func share() -> sync.Shared<any Files & Send & Sync> {
+        return sync.Shared<any Files & Send & Sync>(sync.shared(OsFiles(seal_: 0)))
+    }
+}
+public struct OsProcess: Process {
+    public func resource_limit(_ resource: Resource) -> Result<ResourceLimits, Error> { return native_resource_limit(resource) }
+    public func set_resource_limit(_ resource: Resource, _ limits: ResourceLimits) -> Result<(), Error> { return native_set_resource_limit(resource, limits) }
+    public func signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> { return native_signals(selection, allocator: allocator) }
+    private let seal_: Int
+    public func spawn(_ command: borrowing Command, allocator: borrowing Allocator) -> Result<Child, Error> {
+        return spawn_native(command, allocator: allocator)
+    }
+    public func id() -> Int { unsafe { return _yugo_sys_pid() } }
+    public func exit(_ code: i32) { unsafe { _yugo_sys_exit(code) } }
+    public func share() -> sync.Shared<any Process & Send & Sync> {
+        return sync.Shared<any Process & Send & Sync>(sync.shared(OsProcess(seal_: 0)))
+    }
+}
+public struct OsEnvironment: Environment {
+    private let seal_: Int
+    public func arguments(allocator: borrowing Allocator)
+        -> Result<core.Array<core.Array<u8>>, Error> {
+        return process_entries(0, allocator)
+    }
+    public func variables(allocator: borrowing Allocator)
+        -> Result<core.Array<core.Array<u8>>, Error> {
+        return process_entries(1, allocator)
+    }
+    public func share() -> sync.Shared<any Environment & Send & Sync> {
+        return sync.Shared<any Environment & Send & Sync>(sync.shared(OsEnvironment(seal_: 0)))
+    }
+}
+public struct OsInput: Input {
+    private let seal_: Int
+    public func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        unsafe { return read(0, consume destination) }
+    }
+    public func share() -> sync.Shared<any Input & Send & Sync> {
+        return sync.Shared<any Input & Send & Sync>(sync.shared(OsInput(seal_: 0)))
+    }
+}
+
+@default_handler(Clock) func default_clock() -> OsClock { return OsClock(seal_: 0) }
+@default_handler(Entropy) func default_entropy() -> OsEntropy { return OsEntropy(seal_: 0) }
+@default_handler(Files) func default_files() -> OsFiles { return OsFiles(seal_: 0) }
+@default_handler(Process) func default_process() -> OsProcess { return OsProcess(seal_: 0) }
+@default_handler(Environment) func default_environment() -> OsEnvironment {
+    return OsEnvironment(seal_: 0)
+}
+@default_handler(Input) func default_input() -> OsInput { return OsInput(seal_: 0) }
+
+// Trusted forwarding: authority without a `uses` clause, for code that cannot declare one
+// (the test runner, startup code). Unsafe because it bypasses effect tracking.
+public unsafe func os_clock() -> OsClock { return OsClock(seal_: 0) }
+public unsafe func os_entropy() -> OsEntropy { return OsEntropy(seal_: 0) }
+public unsafe func os_files() -> OsFiles { return OsFiles(seal_: 0) }
+public unsafe func os_process() -> OsProcess { return OsProcess(seal_: 0) }
+public unsafe func os_environment() -> OsEnvironment { return OsEnvironment(seal_: 0) }
+public unsafe func os_input() -> OsInput { return OsInput(seal_: 0) }

@@ -1,0 +1,361 @@
+import core
+import test
+
+struct Kljuc: core.Hashable {
+    let regija: Int
+    let grad: Int
+}
+noncopyable struct Tvrdjava {
+    let vijek: Int
+}
+func sjeme() -> core.HashSeed {
+    return core.HashSeed(low: 67, high: 7)
+}
+
+@test func insert_get_and_replace() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    test.expect_none(gradovi.insert("Beograd", 60))
+    test.expect_none(gradovi.insert("Ankara", 7))
+    test.expect_equal(gradovi.count(), 2)
+    test.expect_equal(test.expect_some(gradovi.get("Beograd")).pointee, 60)
+    test.expect_equal(test.expect_some(gradovi.insert("Beograd", 67)), 60)
+    test.expect_equal(test.expect_some(gradovi.get("Beograd")).pointee, 67)
+    test.expect_equal(gradovi.count(), 2)
+    test.expect_none(gradovi.get("Zagreb"))
+    test.expect_true(gradovi.contains("Ankara"), "Ankara is present")
+    test.expect_false(gradovi.contains("Izmir"), "Izmir is absent")
+}
+@test func get_mut_changes_the_value() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    let _ = gradovi.insert("Mostar", 60)
+    if let vrijednost = gradovi.get_mut("Mostar") {
+        vrijednost.pointee += 7
+    } else {
+        test.fail("get_mut finds Mostar")
+    }
+    test.expect_equal(test.expect_some(gradovi.get("Mostar")).pointee, 67)
+    if let nista = gradovi.get_mut("Konjic") {
+        nista.pointee = 0
+        test.fail("get_mut finds nothing for Konjic")
+    }
+}
+@test func remove_returns_the_owned_pair() {
+    var gradovi = core.hash_map<Int, Tvrdjava>(capacity: 0)
+    let _ = gradovi.insert(1, Tvrdjava(vijek: 15))
+    let _ = gradovi.insert(2, Tvrdjava(vijek: 67))
+    let (kljuc, vrijednost) = test.expect_some(gradovi.remove(2))
+    test.expect_equal(kljuc, 2)
+    test.expect_equal(vrijednost.vijek, 67)
+    test.expect_none(gradovi.remove(2))
+    test.expect_equal(gradovi.count(), 1)
+    gradovi.clear()
+    test.expect_equal(gradovi.count(), 0)
+    test.expect_none(gradovi.get(1))
+}
+@test func growth_keeps_every_entry() {
+    var mapa = core.hash_map_seeded<Int, Int>(capacity: 0, seed: sjeme())
+    for i in 0..<200 {
+        let _ = mapa.insert(i, i * 2)
+    }
+    test.expect_equal(mapa.count(), 200)
+    test.expect_true(mapa.capacity() >= 200, "capacity covers the count")
+    for i in 0..<200 {
+        test.expect_equal(test.expect_some(mapa.get(i)).pointee, i * 2)
+    }
+    for i in 0..<100 {
+        let _ = mapa.remove(i * 2)
+    }
+    test.expect_equal(mapa.count(), 100)
+    for i in 0..<100 {
+        let _ = mapa.insert(i * 2, 67)
+    }
+    test.expect_equal(mapa.count(), 200)
+    test.expect_equal(test.expect_some(mapa.get(198)).pointee, 67)
+    test.expect_equal(test.expect_some(mapa.get(199)).pointee, 398)
+}
+@test func struct_keys_use_their_hash() {
+    var mapa = core.hash_map<Kljuc, StaticString>(capacity: 4)
+    let _ = mapa.insert(Kljuc(regija: 1, grad: 67), "Novi Sad")
+    let _ = mapa.insert(Kljuc(regija: 67, grad: 1), "Subotica")
+    test.expect_equal(test.expect_some(mapa.get(Kljuc(regija: 1, grad: 67))).pointee, "Novi Sad")
+    test.expect_equal(test.expect_some(mapa.get(Kljuc(regija: 67, grad: 1))).pointee, "Subotica")
+}
+@test func iteration_visits_every_entry_once() {
+    var mapa = core.hash_map<Int, Int>(capacity: 0)
+    for i in 1..<12 {
+        let _ = mapa.insert(i, i * 10)
+    }
+    var kljucevi = 0
+    var vrijednosti = 0
+    for unos in borrow mapa {
+        kljucevi += unos.pointee.0
+        vrijednosti += unos.pointee.1
+    }
+    test.expect_equal(kljucevi, 66)
+    test.expect_equal(vrijednosti, 660)
+    for vrijednost in inout mapa {
+        vrijednost.pointee += 1
+    }
+    var ukupno = 0
+    var cursor = mapa.make_cursor()
+    while let unos = mapa.next(&cursor) {
+        ukupno += unos.pointee.1
+    }
+    test.expect_equal(ukupno, 671)
+    var potroseno = 0
+    for unos in consume mapa {
+        let (kljuc, vrijednost) = unos
+        potroseno += vrijednost - kljuc * 10
+    }
+    test.expect_equal(potroseno, 11)
+}
+@test func cursors_mutate_and_take_entries() {
+    var mapa = core.hash_map<Int, Int>(capacity: 0)
+    let _ = mapa.insert(60, 0)
+    let _ = mapa.insert(7, 0)
+    var cursor = mapa.make_cursor()
+    while let vrijednost = mapa.next_mut(&cursor) {
+        vrijednost.pointee = 1
+    }
+    var uzeto = 0
+    var drugi = mapa.make_cursor()
+    while let par = mapa.take_next(&drugi) {
+        let (kljuc, vrijednost) = par
+        uzeto += kljuc * vrijednost
+    }
+    test.expect_equal(uzeto, 67)
+    test.expect_equal(mapa.count(), 0)
+}
+@test func for_each_entry_borrows_keys_and_mutates_values() {
+    var mapa = core.hash_map<Int, Int>(capacity: 0)
+    for i in 0..<5 {
+        let _ = mapa.insert(i, 0)
+    }
+    var zbir = 0
+    var posjeti = { [suma = inout zbir] mutating (kljuc: borrowing Int, vrijednost: inout Int) -> Void in
+        suma.pointee += kljuc
+        vrijednost = kljuc * 2
+    }
+    mapa.for_each_entry(&posjeti)
+    test.expect_equal(zbir, 10)
+    test.expect_equal(test.expect_some(mapa.get(4)).pointee, 8)
+}
+@test func fallible_insert_keeps_both_values() {
+    let arena = core.arena(capacity: 16384)
+    let allocator = core.arena_allocator(arena)
+    var mapa = test.expect_some(core.try_hash_map_seeded<Int, [Int; 8]>(capacity: 0,
+        allocator: allocator, seed: sjeme()))
+    var dodano = 0
+    var pun = false
+    while !pun && dodano < 1000 {
+        switch mapa.try_insert(dodano, [dodano; 8]) {
+        case .ok(let stari):
+            test.expect_none(stari)
+            dodano += 1
+        case .err(let par):
+            let (kljuc, vrijednost) = par
+            test.expect_equal(kljuc, dodano)
+            test.expect_equal(vrijednost[7], dodano)
+            pun = true
+        }
+    }
+    test.expect_true(pun, "the arena runs out")
+    test.expect_true(dodano > 8, "the table grew before the arena ran out")
+    test.expect_equal(mapa.count(), dodano)
+    test.expect_equal(test.expect_some(test.expect_ok(mapa.try_insert(0, [67; 8])))[0], 0)
+    test.expect_false(mapa.try_reserve(capacity: 100000), "reserving beyond the arena")
+    test.expect_none(core.try_hash_map<Int, Int>(capacity: 100000, allocator: allocator))
+    let isti = mapa.allocator()
+    test.expect_none(core.try_hash_map<Int, Int>(capacity: 100000, allocator: isti))
+}
+@test func reserve_grows_capacity() {
+    var mapa = core.hash_map<Int, Int>(capacity: 0)
+    mapa.reserve(capacity: 67)
+    test.expect_true(mapa.capacity() >= 67, "reserved capacity")
+    let prije = mapa.capacity()
+    mapa.reserve(capacity: 1)
+    test.expect_equal(mapa.capacity(), prije)
+}
+@test func seeded_maps_have_a_repeatable_order() {
+    var prva = core.hash_map_seeded<Int, Int>(capacity: 0, seed: sjeme())
+    var druga = core.hash_map_seeded<Int, Int>(capacity: 0, seed: sjeme())
+    for i in 0..<20 {
+        let _ = prva.insert(i, i)
+        let _ = druga.insert(i, i)
+    }
+    var a = prva.make_cursor()
+    var b = druga.make_cursor()
+    while let lijevo = prva.next(&a) {
+        let desno = test.expect_some(druga.next(&b))
+        test.expect_equal(lijevo.pointee.0, desno.pointee.0)
+    }
+    test.expect_none(druga.next(&b))
+}
+@test func keyed_requirements_read_update_and_insert() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    gradovi.set_at_key("Beograd", 60)
+    gradovi.set_at_key("Ankara", 3)
+    gradovi.set_at_key("Ankara", 5)
+    test.expect_equal(gradovi.count(), 2)
+    gradovi.at_key_mut("Ankara").pointee += 2
+    test.expect_equal(gradovi.at_key("Beograd").pointee + gradovi.at_key("Ankara").pointee, 67)
+}
+@test(traps: "hash map key not found") func reading_a_missing_key_traps() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    gradovi.set_at_key("Beograd", 67)
+    let _ = gradovi.at_key("Izmir").pointee
+}
+@test(traps: "hash map key not found") func changing_a_missing_key_traps() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    gradovi.at_key_mut("Izmir").pointee = 67
+}
+@test func keys_are_borrowed_and_values_moved() {
+    var tvrdjave = core.hash_map<Kljuc, Tvrdjava>(capacity: 0)
+    let kljuc = Kljuc(regija: 6, grad: 7)
+    tvrdjave.set_at_key(Kljuc(regija: 6, grad: 7), Tvrdjava(vijek: 15))
+    tvrdjave.set_at_key(Kljuc(regija: 6, grad: 7), Tvrdjava(vijek: 67))
+    test.expect_equal(tvrdjave.at_key(kljuc).pointee.vijek, 67)
+    test.expect_equal(kljuc.regija, 6)
+}
+@test func subscripts_read_update_and_insert() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    gradovi["Beograd"] = 60
+    gradovi["Ankara"] = 3
+    gradovi["Ankara"] += 4
+    test.expect_equal(gradovi["Beograd"] + gradovi["Ankara"], 67)
+    gradovi["Beograd"] = 0
+    test.expect_equal(gradovi.count(), 2)
+    test.expect_equal(gradovi["Beograd"], 0)
+}
+@test(traps: "hash map key not found") func subscripts_trap_on_missing_keys() {
+    var gradovi = core.hash_map<StaticString, Int>(capacity: 0)
+    gradovi["Izmir"] += 67
+}
+@test func maps_compare_by_entries() {
+    var prvi = core.hash_map<StaticString, Int>(capacity: 0)
+    var drugi = core.hash_map<StaticString, Int>(capacity: 8)
+    prvi["Beograd"] = 60
+    drugi["Beograd"] = 60
+    test.expect_equal(prvi, drugi)
+    drugi["Beograd"] = 67
+    test.expect_not_equal(prvi, drugi)
+    test.expect_equal(tekst(consume prvi), doslovno("[Beograd: 60]"))
+    test.expect_equal(tekst(core.hash_map<Int, Int>(capacity: 0)), doslovno("[:]"))
+}
+@test func get_or_insert_inserts_once_and_updates_in_place() {
+    var brojac = core.hash_map<StaticString, Int>(capacity: 0)
+    for grad in consume ["Ohrid", "Struga", "Ohrid", "Ohrid", "Bitola"] {
+        brojac.get_or_insert(grad, 0).pointee += 1
+    }
+    test.expect_equal(brojac.count(), 3)
+    test.expect_equal(test.expect_some(brojac.get("Ohrid")).pointee, 3)
+    test.expect_equal(test.expect_some(brojac.get("Bitola")).pointee, 1)
+    test.expect_equal(brojac.get_or_insert("Struga", 67).pointee, 1)
+    for i in 0..<67 {
+        brojac.get_or_insert("Prespa", 0).pointee += i
+    }
+    test.expect_equal(test.expect_some(brojac.get("Prespa")).pointee, 66 * 67 / 2)
+}
+struct Kotor: core.Hashable {
+    let broj: Int
+    func equals(_ other: borrowing Self) -> Bool { return self.broj == other.broj }
+    func hash_into(_ hasher: inout core.Hasher) { hasher.combine_uint(67) }
+}
+@test func removals_keep_a_shared_probe_run_reachable() {
+    var mapa = core.hash_map_seeded<Kotor, Int>(capacity: 40, seed: sjeme())
+    for i in 0..<40 { let _ = mapa.insert(Kotor(broj: i), i) }
+    for i in 0..<20 { test.expect_some(mapa.remove(Kotor(broj: i * 2))) }
+    test.expect_equal(mapa.count(), 20)
+    for i in 0..<40 {
+        test.expect_equal(mapa.contains(Kotor(broj: i)), i % 2 == 1)
+    }
+    var i = 39
+    while i > 0 {
+        test.expect_equal(test.expect_some(mapa.remove(Kotor(broj: i))).1, i)
+        i -= 2
+    }
+    test.expect_equal(mapa.count(), 0)
+    for k in 0..<40 { test.expect_false(mapa.contains(Kotor(broj: k)), "emptied") }
+    for k in 0..<40 { let _ = mapa.insert(Kotor(broj: k), k + 67) }
+    for k in 0..<40 { test.expect_equal(test.expect_some(mapa.get(Kotor(broj: k))).pointee, k + 67) }
+}
+@test func churn_matches_a_model_and_bounds_the_table() {
+    var mapa = core.hash_map_seeded<Int, Int>(capacity: 0, seed: sjeme())
+    var prisutni = core.buffer_repeating(false, count: 512)
+    var stanje: UInt = 67
+    var broj = 0
+    for korak in 0..<20000 {
+        stanje = stanje &* 6364136223846793005 &+ 1442695040888963407
+        let kljuc = Int(truncating: (stanje >> 33) % 512)
+        if prisutni[kljuc] {
+            test.expect_equal(test.expect_some(mapa.remove(kljuc)).1, kljuc * 3)
+            prisutni[kljuc] = false
+            broj -= 1
+        } else {
+            test.expect_none(mapa.insert(kljuc, kljuc * 3))
+            prisutni[kljuc] = true
+            broj += 1
+        }
+        test.expect_equal(mapa.count(), broj)
+        if korak % 1000 == 999 {
+            for k in 0..<512 { test.expect_equal(mapa.contains(k), prisutni[k]) }
+            test.expect_false(mapa.contains(-67), "absent")
+        }
+    }
+    // At most 512 live entries grow the table to at most 1024 buckets.
+    test.expect_true(mapa.capacity() <= 768, "bounded growth")
+}
+@test func churn_destroys_move_only_values_once() {
+    var mapa = core.hash_map_seeded<Int, Unique<Tvrdjava>>(capacity: 0, seed: sjeme())
+    for runda in 0..<50 {
+        for i in 0..<20 { let _ = mapa.insert(runda * 20 + i, core.unique(Tvrdjava(vijek: i))) }
+        for i in 0..<15 { test.expect_some(mapa.remove(runda * 20 + i)) }
+    }
+    test.expect_equal(mapa.count(), 250)
+    var zbir = 0
+    for unos in borrow mapa { zbir += unos.pointee.1.pointee.vijek }
+    test.expect_equal(zbir, 50 * (15 + 16 + 17 + 18 + 19))
+}
+
+@test func random_operations_match_a_reference() {
+    for seed in 0..<2 {
+        var istanbul = core.hash_map_seeded<Int, Int>(capacity: 0, seed: core.HashSeed(low: UInt(seed), high: 67))
+        var present = core.buffer_repeating(false, count: 300)
+        var values = core.buffer_repeating(0, count: 300)
+        var state: UInt = UInt(seed) &* 0x9E37_79B9_7F4A_7C15 &+ 67
+        var live = 0
+        for step in 0..<4000 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let key = Int(truncating: (state >> 33) % 300)
+            let action = (state >> 20) % 3
+            if action < 2 {
+                let previous = istanbul.insert(key, step)
+                test.expect_equal(core.is_some(previous), present[key])
+                if let old = previous { test.expect_equal(old, values[key]) }
+                if !present[key] { live += 1 }
+                present[key] = true
+                values[key] = step
+            } else {
+                let removed = istanbul.remove(key)
+                test.expect_equal(core.is_some(removed), present[key])
+                if present[key] { live -= 1 }
+                present[key] = false
+            }
+            if step % 499 == 0 {
+                for k in 0..<300 {
+                    switch istanbul.get(k) {
+                    case .none: test.expect_false(present[k], "an absent key is not found")
+                    case .some(let value): test.expect_equal(value.pointee, values[k])
+                    }
+                }
+            }
+        }
+        test.expect_equal(istanbul.count(), live)
+        var seen = 0
+        for entry in borrow istanbul {
+            test.expect_true(present[entry.pointee.0], "iteration visits only present keys")
+            seen += 1
+        }
+        test.expect_equal(seen, live)
+    }
+}

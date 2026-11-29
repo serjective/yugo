@@ -1,0 +1,167 @@
+import core
+import test
+import text
+
+func s(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+
+@test func mutable_strings_append_text() -> Result<(), text.Error> {
+    var tekst = text.mutable_string(capacity: 4)?
+    tekst.append_literal("Novi")?
+    tekst.append_scalar(' ')?
+    tekst.append(text.literal("Sad"))?
+    tekst.append_scalar('ž')?
+    tekst.append_scalar('€')?
+    tekst.append_scalar('😀')?
+    test.expect_equal(tekst.byte_count(), 4 + 1 + 3 + 2 + 3 + 4)
+    test.expect_true(text.equal(tekst.view(), text.literal("Novi Sadž€😀")), "the appended text")
+    test.expect_true(tekst.capacity() >= tekst.byte_count(), "capacity covers the text")
+    return .ok(())
+}
+@test func mutable_strings_are_sinks() -> Result<(), text.Error> {
+    var tekst = text.mutable_string(capacity: 0)?
+    tekst.append_format(67)?
+    tekst.append_format(" \(core.hex(255)) ")?
+    text.append_bool(&tekst, true)?
+    test.expect_true(text.equal(tekst.view(), text.literal("67 ff true")), "formatted values")
+    return .ok(())
+}
+@test func truncate_and_clear() -> Result<(), text.Error> {
+    var tekst = text.copy(text.literal("Ćuprija"), allocator: core.system_allocator())?
+    test.expect_equal(test.expect_err(tekst.truncate(at: 1)), text.Error(kind: .bounds, offset: 1))
+    tekst.truncate(at: 2)?
+    test.expect_true(text.equal(tekst.view(), text.literal("Ć")), "truncated to Ć")
+    tekst.clear()
+    test.expect_equal(tekst.byte_count(), 0)
+    return .ok(())
+}
+@test func replace_splices_a_range() -> Result<(), text.Error> {
+    var tekst = text.copy(text.literal("Beograd na Dunavu"), allocator: core.system_allocator())?
+    tekst.replace(range: text.ByteRange(start: 11, end: 17), with: text.literal("Savi"))?
+    test.expect_true(text.equal(tekst.view(), text.literal("Beograd na Savi")), "replaced")
+    tekst.replace(range: text.ByteRange(start: 0, end: 0), with: text.literal("Grad "))?
+    test.expect_true(text.equal(tekst.view(), text.literal("Grad Beograd na Savi")), "inserted")
+    test.expect_equal(test.expect_err(tekst.replace(range: text.ByteRange(start: 5, end: 99),
+        with: text.literal("x"))).kind, text.ErrorKind.bounds)
+    return .ok(())
+}
+@test func reserve_rejects_negative_capacities() -> Result<(), text.Error> {
+    var tekst = text.mutable_string(capacity: 0)?
+    tekst.reserve(capacity: 67)?
+    test.expect_true(tekst.capacity() >= 67, "reserved")
+    test.expect_equal(test.expect_err(tekst.reserve(capacity: -1)), text.Error(kind: .bounds, offset: -1))
+    test.expect_equal(test.expect_err(text.mutable_string(capacity: -2)), text.Error(kind: .bounds, offset: -2))
+    return .ok(())
+}
+@test func allocation_failures_are_reported() {
+    let arena = core.arena(capacity: 128)
+    let allocator = core.arena_allocator(arena)
+    test.expect_equal(test.expect_err(text.make_mutable(capacity: 1000, allocator: allocator)).kind,
+        text.ErrorKind.allocation)
+    var mali = test.expect_ok(text.make_mutable(capacity: 0, allocator: allocator))
+    // The payload exceeds the entire arena, independently of the Storage header size.
+    test.expect_equal(test.expect_err(mali.append(text.literal("Ovo je predugačak tekst za arenu, pa ga ona ne može primiti: Kragujevac, Kraljevo, Kruševac, Kumanovo, Kičevo, Kotor, Konjic, Kladanj, Kars, Kumanova"))).kind,
+        text.ErrorKind.allocation)
+}
+@test func from_buffer_validates_and_keeps_the_bytes() {
+    var podaci = core.buffer<u8>(capacity: 0)
+    podaci.append(0x4E)
+    podaci.append(0x69)
+    let tekst = test.expect_ok(text.from_buffer(consume podaci))
+    test.expect_true(text.equal(tekst.view(), text.literal("Ni")), "valid bytes")
+    var lose = core.buffer<u8>(capacity: 0)
+    lose.append(0xFF)
+    switch text.from_buffer(consume lose) {
+    case .ok(_):
+        test.fail("0xFF is not UTF-8")
+    case .err(let par):
+        let (greska, vraceno) = consume par
+        test.expect_equal(greska, text.Error(kind: .invalid_utf8, offset: 0))
+        test.expect_equal(vraceno.count(), 1)
+    }
+}
+@test func from_utf8_and_copy() {
+    let grad: StaticString = "Edirne"
+    let kopija = test.expect_ok(text.from_utf8(core.string_bytes(grad), allocator: core.system_allocator()))
+    test.expect_true(text.equal(kopija.view(), text.literal("Edirne")), "copied")
+    let lose: [u8; 2] = [0xC3, 0x28]
+    test.expect_equal(test.expect_err(text.from_utf8(core.read_span(lose), allocator: core.system_allocator())).kind,
+        text.ErrorKind.invalid_utf8)
+}
+@test func freeze_and_share_make_immutable_strings() {
+    let tekst = test.expect_ok(text.copy(text.literal("Prizren"), allocator: core.system_allocator()))
+    let zamrznut = test.expect_ok(text.freeze(consume tekst))
+    let kopija = zamrznut
+    test.expect_equal(kopija, zamrznut)
+    test.expect_equal(kopija.byte_count(), 7)
+    let dijeljen = test.expect_ok(text.share(test.expect_ok(text.mutable_string(capacity: 0))))
+    test.expect_equal(dijeljen.byte_count(), 0)
+    let isti = dijeljen.allocator()
+    test.expect_equal(test.expect_ok(text.make_mutable(capacity: 4, allocator: isti)).byte_count(), 0)
+}
+@test func strings_compare_hash_and_format() {
+    test.expect_equal(s("Bursa"), s("Bursa"))
+    test.expect_not_equal(s("Bursa"), s("Burs"))
+    let sjeme = core.HashSeed(low: 67, high: 7)
+    test.expect_equal(core.hash_value(s("Bursa"), seed: sjeme), core.hash_value(s("Bursa"), seed: sjeme))
+    let ispis = test.expect_ok(text.format(s("Konya"), allocator: core.system_allocator()))
+    test.expect_equal(ispis, s("Konya"))
+    var promjenljiv = test.expect_ok(text.copy(text.literal("Bursa"), allocator: core.system_allocator()))
+    let drugi = test.expect_ok(text.copy(text.literal("Bursa"), allocator: core.system_allocator()))
+    test.expect_equal(promjenljiv, drugi)
+    test.expect_equal(core.hash_value(promjenljiv, seed: sjeme), core.hash_value(s("Bursa"), seed: sjeme))
+    test.expect_ok(promjenljiv.append_literal("!"))
+    test.expect_not_equal(promjenljiv, drugi)
+}
+@test func scalars_iterate_a_string() {
+    var iterator = text.scalars(s("Ağrı"))
+    test.expect_equal(test.expect_some(iterator.next()), 'A')
+    test.expect_equal(test.expect_some(iterator.next()), 'ğ')
+    test.expect_equal(test.expect_some(iterator.next()), 'r')
+    test.expect_equal(test.expect_some(iterator.next()), 'ı')
+    test.expect_none(iterator.next())
+}
+@test func strings_implement_their_protocols_directly() -> Result<(), text.Error> {
+    var tekst = text.mutable_string(capacity: 0)?
+    let dobro: StaticString = "Ilidža"
+    test.expect_ok(tekst.put(core.string_bytes(dobro)))
+    let lose: [u8; 1] = [0xFF]
+    test.expect_equal(test.expect_err(tekst.put(core.read_span(lose))), core.FormatError(code: 1))
+    let drugi = text.copy(text.literal("Ilidža"), allocator: core.system_allocator())?
+    test.expect_true(tekst.equals(drugi), "MutableString.equals")
+    let zamrznut = text.share(consume drugi)?
+    test.expect_true(zamrznut.equals(s("Ilidža")), "String.equals")
+    test.expect_false(zamrznut.equals(s("Ilidza")), "different bytes")
+    let sjeme = core.HashSeed(low: 67, high: 7)
+    var prvi = core.hasher(sjeme)
+    tekst.hash_into(&prvi)
+    var drugi_hash = core.hasher(sjeme)
+    zamrznut.hash_into(&drugi_hash)
+    test.expect_equal(prvi.finish(), drugi_hash.finish())
+    return .ok(())
+}
+@test func maps_keyed_by_string_are_queried_with_views() {
+    var brojevi = core.hash_map<text.String, Int>(capacity: 0)
+    let _ = brojevi.insert(s("Skopje"), 60)
+    let _ = brojevi.insert(s("Tetovo"), 7)
+    test.expect_equal(test.expect_some(brojevi.get_matching(text.literal("Skopje"))).pointee, 60)
+    test.expect_none(brojevi.get_matching(text.literal("Kumanovo")))
+    test.expect_true(brojevi.contains_matching(text.literal("Tetovo")), "Tetovo")
+    if let broj = brojevi.get_mut_matching(text.literal("Skopje")) {
+        broj.pointee += 7
+    }
+    test.expect_equal(test.expect_some(brojevi.get(s("Skopje"))).pointee, 67)
+    var skup = core.hash_set<text.String>(capacity: 0)
+    let _ = skup.insert(s("Ohrid"))
+    test.expect_true(skup.contains_matching(text.literal("Ohrid")), "Ohrid")
+    test.expect_false(skup.contains_matching(text.literal("Prespa")), "Prespa")
+    let sjeme = core.HashSeed(low: 67, high: 7)
+    test.expect_equal(core.hash_value(s("Struga"), seed: sjeme),
+        hash_view(text.literal("Struga"), sjeme))
+}
+func hash_view(_ view: text.View, _ seed: core.HashSeed) -> UInt {
+    var state = core.hasher(seed)
+    view.hash_into(&state)
+    return state.finish()
+}

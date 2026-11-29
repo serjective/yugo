@@ -1,0 +1,458 @@
+import core
+import system
+import sync
+
+// Keep node identities stable across rename/unlink; open files retain their bytes
+// independently. Allocate before mutating the tree so failures are atomic.
+struct VirtualNode {
+    var parent: Int
+    var name: sync.Array<u8>
+    let kind: system.FileKind
+    var permissions: Int
+    var linked: Bool
+    let data: sync.Shared<sync.Lock<core.Buffer<u8>>>
+}
+struct VirtualLookup { let index: Int; let parent: Int; let name: sync.Array<u8> }
+struct VirtualTree {
+    var nodes: core.Buffer<VirtualNode>
+    var working: Int
+
+    func child(_ parent: Int, _ name: ReadSpan<u8>) -> Int {
+        for i in 1..<self.nodes.count() {
+            let node = self.nodes.at(i)
+            if node.pointee.linked && node.pointee.parent == parent && same_bytes(node.pointee.name.span(), name) {
+                return i
+            }
+        }
+        return -1
+    }
+    func lookup(_ base: Int, _ path: ReadSpan<u8>, _ follow: Bool, _ missing: Bool, _ links: Int)
+        -> Result<VirtualLookup, system.Error> {
+        if links > 40 { return .err(fs_error(.symlink_loop)) }
+        if path.count == 0 { return .err(fs_error(.not_found)) }
+        if path.count >= 4096 { return .err(fs_error(.overflow)) }
+        for byte in path { if byte == 0 { return .err(fs_error(.invalid)) } }
+        var node = base
+        if node < 0 { node = self.working }
+        if path[0] == 47 { node = 0 }
+        if node < 0 || node >= self.nodes.count() { return .err(fs_error(.bad_descriptor)) }
+        var position = 0
+        while position < path.count {
+            if path[position] == 47 { position += 1; continue }
+            if self.nodes.at(node).pointee.kind != .directory { return .err(fs_error(.not_directory)) }
+            if (self.nodes.at(node).pointee.permissions & 64) == 0 { return .err(fs_error(.permission)) }
+            let start = position
+            while position < path.count && path[position] != 47 { position += 1 }
+            let name = fs_slice(path, start, position - start)?
+            if name.count() > 255 { return .err(fs_error(.overflow)) }
+            if same_bytes(name.span(), core.string_bytes(".")) { continue }
+            if same_bytes(name.span(), core.string_bytes("..")) {
+                node = self.nodes.at(node).pointee.parent
+                continue
+            }
+            let parent = node
+            node = self.child(parent, name.span())
+            if node < 0 {
+                if missing && position == path.count {
+                    return .ok(VirtualLookup(index: -1, parent: parent, name: name))
+                }
+                return .err(fs_error(.not_found))
+            }
+            var remaining = position
+            while remaining < path.count && path[remaining] == 47 { remaining += 1 }
+            if self.nodes.at(node).pointee.kind == .symbolic_link && (follow || remaining < path.count) {
+                let target = self.nodes.at(node).pointee.data.pointee.with { [] data in
+                    return fs_copy(data.span(), core.allocator())
+                }?
+                if target.count() == 0 { return .err(fs_error(.not_found)) }
+                if target.count() + path.count - position >= 4096 { return .err(fs_error(.overflow)) }
+                guard var joined = core.try_buffer<u8>(capacity: target.count() + path.count - position,
+                    allocator: core.allocator()) else { return .err(fs_error(.allocation)) }
+                for byte in target.span() { joined.append(byte) }
+                for i in position..<path.count { joined.append(path[i]) }
+                return self.lookup(parent, joined.span(), follow, missing, links + 1)
+            }
+        }
+        if path[path.count - 1] == 47 && self.nodes.at(node).pointee.kind != .directory {
+            return .err(fs_error(.not_directory))
+        }
+        return .ok(VirtualLookup(index: node, parent: self.nodes.at(node).pointee.parent,
+            name: self.nodes.at(node).pointee.name))
+    }
+    func writable(_ parent: Int) -> Result<(), system.Error> {
+        if !self.nodes.at(parent).pointee.linked { return .err(fs_error(.not_found)) }
+        if (self.nodes.at(parent).pointee.permissions & 192) != 192 { return .err(fs_error(.permission)) }
+        return .ok(())
+    }
+    // Checks and allocates everything a new child of `parent` needs; link() cannot fail.
+    mutating func reserve(_ parent: Int) -> Result<sync.Shared<sync.Lock<core.Buffer<u8>>>, system.Error> {
+        self.writable(parent)?
+        if self.nodes.count() >= 16384 { return .err(fs_error(.resource_exhausted)) }
+        if !self.nodes.try_reserve(capacity: self.nodes.count() + 1) { return .err(fs_error(.allocation)) }
+        let allocator = core.allocator()
+        guard let bytes = core.try_buffer<u8>(capacity: 0, allocator: allocator) else {
+            return .err(fs_error(.allocation))
+        }
+        switch sync.try_shared(sync.lock(consume bytes), allocator: allocator) {
+            case .err(let original): drop(original); return .err(fs_error(.allocation))
+            case .ok(let data): return .ok(consume data)
+        }
+    }
+    mutating func link(_ parent: Int, _ name: sync.Array<u8>, _ kind: system.FileKind, _ permissions: Int,
+        _ data: sync.Shared<sync.Lock<core.Buffer<u8>>>) -> Int {
+        let index = self.nodes.count()
+        self.nodes.append(VirtualNode(parent: parent, name: consume name, kind: kind,
+            permissions: permissions & 493, linked: true, data: consume data))
+        return index
+    }
+    mutating func make(_ parent: Int, _ name: sync.Array<u8>, _ kind: system.FileKind, _ permissions: Int)
+        -> Result<Int, system.Error> {
+        let data = self.reserve(parent)?
+        return .ok(self.link(parent, consume name, kind, permissions, consume data))
+    }
+    mutating func open(_ base: Int, _ path: ReadSpan<u8>, _ options: system.OpenOptions)
+        -> Result<system.File, system.Error> {
+        if !options.is_valid() { return .err(fs_error(.invalid)) }
+        let found = self.lookup(base, path, options.creation != .create_new, options.creation != .existing, 0)?
+        let index = found.index
+        if index >= 0 && options.creation == .create_new { return .err(fs_error(.exists)) }
+        let created = index < 0
+        if !created {
+            let node = self.nodes.at(index)
+            if node.pointee.kind == .directory { return .err(fs_error(.is_directory)) }
+            if (options.access != .write && (node.pointee.permissions & 256) == 0) ||
+                    (options.access != .read && (node.pointee.permissions & 128) == 0) {
+                return .err(fs_error(.permission))
+            }
+        }
+        // Everything is allocated before the file is created or truncated.
+        let data = if created { self.reserve(found.parent)? } else { self.nodes.at(index).pointee.data }
+        let file = system.try_file(VirtualFile(data: data, position: 0,
+            reading: options.access != .write, writing: options.access != .read,
+            appending: options.append, open: true), allocator: core.allocator())?
+        if created {
+            _ = self.link(found.parent, found.name, .regular, options.permissions, data)
+        } else if options.truncate {
+            data.pointee.with { [] bytes in bytes.truncate(count: 0) }
+        }
+        return .ok(consume file)
+    }
+    func directory(_ base: Int, _ path: ReadSpan<u8>) -> Result<Int, system.Error> {
+        let found = self.lookup(base, path, true, false, 0)?
+        let node = self.nodes.at(found.index)
+        if node.pointee.kind != .directory { return .err(fs_error(.not_directory)) }
+        if (node.pointee.permissions & 256) == 0 { return .err(fs_error(.permission)) }
+        return .ok(found.index)
+    }
+    func info(_ base: Int, _ path: ReadSpan<u8>, _ follow: Bool) -> Result<system.PathInfo, system.Error> {
+        let found = self.lookup(base, path, follow, false, 0)?
+        let node = self.nodes.at(found.index)
+        let size = node.pointee.data.pointee.with { [] data in data.count() }
+        return .ok(system.PathInfo(size: size, modified_seconds: 0, modified_nanoseconds: 0,
+            kind: node.pointee.kind, permissions: node.pointee.permissions))
+    }
+    mutating func mkdir(_ base: Int, _ path: ReadSpan<u8>, _ permissions: Int) -> Result<(), system.Error> {
+        if permissions < 0 || permissions > 511 { return .err(fs_error(.invalid)) }
+        var count = path.count
+        while count > 1 && path[count - 1] == 47 { count -= 1 }
+        let trimmed = fs_slice(path, 0, count)?
+        let found = self.lookup(base, trimmed.span(), false, true, 0)?
+        if found.index >= 0 { return .err(fs_error(.exists)) }
+        _ = self.make(found.parent, found.name, .directory, permissions)?
+        return .ok(())
+    }
+    func empty(_ index: Int) -> Bool {
+        for i in 1..<self.nodes.count() {
+            if self.nodes.at(i).pointee.linked && self.nodes.at(i).pointee.parent == index { return false }
+        }
+        return true
+    }
+    mutating func remove(_ base: Int, _ path: ReadSpan<u8>, _ directory: Bool) -> Result<(), system.Error> {
+        if !fs_mutation_path(path) { return .err(fs_error(.invalid)) }
+        let found = self.lookup(base, path, false, false, 0)?
+        self.writable(found.parent)?
+        let kind = self.nodes.at(found.index).pointee.kind
+        if directory && kind != .directory { return .err(fs_error(.not_directory)) }
+        if !directory && kind == .directory { return .err(fs_error(.is_directory)) }
+        if kind == .directory && !self.empty(found.index) { return .err(fs_error(.not_empty)) }
+        self.nodes.at_mut(found.index).pointee.linked = false
+        return .ok(())
+    }
+    mutating func rename(_ base: Int, _ source: ReadSpan<u8>, _ destination: ReadSpan<u8>) -> Result<(), system.Error> {
+        if !fs_mutation_path(source) || !fs_mutation_path(destination) { return .err(fs_error(.invalid)) }
+        let first = self.lookup(base, source, false, false, 0)?
+        let second = self.lookup(base, destination, false, true, 0)?
+        self.writable(first.parent)?
+        self.writable(second.parent)?
+        if first.index == second.index { return .ok(()) }
+        let kind = self.nodes.at(first.index).pointee.kind
+        if second.index >= 0 {
+            let other = self.nodes.at(second.index).pointee.kind
+            if kind == .directory && other != .directory { return .err(fs_error(.not_directory)) }
+            if kind != .directory && other == .directory { return .err(fs_error(.is_directory)) }
+            if other == .directory && !self.empty(second.index) { return .err(fs_error(.not_empty)) }
+        }
+        var ancestor = second.parent
+        while ancestor != 0 {
+            if ancestor == first.index { return .err(fs_error(.invalid)) }
+            ancestor = self.nodes.at(ancestor).pointee.parent
+        }
+        if second.index >= 0 { self.nodes.at_mut(second.index).pointee.linked = false }
+        self.nodes.at_mut(first.index).pointee.parent = second.parent
+        self.nodes.at_mut(first.index).pointee.name = second.name
+        return .ok(())
+    }
+    mutating func symlink(_ base: Int, _ target: ReadSpan<u8>, _ path: ReadSpan<u8>) -> Result<(), system.Error> {
+        if target.count == 0 { return .err(fs_error(.not_found)) }
+        if target.count >= 4096 { return .err(fs_error(.overflow)) }
+        for byte in target { if byte == 0 { return .err(fs_error(.invalid)) } }
+        let found = self.lookup(base, path, false, true, 0)?
+        if found.index >= 0 { return .err(fs_error(.exists)) }
+        let data = self.reserve(found.parent)?
+        if !data.pointee.with({ [target] bytes in core.try_append_bytes(&bytes, target) }) {
+            return .err(fs_error(.allocation))
+        }
+        let index = self.link(found.parent, found.name, .symbolic_link, 511, data)
+        self.nodes.at_mut(index).pointee.permissions = 511
+        return .ok(())
+    }
+    func readlink(_ base: Int, _ path: ReadSpan<u8>) -> Result<sync.Array<u8>, system.Error> {
+        let found = self.lookup(base, path, false, false, 0)?
+        if self.nodes.at(found.index).pointee.kind != .symbolic_link { return .err(fs_error(.invalid)) }
+        return self.nodes.at(found.index).pointee.data.pointee.with { [] data in
+            fs_copy(data.span(), core.allocator())
+        }
+    }
+    mutating func chmod(_ base: Int, _ path: ReadSpan<u8>, _ permissions: Int) -> Result<(), system.Error> {
+        if permissions < 0 || permissions > 511 { return .err(fs_error(.invalid)) }
+        let found = self.lookup(base, path, true, false, 0)?
+        self.nodes.at_mut(found.index).pointee.permissions = permissions
+        return .ok(())
+    }
+    func entries(_ base: Int) -> Result<system.DirectoryEntries, system.Error> {
+        if (self.nodes.at(base).pointee.permissions & 320) != 320 { return .err(fs_error(.permission)) }
+        let allocator = core.allocator()
+        guard var entries = core.try_buffer<VirtualEntry>(capacity: 0, allocator: allocator) else {
+            return .err(fs_error(.allocation))
+        }
+        for i in 1..<self.nodes.count() {
+            let node = self.nodes.at(i)
+            if node.pointee.linked && node.pointee.parent == base {
+                switch entries.try_append(VirtualEntry(name: node.pointee.name, kind: node.pointee.kind)) {
+                    case .err(let entry): drop(entry); return .err(fs_error(.allocation))
+                    case .ok(_): {}
+                }
+            }
+        }
+        return system.try_directory_entries(VirtualDirectoryEntries(entries: consume entries, cursor: 0, open: true),
+            allocator: allocator)
+    }
+    func cwd(_ allocator: borrowing Allocator) -> Result<sync.Array<u8>, system.Error> {
+        var count = 0
+        var node = self.working
+        while node != 0 {
+            if !self.nodes.at(node).pointee.linked { return .err(fs_error(.not_found)) }
+            count += self.nodes.at(node).pointee.name.count() + 1
+            if count >= 4096 { return .err(fs_error(.overflow)) }
+            node = self.nodes.at(node).pointee.parent
+        }
+        if count == 0 { count = 1 }
+        guard var path = core.try_buffer<u8>(capacity: count, allocator: allocator) else {
+            return .err(fs_error(.allocation))
+        }
+        if !core.try_resize_buffer(&path, count: count, fill: u8(47)) { return .err(fs_error(.allocation)) }
+        var end = count
+        node = self.working
+        while node != 0 {
+            let name = self.nodes.at(node).pointee.name.span()
+            end -= name.count + 1
+            for i in 0..<name.count { path.at_mut(end + 1 + i).pointee = name[i] }
+            node = self.nodes.at(node).pointee.parent
+        }
+        return fs_freeze(consume path)
+    }
+    mutating func chdir(_ path: ReadSpan<u8>) -> Result<(), system.Error> {
+        let index = self.directory(-1, path)?
+        if (self.nodes.at(index).pointee.permissions & 64) == 0 { return .err(fs_error(.permission)) }
+        self.working = index
+        return .ok(())
+    }
+    mutating func fixture(_ path: ReadSpan<u8>, _ contents: ReadSpan<u8>) -> Result<(), system.Error> {
+        // Fixture setup conveniently creates parent directories; ordinary opens never do.
+        for i in 1..<path.count {
+            if path[i] == 47 {
+                let prefix = fs_slice(path, 0, i)?
+                switch self.mkdir(-1, prefix.span(), 511) {
+                    case .ok(_): {}
+                    case .err(let failure): if failure.kind != .exists { return .err(failure) }
+                }
+            }
+        }
+        var file = self.open(-1, path, system.OpenOptions(access: .write, creation: .create, truncate: true))?
+        _ = file.write(contents)?
+        return .ok(())
+    }
+    func contents(_ path: ReadSpan<u8>) -> Optional<sync.Array<u8>> {
+        switch self.lookup(-1, path, true, false, 0) {
+            case .err(_): return .none
+            case .ok(let found):
+                if self.nodes.at(found.index).pointee.kind != .regular { return .none }
+                return .some(self.nodes.at(found.index).pointee.data.pointee.with { [] data in copy_bytes(data.span()) })
+        }
+    }
+}
+func fs_error(_ kind: system.ErrorKind) -> system.Error { return system.Error(kind: kind, native_code: 0) }
+func fs_slice(_ bytes: ReadSpan<u8>, _ start: Int, _ count: Int) -> Result<sync.Array<u8>, system.Error> {
+    guard let part = core.slice_read(bytes, start: start, count: count) else { return .err(fs_error(.invalid)) }
+    return fs_copy(part, core.allocator())
+}
+func fs_copy(_ bytes: ReadSpan<u8>, _ allocator: borrowing Allocator) -> Result<sync.Array<u8>, system.Error> {
+    guard var copy = core.try_buffer<u8>(capacity: bytes.count, allocator: allocator) else {
+        return .err(fs_error(.allocation))
+    }
+    if !core.try_append_bytes(&copy, bytes) { return .err(fs_error(.allocation)) }
+    return fs_freeze(consume copy)
+}
+func fs_freeze(_ bytes: core.Buffer<u8>) -> Result<sync.Array<u8>, system.Error> {
+    switch sync.try_freeze(consume bytes) {
+        case .err(let original): drop(original); return .err(fs_error(.allocation))
+        case .ok(let array): return .ok(consume array)
+    }
+}
+func fs_mutation_path(_ path: ReadSpan<u8>) -> Bool {
+    if path.count == 0 || path[path.count - 1] == 47 { return false }
+    var start = 0
+    for i in 0..<path.count { if path[i] == 47 { start = i + 1 } }
+    let count = path.count - start
+    return !(count == 1 && path[start] == 46) && !(count == 2 && path[start] == 46 && path[start + 1] == 46)
+}
+// The listing is a Send backend, so it keeps thread-safe names and hands out plain entries.
+// Bytes computed under the tree's lock leave it as the caller's own plain array: in place
+// for a fresh array, by copying when the tree still holds it.
+func fs_local(_ bytes: sync.Array<u8>) -> core.Array<u8> {
+    switch sync.try_local_array(consume bytes) {
+        case .ok(let local): return consume local
+        case .err(let held): return sync.copy_local_array(held)
+    }
+}
+struct VirtualEntry { let name: sync.Array<u8>; let kind: system.FileKind }
+struct VirtualDirectoryEntries: system.DirectoryEntriesBackend {
+    let entries: core.Buffer<VirtualEntry>
+    var cursor: Int
+    var open: Bool
+    mutating func next(allocator: borrowing Allocator) -> Result<Optional<system.DirectoryEntry>, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        if self.cursor == self.entries.count() { return .ok(.none) }
+        let entry = self.entries.at(self.cursor)
+        let result = system.DirectoryEntry(name: sync.copy_local_array(entry.pointee.name), kind: entry.pointee.kind)
+        self.cursor += 1
+        return .ok(.some(consume result))
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        self.open = false
+        return .ok(())
+    }
+}
+
+public struct VirtualFiles: system.Files {
+    private let tree_: sync.Shared<sync.Lock<VirtualTree>>
+    public func add(_ path: StaticString, _ contents: StaticString) {
+        self.tree_.pointee.with { [path, contents] tree in
+            expect_ok(tree.fixture(core.string_bytes(path), core.string_bytes(contents)))
+        }
+    }
+    public func contents(_ path: StaticString) -> Optional<sync.Array<u8>> {
+        return self.tree_.pointee.with { [path] tree in tree.contents(core.string_bytes(path)) }
+    }
+    public func open(_ path: ReadSpan<u8>, mode: system.OpenMode, allocator: borrowing Allocator)
+        -> Result<system.File, system.Error> {
+        var options = system.OpenOptions()
+        switch mode {
+            case .read: {}
+            case .create_new: options = system.OpenOptions(access: .write, creation: .create_new)
+            case .truncate: options = system.OpenOptions(access: .write, creation: .create, truncate: true)
+            case .append: options = system.OpenOptions(access: .write, creation: .create, append: true)
+        }
+        return self.open_with(path, options: options, allocator: allocator)
+    }
+    public func open_with(_ path: ReadSpan<u8>, options: system.OpenOptions, allocator: borrowing Allocator)
+        -> Result<system.File, system.Error> {
+        return self.tree_.pointee.with { [path = fs_copy(path, allocator)?, options] tree in
+            tree.open(-1, path.span(), options)
+        }
+    }
+    public func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<system.Directory, system.Error> {
+        return virtual_directory(self.tree_, -1, path, allocator)
+    }
+    public func current_directory(allocator: borrowing Allocator) -> Result<core.Array<u8>, system.Error> {
+        return .ok(fs_local(self.tree_.pointee.with { [allocator] tree in tree.cwd(allocator) }?))
+    }
+    public func change_directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        return self.tree_.pointee.with { [path = fs_copy(path, allocator)?] tree in tree.chdir(path.span()) }
+    }
+    public func share() -> sync.Shared<any system.Files & Send & Sync> {
+        return sync.Shared<any system.Files & Send & Sync>(sync.shared(VirtualFiles(tree_: self.tree_)))
+    }
+}
+public func virtual_files() -> VirtualFiles {
+    var nodes = core.buffer<VirtualNode>(capacity: 4)
+    nodes.append(VirtualNode(parent: 0, name: copy_bytes(core.string_bytes("")), kind: .directory,
+        permissions: 493, linked: true, data: sync.shared(sync.lock(core.buffer<u8>(capacity: 0)))))
+    return VirtualFiles(tree_: sync.shared(sync.lock(VirtualTree(nodes: consume nodes, working: 0))))
+}
+func virtual_directory(_ tree: sync.Shared<sync.Lock<VirtualTree>>, _ base: Int, _ path: ReadSpan<u8>,
+    _ allocator: borrowing Allocator) -> Result<system.Directory, system.Error> {
+    let index = tree.pointee.with { [base, path = fs_copy(path, allocator)?] tree in tree.directory(base, path.span()) } ?
+    return system.try_directory(VirtualDirectory(tree: tree, base: index, open: true), allocator: core.allocator())
+}
+struct VirtualDirectory: system.DirectoryBackend {
+    let tree: sync.Shared<sync.Lock<VirtualTree>>
+    let base: Int
+    var open: Bool
+    func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<system.Directory, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return virtual_directory(self.tree, self.base, path, allocator)
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        self.open = false
+        return .ok(())
+    }
+    func open(_ path: ReadSpan<u8>, options: system.OpenOptions, allocator: borrowing Allocator) -> Result<system.File, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?, options] tree in tree.open(base, path.span(), options) }
+    }
+    func entries() -> Result<system.DirectoryEntries, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base] tree in tree.entries(base) }
+    }
+    func info(_ path: ReadSpan<u8>, follow_links: Bool, allocator: borrowing Allocator) -> Result<system.PathInfo, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?, follow_links] tree in tree.info(base, path.span(), follow_links) }
+    }
+    func create_directory(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?, permissions] tree in tree.mkdir(base, path.span(), permissions) }
+    }
+    func remove(_ path: ReadSpan<u8>, directory: Bool, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?, directory] tree in tree.remove(base, path.span(), directory) }
+    }
+    func rename(_ source: ReadSpan<u8>, to: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, source = fs_copy(source, allocator)?, destination = fs_copy(to, allocator)?] tree in tree.rename(base, source.span(), destination.span()) }
+    }
+    func create_symlink(_ target: ReadSpan<u8>, at: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, target = fs_copy(target, allocator)?, path = fs_copy(at, allocator)?] tree in tree.symlink(base, target.span(), path.span()) }
+    }
+    func read_symlink(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<core.Array<u8>, system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return .ok(fs_local(self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?] tree in tree.readlink(base, path.span()) }?))
+    }
+    func set_permissions(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), system.Error> {
+        if !self.open { return .err(fs_error(.bad_descriptor)) }
+        return self.tree.pointee.with { [base = self.base, path = fs_copy(path, allocator)?, permissions] tree in tree.chmod(base, path.span(), permissions) }
+    }
+}

@@ -1,0 +1,44 @@
+unsafe module
+import raw
+import ManualBytecode
+
+// Native stdin driver. Every allocation has an explicit cleanup path.
+@extern("C") func getchar() -> i32
+@extern("C") func putchar(_ byte: i32) -> i32
+@extern("C") func puts(_ text: *u8) -> i32
+func digits(_ negative: Int) {
+    if negative <= -10 { digits(negative / 10) }
+    putchar(i32(48 - negative % 10))
+}
+func write_number(_ value: Int) {
+    if value < 0 { putchar(45); digits(value) }
+    else { digits(-value) }
+}
+func report(_ error: ManualBytecode.Error) {
+    puts(raw.c_string("bytecode error (code, line):"))
+    write_number(error.code); putchar(32); write_number(error.line); putchar(10)
+}
+func main() -> Int {
+    let allocator = raw.system_allocator()
+    var source = raw.empty_vector<u8>(allocator: allocator)
+    defer { raw.destroy_vector<u8>(consume source) }
+    while true {
+        let byte = getchar()
+        if byte == -1 { break }
+        if source.count >= 1048576 { report(ManualBytecode.Error(code: 8, line: 0)); return 1 }
+        switch source.append(u8(byte)) {
+        case .ok(let done): drop(done)
+        case .err(_): report(ManualBytecode.Error(code: 1, line: 0)); return 1
+        }
+    }
+    switch ManualBytecode.compile(source.span(), allocator: allocator) {
+    case .err(let error): report(error); return 2
+    case .ok(let code):
+        defer { raw.destroy_vector<ManualBytecode.Instruction>(consume code) }
+        switch ManualBytecode.run(code.span(), fuel: 1000000, allocator: allocator) {
+        case .err(let error): report(error); return 3
+        case .ok(let value): write_number(value); putchar(10)
+        }
+    }
+    return 0
+}

@@ -1,0 +1,133 @@
+import core
+import test
+
+func skup(_ vrijednosti: [Int; 4]) -> core.HashSet<Int> {
+    var rezultat = core.hash_set_seeded<Int>(capacity: 4, seed: core.HashSeed(low: 67, high: 7))
+    for vrijednost in consume vrijednosti {
+        let _ = rezultat.insert(vrijednost)
+    }
+    return consume rezultat
+}
+func sadrzi(_ s: borrowing core.HashSet<Int>, _ vrijednosti: [Int; 4]) -> Bool {
+    for vrijednost in consume vrijednosti {
+        if !s.contains(vrijednost) {
+            return false
+        }
+    }
+    return true
+}
+
+@test func insert_reports_whether_the_key_was_new() {
+    var gradovi = core.hash_set<StaticString>(capacity: 0)
+    test.expect_true(gradovi.insert("Ohrid"), "first Ohrid")
+    test.expect_false(gradovi.insert("Ohrid"), "second Ohrid")
+    test.expect_true(gradovi.insert("Bitola"), "Bitola")
+    test.expect_equal(gradovi.count(), 2)
+    test.expect_true(gradovi.contains("Bitola"), "contains Bitola")
+    test.expect_equal(test.expect_some(gradovi.remove("Ohrid")), "Ohrid")
+    test.expect_none(gradovi.remove("Ohrid"))
+    test.expect_equal(gradovi.count(), 1)
+    gradovi.clear()
+    test.expect_equal(gradovi.count(), 0)
+}
+@test func hash_set_from_keeps_one_copy() {
+    let s = core.hash_set_from([60, 7, 7, 67])
+    test.expect_equal(s.count(), 3)
+    test.expect_true(s.contains(67), "67")
+}
+@test func subsets_and_disjoint_sets() {
+    let mali = skup([1, 2, 2, 1])
+    let veliki = skup([1, 2, 3, 4])
+    let drugi = skup([5, 6, 7, 67])
+    test.expect_true(mali.is_subset(veliki), "small in big")
+    test.expect_false(veliki.is_subset(mali), "big in small")
+    test.expect_true(mali.is_subset(mali), "a set is its own subset")
+    test.expect_true(veliki.is_disjoint(drugi), "no shared elements")
+    test.expect_false(mali.is_disjoint(veliki), "shared elements")
+}
+@test func set_algebra_builds_new_sets() {
+    let a = skup([1, 2, 3, 4])
+    let b = skup([3, 4, 5, 6])
+    let unija = a.union(b)
+    test.expect_equal(unija.count(), 6)
+    test.expect_true(sadrzi(unija, [1, 2, 5, 6]), "union")
+    let presjek = a.intersection(b)
+    test.expect_equal(presjek.count(), 2)
+    test.expect_true(sadrzi(presjek, [3, 4, 3, 4]), "intersection")
+    let razlika = a.difference(b)
+    test.expect_equal(razlika.count(), 2)
+    test.expect_true(sadrzi(razlika, [1, 2, 1, 2]), "difference")
+    let simetricna = a.symmetric_difference(b)
+    test.expect_equal(simetricna.count(), 4)
+    test.expect_true(sadrzi(simetricna, [1, 2, 5, 6]), "symmetric difference")
+    test.expect_false(simetricna.contains(3), "3 is in both")
+    test.expect_equal(a.count() + b.count(), 8)
+}
+@test func fallible_algebra_succeeds_with_memory() {
+    let a = skup([1, 2, 3, 4])
+    let b = skup([3, 4, 5, 6])
+    test.expect_equal(test.expect_some(a.try_union(b)).count(), 6)
+    test.expect_equal(test.expect_some(a.try_intersection(b)).count(), 2)
+    test.expect_equal(test.expect_some(a.try_difference(b)).count(), 2)
+    test.expect_equal(test.expect_some(a.try_symmetric_difference(b)).count(), 4)
+}
+@test func fallible_insert_returns_the_key() {
+    let arena = core.arena(capacity: 2048)
+    let allocator = core.arena_allocator(arena)
+    var s = test.expect_some(core.try_hash_set<Int>(capacity: 0, allocator: allocator))
+    var dodano = 0
+    var pun = false
+    while !pun && dodano < 10000 {
+        switch s.try_insert(dodano) {
+        case .ok(let novo):
+            test.expect_true(novo, "a new key")
+            dodano += 1
+        case .err(let vraceno):
+            test.expect_equal(vraceno, dodano)
+            pun = true
+        }
+    }
+    test.expect_true(pun && dodano > 4, "the set grew, then the arena ran out")
+    test.expect_equal(s.count(), dodano)
+    test.expect_false(test.expect_ok(s.try_insert(0)), "an existing key needs no memory")
+    test.expect_false(s.try_reserve(capacity: 100000), "reserving beyond the arena")
+    test.expect_none(s.try_union(s))
+    test.expect_none(core.try_hash_set_seeded<Int>(capacity: 100000, allocator: s.allocator(),
+        seed: core.HashSeed(low: 1, high: 2)))
+}
+@test func reserve_and_capacity() {
+    var s = core.hash_set<Int>(capacity: 0)
+    s.reserve(capacity: 67)
+    test.expect_true(s.capacity() >= 67, "reserved capacity")
+}
+@test func iteration_visits_every_key() {
+    var s = skup([60, 7, 0, 1])
+    var zbir = 0
+    for kljuc in borrow s {
+        zbir += kljuc.pointee
+    }
+    test.expect_equal(zbir, 68)
+    var cursor = s.make_cursor()
+    var broj = 0
+    while let kljuc = s.next(&cursor) {
+        broj += kljuc.pointee * 0 + 1
+    }
+    test.expect_equal(broj, 4)
+    var uzeto = 0
+    var drugi = s.make_cursor()
+    while let kljuc = s.take_next(&drugi) {
+        uzeto += kljuc
+    }
+    test.expect_equal(uzeto, 68)
+    test.expect_equal(s.count(), 0)
+    var potroseno = 0
+    for kljuc in consume skup([60, 7, 0, 0]) {
+        potroseno += kljuc
+    }
+    test.expect_equal(potroseno, 67)
+}
+@test func sets_compare_by_elements() {
+    test.expect_equal(core.hash_set_from([6, 7]), core.hash_set_from([7, 6]))
+    test.expect_not_equal(core.hash_set_from([6]), core.hash_set_from([6, 7]))
+    test.expect_equal(tekst(core.hash_set_from([67])), doslovno("[67]"))
+}

@@ -1,0 +1,145 @@
+import builtin
+import core
+import raw
+
+public struct Vector<T, A: Heap>: core.MutableContiguousCollection, core.MutableIterable, core.ContiguousIterable {
+    public typealias Element = T
+    public typealias Cursor = Int
+    public typealias MutableElement = T
+    private var pointer_: *mut T
+    private var count_: Int
+    private var capacity_: Int
+    @no_alloc public safe static func empty() -> Vector<T, A> {
+        return Vector<T, A>(pointer_: nil, count_: 0, capacity_: 0)
+    }
+    public safe static func try_with_capacity(_ capacity: Int, flags: A.Flags)
+        -> Result<Vector<T, A>, AllocError> {
+        var vector = Vector<T, A>.empty()
+        vector.try_reserve(capacity, flags: flags)?
+        return .ok(consume vector)
+    }
+    @no_alloc public safe func count() -> Int { return self.count_ }
+    @no_alloc public safe func capacity() -> Int { return self.capacity_ }
+    @no_alloc public safe func is_empty() -> Bool { return self.count_ == 0 }
+    public safe mutating func try_reserve(_ additional: Int, flags: A.Flags)
+        -> Result<(), AllocError> {
+        if additional < 0 || self.count_ > 9223372036854775807 - additional {
+            return .err(AllocError())
+        }
+        if self.count_ + additional <= self.capacity_ {
+            return .ok(())
+        }
+        return self.grow(self.count_ + additional, flags: flags)
+    }
+    public safe mutating func try_push(_ value: T, flags: A.Flags) -> Result<(), AllocError> {
+        if self.count_ == self.capacity_ {
+            var capacity = 4
+            if self.capacity_ > 0 {
+                if self.capacity_ > 4611686018427387903 {
+                    return .err(AllocError())
+                }
+                capacity = self.capacity_ * 2
+            }
+            self.grow(capacity, flags: flags)?
+        }
+        unsafe { builtin.raw_initialize<T>(builtin.raw_offset<T>(self.pointer_, self.count_), consume value) }
+        self.count_ += 1
+        return .ok(())
+    }
+    @no_alloc public safe mutating func push_within_capacity(_ value: T) -> Result<(), T> {
+        if self.count_ == self.capacity_ {
+            return .err(consume value)
+        }
+        unsafe { builtin.raw_initialize<T>(builtin.raw_offset<T>(self.pointer_, self.count_), consume value) }
+        self.count_ += 1
+        return .ok(())
+    }
+    @no_alloc public safe mutating func pop() -> Optional<T> {
+        if self.count_ == 0 {
+            return .none
+        }
+        self.count_ -= 1
+        unsafe { return .some(builtin.raw_take<T>(builtin.raw_offset<T>(self.pointer_, self.count_))) }
+    }
+    @no_alloc public safe mutating func swap_remove(at index: Int) -> T {
+        if index < 0 || index >= self.count_ {
+            builtin.trap("bare.Vector index out of bounds")
+        }
+        self.count_ -= 1
+        unsafe {
+            let removed = builtin.raw_take<T>(builtin.raw_offset<T>(self.pointer_, index))
+            if index != self.count_ {
+                let last = builtin.raw_take<T>(builtin.raw_offset<T>(self.pointer_, self.count_))
+                builtin.raw_initialize<T>(builtin.raw_offset<T>(self.pointer_, index), consume last)
+            }
+            return consume removed
+        }
+    }
+    public safe mutating func clear() {
+        while self.count_ > 0 {
+            self.count_ -= 1
+            unsafe { builtin.raw_destroy<T>(builtin.raw_offset<T>(self.pointer_, self.count_)) }
+        }
+    }
+    @no_alloc public safe func span() -> ReadSpan<T> from self {
+        unsafe {
+            return builtin.raw_anchored_read_span<T, Vector<T, A>>(
+                builtin.raw_as_const<T>(self.pointer_), self, self.count_)
+        }
+    }
+    @no_alloc public safe mutating func mutable_span() -> WriteSpan<T> from self {
+        unsafe {
+            let count = self.count_
+            return builtin.raw_anchored_write_span<T, Vector<T, A>>(self.pointer_, &self, count)
+        }
+    }
+    @no_alloc public safe func at(_ index: Int) -> Ref<T> from self {
+        let view = self.span()
+        return borrow view[index]
+    }
+    @no_alloc public safe mutating func at_mut(_ index: Int) -> MutRef<T> from self {
+        let view = self.mutable_span()
+        return inout view[index]
+    }
+    @no_alloc public safe func make_cursor() -> Int { return 0 }
+    @no_alloc public safe func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.count_ {
+            return .none
+        }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    @no_alloc public safe mutating func next_mut(_ cursor: inout Int) -> Optional<MutRef<T>> from self {
+        if cursor < 0 || cursor >= self.count_ {
+            return .none
+        }
+        let index = cursor
+        cursor += 1
+        return .some(self.at_mut(index))
+    }
+    private safe mutating func grow(_ capacity: Int, flags: A.Flags) -> Result<(), AllocError> {
+        switch allocate_array<T, A>(capacity, flags: flags) {
+            case .none:
+                return .err(AllocError())
+            case .some(let pointer):
+                unsafe {
+                    raw.move_initialize<T>(pointer, from: self.pointer_, count: self.count_)
+                    if self.capacity_ > 0 {
+                        deallocate_array<T, A>(self.pointer_, self.capacity_)
+                    }
+                }
+                self.pointer_ = pointer
+                self.capacity_ = capacity
+                return .ok(())
+        }
+    }
+    deinit {
+        self.clear()
+        if self.capacity_ > 0 {
+            unsafe { deallocate_array<T, A>(self.pointer_, self.capacity_) }
+        }
+    }
+}
+unsafe extension Vector: Send where T: Send {}
+unsafe extension Vector: Sync where T: Sync {}

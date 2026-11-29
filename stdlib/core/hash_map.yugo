@@ -1,0 +1,428 @@
+import builtin
+
+// Duplicate the first 16 controls after the table so wraparound group reads are contiguous.
+// Only full buckets own entries; bound every probe even for invalid user hashes.
+public struct HashMap<K: Hashable, V>: MutableIterable, ConsumingIterable, MutableKeyedCollection {
+    public typealias Key = K
+    public typealias Value = V
+    public typealias Element = (K, V)
+    public typealias MutableElement = V
+    public typealias Cursor = Int
+    public typealias OwnedIterator = HashMapIterator<K, V>
+    public static func into_iter(_ value: Self) -> HashMapIterator<K, V> {
+        return HashMapIterator<K, V>(map_: consume value, cursor_: 0)
+    }
+    private var slots_: Buffer<Uninit<(K, V)>>
+    private var hashes_: Buffer<UInt>
+    private var controls_: Buffer<u8>
+    private var size_: Int
+    private var deleted_: Int
+    private let buckets_: Int
+    private let seed_: HashSeed
+
+    public func count() -> Int { return self.size_ }
+    public func capacity() -> Int { return self.buckets_ - self.buckets_ / 4 }
+    public func allocator() -> Allocator { return self.slots_.allocator() }
+
+    private func groups() -> Int { return (self.buckets_ + 15) / 16 }
+    private func find_index(_ key: borrowing K, _ hash: UInt) -> Int {
+        if self.buckets_ == 0 { return -1 }
+        let mask = self.buckets_ - 1
+        let controls = self.controls_.span()
+        let tag = hash_tag(hash)
+        var position = Int(hash & UInt(mask))
+        // Integer keys go straight to group probing: their cheap comparison does not
+        // justify a frequently mispredicted first-bucket branch.
+        if !hash_scalar_key<K>() && controls[position] == tag {
+            unsafe {
+                let pointer = collection_read_slot<(K, V)>(self.slots_, position)
+                if pointer.pointee.0.equals(key) { return position }
+            }
+        }
+        for probe in 0..<self.groups() {
+            var hits = builtin.byte_group(controls, position, tag)
+            while hits != 0 {
+                let index = (position + trailing_zeros(hits) / 4) & mask
+                unsafe {
+                    let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+                    if pointer.pointee.0.equals(key) { return index }
+                }
+                hits = hits & (hits - 1)
+            }
+            if builtin.byte_group(controls, position, hash_empty) != 0 { return -1 }
+            position = (position + 16 * (probe + 1)) & mask
+        }
+        return -1
+    }
+    private mutating func set_control(_ index: Int, _ value: u8) {
+        let controls = self.controls_.mutable_span()
+        controls[index] = value
+        var copy = index
+        while copy < 16 {
+            controls[self.buckets_ + copy] = value
+            copy += self.buckets_
+        }
+    }
+    private func full(_ index: Int) -> Bool { return self.controls_.at(index).pointee < hash_empty }
+
+    public func contains(_ key: borrowing K) -> Bool {
+        return self.find_index(key, hash_value(key, seed: self.seed_)) >= 0
+    }
+
+    private func find_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Int where Q.Key == K {
+        if self.buckets_ == 0 { return -1 }
+        var state = hasher(self.seed_)
+        query.hash_into(&state)
+        let hash = state.finish()
+        let mask = self.buckets_ - 1
+        let controls = self.controls_.span()
+        let tag = hash_tag(hash)
+        var position = Int(hash & UInt(mask))
+        if controls[position] == tag {
+            unsafe {
+                let pointer = collection_read_slot<(K, V)>(self.slots_, position)
+                if query.matches(pointer.pointee.0) { return position }
+            }
+        }
+        for probe in 0..<self.groups() {
+            var hits = builtin.byte_group(controls, position, tag)
+            while hits != 0 {
+                let index = (position + trailing_zeros(hits) / 4) & mask
+                unsafe {
+                    let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+                    if query.matches(pointer.pointee.0) { return index }
+                }
+                hits = hits & (hits - 1)
+            }
+            if builtin.byte_group(controls, position, hash_empty) != 0 { return -1 }
+            position = (position + 16 * (probe + 1)) & mask
+        }
+        return -1
+    }
+    public func contains_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Bool where Q.Key == K {
+        return self.find_matching(query) >= 0
+    }
+    public func get_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Optional<Ref<V>> from self where Q.Key == K {
+        let index = self.find_matching(query)
+        if index < 0 { return .none }
+        unsafe {
+            let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+            return .some(builtin.raw_anchored_ref<V, Self>(&pointer.pointee.1, self))
+        }
+    }
+    public mutating func get_mut_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Optional<MutRef<V>> from self where Q.Key == K {
+        let index = self.find_matching(query)
+        if index < 0 { return .none }
+        unsafe {
+            let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+            return .some(builtin.raw_anchored_mut_ref<V, Self>(&pointer.pointee.1, &self))
+        }
+    }
+    public func get(_ key: borrowing K) -> Optional<Ref<V>> from self {
+        let index = self.find_index(key, hash_value(key, seed: self.seed_))
+        if index < 0 { return .none }
+        unsafe {
+            let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+            return .some(builtin.raw_anchored_ref<V, Self>(&pointer.pointee.1, self))
+        }
+    }
+    public mutating func get_mut(_ key: borrowing K) -> Optional<MutRef<V>> from self {
+        let index = self.find_index(key, hash_value(key, seed: self.seed_))
+        if index < 0 { return .none }
+        unsafe {
+            let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+            return .some(builtin.raw_anchored_mut_ref<V, Self>(&pointer.pointee.1, &self))
+        }
+    }
+    public func at_key(_ key: borrowing K) -> Ref<V> from self {
+        let index = self.find_index(key, hash_value(key, seed: self.seed_))
+        if index < 0 { builtin.trap("hash map key not found") }
+        unsafe {
+            let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+            return builtin.raw_anchored_ref<V, Self>(&pointer.pointee.1, self)
+        }
+    }
+    public mutating func at_key_mut(_ key: borrowing K) -> MutRef<V> from self {
+        let index = self.find_index(key, hash_value(key, seed: self.seed_))
+        if index < 0 { builtin.trap("hash map key not found") }
+        unsafe {
+            let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+            return builtin.raw_anchored_mut_ref<V, Self>(&pointer.pointee.1, &self)
+        }
+    }
+    public mutating func set_at_key(_ key: K, _ value: V) {
+        let _ = self.insert(consume key, consume value)
+    }
+
+    // Acquire capacity before transferring input payloads; no allocation or user code
+    // may run while an entry is between slots.
+    private mutating func place_new(_ hash: UInt, _ entry: (K, V)) -> Int {
+        let mask = self.buckets_ - 1
+        var position = Int(hash & UInt(mask))
+        for probe in 0..<self.groups() {
+            let free = builtin.byte_group_high(self.controls_.span(), position)
+            if free != 0 {
+                let index = (position + trailing_zeros(free) / 4) & mask
+                let state = self.controls_.at(index).pointee
+                unsafe {
+                    let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+                    builtin.raw_initialize<(K, V)>(pointer, consume entry)
+                }
+                self.hashes_.at_mut(index).pointee = hash
+                self.set_control(index, hash_tag(hash))
+                self.size_ += 1
+                if state == hash_deleted { self.deleted_ -= 1 }
+                return index
+            }
+            position = (position + 16 * (probe + 1)) & mask
+        }
+        builtin.trap("hash table has no free slot")
+    }
+
+    // Keep entries plus tombstones below capacity so probes always reach EMPTY.
+    // Rebuild in place only with enough tombstones to amortize the next rebuild.
+    private mutating func make_room() -> Bool {
+        if self.size_ + self.deleted_ < self.capacity() { return true }
+        var capacity = self.capacity()
+        if self.deleted_ == 0 || self.deleted_ < self.buckets_ / 8 { capacity += 1 }
+        return self.rebuild(capacity)
+    }
+    // Use EMPTY only if no 16-bucket window across this slot lacks another EMPTY;
+    // otherwise a probe might stop before an existing key. Small tables are one group.
+    private mutating func vacate(_ index: Int) {
+        self.size_ -= 1
+        if self.buckets_ > 16 {
+            let mask = self.buckets_ - 1
+            let controls = self.controls_.span()
+            let after = builtin.byte_group(controls, index, hash_empty)
+            let before = builtin.byte_group(controls, (index + self.buckets_ - 16) & mask, hash_empty)
+            // Full or DELETED buckets just before `index` (above before's last EMPTY) and from
+            // it on (below after's first); masks hold bit 4i for bucket i of the group.
+            if after == 0 || before == 0 || (leading_zeros(before) - 3) / 4 + trailing_zeros(after) / 4 >= 16 {
+                self.set_control(index, hash_deleted)
+                self.deleted_ += 1
+                return
+            }
+        }
+        self.set_control(index, hash_empty)
+    }
+
+    @cold
+    private mutating func rebuild(_ capacity: Int) -> Bool {
+        let allocator = self.allocator()
+        switch try_hash_map_seeded<K, V>(capacity: capacity, allocator: allocator, seed: self.seed_) {
+        case .none: return false
+        case .some(var replacement):
+            for index in 0..<self.buckets_ {
+                if self.full(index) {
+                    let hash = self.hashes_.at(index).pointee
+                    unsafe {
+                        let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+                        let entry = builtin.raw_take<(K, V)>(pointer)
+                        self.set_control(index, hash_empty)
+                        let _ = replacement.place_new(hash, consume entry)
+                    }
+                }
+            }
+            self.size_ = 0
+            self.deleted_ = 0
+            swap(&self, &replacement)
+            return true
+        }
+    }
+    public mutating func try_reserve(capacity: Int) -> Bool {
+        if capacity < 0 { return false }
+        if capacity <= self.capacity() { return true }
+        return self.rebuild(capacity)
+    }
+    public mutating func reserve(capacity: Int) {
+        if !self.try_reserve(capacity: capacity) { builtin.trap("hash map growth failed") }
+    }
+    public mutating func try_insert(_ key: K, _ value: V) -> Result<Optional<V>, (K, V)> {
+        let hash = hash_value(key, seed: self.seed_)
+        let index = self.find_index(key, hash)
+        if index >= 0 {
+            unsafe {
+                let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+                let original = builtin.raw_take<V>(&pointer.pointee.1)
+                builtin.raw_initialize<V>(&pointer.pointee.1, consume value)
+                return .ok(.some(consume original))
+            }
+        }
+        if !self.make_room() { return .err((consume key, consume value)) }
+        let _ = self.place_new(hash, (consume key, consume value))
+        return .ok(.none)
+    }
+    public mutating func get_or_insert(_ key: K, _ value: V) -> MutRef<V> from self {
+        let hash = hash_value(key, seed: self.seed_)
+        var index = self.find_index(key, hash)
+        if index < 0 {
+            if !self.make_room() { builtin.trap("hash map growth failed") }
+            index = self.place_new(hash, (consume key, consume value))
+        }
+        unsafe {
+            let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+            return builtin.raw_anchored_mut_ref<V, Self>(&pointer.pointee.1, &self)
+        }
+    }
+    public mutating func insert(_ key: K, _ value: V) -> Optional<V> {
+        switch self.try_insert(consume key, consume value) {
+        case .ok(let previous): return consume previous
+        case .err(let original):
+            drop(original)
+            builtin.trap("hash map insertion failed")
+        }
+    }
+    public mutating func remove(_ key: borrowing K) -> Optional<(K, V)> {
+        let index = self.find_index(key, hash_value(key, seed: self.seed_))
+        if index < 0 { return .none }
+        self.vacate(index)
+        unsafe {
+            let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+            return .some(builtin.raw_take<(K, V)>(pointer))
+        }
+    }
+    public mutating func clear() {
+        var index = self.buckets_
+        while index > 0 {
+            index -= 1
+            if self.full(index) {
+                unsafe { builtin.raw_destroy<(K, V)>(collection_write_slot<(K, V)>(&self.slots_, index)) }
+            }
+        }
+        for control in inout self.controls_ { control.pointee = hash_empty }
+        self.size_ = 0
+        self.deleted_ = 0
+    }
+    public mutating func for_each_entry<F: ?Owned & CallMut<(borrowing K, inout V) -> Void>>(_ callback: inout F) {
+        for index in 0..<self.buckets_ {
+            if self.full(index) {
+                unsafe {
+                    let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+                    callback(pointer.pointee.0, &pointer.pointee.1)
+                }
+            }
+        }
+    }
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<(K, V)>> from self {
+        if cursor < 0 { return .none }
+        while cursor < self.buckets_ {
+            let index = cursor
+            cursor += 1
+            if self.full(index) {
+                unsafe {
+                    let pointer = collection_read_slot<(K, V)>(self.slots_, index)
+                    return .some(builtin.raw_anchored_ref<(K, V), Self>(pointer, self))
+                }
+            }
+        }
+        return .none
+    }
+    public mutating func next_mut(_ cursor: inout Int) -> Optional<MutRef<V>> from self {
+        if cursor < 0 { return .none }
+        while cursor < self.buckets_ {
+            let index = cursor
+            cursor += 1
+            if self.full(index) {
+                unsafe {
+                    let pointer = collection_write_slot<(K, V)>(&self.slots_, index)
+                    return .some(builtin.raw_anchored_mut_ref<V, Self>(&pointer.pointee.1, &self))
+                }
+            }
+        }
+        return .none
+    }
+    public mutating func take_next(_ cursor: inout Int) -> Optional<(K, V)> {
+        if cursor < 0 { return .none }
+        while cursor < self.buckets_ {
+            let index = cursor
+            cursor += 1
+            if self.full(index) {
+                self.set_control(index, hash_deleted)
+                self.size_ -= 1
+                self.deleted_ += 1
+                unsafe { return .some(builtin.raw_take<(K, V)>(collection_write_slot<(K, V)>(&self.slots_, index))) }
+            }
+        }
+        return .none
+    }
+    deinit { self.clear() }
+}
+
+public func try_hash_map_seeded<K: Hashable, V>(capacity: Int, allocator: borrowing Allocator, seed: HashSeed) -> Optional<HashMap<K, V>> {
+    if capacity < 0 { return .none }
+    var buckets = 0
+    if capacity > 0 {
+        buckets = 8
+        while capacity > buckets - buckets / 4 {
+            if buckets > 4611686018427387903 { return .none }
+            buckets *= 2
+        }
+    }
+    // An empty map has no controls: probes return before reading a group.
+    let control_bytes = if buckets == 0 { 0 } else { buckets + 16 }
+    guard let slots = try_collection_slots<(K, V)>(buckets, allocator),
+        var hashes = try_buffer<UInt>(capacity: buckets, allocator: allocator),
+        var controls = try_buffer<u8>(capacity: control_bytes, allocator: allocator) else { return .none }
+    for _ in 0..<buckets { hashes.append(0) }
+    for _ in 0..<control_bytes { controls.append(hash_empty) }
+    return .some(HashMap<K, V>(slots_: consume slots, hashes_: consume hashes, controls_: consume controls, size_: 0, deleted_: 0, buckets_: buckets, seed_: seed))
+}
+const hash_empty: u8 = 0x80
+const hash_deleted: u8 = 0xFE
+func hash_tag(_ hash: UInt) -> u8 { return u8(truncating: hash >> 57) }
+func hash_scalar_key<K>() -> Bool {
+    const if #is_integer(K) || #is_bool(K) || #is_char(K) { return true } else { return false }
+}
+public func try_hash_map<K: Hashable, V>(capacity: Int, allocator: borrowing Allocator) -> Optional<HashMap<K, V>> {
+    return try_hash_map_seeded<K, V>(capacity: capacity, allocator: allocator, seed: random_hash_seed())
+}
+public func hash_map_seeded<K: Hashable, V>(capacity: Int, seed: HashSeed) -> HashMap<K, V> {
+    let current = allocator()
+    switch try_hash_map_seeded<K, V>(capacity: capacity, allocator: current, seed: seed) {
+    case .none: builtin.trap("hash map allocation failed")
+    case .some(let result): return consume result
+    }
+}
+public func hash_map<K: Hashable, V>(capacity: Int) -> HashMap<K, V> {
+    return hash_map_seeded<K, V>(capacity: capacity, seed: random_hash_seed())
+}
+
+public struct HashMapIterator<K: Hashable, V>: Iterator {
+    public typealias Element = (K, V)
+    private var map_: HashMap<K, V>
+    private var cursor_: Int
+    public mutating func next() -> Optional<(K, V)> { return self.map_.take_next(&self.cursor_) }
+}
+
+extension HashMap: Equatable where V: Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        if self.count() != other.count() { return false }
+        var cursor = self.make_cursor()
+        while let entry = self.next(&cursor) {
+            switch other.get(entry.pointee.0) {
+            case .none: return false
+            case .some(let value):
+                if !value.pointee.equals(entry.pointee.1) { return false }
+            }
+        }
+        return true
+    }
+}
+extension HashMap: Format where K: Format, V: Format {
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        if self.count() == 0 { return put_text("[:]", &sink) }
+        put_text("[", &sink)?
+        var cursor = self.make_cursor()
+        var first = true
+        while let entry = self.next(&cursor) {
+            if !first { put_text(", ", &sink)? }
+            first = false
+            entry.pointee.0.format(&sink)?
+            put_text(": ", &sink)?
+            entry.pointee.1.format(&sink)?
+        }
+        return put_text("]", &sink)
+    }
+}

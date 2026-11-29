@@ -1,0 +1,41 @@
+import balkan
+@export("C", name: "ankara_yugo_callback")
+unsafe func ankara_callback(_ packet: balkan.BelgradePacket, _ extra: i32) -> balkan.BelgradePacket {
+    return balkan.BelgradePacket(tag: packet.tag, count: packet.count + u32(extra))
+}
+func main() -> Int {
+    unsafe {
+        let belgrade = balkan.BelgradePacket(tag: 7, count: 60)
+        let nis = balkan.belgrade_add(belgrade, 7)
+        assert(nis.tag == 7 && nis.count == 67)
+        assert(balkan.belgrade_callback(ankara_callback) == 67)
+        let sarajevo = balkan.sarajevo_bits(balkan.SarajevoBits(tag: 60, delta: -60))
+        assert(sarajevo.tag == 67 && sarajevo.delta == -67)
+        let izmir = balkan.izmir_spill(1, 2, 3, 4, 5, 6, 7, balkan.IzmirAligned(value: 31), 8)
+        assert(izmir.value == 67)
+        let skopje = balkan.skopje_spill(1, 2, 3, 4, 5, 6, 7, 8,
+            balkan.SkopjeFloats(a: 31, b: 2, c: 3, d: 4))
+        assert(skopje.a == 67 && skopje.d == 4)
+        let variadic = balkan.ankara_variadic
+        assert(variadic(1, i8(7), f32(2), balkan.IzmirAligned(value: 50),
+            balkan.AnkaraFloats(a: 3, b: 0), balkan.SkopjeFloats(a: 0, b: 0, c: 0, d: 4)) == 67)
+        var ohrid = balkan.ohrid_choice()
+        assert(ohrid.anonymous_0.word == 0x1243)
+        ohrid.anonymous_0.byte = 7
+        let edirne = ohrid
+        assert(edirne.anonymous_0.word == 0x1207)
+        let cell = balkan.sarajevo_mutable()
+        balkan.SarajevoCell_value_set(cell, 67)
+        balkan.SarajevoCell_flag_set(cell, 67)
+        assert(balkan.SarajevoCell_value_get(balkan.sarajevo_readonly()) == 67)
+        assert(balkan.SarajevoCell_flag_get(balkan.sarajevo_readonly()) == 3)
+        balkan.ankara_counter = balkan.ANKARA_VALUE
+        assert(balkan.ankara_counter == 67)
+        assert(balkan.ankara_add(60) == 67)
+        assert(balkan.ankara_named() == 67 && balkan.ankara_named_global == 67)
+        assert(balkan.NisTail_c_size == 4 && balkan.NisTail_c_alignment == 4)
+        assert(#size_of(balkan.BelgradePacket) == 5)
+        assert(#field_offset(balkan.BelgradePacket, 1) == 1)
+    }
+    return 0
+}

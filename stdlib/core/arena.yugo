@@ -1,0 +1,13 @@
+import builtin
+
+public func try_arena(capacity: Int) -> Optional<Arena> { return builtin.arena_create(capacity) }
+public func arena(capacity: Int) -> Arena {
+    switch try_arena(capacity: capacity) {
+    case .some(let arena): return consume arena
+    case .none: builtin.trap("arena allocation failed")
+    }
+}
+public func arena_allocator(_ arena: borrowing Arena) -> Allocator {
+    return builtin.arena_allocator(arena)
+}
+public func reset_arena(_ arena: borrowing Arena) -> Bool { return builtin.arena_reset(arena) }

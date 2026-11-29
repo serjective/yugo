@@ -1,0 +1,82 @@
+import core
+import test
+
+@test func kutu_allows_many_readers_or_one_writer() {
+    let kutu = core.kutu(60)
+    let prvi = core.read_kutu(kutu)
+    let drugi = core.read_kutu(kutu)
+    test.expect_equal(prvi.pointee + drugi.pointee, 120)
+    if let pisac = core.try_write_kutu(kutu) {
+        drop(pisac)
+        test.fail("a writer while readers are live")
+    }
+    drop(prvi)
+    drop(drugi)
+    let pisac = core.write_kutu(kutu)
+    pisac.pointee += 7
+    if let citac = core.try_read_kutu(kutu) {
+        drop(citac)
+        test.fail("a reader while the writer is live")
+    }
+    drop(pisac)
+    test.expect_equal(core.read_kutu(kutu).pointee, 67)
+}
+@test func try_guards_succeed_without_conflicts() {
+    let kutu = core.kutu(67)
+    if let citac = core.try_read_kutu(kutu) {
+        test.expect_equal(citac.pointee, 67)
+    } else {
+        test.fail("try_read_kutu without conflicts")
+    }
+    if let pisac = core.try_write_kutu(kutu) {
+        pisac.pointee = 68
+    } else {
+        test.fail("try_write_kutu without conflicts")
+    }
+    test.expect_equal(core.read_kutu(kutu).pointee, 68)
+}
+@test(traps: "Kutu write conflicts with a live guard") func kutu_write_conflict_traps() {
+    let kutu = core.kutu(67)
+    let citac = core.read_kutu(kutu)
+    let pisac = core.write_kutu(kutu)
+    print(citac.pointee + pisac.pointee)
+}
+@test(traps: "Kutu read conflicts with a live write guard") func kutu_read_conflict_traps() {
+    let kutu = core.kutu(67)
+    let pisac = core.write_kutu(kutu)
+    let citac = core.read_kutu(kutu)
+    print(citac.pointee + pisac.pointee)
+}
+@test func mutex_guards_are_exclusive() {
+    let brava = core.mutex(60)
+    let zakljucano = core.lock_mutex(brava)
+    zakljucano.pointee += 7
+    if let drugi = core.try_lock_mutex(brava) {
+        drop(drugi)
+        test.fail("a second lock while the first is held")
+    }
+    drop(zakljucano)
+    if let opet = core.try_lock_mutex(brava) {
+        test.expect_equal(opet.pointee, 67)
+    } else {
+        test.fail("try_lock_mutex after the release")
+    }
+}
+@test(traps: "recursive Mutex lock") func recursive_mutex_lock_traps() {
+    let brava = core.mutex(67)
+    let prvi = core.lock_mutex(brava)
+    let drugi = core.lock_mutex(brava)
+    print(prvi.pointee + drugi.pointee)
+}
+@test func fallible_containers_return_the_input() {
+    let arena = core.arena(capacity: 64)
+    let allocator = core.arena_allocator(arena)
+    let veliko = [67; 64]
+    test.expect_equal(test.expect_err(core.try_kutu(veliko, allocator: allocator))[0], 67)
+    test.expect_equal(test.expect_err(core.try_mutex(veliko, allocator: allocator))[63], 67)
+    let sistem = core.system_allocator()
+    let kutu = test.expect_ok(core.try_kutu(67, allocator: sistem))
+    test.expect_equal(core.read_kutu(kutu).pointee, 67)
+    let brava = test.expect_ok(core.try_mutex(67, allocator: sistem))
+    test.expect_equal(core.lock_mutex(brava).pointee, 67)
+}

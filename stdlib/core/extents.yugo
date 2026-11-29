@@ -1,0 +1,81 @@
+import builtin
+
+// Only checked constructors create extents and indices; bounds guarantees therefore
+// hold even with optional borrow validation disabled.
+
+public struct Extent<extent B> {
+    public let count: Int
+    private let seal_: ()
+    @verify public func index(_ raw: Int) -> Optional<Index<B>>
+        ensures 0 <= raw && raw < self.count ==> result == .some(Index(value: raw, seal_: ()))
+        ensures raw < 0 || raw >= self.count ==> result == .none
+    {
+        if UInt(truncating: raw) < UInt(truncating: self.count) {
+            return .some(Index<B>(value: raw, seal_: ()))
+        }
+        return .none
+    }
+    @verify public func index_after(_ position: Index<B>) -> Optional<Index<B>>
+        ensures position.value + 1 < self.count ==>
+            result == .some(Index(value: position.value + 1, seal_: ()))
+        ensures position.value + 1 == self.count ==> result == .none
+    {
+        // position.value < count, so the sum cannot overflow.
+        let next = position.value &+ 1
+        if next < self.count { return .some(Index<B>(value: next, seal_: ())) }
+        return .none
+    }
+    @verify public func index_before(_ position: Index<B>) -> Optional<Index<B>>
+        ensures position.value > 0 ==> result == .some(Index(value: position.value - 1, seal_: ()))
+        ensures position.value == 0 ==> result == .none
+    {
+        if position.value > 0 { return .some(Index<B>(value: position.value &- 1, seal_: ())) }
+        return .none
+    }
+    @verify public func first() -> Optional<Index<B>>
+        ensures self.count > 0 ==> result == .some(Index(value: 0, seal_: ()))
+        ensures self.count == 0 ==> result == .none
+    {
+        return self.index(0)
+    }
+    @verify public func last() -> Optional<Index<B>>
+        ensures self.count > 0 ==> result == .some(Index(value: self.count - 1, seal_: ()))
+        ensures self.count == 0 ==> result == .none
+    {
+        return self.index(self.count &- 1)
+    }
+    public func indices() -> ExtentIndices<B> {
+        return ExtentIndices<B>(next_: 0, count_: self.count)
+    }
+}
+
+public struct Index<extent B>: Equatable, Hashable, Comparable, Format {
+    public let value: Int
+    private let seal_: ()
+    public func equals(_ other: borrowing Self) -> Bool {
+        return self.value == other.value
+    }
+    public func hash_into(_ hasher: inout Hasher) {
+        hasher.combine_uint(UInt(truncating: self.value))
+    }
+    public func compare(_ other: borrowing Self) -> Ordering {
+        if self.value < other.value { return .less }
+        if self.value > other.value { return .greater }
+        return .equal
+    }
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        return format_int(self.value, &sink)
+    }
+}
+
+public struct ExtentIndices<extent B>: Iterator {
+    public typealias Element = Index<B>
+    private var next_: Int
+    private let count_: Int
+    public mutating func next() -> Optional<Index<B>> {
+        if self.next_ >= self.count_ { return .none }
+        let value = self.next_
+        self.next_ = value &+ 1
+        return .some(Index<B>(value: value, seal_: ()))
+    }
+}

@@ -1,0 +1,65 @@
+import core
+import system
+
+func exercise() -> Result<(), system.Error> uses system.Files, system.Environment, system.Entropy {
+    let allocator = core.allocator()
+    let arguments = system.Environment.arguments(allocator: allocator)?
+    assert(arguments.count() == 2)
+    let parent = system.Files.directory(arguments[1].span(), allocator: allocator)?
+    var temporary = system.temporary_directory(parent: parent, allocator: allocator)?
+    let directory = temporary.directory()
+    var file = directory.pointee.open(core.string_bytes("belgrade"),
+        options: system.OpenOptions(access: .read_write, creation: .create_new, permissions: 384),
+        allocator: allocator)?
+    assert(file.write(core.string_bytes("sarajevo"))? == 8)
+    assert(file.seek(offset: 3, origin: .start)? == 3)
+    assert(file.write_at(core.string_bytes("67"), offset: 1)? == 2)
+    assert(file.seek(offset: 0, origin: .current)? == 3)
+    file.resize(size: system.page_size() + 67)?
+    assert(system.capabilities().file_mapping)
+    var mapping = file.map(offset: system.page_size(), size: 67, mode: .shared, protection: .read_write)?
+    var copied = file.map(offset: system.page_size(), size: 67, mode: .private_copy, protection: .read_write)?
+    unsafe {
+        mapping.data().pointee = 67
+        mapping.flush()?
+        copied.data().pointee = 89
+        assert(mapping.data().pointee == 67)
+    }
+    directory.pointee.rename(core.string_bytes("belgrade"), to: core.string_bytes("ankara"), allocator: allocator)?
+    directory.pointee.create_symlink(core.string_bytes("ankara"), at: core.string_bytes("izmir"), allocator: allocator)?
+    assert(directory.pointee.info(core.string_bytes("izmir"), allocator: allocator)?.kind == .symbolic_link)
+    assert(directory.pointee.read_symlink(core.string_bytes("izmir"), allocator: allocator)?.count() == 6)
+    directory.pointee.set_permissions(core.string_bytes("ankara"), permissions: 416, allocator: allocator)?
+    assert(directory.pointee.info(core.string_bytes("ankara"), allocator: allocator)?.permissions == 416)
+    var entries = directory.pointee.entries()?
+    var count = 0
+    var more = true
+    while more {
+        switch entries.next(allocator: allocator)? {
+            case .none: more = false
+            case .some(let entry): assert(entry.name.count() > 0); count += 1
+        }
+    }
+    assert(count == 2)
+    entries.close()?
+    directory.pointee.remove(core.string_bytes("ankara"), allocator: allocator)?
+    var bytes: [u8; 8] = [0; 8]
+    assert(file.read_at(core.write_span(&bytes), offset: 0)? == 8)
+    assert(bytes[0] == 115 && bytes[1] == 54 && bytes[2] == 55)
+    file.close()?
+    unsafe {
+        assert(mapping.data().pointee == 67 && copied.data().pointee == 89)
+        mapping.unmap()?
+        copied.unmap()?
+    }
+    directory.pointee.remove(core.string_bytes("izmir"), allocator: allocator)?
+    drop(directory)
+    temporary.cleanup()?
+    return .ok(())
+}
+func main() -> Int {
+    switch exercise() {
+        case .ok(_): print("stdlib-files-ok"); return 67
+        case .err(let error): print(error); return 1
+    }
+}

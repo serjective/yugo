@@ -1,0 +1,150 @@
+import core
+import test
+
+noncopyable struct Vagon {
+    let broj: Int
+}
+
+@test func deque_pushes_and_pops_at_both_ends() {
+    var red = core.deque<Int>(capacity: 0)
+    red.push_back(7)
+    red.push_front(60)
+    red.push_back(67)
+    test.expect_equal(red.count(), 3)
+    test.expect_equal(test.expect_some(red.front()).pointee, 60)
+    test.expect_equal(test.expect_some(red.back()).pointee, 67)
+    test.expect_equal(red.at(1).pointee, 7)
+    test.expect_equal(test.expect_some(red.pop_front()), 60)
+    test.expect_equal(test.expect_some(red.pop_back()), 67)
+    test.expect_equal(test.expect_some(red.pop_back()), 7)
+    test.expect_none(red.pop_front())
+    test.expect_none(red.pop_back())
+    test.expect_none(red.front())
+    test.expect_none(red.back())
+}
+@test func deque_keeps_order_across_wrap_and_growth() {
+    var red = core.deque<Int>(capacity: 4)
+    for i in 0..<3 {
+        red.push_back(i)
+    }
+    let _ = red.pop_front()
+    let _ = red.pop_front()
+    for i in 3..<67 {
+        red.push_back(i)
+    }
+    test.expect_equal(red.count(), 65)
+    for i in 0..<65 {
+        test.expect_equal(red.at(i).pointee, i + 2)
+    }
+}
+@test func deque_mutates_through_views() {
+    var red = core.deque_from([1, 2, 3])
+    red.at_mut(1).pointee = 7
+    if let prvi = red.front_mut() {
+        prvi.pointee = 60
+    } else {
+        test.fail("front_mut on a full deque")
+    }
+    if let zadnji = red.back_mut() {
+        zadnji.pointee = 0
+    } else {
+        test.fail("back_mut on a full deque")
+    }
+    test.expect_equal(red.at(0).pointee + red.at(1).pointee + red.at(2).pointee, 67)
+    var prazan = core.deque<Int>(capacity: 0)
+    if let nista = prazan.front_mut() {
+        nista.pointee = 1
+        test.fail("front_mut on an empty deque")
+    }
+}
+@test func deque_holds_move_only_values() {
+    var voz = core.deque<Vagon>(capacity: 0)
+    voz.push_back(Vagon(broj: 7))
+    voz.push_front(Vagon(broj: 60))
+    let prvi = test.expect_some(voz.pop_front())
+    let drugi = test.expect_some(voz.pop_front())
+    test.expect_equal(prvi.broj + drugi.broj, 67)
+}
+@test func deque_clears_and_reserves() {
+    var red = core.deque_from([6, 7, 67])
+    red.clear()
+    test.expect_equal(red.count(), 0)
+    red.reserve(capacity: 67)
+    test.expect_true(red.capacity() >= 67, "reserved capacity")
+    test.expect_true(red.try_reserve(capacity: 100), "try_reserve")
+    test.expect_true(red.capacity() >= 100, "try_reserved capacity")
+}
+@test func deque_fallible_operations_keep_the_value() {
+    let arena = core.arena(capacity: 512)
+    let allocator = core.arena_allocator(arena)
+    var red = test.expect_some(core.try_deque<[Int; 8]>(capacity: 0, allocator: allocator))
+    var dodano = 0
+    var pun = false
+    while !pun && dodano < 100 {
+        switch red.try_push_back([dodano; 8]) {
+        case .ok(_):
+            dodano += 1
+        case .err(let vraceno):
+            test.expect_equal(vraceno[0], dodano)
+            pun = true
+        }
+    }
+    test.expect_true(pun, "the arena runs out")
+    test.expect_equal(red.count(), dodano)
+    let odbijeno = test.expect_err(red.try_push_front([67; 8]))
+    test.expect_equal(odbijeno[7], 67)
+    test.expect_false(red.try_reserve(capacity: 1000), "reserving beyond the arena")
+    test.expect_none(core.try_deque<[Int; 8]>(capacity: 1000, allocator: allocator))
+    test.expect_equal(red.at(0).pointee[0], 0)
+}
+@test func deque_iterates_in_order() {
+    var red = core.deque_from([60, 7])
+    red.push_front(0)
+    var zbir = 0
+    var poredak = 0
+    for vrijednost in borrow red {
+        zbir += vrijednost.pointee
+        poredak = poredak * 100 + vrijednost.pointee
+    }
+    test.expect_equal(zbir, 67)
+    test.expect_equal(poredak, 6007)
+    for vrijednost in inout red {
+        vrijednost.pointee += 1
+    }
+    var potroseno = 0
+    for vrijednost in consume red {
+        potroseno += vrijednost
+    }
+    test.expect_equal(potroseno, 70)
+}
+@test func deque_reports_its_allocator() {
+    let red = core.deque<Int>(capacity: 1)
+    let drugi = test.expect_some(core.try_deque<Int>(capacity: 1, allocator: red.allocator()))
+    test.expect_equal(drugi.count(), 0)
+}
+@test(traps: "") func deque_indexing_is_checked() {
+    let red = core.deque_from([1, 2])
+    let i = 2
+    print(red.at(i).pointee)
+}
+@test func subscripts_read_and_write_deques() {
+    var red = core.deque_from([7, 0])
+    red.push_front(60)
+    red[2] = red[0] + red[1]
+    test.expect_equal(red[2], 67)
+}
+@test func deques_compare_in_logical_order() {
+    var red = core.deque<Int>(capacity: 2)
+    red.push_back(7)
+    red.push_front(6)
+    test.expect_equal(red, core.deque_from([6, 7]))
+    test.expect_equal(tekst(consume red), doslovno("[6, 7]"))
+}
+@test func deques_hash_like_buffers() {
+    let seed = core.HashSeed(low: 67, high: 7)
+    var prvi = core.hasher(seed)
+    core.deque_from([6, 7]).hash_into(&prvi)
+    var drugi = core.hasher(seed)
+    core.buffer_from([6, 7]).hash_into(&drugi)
+    test.expect_equal(prvi.finish(), drugi.finish())
+}

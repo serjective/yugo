@@ -1,0 +1,91 @@
+import core
+import test
+import text
+
+func ispis<T: ?Owned & core.Format>(_ value: T) -> text.String {
+    return test.expect_ok(text.format(consume value, allocator: core.system_allocator()))
+}
+func s(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+
+@test func radix_adapters_write_twos_complement_digits() {
+    test.expect_equal(ispis(core.hex(255)), s("ff"))
+    test.expect_equal(ispis(core.upper_hex(255)), s("FF"))
+    test.expect_equal(ispis(core.hex(i8(-1))), s("ff"))
+    test.expect_equal(ispis(core.upper_hex(u32(0xDEAD_BEEF))), s("DEADBEEF"))
+    test.expect_equal(ispis(core.octal(67)), s("103"))
+    test.expect_equal(ispis(core.octal(u8(8))), s("10"))
+    test.expect_equal(ispis(core.binary(u8(5))), s("101"))
+    test.expect_equal(ispis(core.binary(i8(-128))), s("10000000"))
+    test.expect_equal(ispis(core.hex(0)), s("0"))
+    test.expect_equal(ispis(core.binary(0)), s("0"))
+    test.expect_equal(ispis(core.hex(-1)), s("ffffffffffffffff"))
+}
+@test func integer_extremes_format_in_every_radix() {
+    test.expect_equal(ispis(core.binary(UInt.max_value)),
+        s("1111111111111111111111111111111111111111111111111111111111111111"))
+    test.expect_equal(ispis(core.octal(UInt.max_value)), s("1777777777777777777777"))
+    test.expect_equal(ispis(core.upper_hex(Int.min_value)), s("8000000000000000"))
+    test.expect_equal(ispis(core.octal(i8(-128))), s("200"))
+    test.expect_equal(ispis(core.binary(i16(-1))), s("1111111111111111"))
+    test.expect_equal(ispis(UInt.max_value), s("18446744073709551615"))
+    test.expect_equal(ispis(i8(-128)), s("-128"))
+    test.expect_equal(ispis(i16(-32768)), s("-32768"))
+    test.expect_equal(ispis(i32(-2147483648)), s("-2147483648"))
+    test.expect_equal(ispis(Int.max_value), s("9223372036854775807"))
+    test.expect_equal(ispis(-67), s("-67"))
+}
+@test func padded_aligns_to_a_width_in_scalars() {
+    test.expect_equal(ispis(core.padded(67, width: 5, fill: '.', alignment: .right)), s("...67"))
+    test.expect_equal(ispis(core.padded(67, width: 5, fill: '.', alignment: .left)), s("67..."))
+    test.expect_equal(ispis(core.padded(67, width: 6, fill: '*', alignment: .center)), s("**67**"))
+    test.expect_equal(ispis(core.padded(67, width: 5, fill: '-', alignment: .center)), s("-67--"))
+    test.expect_equal(ispis(core.padded(12345, width: 3, fill: '.', alignment: .right)), s("12345"))
+    let grad: StaticString = "Niš"
+    test.expect_equal(ispis(core.padded(grad, width: 5, fill: 'ğ', alignment: .left)), s("Nišğğ"))
+    test.expect_equal(ispis(core.padded(core.hex(255), width: 4, fill: '0', alignment: .right)),
+        s("00ff"))
+}
+@test func fixed_rounds_half_to_even_from_the_exact_value() {
+    test.expect_equal(ispis(core.fixed(2.675, digits: 2)), s("2.67"))
+    test.expect_equal(ispis(core.fixed(0.125, digits: 2)), s("0.12"))
+    test.expect_equal(ispis(core.fixed(0.375, digits: 2)), s("0.38"))
+    test.expect_equal(ispis(core.fixed(67.0, digits: 0)), s("67"))
+    test.expect_equal(ispis(core.fixed(-1.5, digits: 0)), s("-2"))
+    test.expect_equal(ispis(core.fixed(0.5, digits: 0)), s("0"))
+    test.expect_equal(ispis(core.fixed(1.0, digits: 3)), s("1.000"))
+    test.expect_equal(ispis(core.fixed(f32(6.7), digits: 1)), s("6.7"))
+}
+@test func fixed_writes_every_requested_decimal() {
+    test.expect_equal(ispis(core.fixed(5e-324, digits: 1000)).byte_count(), 1002)
+    test.expect_equal(ispis(core.fixed(5e-324, digits: 330)),
+        s("0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004940656"))
+    test.expect_equal(ispis(core.fixed(1.0, digits: 770)).byte_count(), 772)
+    test.expect_equal(ispis(core.scientific(0.1, digits: 800)).byte_count(), 805)
+}
+@test func scientific_uses_significant_digits() {
+    test.expect_equal(ispis(core.scientific(67.0, digits: 3)), s("6.700e1"))
+    test.expect_equal(ispis(core.scientific(0.0067, digits: 1)), s("6.7e-3"))
+    test.expect_equal(ispis(core.scientific(0.0, digits: 2)), s("0.00e0"))
+    test.expect_equal(ispis(core.scientific(-67000.0, digits: 0)), s("-7e4"))
+}
+@test func special_floats_format_by_name() {
+    test.expect_equal(ispis(f64.nan), s("nan"))
+    test.expect_equal(ispis(f64.infinity), s("inf"))
+    test.expect_equal(ispis(-f64.infinity), s("-inf"))
+    test.expect_equal(ispis(core.fixed(f64.infinity, digits: 2)), s("inf"))
+}
+@test func scalars_format_themselves() {
+    test.expect_equal(ispis(-67), s("-67"))
+    test.expect_equal(ispis(u8(255)), s("255"))
+    test.expect_equal(ispis(Int.min_value), s("-9223372036854775808"))
+    test.expect_equal(ispis(true), s("true"))
+    test.expect_equal(ispis('ş'), s("ş"))
+    test.expect_equal(ispis(core.Alignment.center), s(".center"))
+    test.expect_equal(ispis(core.FormatError(code: 67)), s("FormatError(code: 67)"))
+}
+@test func interpolation_is_a_format_value() {
+    let most = 67
+    test.expect_equal(ispis("Mostar \(most) 0x\(core.hex(most))"), s("Mostar 67 0x43"))
+}

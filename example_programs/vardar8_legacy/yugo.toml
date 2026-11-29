@@ -1,0 +1,17 @@
+[package]
+name = "vardar8"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2
+
+[verify]
+certify = true
+refine = ["vardar8.VardarEmulator"]
+model-agreements = ["Vardar.model_agrees=RefinementGoals:Vardar.ModelAgrees", "Vardar.step_refines=RefinementGoals:Vardar.StepRefines", "Vardar.run_refines=RefinementGoals:Vardar.RunRefines"]
+lean-theorems = ["proofs/ModelAgreement.lean", "proofs/Refinement.lean"]
+emit-lean = "build/lean"
+cache = "build/verify-cache"

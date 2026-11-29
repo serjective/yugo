@@ -1,0 +1,97 @@
+import builtin
+
+@verify
+public func string_bytes(_ value: borrowing StaticString) -> ReadSpan<u8> from value
+    ensures snapshot(result) == value
+{
+    unsafe {
+        return builtin.raw_anchored_read_span<u8, StaticString>(builtin.raw_string_bytes(value), value, builtin.raw_string_count(value))
+    }
+}
+@verify
+public func static_bytes(_ value: borrowing StaticBytes) -> ReadSpan<u8> from value
+    ensures snapshot(result) == value
+{
+    unsafe {
+        return builtin.raw_anchored_read_span<u8, StaticBytes>(builtin.raw_bytes_pointer(value), value, builtin.raw_bytes_count(value))
+    }
+}
+public func slice_read<T>(_ view: ReadSpan<T>, start: Int, count: Int) -> Optional<ReadSpan<T>> from view {
+    if start < 0 || count < 0 || start > view.count || count > view.count - start { return .none }
+    return .some(builtin.slice_read<T>(view, start, count))
+}
+// Wrapping reads in a predicate lets trigger matching accept every index shape.
+public spec func byte_at(_ s: Seq<u8>, _ i: MathInt) -> MathInt {
+    if i < 0 || i >= s.count {
+        return -1
+    }
+    return MathInt(s[i])
+}
+@verify
+public func bytes_equal(_ a: ReadSpan<u8>, _ b: ReadSpan<u8>) -> Bool
+    ensures result == (snapshot(a) == snapshot(b))
+{ return builtin.bytes_equal(a, b) }
+@verify
+public func compare_bytes(_ a: ReadSpan<u8>, _ b: ReadSpan<u8>) -> Int
+    ensures -1 <= result && result <= 1
+    ensures (result == 0) == (snapshot(a) == snapshot(b))
+{ return builtin.compare_bytes(a, b) }
+@verify
+public func find_byte(_ bytes: ReadSpan<u8>, _ byte: u8, from start: Int = 0) -> Optional<Int>
+    requires 0 <= start && start <= bytes.count
+    ensures MathInt(start) <= found_at(result, MathInt(bytes.count))
+    ensures found_at(result, MathInt(bytes.count)) <= MathInt(bytes.count)
+    ensures forall (i: MathInt) {
+        MathInt(start) <= i && i < found_at(result, MathInt(bytes.count)) ==>
+            trigger(byte_at(snapshot(bytes), i)) != MathInt(byte)
+    }
+    ensures has_value(result) ==>
+        found_at(result, MathInt(bytes.count)) < MathInt(bytes.count) &&
+            byte_at(snapshot(bytes), found_at(result, MathInt(bytes.count))) == MathInt(byte)
+{
+    let found = builtin.find_byte(bytes, start, byte)
+    if found == bytes.count { return .none }
+    return .some(found)
+}
+public spec func found_at(_ found: Optional<Int>, _ count: MathInt) -> MathInt {
+    switch found {
+    case .some(let position): return MathInt(position)
+    case .none: return count
+    }
+}
+// Reserve before changing the initialized prefix. Failure preserves the original. Bytes are
+// copied in one step (try_append_bytes), other elements one at a time.
+public func try_append_span<T: Copyable>(_ buffer: inout Buffer<T>, _ view: ReadSpan<T>) -> Bool {
+    const if T == u8 {
+        return try_append_bytes(&buffer, view)
+    } else {
+        let count = buffer.count()
+        if view.count > 9223372036854775807 - count { return false }
+        let required = count + view.count
+        if required > buffer.capacity() {
+            var capacity = required
+            if buffer.capacity() <= 4611686018427387903 && buffer.capacity() * 2 > capacity {
+                capacity = buffer.capacity() * 2
+            }
+            if capacity < 4 { capacity = 4 }
+            if !buffer.try_reserve(capacity: capacity) { return false }
+        }
+        for index in 0..<view.count { buffer.append(view[index]) }
+        return true
+    }
+}
+public func try_resize_buffer<T: Copyable>(_ buffer: inout Buffer<T>, count: Int, fill: T) -> Bool {
+    if count < 0 || !buffer.try_reserve(capacity: count) { return false }
+    buffer.truncate(count: count)
+    const if T == u8 {
+        let chunk = [fill; 256]
+        let bytes = read_span(chunk)
+        while buffer.count() < count {
+            let step = min(count - buffer.count(), 256)
+            if !append_reserved_bytes(&buffer, builtin.slice_read<u8>(bytes, 0, step)) { return false }
+        }
+    } else {
+        while buffer.count() < count { buffer.append(fill) }
+    }
+    return true
+}

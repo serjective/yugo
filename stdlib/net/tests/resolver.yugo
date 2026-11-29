@@ -1,0 +1,504 @@
+import core
+import net
+import raw
+import system
+import task
+import test
+import sync
+
+struct AnkaraEntropy: system.Entropy {
+    mutating func fill(_ bytes: WriteSpan<u8>) -> Result<(), system.Error> {
+        for i in 0..<bytes.count { if i % 2 == 0 { bytes[i] = 0 } else { bytes[i] = 67 } }
+        return .ok(())
+    }
+    mutating func split() -> Unique<any system.Entropy & Send> { return Unique<any system.Entropy & Send>(core.unique(AnkaraEntropy())) }
+}
+func belgrade_endpoint() -> net.IpEndpoint { return .v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 67)) }
+func izmir_query(_ name: StaticString = "ankara.example", kind: net.DnsQuestionType = .a) -> sync.Array<u8> {
+    let allocator = core.allocator()
+    let normalized = test.expect_ok(net.dns_name(core.string_bytes(name), allocator: allocator))
+    return sync.copy_array(test.expect_ok(net.dns_query(normalized, kind: kind, id: 67, allocator: allocator)))
+}
+func mostar_packet(_ final: u8 = 67, truncated: Bool = false, name: StaticString = "ankara.example", ttl: Int = 67) -> sync.Array<u8> {
+    let query = izmir_query(name)
+    var bytes = core.buffer<u8>(capacity: 128)
+    for byte in query.span() { bytes.append(byte) }
+    bytes.at_mut(2).pointee = 129
+    bytes.at_mut(3).pointee = 128
+    bytes.at_mut(7).pointee = 1
+    if truncated { bytes.at_mut(2).pointee = 131 }
+    else {
+        for byte in [u8(192), 12, 0, 1, 0, 1, 0, 0, u8(ttl / 256), u8(ttl % 256), 0, 4, 192, 0, 2] { bytes.append(byte) }
+        bytes.append(final)
+    }
+    return sync.freeze(consume bytes)
+}
+func edirne_udp_steps(_ steps: inout core.Buffer<test.NetworkStep>, id: Int, reply: sync.Array<u8>, name: StaticString = "ankara.example") {
+    konya_udp_begin(&steps, id: id, name: name)
+    let server = net.SocketAddress.ip(belgrade_endpoint())
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: id, number: 512, flags: 1), reply: test.NetworkReply(result: reply.count(), address: .some(server), data: .some(reply)), input: .none))
+}
+func konya_udp_begin(_ steps: inout core.Buffer<test.NetworkStep>, id: Int, name: StaticString = "ankara.example") {
+    let server = net.SocketAddress.ip(belgrade_endpoint())
+    let local = net.SocketAddress.ip(.v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [0; 4]), port: 0)))
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .open, kind: .datagram), reply: test.NetworkReply(result: id, data: .none), input: .none))
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .bind, socket: id, address: .some(local)), reply: test.network_reply(), input: .none))
+    let query = izmir_query(name)
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .send, socket: id, address: .some(server)), reply: test.NetworkReply(result: query.count(), data: .none), input: .some(query)))
+}
+func sarajevo_resolver(_ config: net.DnsConfig, network: test.ScriptedNetwork, clock: test.ManualClock) -> net.PortableResolver {
+    var entropy = AnkaraEntropy()
+    provide net.Network = network, system.Clock = clock, system.Entropy = &entropy {
+        return test.expect_ok(net.portable_resolver(config, allocator: core.allocator()))
+    }
+}
+func plovdiv_config() -> net.DnsConfig {
+    let servers = [belgrade_endpoint()]
+    return test.expect_ok(net.dns_config(core.read_span(servers), allocator: core.allocator()))
+}
+@test func belgrade_resolver_literals_and_hosts_do_not_open_sockets() {
+    let steps: [test.NetworkStep; 0] = []
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    var config = plovdiv_config()
+    config.hosts = test.expect_ok(net.parse_hosts(core.string_bytes("192.0.2.67 Ankara.EXAMPLE alias\n::1 ankara.example # comment\ninvalid ignored\n"), allocator: core.allocator()))
+    let resolver = sarajevo_resolver(config, network: network, clock: clock)
+    let literal = test.expect_ok(resolver.lookup(core.string_bytes("192.0.2.67"), allocator: core.allocator()))
+    test.expect_equal(literal.count(), 1)
+    let hosts = test.expect_ok(resolver.lookup(core.string_bytes("ANKARA.example."), allocator: core.allocator()))
+    test.expect_equal(hosts.count(), 2)
+    let v6 = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv6, allocator: core.allocator()))
+    test.expect_equal(v6.count(), 1)
+    test.expect_equal(network.remaining(), 0)
+    test.expect_equal(test.expect_err(resolver.lookup(core.string_bytes("192.0.2.67"), family: .ipv6, allocator: core.allocator())).kind, net.ResolveErrorKind.no_addresses)
+}
+@test func izmir_resolver_cache_expires_at_the_ttl_boundary() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 8)
+    edirne_udp_steps(&steps, id: 67, reply: mostar_packet())
+    edirne_udp_steps(&steps, id: 68, reply: mostar_packet(68))
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+    let first = test.expect_ok(resolver.lookup(core.string_bytes("Ankara.Example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(first.count(), 1)
+    test.expect_equal(network.remaining(), 4)
+    clock.advance(seconds: 66, nanoseconds: 999999999)
+    let cached = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example."), family: .ipv4, allocator: core.allocator()))
+    test.expect_true(cached[0] == first[0], "canonical cache key")
+    test.expect_equal(network.remaining(), 4)
+    clock.advance(seconds: 0, nanoseconds: 1)
+    let expired = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_false(expired[0] == first[0], "expired answer replaced")
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67) && network.released(68), "UDP owners released after exchange")
+}
+@test func mostar_resolver_truncated_udp_falls_back_to_framed_tcp() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 11)
+    edirne_udp_steps(&steps, id: 67, reply: mostar_packet(truncated: true))
+    let server = net.SocketAddress.ip(belgrade_endpoint())
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .open), reply: test.NetworkReply(result: 68, data: .none), input: .none))
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .connect, socket: 68, address: .some(server)), reply: test.network_reply(), input: .none))
+    let query = izmir_query()
+    var framed = core.buffer<u8>(capacity: query.count() + 2)
+    framed.append(0); framed.append(u8(query.count()))
+    for byte in query.span() { framed.append(byte) }
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .send, socket: 68), reply: test.NetworkReply(result: framed.count(), data: .none), input: .some(sync.freeze(consume framed))))
+    let packet = mostar_packet()
+    let prefix = [u8(0), u8(packet.count())]
+    let prefix_bytes = core.read_span(prefix)
+    for i in 0..<2 {
+        steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: 68, number: 2 - i), reply: test.NetworkReply(result: 1, data: .some(test.network_bytes(prefix_bytes[i..<i + 1]))), input: .none))
+    }
+    let packet_bytes = packet.span()
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: 68, number: packet.count()), reply: test.NetworkReply(result: 3, data: .some(test.network_bytes(packet_bytes[0..<3]))), input: .none))
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: 68, number: packet.count() - 3), reply: test.NetworkReply(result: packet.count() - 3, data: .some(test.network_bytes(packet_bytes[3..<packet.count()]))), input: .none))
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+    let result = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(result.count(), 1)
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67) && network.released(68), "UDP and TCP resources released")
+}
+@test func edirne_dns_configuration_is_explicit_and_bounded() {
+    let allocator = core.allocator()
+    let servers = test.expect_ok(net.parse_resolv_conf(core.string_bytes("# Ankara\nnameserver 127.0.0.1\nnameserver ::1\nnameserver fe80::67%2\nsearch ignored.example\nnameserver invalid\n"), allocator: allocator))
+    test.expect_equal(servers.count(), 3)
+    switch servers[2] { case .v4(_): test.fail("expected scoped v6"); case .v6(let endpoint): test.expect_equal(endpoint.scope, 2); test.expect_equal(endpoint.port, 53) }
+    let empty = test.expect_ok(net.parse_resolv_conf(core.string_bytes("search ignored.example\n"), allocator: allocator))
+    test.expect_equal(empty.count(), 0)
+    let steps: [test.NetworkStep; 0] = []
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    var config = plovdiv_config()
+    config.attempts = 67
+    var entropy = AnkaraEntropy()
+    provide net.Network = network, system.Clock = clock, system.Entropy = &entropy {
+        test.expect_equal(test.expect_err(net.portable_resolver(config, allocator: allocator)).kind, net.ResolveErrorKind.invalid_config)
+    }
+}
+
+func skopje_word(_ bytes: inout core.Buffer<u8>, _ value: Int) { bytes.append(u8(value / 256)); bytes.append(u8(value % 256)) }
+func nis_name(_ bytes: inout core.Buffer<u8>, _ name: StaticString) {
+    let normalized = test.expect_ok(net.dns_name(core.string_bytes(name), allocator: core.allocator()))
+    for byte in normalized.wire() { bytes.append(byte) }
+}
+func sofia_answer(_ name: StaticString = "ankara.example", answers: Int = 0) -> core.Buffer<u8> {
+    let query = izmir_query(name)
+    var bytes = core.buffer<u8>(capacity: 512)
+    for byte in query.span() { bytes.append(byte) }
+    bytes.at_mut(2).pointee = 129; bytes.at_mut(3).pointee = 128
+    bytes.at_mut(7).pointee = u8(answers)
+    return consume bytes
+}
+func varna_record(_ bytes: inout core.Buffer<u8>, owner: StaticString, kind: Int, size: Int, ttl: Int = 67) {
+    nis_name(&bytes, owner)
+    skopje_word(&bytes, kind); skopje_word(&bytes, 1)
+    skopje_word(&bytes, 0); skopje_word(&bytes, ttl); skopje_word(&bytes, size)
+}
+func bursa_alias(_ bytes: inout core.Buffer<u8>, owner: StaticString, target: StaticString) {
+    let name = test.expect_ok(net.dns_name(core.string_bytes(target), allocator: core.allocator()))
+    varna_record(&bytes, owner: owner, kind: 5, size: name.wire().count)
+    for byte in name.wire() { bytes.append(byte) }
+}
+func kotor_negative() -> sync.Array<u8> {
+    var bytes = sofia_answer()
+    bytes.at_mut(3).pointee = 131; bytes.at_mut(9).pointee = 1
+    varna_record(&bytes, owner: "example", kind: 6, size: 24)
+    skopje_word(&bytes, 49164); skopje_word(&bytes, 49164)
+    for value in [1, 67, 67, 67, 30] { skopje_word(&bytes, 0); skopje_word(&bytes, value) }
+    return sync.freeze(consume bytes)
+}
+@test func kotor_negative_cache_uses_soa_minimum_and_clear_discards_it() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 12)
+    for id in 67..<70 { edirne_udp_steps(&steps, id: id, reply: kotor_negative()) }
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+    let name = core.string_bytes("ankara.example")
+    test.expect_equal(test.expect_err(resolver.lookup(name, family: .ipv4, allocator: core.allocator())).kind, net.ResolveErrorKind.name_not_found)
+    clock.advance(seconds: 29, nanoseconds: 999999999)
+    _ = test.expect_err(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(network.remaining(), 8)
+    clock.advance(seconds: 0, nanoseconds: 1)
+    _ = test.expect_err(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(network.remaining(), 4)
+    resolver.clear_cache()
+    _ = test.expect_err(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(network.remaining(), 0)
+}
+@test func varna_cache_capacity_ttl_cap_and_zero_ttl_are_observable() {
+    for mode in 0..<3 {
+        var steps = core.buffer<test.NetworkStep>(capacity: 12)
+        edirne_udp_steps(&steps, id: 67, reply: mostar_packet(ttl: 0))
+        edirne_udp_steps(&steps, id: 68, reply: mostar_packet(68))
+        edirne_udp_steps(&steps, id: 69, reply: mostar_packet(69))
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        var config = plovdiv_config()
+        if mode == 0 { config.cache_capacity = 0 }
+        if mode == 1 { config.maximum_ttl_seconds = 0 }
+        if mode == 2 { config.maximum_ttl_seconds = 1 }
+        let resolver = sarajevo_resolver(config, network: network, clock: clock)
+        let name = core.string_bytes("ankara.example")
+        let first = test.expect_ok(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+        let second = test.expect_ok(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+        test.expect_false(first[0] == second[0], "zero TTL never cached")
+        clock.advance(seconds: 1, nanoseconds: 0)
+        let third = test.expect_ok(resolver.lookup(name, family: .ipv4, allocator: core.allocator()))
+        test.expect_false(second[0] == third[0], "disabled cache or capped TTL")
+        test.expect_equal(network.remaining(), 0)
+    }
+}
+@test func nis_cache_evicts_when_full_and_rejects_clock_rollback() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 16)
+    edirne_udp_steps(&steps, id: 67, reply: mostar_packet())
+    edirne_udp_steps(&steps, id: 68, reply: mostar_packet(name: "izmir.example"), name: "izmir.example")
+    edirne_udp_steps(&steps, id: 69, reply: mostar_packet(68))
+    edirne_udp_steps(&steps, id: 70, reply: mostar_packet(69))
+    let clock = test.manual_clock(at: system.Time(seconds: 67, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    var config = plovdiv_config(); config.cache_capacity = 1
+    let resolver = sarajevo_resolver(config, network: network, clock: clock)
+    let first = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    _ = test.expect_ok(resolver.lookup(core.string_bytes("izmir.example"), family: .ipv4, allocator: core.allocator()))
+    let next = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_false(first[0] == next[0], "oldest entry evicted")
+    clock.advance(seconds: -1, nanoseconds: 0)
+    let rollback = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_false(next[0] == rollback[0], "future-created entry rejected")
+    test.expect_equal(network.remaining(), 0)
+}
+@test func sofia_alias_only_reply_queries_its_target_without_caching_unrelated_data() {
+    var packet = sofia_answer(answers: 2)
+    bursa_alias(&packet, owner: "ankara.example", target: "izmir.example")
+    varna_record(&packet, owner: "unrelated.example", kind: 1, size: 4)
+    for byte in [u8(192), 0, 2, 68] { packet.append(byte) }
+    var steps = core.buffer<test.NetworkStep>(capacity: 8)
+    edirne_udp_steps(&steps, id: 67, reply: sync.freeze(consume packet))
+    edirne_udp_steps(&steps, id: 68, reply: mostar_packet(name: "izmir.example"), name: "izmir.example")
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+    let addresses = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(addresses.count(), 1)
+    test.expect_true(addresses[0] == .v4(net.Ipv4Address(octets: [192, 0, 2, 67])), "alias target address")
+    test.expect_equal(network.remaining(), 0)
+}
+@test func bursa_alias_chains_allow_eight_hops_and_reject_nine_or_cycles() {
+    let names: [StaticString; 10] = ["ankara.example", "izmir.example", "edirne.example", "bursa.example", "nis.example", "sofia.example", "kotor.example", "varna.example", "mostar.example", "skopje.example"]
+    for hops in [8, 9, 0] {
+        var packet = sofia_answer(answers: hops + 1)
+        if hops == 0 { bursa_alias(&packet, owner: names[0], target: names[0]) }
+        else {
+            for i in 0..<hops { bursa_alias(&packet, owner: names[i], target: names[i + 1]) }
+            varna_record(&packet, owner: names[hops], kind: 1, size: 4)
+            for byte in [u8(192), 0, 2, 67] { packet.append(byte) }
+        }
+        var steps = core.buffer<test.NetworkStep>(capacity: 4)
+        edirne_udp_steps(&steps, id: 67, reply: sync.freeze(consume packet))
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+        let result = resolver.lookup(core.string_bytes(names[0]), family: .ipv4, allocator: core.allocator())
+        if hops == 8 { test.expect_equal(test.expect_ok(result).count(), 1) }
+        else { test.expect_equal(test.expect_err(result).kind, net.ResolveErrorKind.alias_limit) }
+        test.expect_equal(network.remaining(), 0)
+    }
+}
+@test func prilep_conflicting_alias_and_address_records_are_not_cached() {
+    for conflict in [true, false] {
+        var packet = sofia_answer(answers: 2)
+        bursa_alias(&packet, owner: "ankara.example", target: "izmir.example")
+        if conflict { bursa_alias(&packet, owner: "ankara.example", target: "edirne.example") }
+        else {
+            varna_record(&packet, owner: "ankara.example", kind: 1, size: 4)
+            for byte in [u8(192), 0, 2, 67] { packet.append(byte) }
+        }
+        var steps = core.buffer<test.NetworkStep>(capacity: 8)
+        edirne_udp_steps(&steps, id: 67, reply: sync.freeze(consume packet))
+        edirne_udp_steps(&steps, id: 68, reply: mostar_packet())
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+        test.expect_equal(test.expect_err(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())).kind, net.ResolveErrorKind.malformed_response)
+        test.expect_equal(test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())).count(), 1)
+        test.expect_equal(network.remaining(), 0)
+    }
+}
+
+func ruse_datagram(_ steps: inout core.Buffer<test.NetworkStep>, id: Int, bytes: sync.Array<u8>, source: net.IpEndpoint = .v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 67))) {
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: id, number: 512, flags: 1), reply: test.NetworkReply(result: bytes.count(), address: .some(.ip(source)), data: .some(bytes)), input: .none))
+}
+@test func ruse_dns_discards_mismatched_sources_ids_questions_and_malformed_packets() {
+    for mode in 0..<4 {
+        var steps = core.buffer<test.NetworkStep>(capacity: 5)
+        konya_udp_begin(&steps, id: 67)
+        let answer = mostar_packet()
+        var bytes = core.buffer<u8>(capacity: answer.count())
+        for byte in answer.span() { bytes.append(byte) }
+        var source = belgrade_endpoint()
+        if mode == 0 { source = .v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 68)) }
+        if mode == 1 { bytes.at_mut(1).pointee = 68 }
+        if mode == 2 { bytes.at_mut(13).pointee = 98 }
+        if mode == 3 { bytes.at_mut(7).pointee = 2 }
+        ruse_datagram(&steps, id: 67, bytes: sync.freeze(consume bytes), source: source)
+        ruse_datagram(&steps, id: 67, bytes: answer)
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        let resolver = sarajevo_resolver(plovdiv_config(), network: network, clock: clock)
+        test.expect_equal(test.expect_ok(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())).count(), 1)
+        test.expect_equal(network.remaining(), 0)
+        test.expect_true(network.released(67), "discard path closes socket")
+    }
+}
+@test func bitola_dns_continuously_ready_junk_has_a_packet_budget() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 35)
+    konya_udp_begin(&steps, id: 67)
+    for _ in 0..<32 { ruse_datagram(&steps, id: 67, bytes: test.network_bytes(core.string_bytes("burek"))) }
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    var config = plovdiv_config(); config.attempts = 1
+    let resolver = sarajevo_resolver(config, network: network, clock: clock)
+    test.expect_equal(test.expect_err(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())).kind, net.ResolveErrorKind.malformed_response)
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67), "packet budget closes socket")
+}
+func tetovo_blocked(_ steps: inout core.Buffer<test.NetworkStep>, id: Int) {
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: id, number: 512, flags: 1), reply: test.NetworkReply(data: .none, error: .some(system.Error(kind: .would_block, native_code: 0))), input: .none))
+}
+@test func tetovo_dns_retries_share_one_overall_deadline() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 12)
+    for id in 67..<69 {
+        konya_udp_begin(&steps, id: id)
+        tetovo_blocked(&steps, id: id)
+        var duration = 40
+        if id == 68 { duration = 27 }
+        steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .wait, socket: id, number: duration, flags: 1), reply: test.NetworkReply(data: .none, elapsed_nanoseconds: duration), input: .none))
+        tetovo_blocked(&steps, id: id)
+    }
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    var config = plovdiv_config(); config.attempts = 4
+    config.attempt_timeout_nanoseconds = 40; config.timeout_nanoseconds = 67
+    let resolver = sarajevo_resolver(config, network: network, clock: clock)
+    let error = test.expect_err(resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator()))
+    test.expect_equal(error.kind, net.ResolveErrorKind.transport)
+    test.expect_equal(test.expect_some(error.native).kind, system.ErrorKind.timed_out)
+    test.expect_equal(network.remaining(), 0)
+    test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 67)
+    test.expect_true(network.released(67) && network.released(68), "both timed out sockets close")
+}
+
+struct TekirdagAllocationBudget { var remaining: Int; var live: Int; var calls: Int }
+unsafe func tekirdag_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let belgrade = raw.from_void<TekirdagAllocationBudget>(context)
+    belgrade.pointee.calls += 1
+    if belgrade.pointee.remaining == 0 { return nil }
+    let izmir = raw.system_allocator().allocate(nil, size, alignment)
+    if izmir != nil { belgrade.pointee.remaining -= 1; belgrade.pointee.live += 1 }
+    return izmir
+}
+unsafe func tekirdag_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<TekirdagAllocationBudget>(context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func tekirdag_drop(_ context: *mut Void) {}
+@test func tekirdag_dns_allocation_failures_release_every_owner_and_partial_answer() {
+    var completed = false
+    var failures = 0
+    for limit in 0..<67 {
+        var steps = core.buffer<test.NetworkStep>(capacity: 4)
+        edirne_udp_steps(&steps, id: 67, reply: mostar_packet())
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        var config = plovdiv_config(); config.cache_capacity = 0
+        let resolver = sarajevo_resolver(config, network: network, clock: clock)
+        var budget = TekirdagAllocationBudget(remaining: limit, live: 0, calls: 0)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch resolver.lookup(core.string_bytes("ankara.example"), family: .ipv4, allocator: allocator) {
+                case .err(let error): test.expect_equal(error.kind, net.ResolveErrorKind.allocation); failures += 1
+                case .ok(let addresses): test.expect_equal(addresses.count(), 1); completed = true
+            }
+        }
+        test.expect_equal(budget.live, 0)
+        if network.remaining() < 4 { test.expect_true(network.released(67), "allocation failure closes opened UDP socket") }
+        if completed { test.expect_equal(network.remaining(), 0); break }
+    }
+    test.expect_true(completed && failures > 8, "every allocation before success was rejected once")
+}
+
+func iznik_async_resolver(_ config: net.DnsConfig, network: test.ScriptedNetwork,
+    reactor: system.IoReactor) -> net.AsyncResolver {
+    var entropy = AnkaraEntropy()
+    // An unrelated ambient clock must not define the async cache's time domain.
+    provide net.Network = network, system.Entropy = &entropy,
+        system.Clock = test.FixedClock(at: system.Time(seconds: 67000, nanoseconds: 0)),
+        system.Io = borrow reactor {
+        return test.expect_ok(net.async_resolver(config, allocator: core.allocator()))
+    }
+}
+func iznik_wait(_ steps: inout core.Buffer<test.NetworkStep>, id: Int) {
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: id, number: 512, flags: 1),
+        reply: test.NetworkReply(data: .none, error: .some(system.Error(kind: .would_block, native_code: 0))), input: .none))
+}
+func iznik_answer(_ steps: inout core.Buffer<test.NetworkStep>, id: Int, value: u8 = 67) {
+    let packet = mostar_packet(value)
+    steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .receive, socket: id, number: 512, flags: 1),
+        reply: test.NetworkReply(result: packet.count(), address: .some(.ip(belgrade_endpoint())), data: .some(packet)), input: .none))
+}
+@test func iznik_async_dns_parks_and_shares_cache_with_sync_in_the_reactor_clock_domain() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 9)
+    konya_udp_begin(&steps, id: 67)
+    iznik_wait(&steps, id: 67)
+    iznik_answer(&steps, id: 67)
+    edirne_udp_steps(&steps, id: 68, reply: mostar_packet(68))
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let watches = [test.ReactorStep(descriptor: 70, requested: 1, events: 1, delay_nanoseconds: 67)]
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: core.allocator()))
+    let resolver = iznik_async_resolver(plovdiv_config(), network: network, reactor: service.reactor)
+    let first = test.expect_ok(task.block_on(resolver.lookup_async(core.string_bytes("Ankara.Example"), family: .ipv4, allocator: core.allocator())))
+    test.expect_equal(first.count(), 1)
+    test.expect_equal(test.expect_ok(service.reactor.now()), 67)
+    test.expect_equal(service.remaining(), 0)
+    let cached = test.expect_ok(resolver.lookup(core.string_bytes("ankara.example."), family: .ipv4, allocator: core.allocator()))
+    test.expect_true(cached[0] == first[0], "sync lookup reuses the async cache")
+    test.expect_equal(network.remaining(), 4)
+    clock.advance(seconds: 66, nanoseconds: 999999933)
+    let expired = test.expect_ok(task.block_on(resolver.lookup_async(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())))
+    test.expect_false(expired[0] == first[0], "TTL starts before the async transaction")
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67) && network.released(68), "completed async transactions close their sockets")
+    service.reactor.shutdown()
+}
+@test func iznik_async_dns_attempts_share_a_single_deadline() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 8)
+    for id in [67, 68] { konya_udp_begin(&steps, id: id); iznik_wait(&steps, id: id) }
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let watches = [test.ReactorStep(descriptor: 70, requested: 1, events: 1, delay_nanoseconds: 100),
+        test.ReactorStep(descriptor: 71, requested: 1, events: 1, delay_nanoseconds: 100)]
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: core.allocator()))
+    var config = plovdiv_config()
+    config.timeout_nanoseconds = 67
+    config.attempt_timeout_nanoseconds = 40
+    let resolver = iznik_async_resolver(config, network: network, reactor: service.reactor)
+    let failed = test.expect_err(task.block_on(resolver.lookup_async(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())))
+    test.expect_equal(failed.kind, net.ResolveErrorKind.transport)
+    test.expect_equal(test.expect_some(failed.native).kind, system.ErrorKind.timed_out)
+    test.expect_equal(test.expect_ok(service.reactor.now()), 67)
+    test.expect_equal(network.remaining(), 0)
+    test.expect_equal(service.remaining(), 0)
+    test.expect_equal(service.reactor.pending(), 0)
+    test.expect_true(network.released(67) && network.released(68), "timed-out attempts close their sockets")
+    service.reactor.shutdown()
+}
+struct IznikWake: core.Wake { func wake() {} }
+@test func iznik_async_dns_cancellation_removes_watch_before_releasing_socket() {
+    var steps = core.buffer<test.NetworkStep>(capacity: 4)
+    konya_udp_begin(&steps, id: 67); iznik_wait(&steps, id: 67)
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+    let watches = [test.ReactorStep(descriptor: 70, requested: 1, events: 0)]
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: core.allocator()))
+    let resolver = iznik_async_resolver(plovdiv_config(), network: network, reactor: service.reactor)
+    var pending = resolver.lookup_async(core.string_bytes("ankara.example"), family: .ipv4, allocator: core.allocator())
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(IznikWake()))))
+    unsafe { switch pending.poll(context) { case .pending: {}; case .ready(_): test.fail("script leaves the watch pending") } }
+    test.expect_equal(service.reactor.pending(), 1)
+    test.expect_false(network.released(67), "future owns the pending socket")
+    drop(pending)
+    test.expect_equal(service.reactor.pending(), 0)
+    test.expect_true(network.released(67), "cancelling releases the socket")
+    test.expect_equal(network.remaining(), 0)
+    service.reactor.shutdown()
+}
+@test func iznik_async_dns_allocation_failures_release_partial_answers() {
+    var completed = false
+    var failures = 0
+    for limit in 0..<67 {
+        var steps = core.buffer<test.NetworkStep>(capacity: 4)
+        edirne_udp_steps(&steps, id: 67, reply: mostar_packet())
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let network = test.expect_ok(test.scripted_network(steps.span(), clock: clock))
+        let watches: [test.ReactorStep; 0] = []
+        let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: core.allocator()))
+        var config = plovdiv_config(); config.cache_capacity = 0
+        let resolver = iznik_async_resolver(config, network: network, reactor: service.reactor)
+        var budget = TekirdagAllocationBudget(remaining: limit, live: 0, calls: 0)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch task.block_on(resolver.lookup_async(core.string_bytes("ankara.example"), family: .ipv4, allocator: allocator)) {
+                case .err(let error): test.expect_equal(error.kind, net.ResolveErrorKind.allocation); failures += 1
+                case .ok(let addresses): test.expect_equal(addresses.count(), 1); completed = true
+            }
+        }
+        service.reactor.shutdown()
+        test.expect_equal(budget.live, 0)
+        if network.remaining() < 4 { test.expect_true(network.released(67), "allocation failure closes an opened async socket") }
+        if completed { test.expect_equal(network.remaining(), 0); break }
+    }
+    test.expect_true(completed && failures > 8, "every async lookup allocation rejected once")
+}

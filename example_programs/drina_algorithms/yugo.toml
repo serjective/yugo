@@ -1,0 +1,19 @@
+[package]
+name = "drina"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2
+
+[verify]
+certify = true
+cache = "build/verify-cache"
+# Solver resources per obligation: the worst obligation needs about 0.6M of the default
+# 1M, and renaming alone has moved one by 2.7x (README, "Measured results").
+rlimit = 4000000
+# Lean deadline per module: sift_down's certificates, about 150 theorems with case splits
+# over the swapped pair, take longer than the default 120 s.
+lean-timeout-ms = 600000

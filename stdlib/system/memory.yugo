@@ -1,0 +1,74 @@
+import raw
+
+public enum Protection { case none; case read; case read_write }
+func protection_code(_ protection: Protection) -> i32 {
+    switch protection { case .none: return 0; case .read: return 1; case .read_write: return 2 }
+}
+@extern("C") unsafe func _yugo_sys_page_size() -> Int
+@extern("C") unsafe func _yugo_sys_map(_ size: UInt, _ protection: i32, _ output: *mut *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_protect(_ pointer: *mut Void, _ size: UInt, _ protection: i32) -> i32
+@extern("C") unsafe func _yugo_sys_unmap(_ pointer: *mut Void, _ size: UInt) -> i32
+@extern("C") unsafe func _yugo_sys_map_reset(_ pointer: *mut Void, _ size: UInt, _ protection: i32) -> i32
+public func page_size() -> Int { unsafe { return _yugo_sys_page_size() } }
+// The mapping owns only bytes, never initialized Yugo values. Raw aliases must
+// cease use before protection changes, unmap or destruction.
+public struct Mapping {
+    private var pointer_: *mut Void
+    private let size_: Int
+    private var base_: *mut Void
+    private let reserved_: Int
+    deinit { if self.base_ != nil { unsafe { _yugo_sys_unmap(self.base_, UInt(self.reserved_)) } } }
+    public func count() -> Int { return self.size_ }
+    public func reserved_count() -> Int { return self.reserved_ }
+    public unsafe func data() -> *mut u8 { return raw.from_void<u8>(self.pointer_) }
+    public unsafe mutating func protect(_ protection: Protection) -> Result<(), Error> {
+        if self.pointer_ == nil { return .err(invalid()) }
+        return status(_yugo_sys_protect(self.pointer_, UInt(self.size_), protection_code(protection)))
+    }
+    func valid_range(_ offset: Int, _ size: Int) -> Bool {
+        let page = page_size()
+        return self.pointer_ != nil && page > 0 && offset >= 0 && size > 0 &&
+            offset <= self.size_ && size <= self.size_ - offset && offset % page == 0 && size % page == 0
+    }
+    public unsafe mutating func protect_range(offset: Int, size: Int, protection: Protection) -> Result<(), Error> {
+        if !self.valid_range(offset, size) { return .err(invalid()) }
+        let pointer = raw.erase(raw.offset(raw.from_void<u8>(self.pointer_), by: offset))
+        return status(_yugo_sys_protect(pointer, UInt(size), protection_code(protection)))
+    }
+    // Replaces owned anonymous pages with fresh zero pages at the same addresses.
+    // Callers stop all aliases before resetting; other pages remain unchanged.
+    public unsafe mutating func reset_zeroed(offset: Int, size: Int, protection: Protection = .read_write) -> Result<(), Error> {
+        if !self.valid_range(offset, size) { return .err(invalid()) }
+        let pointer = raw.erase(raw.offset(raw.from_void<u8>(self.pointer_), by: offset))
+        return status(_yugo_sys_map_reset(pointer, UInt(size), protection_code(protection)))
+    }
+    public unsafe mutating func unmap() -> Result<(), Error> {
+        if self.pointer_ == nil { return .err(invalid()) }
+        let code = _yugo_sys_unmap(self.base_, UInt(self.reserved_))
+        if code != 0 { return .err(native_error(Int(code))) }
+        self.pointer_ = nil
+        self.base_ = nil
+        return .ok(())
+    }
+}
+public func map_anonymous(size: Int, protection: Protection, alignment: Int = 0) -> Result<Mapping, Error> {
+    if size <= 0 { return .err(invalid()) }
+    let page = page_size()
+    if page <= 0 || size > 9223372036854775807 - (page - 1) { return .err(invalid()) }
+    let physical = ((size + page - 1) / page) * page
+    if alignment < 0 || (alignment > 0 && (alignment & (alignment - 1)) != 0) { return .err(invalid()) }
+    let aligned = if alignment > page { alignment } else { page }
+    if aligned % page != 0 || physical > 9223372036854775807 - (aligned - page) { return .err(invalid()) }
+    let reserved = physical + aligned - page
+    var pointer: *mut Void = nil
+    var code: i32 = 0
+    unsafe { code = _yugo_sys_map(UInt(reserved), protection_code(protection), &pointer) }
+    if code != 0 { return .err(native_error(Int(code))) }
+    unsafe {
+        let bytes = raw.from_void<u8>(pointer)
+        let address = raw.address(raw.as_const(bytes))
+        let offset = (UInt(aligned) - address % UInt(aligned)) % UInt(aligned)
+        return .ok(Mapping(pointer_: raw.erase(raw.offset(bytes, by: Int(offset))), size_: physical,
+                            base_: pointer, reserved_: reserved))
+    }
+}

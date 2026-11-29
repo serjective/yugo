@@ -1,0 +1,142 @@
+import core
+import Bytecode
+
+func expect_value(_ source: ReadSpan<u8>, _ expected: Int) {
+    let arena = core.arena(capacity: 262144)
+    let allocator = core.arena_allocator(arena)
+    let vm_arena = core.arena(capacity: 65536)
+    let vm_allocator = core.arena_allocator(vm_arena)
+    switch Bytecode.compile(source, allocator: allocator) {
+    case .err(let error): print(error.code); print(error.range.start); assert(false)
+    case .ok(let program):
+        assert(!core.reset_arena(arena))
+        for round in 0..<2 {
+            switch Bytecode.run(program, fuel: 10000, allocator: vm_allocator) {
+            case .err(let error): print(error.code); assert(false)
+            case .ok(let value): assert(value == expected)
+            }
+            assert(core.reset_arena(vm_arena))
+        }
+    }
+    assert(core.reset_arena(arena))
+}
+func check_error(_ source: ReadSpan<u8>, _ error: Bytecode.Diagnostic, _ code: Int,
+    _ start: Int, _ end: Int, _ line: Int, _ column: Int) {
+    print(error.code)
+    assert(error.code == code)
+    assert(error.range.start == start)
+    assert(error.range.end == end)
+    let location = Bytecode.location(source, start)
+    assert(location.line == line)
+    assert(location.column == column)
+}
+func expect_compile_error(_ source: ReadSpan<u8>, _ code: Int, _ start: Int, _ end: Int,
+    _ line: Int, _ column: Int) {
+    let arena = core.arena(capacity: 262144)
+    let allocator = core.arena_allocator(arena)
+    switch Bytecode.compile(source, allocator: allocator) {
+    case .ok(let unexpected): assert(false)
+    case .err(let error): check_error(source, error, code, start, end, line, column)
+    }
+    assert(core.reset_arena(arena))
+}
+func expect_runtime_error(_ source: ReadSpan<u8>, _ code: Int, _ start: Int, _ end: Int,
+    _ line: Int, _ column: Int) {
+    let arena = core.arena(capacity: 262144)
+    let allocator = core.arena_allocator(arena)
+    let vm_arena = core.arena(capacity: 65536)
+    let vm_allocator = core.arena_allocator(vm_arena)
+    switch Bytecode.compile(source, allocator: allocator) {
+    case .err(let error): print(error.code); assert(false)
+    case .ok(let program):
+        switch Bytecode.run(program, fuel: 1000, allocator: vm_allocator) {
+        case .ok(let unexpected): assert(false)
+        case .err(let error): check_error(source, error, code, start, end, line, column)
+        }
+        assert(core.reset_arena(vm_arena))
+    }
+    assert(core.reset_arena(arena))
+}
+func expect_bounded(_ source: ReadSpan<u8>) {
+    let arena = core.arena(capacity: 262144)
+    let allocator = core.arena_allocator(arena)
+    switch Bytecode.compile(source, allocator: allocator) {
+    case .err(let error):
+        assert(error.code >= 1001 && error.code <= 1105)
+        assert(error.range.start >= 0 && error.range.end <= source.count)
+        assert(error.range.start <= error.range.end)
+    case .ok(let program):
+        let runtime_allocator = core.system_allocator()
+        switch Bytecode.run(program, fuel: 1000, allocator: runtime_allocator) {
+        case .ok(let value): {}
+        case .err(let error):
+            assert(error.code >= 2001 && error.code <= 2003)
+            assert(error.range.start >= 0 && error.range.end <= source.count)
+            assert(error.range.start <= error.range.end)
+        }
+    }
+    assert(core.reset_arena(arena))
+}
+func allocation_failures() {
+    let source: [u8; 10] = [114, 101, 116, 117, 114, 110, 32, 54, 55, 59]
+    let view = core.read_span<u8, 10>(source)
+    let capacities = [0, 64, 512, 2048, 4096, 16384]
+    var failures = 0
+    var successes = 0
+    for index in 0..<6 {
+        let arena = core.arena(capacity: capacities[index])
+        let allocator = core.arena_allocator(arena)
+        switch Bytecode.compile(view, allocator: allocator) {
+        case .err(let error): assert(error.code == 1105); failures += 1
+        case .ok(let program): successes += 1; assert(!core.reset_arena(arena))
+        }
+        assert(core.reset_arena(arena))
+    }
+    assert(failures > 0 && successes > 0)
+    let allocator = core.system_allocator()
+    switch Bytecode.compile(view, allocator: allocator) {
+    case .err(let error): assert(false)
+    case .ok(let program):
+        let empty = core.arena(capacity: 0)
+        let failing_allocator = core.arena_allocator(empty)
+        switch Bytecode.run(program, fuel: 100, allocator: failing_allocator) {
+        case .ok(let unexpected): assert(false)
+        case .err(let error): assert(error.code == 1105)
+        }
+        assert(core.reset_arena(empty))
+    }
+}
+func parser_limits() {
+    let allocator = core.system_allocator()
+    var bytes = core.buffer<u8>(capacity: 65537)
+    for index in 0..<65536 { bytes.append(32) }
+    expect_value(bytes.span(), 0)
+    bytes.append(32)
+    switch Bytecode.compile(bytes.span(), allocator: allocator) {
+    case .ok(let unexpected): assert(false)
+    case .err(let error): assert(error.code == 1100); assert(error.range.start == 65536)
+    }
+    var tokens = core.buffer<u8>(capacity: 32768)
+    for index in 0..<32768 { tokens.append(59) }
+    switch Bytecode.compile(tokens.span(), allocator: allocator) {
+    case .ok(let unexpected): assert(false)
+    case .err(let error): assert(error.code == 1101)
+    }
+    var declarations = core.buffer<u8>(capacity: 4096)
+    let prefix: [u8; 5] = [108, 101, 116, 32, 118]
+    let suffix: [u8; 5] = [32, 61, 32, 48, 59]
+    for index in 0..<257 {
+        for byte in 0..<5 { declarations.append(prefix[byte]) }
+        declarations.append(u8(index / 100) + 48)
+        declarations.append(u8((index / 10) % 10) + 48)
+        declarations.append(u8(index % 10) + 48)
+        for byte in 0..<5 { declarations.append(suffix[byte]) }
+    }
+    switch Bytecode.compile(declarations.span(), allocator: allocator) {
+    case .ok(let unexpected): assert(false)
+    case .err(let error):
+        assert(error.code == 1103)
+        assert(error.range.start == 256 * 13 + 4)
+        assert(error.range.end == 256 * 13 + 8)
+    }
+}

@@ -1,0 +1,64 @@
+import core
+
+// Regions: values allocated together and freed together. A tree of Locals in a Region has
+// no per-node cleanup; a LocalVector grows in the region and destroys its elements only
+// when they need it; a FixedRegion allocates from storage the caller lends.
+scoped struct Grad {
+    var population: Int
+    var suburbs: core.LocalVector<Grad>
+}
+
+scoped enum Put {
+    case kraj(Int)
+    case most(Local<Put>, Local<Put>)
+}
+
+func settle(_ r: borrowing core.Region, _ depth: Int) -> Grad from r {
+    var grad = Grad(population: 1, suburbs: r.vector<Grad>())
+    if depth > 0 {
+        for _ in 0..<2 {
+            grad.suburbs.append(settle(r, depth - 1))
+        }
+    }
+    return consume grad
+}
+
+func census(_ grad: borrowing Grad) -> Int {
+    var total = grad.population
+    for i in 0..<grad.suburbs.count() {
+        total += census(*grad.suburbs.at(i))
+    }
+    return total
+}
+
+func length(_ put: borrowing Put) -> Int {
+    switch borrow put {
+        case .kraj(let steps):
+            return *steps
+        case .most(let left, let right):
+            return length(*left.pointee) + length(*right.pointee)
+    }
+}
+
+func main() -> Int {
+    var total = 0
+    region beograd {
+        // 1 + 2 + 4 + 8 cities.
+        let srbija = settle(beograd, 3)
+        total += census(srbija)
+    }
+    var stone: [UInt; 32] = [0; 32]
+    region kotor(over: &stone) {
+        guard case .ok(let left) = kotor.try_new(Put.kraj(30)) else {
+            return 1
+        }
+        guard case .ok(let right) = kotor.try_new(Put.kraj(22)) else {
+            return 2
+        }
+        guard case .ok(let road) = kotor.try_new(Put.most(consume left, consume right)) else {
+            return 3
+        }
+        total += length(*road)
+    }
+    return total
+}

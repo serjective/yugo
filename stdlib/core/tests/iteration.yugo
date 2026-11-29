@@ -1,0 +1,217 @@
+import core
+import test
+
+struct Brojac: core.Iterator {
+    typealias Element = Int
+    var sljedeci: Int
+    let kraj: Int
+    mutating func next() -> Optional<Int> {
+        if self.sljedeci >= self.kraj {
+            return .none
+        }
+        self.sljedeci += 1
+        return .some(self.sljedeci - 1)
+    }
+}
+func zbir_kolekcije<C: core.Iterable>(_ kolekcija: borrowing C) -> Int where C.Element == Int {
+    var ukupno = 0
+    for vrijednost in borrow kolekcija {
+        ukupno += vrijednost.pointee
+    }
+    return ukupno
+}
+noncopyable struct Klin {
+    let duzina: Int
+}
+
+@test func fixed_arrays_iterate_in_every_mode() {
+    var niz = [60, 7, 0]
+    var ukupno = 0
+    for vrijednost in borrow niz {
+        ukupno += vrijednost.pointee
+    }
+    test.expect_equal(ukupno, 67)
+    for vrijednost in inout niz {
+        vrijednost.pointee *= 2
+    }
+    test.expect_equal(niz[0], 120)
+    var potroseno = 0
+    for vrijednost in consume niz {
+        potroseno += vrijednost
+    }
+    test.expect_equal(potroseno, 134)
+}
+@test func array_into_iter_moves_elements() {
+    var iterator = core.array_into_iter([Klin(duzina: 60), Klin(duzina: 7)])
+    var ukupno = 0
+    while let klin = iterator.next() {
+        ukupno += klin.duzina
+    }
+    test.expect_equal(ukupno, 67)
+    test.expect_none(iterator.next())
+}
+@test func into_iter_takes_any_consuming_iterable() {
+    var iterator = core.into_iter(core.buffer_from([6, 7]))
+    test.expect_equal(test.expect_some(iterator.next()), 6)
+    test.expect_equal(test.expect_some(iterator.next()), 7)
+    test.expect_none(iterator.next())
+    var red = core.into_iter(core.deque_from([67]))
+    test.expect_equal(test.expect_some(red.next()), 67)
+}
+@test func own_iterators_drive_while_loops() {
+    var brojac = Brojac(sljedeci: 0, kraj: 12)
+    var ukupno = 0
+    while let broj = brojac.next() {
+        ukupno += broj
+    }
+    test.expect_equal(ukupno, 66)
+}
+@test func generic_code_accepts_every_iterable() {
+    test.expect_equal(zbir_kolekcije(core.buffer_from([60, 7])), 67)
+    test.expect_equal(zbir_kolekcije(core.deque_from([60, 7])), 67)
+    test.expect_equal(zbir_kolekcije(core.array_from([60, 7])), 67)
+    test.expect_equal(zbir_kolekcije(core.hash_set_from([60, 7])), 67)
+}
+@test func cursors_walk_buffers_and_deques() {
+    var bafer = core.buffer_from([1, 2, 3])
+    var cursor = bafer.make_cursor()
+    while let vrijednost = bafer.next_mut(&cursor) {
+        vrijednost.pointee *= 10
+    }
+    var drugi = bafer.make_cursor()
+    var ukupno = 0
+    while let vrijednost = bafer.next(&drugi) {
+        ukupno += vrijednost.pointee
+    }
+    test.expect_equal(ukupno, 60)
+    var red = core.deque_from([3, 4])
+    var c = red.make_cursor()
+    while let vrijednost = red.next_mut(&c) {
+        vrijednost.pointee += 1
+    }
+    var d = red.make_cursor()
+    var zbir_reda = 0
+    while let vrijednost = red.next(&d) {
+        zbir_reda += vrijednost.pointee
+    }
+    test.expect_equal(zbir_reda, 9)
+    let niz = core.array_from([6, 7])
+    var e = niz.make_cursor()
+    var zbir_niza = 0
+    while let vrijednost = niz.next(&e) {
+        zbir_niza = zbir_niza * 10 + vrijednost.pointee
+    }
+    test.expect_equal(zbir_niza, 67)
+}
+@test func owning_iterators_of_every_collection() {
+    var bafer = core.into_iter(core.buffer_from([1, 2]))
+    test.expect_equal(test.expect_some(bafer.next()) + test.expect_some(bafer.next()), 3)
+    let before = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    var red = core.priority_queue(capacity: 0, before: before)
+    red.push(7)
+    red.push(60)
+    var redom = core.into_iter(consume red)
+    test.expect_equal(test.expect_some(redom.next()), 7)
+    var mapa = core.hash_map<Int, Int>(capacity: 0)
+    let _ = mapa.insert(67, 1)
+    var unosi = core.into_iter(consume mapa)
+    let par = test.expect_some(unosi.next())
+    test.expect_equal(par.0 + par.1, 68)
+    test.expect_none(unosi.next())
+    var skup = core.into_iter(core.hash_set_from([67]))
+    test.expect_equal(test.expect_some(skup.next()), 67)
+}
+noncopyable struct Kula {
+    let visina: Int
+}
+@test func map_and_filter_iterators_are_lazy() {
+    let brojevi = core.buffer_from([1, 2, 3, 4, 5, 6, 7])
+    var zbir = 0
+    let kvadrati = core.map_iterator(core.copy_iterator(brojevi), { [] (x: Int) -> Int in x * x })
+    for v in core.filter_iterator(consume kvadrati, { [] (v: borrowing Int) -> Bool in v % 2 == 1 }) {
+        zbir += v
+    }
+    test.expect_equal(zbir, 1 + 9 + 25 + 49)
+    var kule = core.buffer<Kula>(capacity: 0)
+    for v in consume [60, 3, 7, 4] { kule.append(Kula(visina: v)) }
+    var ukupno = 0
+    let visoke = core.filter_iterator((consume kule).iterator(),
+        { [] (k: borrowing Kula) -> Bool in k.visina != 3 && k.visina != 4 })
+    for kula in consume visoke {
+        ukupno += kula.visina
+    }
+    test.expect_equal(ukupno, 67)
+    var tekuci = core.map_iterator(core.copy_iterator(brojevi), { [var suma = 0] mutating (x: Int) -> Int in
+        suma += x
+        return suma
+    })
+    var zadnji = 0
+    while let v = tekuci.next() { zadnji = v }
+    test.expect_equal(zadnji, 28)
+}
+@test func adapters_step_one_element_at_a_time() {
+    let brojevi = core.buffer_from([1, 2, 3, 4])
+    var parni = core.filter_iterator(core.copy_iterator(brojevi), { [] (x: borrowing Int) -> Bool in x % 2 == 0 })
+    var koraci = 0
+    var preskoceni = 0
+    var zbir = 0
+    var gotovo = false
+    while !gotovo {
+        koraci += 1
+        switch parni.step() {
+        case .none: gotovo = true
+        case .some(.none): preskoceni += 1
+        case .some(.some(let x)): zbir += x
+        }
+    }
+    test.expect_equal(koraci, 5)
+    test.expect_equal(preskoceni, 2)
+    test.expect_equal(zbir, 6)
+    let desno = core.buffer_from([60, 7, 0])
+    var parovi = core.zip(core.enumerate(core.filter_iterator(core.copy_iterator(brojevi),
+        { [] (x: borrowing Int) -> Bool in x != 2 })), core.copy_iterator(desno))
+    var redom = 0
+    gotovo = false
+    while !gotovo {
+        switch parovi.step() {
+        case .none: gotovo = true
+        case .some(.none): redom = redom * 10 + 9
+        case .some(.some(let par)): redom = redom * 10 + par.0.0
+        }
+    }
+    test.expect_equal(redom, 912)
+    var trostruki = core.map_iterator(core.filter_iterator(core.copy_iterator(brojevi),
+        { [] (x: borrowing Int) -> Bool in x > 2 }), { [] (x: Int) -> Int in x * 3 })
+    test.expect_true(trostruki.step() == .some(.none), "1 is rejected")
+    test.expect_true(trostruki.step() == .some(.none), "2 is rejected")
+    test.expect_true(trostruki.step() == .some(.some(9)), "3 maps to 9")
+    test.expect_true(trostruki.step() == .some(.some(12)), "4 maps to 12")
+    test.expect_true(trostruki.step() == .none, "the end")
+    var opseg = (0..<2).iterator()
+    test.expect_true(opseg.step() == .some(.some(0)), "a range's default step")
+}
+@test func take_skip_and_take_while_edges() {
+    let brojevi = core.buffer_from([1, 2, 3])
+    var koliko = 0
+    for _ in brojevi.take(0) { koliko += 1 }
+    for _ in brojevi.skip(5) { koliko += 1 }
+    for _ in brojevi.take_while({ [] x in x > 5 }) { koliko += 1 }
+    test.expect_equal(koliko, 0)
+    var svi = 0
+    for x in brojevi.take(10) { svi += x }
+    for x in brojevi.skip(0) { svi += x }
+    test.expect_equal(svi, 12)
+    var preskok = core.skip_iterator(core.copy_iterator(brojevi), 2)
+    test.expect_true(preskok.step() == .some(.none), "1 skipped")
+    test.expect_true(preskok.step() == .some(.none), "2 skipped")
+    test.expect_true(preskok.step() == .some(.some(3)), "then 3")
+    test.expect_true(preskok.step() == .none, "the end")
+    var dva = core.take_iterator(core.copy_iterator(brojevi), 2)
+    test.expect_equal(test.expect_some(dva.next()), 1)
+    test.expect_true(dva.step() == .some(.some(2)), "then 2")
+    test.expect_none(dva.next())
+    var dok = core.take_while_iterator(core.copy_iterator(brojevi), { [] (x: borrowing Int) -> Bool in x < 2 })
+    test.expect_true(dok.step() == .some(.some(1)), "1 is taken")
+    test.expect_true(dok.step() == .none, "2 ends it")
+    test.expect_none(dok.next())
+}

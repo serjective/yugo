@@ -1,0 +1,70 @@
+import core
+
+// Proof declarations and ghost state are erased from generated programs.
+spec func successor(_ value: MathInt) -> MathInt { return value + 1 }
+proof func successor_grows(_ value: MathInt)
+    ensures successor(value) > value
+{ assert(successor(value) == value + 1) }
+
+@verify
+func fill<const N: Int>(_ values: inout [Int; N])
+    modifies values
+    ensures forall (i: MathInt) { 0 <= i && i < MathInt(N) ==> values[i] == 67 }
+{
+    for i in 0..<N
+        invariant forall (j: MathInt) { 0 <= j && j < MathInt(i) ==> values[j] == 67 }
+    { values[i] = 67 }
+}
+
+// Sortedness at one position, as single-variable facts about its prefix and suffix.
+proof func sorted_around(_ values: Seq<Int>, _ middle: MathInt)
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && i <= j && j < MathInt(values.count) ==> values[i] <= values[j]
+    }
+    requires 0 <= middle && middle < MathInt(values.count)
+    ensures forall (i: MathInt) { 0 <= i && i <= middle ==> values[i] <= values[middle] }
+    ensures forall (i: MathInt) {
+        middle <= i && i < MathInt(values.count) ==> values[middle] <= values[i]
+    }
+{}
+
+// Returns the first index whose element is >= key, or values.count.
+@verify
+func lower_bound(_ values: ReadSpan<Int>, _ key: Int) -> Int
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && i <= j && j < MathInt(values.count) ==> values[i] <= values[j]
+    }
+    ensures 0 <= result && result <= values.count
+    ensures forall (i: MathInt) { 0 <= i && i < MathInt(result) ==> values[i] < key }
+    ensures forall (i: MathInt) {
+        MathInt(result) <= i && i < MathInt(values.count) ==> key <= values[i]
+    }
+{
+    var lower = 0
+    var upper = values.count
+    while lower < upper
+        invariant 0 <= lower && lower <= upper && upper <= values.count
+        invariant forall (i: MathInt) { 0 <= i && i < MathInt(lower) ==> values[i] < key }
+        invariant forall (i: MathInt) {
+            MathInt(upper) <= i && i < MathInt(values.count) ==> key <= values[i]
+        }
+        decreases MathInt(upper) - MathInt(lower)
+    {
+        let middle = lower + (upper - lower) / 2
+        proof { sorted_around(snapshot(values), MathInt(middle)) }
+        if values[middle] < key { lower = middle + 1 }
+        else { upper = middle }
+    }
+    return lower
+}
+
+@verify
+func main() -> Int ensures result == 67 {
+    var values = [0, 0, 0]
+    fill<3>(&values)
+    ghost let before = snapshot(values)
+    proof { successor_grows(MathInt(values[0])) }
+    let found = lower_bound(core.read_span<Int, 3>(values), 67)
+    proof { assert(snapshot(values) == before) }
+    return values[found]
+}

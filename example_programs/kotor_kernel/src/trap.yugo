@@ -1,0 +1,51 @@
+import arm64
+import bare
+import raw
+
+// The environment's trap, in Yugo: the
+// check that stopped the kernel and where, then semihosting's exit with 100 + its kind.
+@no_trap @no_alloc @export("C", name: "yugo_env_trap")
+unsafe func kotor_trap(_ site: *raw.TrapSite, _ a: u64, _ b: u64) -> Never {
+    var line = bare.FixedString<96>.empty()
+    _ = line.append("kotor trap: ")
+    _ = line.append(kotor_trap_kind(site.pointee.kind))
+    _ = line.append(" at ")
+    _ = line.put(kotor_file_name(site.pointee.file))
+    _ = line.append(":")
+    _ = line.write(site.pointee.line)
+    _ = line.append("\n")
+    kotor_write(line.bytes())
+    arm64.semihosting_exit(100 &+ Int(site.pointee.kind))
+}
+@no_trap @no_alloc
+func kotor_trap_kind(_ kind: u32) -> StaticString {
+    if kind == raw.trap_overflow {
+        return "overflow"
+    } else if kind == raw.trap_division_by_zero {
+        return "division by zero"
+    } else if kind == raw.trap_shift {
+        return "shift"
+    } else if kind == raw.trap_bounds {
+        return "bounds"
+    } else if kind == raw.trap_conversion {
+        return "conversion"
+    }
+    return "check"
+}
+// The last component of a NUL-terminated path, scanning at most 4096 bytes.
+@no_trap @no_alloc
+unsafe func kotor_file_name(_ path: *u8) -> ReadSpan<u8> from path {
+    var length: Int = 0
+    var start: Int = 0
+    while length < 4096 {
+        let byte = raw.read_copy<u8>(raw.offset_const<u8>(path, by: length))
+        if byte == 0 {
+            break
+        }
+        length &+= 1
+        if byte == 0x2f {
+            start = length
+        }
+    }
+    return raw.read_span<u8>(raw.offset_const<u8>(path, by: start), count: length &- start)
+}

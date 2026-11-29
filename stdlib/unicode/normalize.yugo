@@ -1,0 +1,169 @@
+import core
+import text
+
+public enum Normalization: core.Equatable, core.Format { case nfc; case nfd; case nfkc; case nfkd }
+func decompose(_ output: inout core.Buffer<u32>, _ scalar: u32, _ compatibility: Bool) -> Result<(), text.Error> {
+    if scalar >= 0xAC00 && scalar < 0xD7A4 {
+        let index = scalar - 0xAC00
+        push<u32>(&output, u32(0x1100) + index / 588)?
+        push<u32>(&output, u32(0x1161) + (index % 588) / 28)?
+        if index % 28 != 0 { push<u32>(&output, u32(0x11A7) + index % 28)? }
+        return .ok(())
+    }
+    var table = canonical_mappings()
+    if compatibility { table = compatibility_mappings() }
+    let mapping = lookup(table, scalar)
+    if mapping.count == 0 { return push<u32>(&output, scalar) }
+    for i in 0..<mapping.count { push<u32>(&output, mapped_scalar(mapping.start + i))? }
+    return .ok(())
+}
+// Stable counting sort of each nonstarter run; never insertion-sort hostile input.
+func order(_ buffer: inout core.Buffer<u32>, _ allocator: borrowing Allocator) -> Result<(), text.Error> {
+    let values = buffer.mutable_span()
+    var start = 0
+    while start < values.count {
+        if properties(values[start]).combining == 0 { start += 1 }
+        var end = start
+        var previous = 0
+        var sorted = true
+        while end < values.count && properties(values[end]).combining != 0 {
+            let current = properties(values[end]).combining
+            if current < previous { sorted = false }
+            previous = current
+            end += 1
+        }
+        if !sorted {
+            var counts = filled<Int>(256, 0, allocator)?
+            var sorted_values = filled<u32>(end - start, 0, allocator)?
+            let positions = counts.mutable_span()
+            let scratch = sorted_values.mutable_span()
+            for i in start..<end { let c = properties(values[i]).combining; positions[c] += 1 }
+            var total = 0
+            for c in 0..<256 { let n = positions[c]; positions[c] = total; total += n }
+            for i in start..<end {
+                let c = properties(values[i]).combining
+                scratch[positions[c]] = values[i]
+                positions[c] += 1
+            }
+            for i in start..<end { values[i] = scratch[i - start] }
+        }
+        start = end
+    }
+    return .ok(())
+}
+func composition(_ first: u32, _ second: u32) -> u32 {
+    if first >= 0x1100 && first < 0x1113 && second >= 0x1161 && second < 0x1176 {
+        return u32(0xAC00) + (first - 0x1100) * 588 + (second - 0x1161) * 28
+    }
+    if first >= 0xAC00 && first < 0xD7A4 && (first - 0xAC00) % 28 == 0 && second > 0x11A7 && second < 0x11C3 {
+        return first + second - 0x11A7
+    }
+    let table = composition_mappings()
+    let data = core.static_bytes(table)
+    var low = 0
+    var high = data.count / 12
+    while low < high {
+        let middle = low + (high - low) / 2
+        let a = u32(word32(data, middle * 12))
+        let b = u32(word32(data, middle * 12 + 4))
+        if a < first || (a == first && b < second) { low = middle + 1 } else { high = middle }
+    }
+    if low < data.count / 12 && u32(word32(data, low * 12)) == first && u32(word32(data, low * 12 + 4)) == second {
+        return u32(word32(data, low * 12 + 8))
+    }
+    return 0
+}
+func compose(_ buffer: inout core.Buffer<u32>) {
+    let values = buffer.mutable_span()
+    var count = 0
+    var starter = -1
+    var previous = 0
+    for i in 0..<values.count {
+        let scalar = values[i]
+        let combining = properties(scalar).combining
+        var merged: u32 = 0
+        if starter >= 0 && (previous == 0 || previous < combining) { merged = composition(values[starter], scalar) }
+        if merged != 0 { values[starter] = merged }
+        else {
+            values[count] = scalar
+            if combining == 0 { starter = count }
+            count += 1
+            previous = combining
+        }
+    }
+    while buffer.count() > count { let removed = buffer.pop(); drop(removed) }
+}
+public func normalize(_ input: text.View, form: Normalization, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, text.Error> {
+    if max_bytes < 0 { return .err(text.Error(kind: .limit, offset: 0)) }
+    let raw = text.bytes(input)
+    var ascii = true
+    for i in 0..<raw.count { if raw[i] >= 0x80 { ascii = false; break } }
+    if ascii {
+        if raw.count > max_bytes { return .err(text.Error(kind: .limit, offset: max_bytes)) }
+        return text.share(text.copy(input, allocator: allocator)?)
+    }
+    var compatibility = false
+    var composing = false
+    switch form {
+    case .nfc: composing = true
+    case .nfd: {}
+    case .nfkc: compatibility = true; composing = true
+    case .nfkd: compatibility = true
+    }
+    var scalars = filled<u32>(0, 0, allocator)?
+    var offset = 0
+    while offset < text.byte_count(input) {
+        let scalar = text.scalar_at(input, at: offset)?
+        decompose(&scalars, u32(scalar.value), compatibility)?
+        offset = scalar.next
+    }
+    order(&scalars, allocator)?
+    if composing { compose(&scalars) }
+    var output = text.make_mutable(capacity: 0, allocator: allocator)?
+    let values = scalars.span()
+    for i in 0..<values.count { append_bounded(&output, values[i], max_bytes)? }
+    return text.share(consume output)
+}
+public func case_fold(_ input: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, text.Error> {
+    if max_bytes < 0 { return .err(text.Error(kind: .limit, offset: 0)) }
+    var output = text.make_mutable(capacity: 0, allocator: allocator)?
+    var offset = 0
+    let table = fold_mappings()
+    while offset < text.byte_count(input) {
+        let scalar = text.scalar_at(input, at: offset)?
+        if scalar.value < '\u{80}' {
+            var value = u32(scalar.value)
+            if scalar.value >= 'A' && scalar.value <= 'Z' { value += 32 }
+            append_bounded(&output, value, max_bytes)?
+        } else {
+            let mapping = lookup(table, u32(scalar.value))
+            if mapping.count == 0 { append_bounded(&output, u32(scalar.value), max_bytes)? }
+            else { for i in 0..<mapping.count { append_bounded(&output, mapped_scalar(mapping.start + i), max_bytes)? } }
+        }
+        offset = scalar.next
+    }
+    return text.share(consume output)
+}
+public func caseless_key(_ input: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, text.Error> {
+    let decomposed = normalize(input, form: .nfd, max_bytes: max_bytes, allocator: allocator)?
+    let folded = case_fold(decomposed.view(), max_bytes: max_bytes, allocator: allocator)?
+    return normalize(folded.view(), form: .nfd, max_bytes: max_bytes, allocator: allocator)
+}
+public func equal_canonical(_ a: text.View, _ b: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<Bool, text.Error> {
+    let left = normalize(a, form: .nfd, max_bytes: max_bytes, allocator: allocator)?
+    let right = normalize(b, form: .nfd, max_bytes: max_bytes, allocator: allocator)?
+    return .ok(text.equal(left.view(), right.view()))
+}
+public func equal_caseless(_ a: text.View, _ b: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<Bool, text.Error> {
+    let left = caseless_key(a, max_bytes: max_bytes, allocator: allocator)?
+    let right = caseless_key(b, max_bytes: max_bytes, allocator: allocator)?
+    return .ok(text.equal(left.view(), right.view()))
+}
+public func contains_caseless(_ haystack: text.View, _ needle: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<Bool, text.Error> {
+    let left = caseless_key(haystack, max_bytes: max_bytes, allocator: allocator)?
+    let right = caseless_key(needle, max_bytes: max_bytes, allocator: allocator)?
+    switch text.find(left.view(), right.view(), from: 0, allocator: allocator)? {
+    case .none: return .ok(false)
+    case .some(_): return .ok(true)
+    }
+}

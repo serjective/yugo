@@ -1,0 +1,48 @@
+import core
+import simd
+import math
+
+// SplitMix64: every multiplication/addition in the mixer intentionally wraps.
+const splitmix_increment: u64 = 0x9E3779B97F4A7C15
+const splitmix_first: u64 = 0xBF58476D1CE4E5B9
+const splitmix_second: u64 = 0x94D049BB133111EB
+const uniform_scale: f64 = 1.0 / 9007199254740992.0
+const tau: f64 = 6.283185307179586476925286766559
+
+func mix_bits(_ value: u64) -> u64 {
+    var mixed = value
+    mixed = (mixed ^ (mixed >> 30)) &* splitmix_first
+    mixed = (mixed ^ (mixed >> 27)) &* splitmix_second
+    return mixed ^ (mixed >> 31)
+}
+
+struct Sampler {
+    private var state_: u64
+
+    static func seeded(_ seed: u64) -> Sampler {
+        return Sampler(state_: seed)
+    }
+
+    mutating func next_word() -> u64 {
+        self.state_ = self.state_ &+ splitmix_increment
+        return mix_bits(self.state_)
+    }
+
+    // The top 53 bits map exactly into [0, 1); never round up to one.
+    mutating func uniform() -> f64 {
+        return f64(self.next_word() >> 11) * uniform_scale
+    }
+
+    // A fixed amount of work: no rejection loop or scheduling-dependent state.
+    mutating func unit_direction() -> Vec3 {
+        let z = 1.0 - 2.0 * self.uniform()
+        let angle = tau * self.uniform()
+        let radius = core.sqrt(core.max(0.0, 1.0 - z * z))
+        return [radius * math.cos(angle), radius * math.sin(angle), z]
+    }
+}
+
+func sample_stream(_ seed: u64, _ pixel: Int, _ sample: Int) -> Sampler {
+    let pixel_seed = mix_bits(seed &+ (u64(pixel) &* splitmix_increment))
+    return Sampler.seeded(mix_bits(pixel_seed &+ (u64(sample) &* splitmix_first)))
+}

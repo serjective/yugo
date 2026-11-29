@@ -1,0 +1,133 @@
+import core
+import net
+import system
+import raw
+import test
+import sync
+
+unsafe func ankara_no_allocation(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void { return nil }
+unsafe func ankara_no_deallocation(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {}
+unsafe func ankara_no_destroy(_ context: *mut Void) {}
+func belgrade_address() -> net.SocketAddress {
+    return .ip(.v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 67)))
+}
+func ankara_step(_ request: test.NetworkRequest, _ reply: test.NetworkReply) -> test.NetworkStep {
+    return test.NetworkStep(request: request, reply: reply, input: .none)
+}
+func mostar_data(_ text: StaticString) -> sync.Array<u8> { return test.network_bytes(core.string_bytes(text)) }
+func izmir_error(_ kind: system.ErrorKind) -> Optional<system.Error> { return .some(system.Error(kind: kind, native_code: 0)) }
+
+@test func sarajevo_scripted_short_writes_and_deadline_release_the_socket() {
+    let ankara = belgrade_address()
+    let steps = [
+        ankara_step(test.NetworkRequest(operation: .open), test.NetworkReply(result: 67, data: .none)),
+        ankara_step(test.NetworkRequest(operation: .connect, socket: 67, address: .some(ankara)), test.network_reply()),
+        test.NetworkStep(request: test.NetworkRequest(operation: .send, socket: 67), reply: test.NetworkReply(result: 2, data: .none), input: .some(mostar_data("burek"))),
+        test.NetworkStep(request: test.NetworkRequest(operation: .send, socket: 67), reply: test.NetworkReply(result: 3, data: .none), input: .some(mostar_data("rek"))),
+        ankara_step(test.NetworkRequest(operation: .receive, socket: 67, number: 3), test.NetworkReply(data: .none, error: izmir_error(.would_block))),
+        ankara_step(test.NetworkRequest(operation: .wait, socket: 67, number: 67, flags: 1), test.NetworkReply(data: .none, elapsed_nanoseconds: 67)),
+        ankara_step(test.NetworkRequest(operation: .receive, socket: 67, number: 3), test.NetworkReply(data: .none, error: izmir_error(.would_block)))
+    ]
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    provide net.Network = network {
+        provide system.Clock = clock {
+            var edirne = test.expect_ok(net.connect(ankara, allocator: core.allocator()))
+            test.expect_ok(edirne.write_all(core.string_bytes("burek")))
+            var nis: [u8; 3] = [0; 3]
+            test.expect_equal(test.expect_err(edirne.read(core.write_span(&nis), timeout_nanoseconds: 67)).kind, system.ErrorKind.timed_out)
+        }
+    }
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67), "stream drops after a deadline")
+    test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 67)
+}
+@test func edirne_pending_connect_requires_a_connected_peer_after_readiness() {
+    let ankara = belgrade_address()
+    let steps = [
+        ankara_step(test.NetworkRequest(operation: .open), test.NetworkReply(result: 67, data: .none)),
+        ankara_step(test.NetworkRequest(operation: .connect, socket: 67, address: .some(ankara)), test.NetworkReply(data: .none, error: izmir_error(.would_block))),
+        ankara_step(test.NetworkRequest(operation: .wait, socket: 67, number: 67, flags: 2), test.NetworkReply(data: .none, elapsed_nanoseconds: 10)),
+        ankara_step(test.NetworkRequest(operation: .finish_connect, socket: 67), test.network_reply()),
+        ankara_step(test.NetworkRequest(operation: .peer_address, socket: 67), test.NetworkReply(data: .none, error: izmir_error(.not_connected))),
+        ankara_step(test.NetworkRequest(operation: .wait, socket: 67, number: 57, flags: 2), test.NetworkReply(result: 2, data: .none, elapsed_nanoseconds: 1)),
+        ankara_step(test.NetworkRequest(operation: .finish_connect, socket: 67), test.network_reply()),
+        ankara_step(test.NetworkRequest(operation: .peer_address, socket: 67), test.NetworkReply(address: .some(ankara), data: .none))
+    ]
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    provide net.Network = network { provide system.Clock = clock {
+        var sarajevo = test.expect_ok(net.connect(ankara, timeout_nanoseconds: 67, allocator: core.allocator()))
+        test.expect_equal(network.remaining(), 0)
+        test.expect_ok(sarajevo.close())
+        test.expect_equal(test.expect_err(sarajevo.close()).kind, system.ErrorKind.bad_descriptor)
+    } }
+    test.expect_true(network.released(67), "connect owner released once")
+    test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 11)
+}
+@test func mostar_datagrams_preserve_source_truncation_and_empty_payloads() {
+    let ankara = belgrade_address()
+    let steps = [
+        ankara_step(test.NetworkRequest(operation: .open, kind: .datagram), test.NetworkReply(result: 67, data: .none)),
+        ankara_step(test.NetworkRequest(operation: .bind, socket: 67, address: .some(ankara)), test.network_reply()),
+        ankara_step(test.NetworkRequest(operation: .receive, socket: 67, number: 3, flags: 1), test.NetworkReply(result: 3, address: .some(ankara), data: .some(mostar_data("bur")), truncated: true)),
+        ankara_step(test.NetworkRequest(operation: .receive, socket: 67, number: 0, flags: 1), test.NetworkReply(address: .some(ankara), data: .none))
+    ]
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    provide net.Network = network {
+        var edirne = test.expect_ok(net.bind_datagram(ankara, allocator: core.allocator()))
+        var nis: [u8; 3] = [0; 3]
+        let received = test.expect_ok(edirne.try_receive(core.write_span(&nis)))
+        test.expect_equal(received.count, 3)
+        test.expect_true(test.expect_some(received.source) == ankara, "datagram source")
+        test.expect_true(received.truncated, "truncation is distinct from a complete datagram")
+        test.expect_equal(nis[0], 98)
+        var empty: [u8; 0] = []
+        let zero = test.expect_ok(edirne.try_receive(core.write_span(&empty)))
+        test.expect_equal(zero.count, 0)
+        test.expect_false(zero.truncated, "empty datagram has no discarded bytes")
+    }
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67), "datagram owner released")
+}
+@test func kotor_listener_transfers_accepted_stream_ownership() {
+    let ankara = belgrade_address()
+    let steps = [
+        ankara_step(test.NetworkRequest(operation: .open), test.NetworkReply(result: 67, data: .none)),
+        ankara_step(test.NetworkRequest(operation: .bind, socket: 67, address: .some(ankara)), test.network_reply()),
+        ankara_step(test.NetworkRequest(operation: .listen, socket: 67, number: 128), test.network_reply()),
+        ankara_step(test.NetworkRequest(operation: .accept, socket: 67), test.NetworkReply(result: 68, address: .some(ankara), data: .none)),
+        ankara_step(test.NetworkRequest(operation: .receive, socket: 68, number: 1), test.network_reply())
+    ]
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    provide net.Network = network {
+        var edirne = test.expect_ok(net.listen(ankara, allocator: core.allocator()))
+        var net.AcceptedStream(stream: sarajevo, peer: peer) = test.expect_ok(edirne.try_accept(allocator: core.allocator()))
+        test.expect_true(peer == ankara, "accepted peer")
+        test.expect_ok(edirne.close())
+        var nis: [u8; 1] = [0]
+        test.expect_equal(test.expect_ok(sarajevo.try_read(core.write_span(&nis))), 0)
+    }
+    test.expect_equal(network.remaining(), 0)
+    test.expect_true(network.released(67), "listener released")
+    test.expect_true(network.released(68), "accepted stream released independently")
+}
+@test func plovdiv_script_mismatch_and_owner_allocation_do_not_consume_open() {
+    let steps = [ankara_step(test.NetworkRequest(operation: .open), test.NetworkReply(result: 67, data: .none))]
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let network = test.expect_ok(test.scripted_network(core.read_span(steps), clock: clock))
+    test.expect_equal(test.expect_err(network.open(family: .ipv6, kind: .stream, allocator: core.allocator())).kind, system.ErrorKind.invalid)
+    test.expect_equal(network.remaining(), 1)
+    unsafe {
+        let allocator = test.expect_some(core.make_allocator(nil, allocate: ankara_no_allocation, deallocate: ankara_no_deallocation, destroy: ankara_no_destroy))
+        test.expect_equal(test.expect_err(network.open(family: .ipv4, kind: .stream, allocator: allocator)).kind, system.ErrorKind.allocation)
+        let native = net.os_network()
+        test.expect_equal(test.expect_err(native.open(family: .ipv4, kind: .stream, allocator: allocator)).kind, system.ErrorKind.allocation)
+    }
+    test.expect_equal(network.remaining(), 1)
+    var edirne = test.expect_ok(network.open(family: .ipv4, kind: .stream, allocator: core.allocator()))
+    test.expect_ok(edirne.close())
+    test.expect_equal(network.remaining(), 0)
+}

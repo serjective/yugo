@@ -1,0 +1,14 @@
+import core
+
+func main() {
+    var values = core.buffer<Int>(capacity: 4)
+    for value in 0..<4 { values.append(value) }
+    let array = core.freeze<Int>(consume values)
+    var copy = core.copy_to_buffer<Int>(array)
+    copy.append(67)
+    let writable = copy.mutable_span()
+    writable[0] = 67
+    print(copy.count()) // 5
+    print(array.count()) // 4
+    print(array.at(0).pointee) // 0: the explicit copy has separate element storage.
+}

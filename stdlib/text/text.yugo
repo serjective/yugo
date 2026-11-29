@@ -1,0 +1,563 @@
+import core
+import builtin
+
+public enum ErrorKind: core.Equatable, core.Format { case invalid_utf8; case invalid_scalar; case bounds; case allocation; case invalid_integer; case overflow; case limit; case invalid_float }
+public struct Error: core.Equatable, core.Format { public let kind: ErrorKind; public let offset: Int }
+@verify
+func failure(_ kind: ErrorKind, _ offset: Int) -> Error
+    ensures result.kind == kind && result.offset == offset
+{ return Error(kind: kind, offset: offset) }
+public struct ByteRange: core.Equatable, core.Format { public let start: Int; public let end: Int }
+public scoped struct View: core.Format, core.KeyEquivalent {
+    public typealias Key = String
+    private let data_: ReadSpan<u8>
+    invariant utf8(snapshot(self.data_))
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return sink.put(self.data_)
+    }
+    public func hash_into(_ state: inout core.Hasher) { state.combine_bytes(self.data_) }
+    public func matches(_ key: borrowing String) -> Bool { return equal(self, key.view()) }
+}
+public struct ScalarStep: core.Equatable, core.Format { public let value: Char; public let next: Int }
+
+public spec func fails_within<T>(_ outcome: Result<T, Error>, _ count: MathInt) -> Bool {
+    switch outcome {
+    case .ok(_): return true
+    case .err(let problem): return 0 <= MathInt(problem.offset) && MathInt(problem.offset) < count
+    }
+}
+public spec func decoded(_ outcome: Result<ScalarStep, Error>, _ s: Seq<u8>, _ i: MathInt) -> Bool {
+    switch outcome {
+    case .ok(let step):
+        return 0 <= i && i < s.count && MathInt(step.next) == i + lead_length(core.byte_at(s, i)) &&
+            MathInt(step.value) == encoded_value(s, i, lead_length(core.byte_at(s, i)))
+    case .err(_):
+        return true
+    }
+}
+@verify
+public func decode_scalar(_ data: ReadSpan<u8>, at offset: Int) -> Result<ScalarStep, Error>
+    ensures core.succeeded(result) == scalar_encoded(snapshot(data), MathInt(offset), MathInt(data.count))
+    ensures decoded(result, snapshot(data), MathInt(offset))
+    ensures 0 <= offset && offset < data.count ==> fails_within(result, MathInt(data.count))
+{
+    if offset < 0 || offset >= data.count { return .err(failure(.bounds, offset)) }
+    let first = UInt(data[offset])
+    if first < 0x80 { return .ok(ScalarStep(value: Char(first), next: offset + 1)) }
+    var length = 0
+    var scalar: UInt = 0
+    var minimum: UInt = 0
+    if first >= 0xC2 && first <= 0xDF { length = 2; scalar = first - 0xC0; minimum = 0x80 }
+    else if first >= 0xE0 && first <= 0xEF { length = 3; scalar = first - 0xE0; minimum = 0x800 }
+    else if first >= 0xF0 && first <= 0xF4 { length = 4; scalar = first - 0xF0; minimum = 0x10000 }
+    else { return .err(failure(.invalid_utf8, offset)) }
+    if length > data.count - offset { return .err(failure(.invalid_utf8, offset)) }
+    for i in 1..<length
+        invariant forall (k: MathInt) {
+            1 <= k && k < MathInt(i) ==>
+                is_continuation(core.byte_at(snapshot(data), MathInt(offset) + k))
+        }
+        invariant MathInt(scalar) == encoded_value(snapshot(data), MathInt(offset), MathInt(i))
+    {
+        let byte = UInt(data[offset + i])
+        if byte < 0x80 || byte > 0xBF { return .err(failure(.invalid_utf8, offset + i)) }
+        scalar = scalar * 64 + (byte - 0x80)
+    }
+    if scalar < minimum || scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF) {
+        return .err(failure(.invalid_utf8, offset))
+    }
+    return .ok(ScalarStep(value: Char(scalar), next: offset + length))
+}
+@verify
+public func validate(_ data: ReadSpan<u8>) -> Result<View, Error> from data
+    ensures core.succeeded(result) == utf8(snapshot(data))
+    ensures core.succeeded(result) ==> ok_content(result) == snapshot(data)
+    ensures fails_within(result, MathInt(data.count))
+{
+    var offset = 0
+    proof {
+        utf8_empty(snapshot(data), 0)
+        if utf8(snapshot(data)) {
+            utf8_start(snapshot(data))
+        }
+    }
+    while offset < data.count
+        invariant 0 <= offset && offset <= data.count
+        invariant utf8_range(snapshot(data), 0, MathInt(offset))
+        invariant utf8(snapshot(data)) ==> boundary(snapshot(data), MathInt(offset))
+        decreases MathInt(data.count) - MathInt(offset)
+    {
+        if data[offset] < 0x80 {
+            var run = offset + 1
+            if data.count - run >= 16 {
+                run = builtin.find_non_ascii(data, run)
+            }
+            proof {
+                utf8_ascii_run(snapshot(data), 0, MathInt(offset), MathInt(run))
+                if utf8(snapshot(data)) {
+                    utf8_after_ascii(snapshot(data), MathInt(run))
+                }
+            }
+            offset = run
+        } else {
+            proof {
+                if utf8(snapshot(data)) {
+                    utf8_at(snapshot(data), MathInt(offset))
+                }
+            }
+            switch decode_scalar(data, at: offset) {
+            case .err(let problem):
+                return .err(problem)
+            case .ok(let step):
+                proof {
+                    utf8_extend(snapshot(data), 0, MathInt(offset))
+                }
+                offset = step.next
+            }
+        }
+    }
+    return .ok(View(data_: data))
+}
+public func literal(_ value: borrowing StaticString) -> View from value {
+    return View(data_: core.string_bytes(value))
+}
+public spec func content(_ value: View) -> Seq<u8> { return snapshot(value.data_) }
+public spec func ok_content(_ outcome: Result<View, Error>) -> Seq<u8> {
+    switch outcome {
+    case .ok(let value): return content(value)
+    case .err(_): return b""
+    }
+}
+@verify
+public func bytes(_ value: View) -> ReadSpan<u8> from value
+    ensures snapshot(result) == content(value)
+{ return value.data_ }
+@verify
+public func byte_count(_ value: View) -> Int
+    ensures MathInt(result) == content(value).count
+{ return value.data_.count }
+@verify
+public func is_scalar_boundary(_ value: View, at offset: Int) -> Bool
+    ensures result == boundary(content(value), MathInt(offset))
+{
+    if offset < 0 || offset > value.data_.count { return false }
+    return offset == value.data_.count || value.data_[offset] < 0x80 || value.data_[offset] >= 0xC0
+}
+@verify
+public func slice(_ value: View, range: ByteRange) -> Result<View, Error> from value
+    ensures core.succeeded(result) == (range.start <= range.end &&
+        boundary(content(value), MathInt(range.start)) && boundary(content(value), MathInt(range.end)))
+    ensures core.succeeded(result) ==>
+        ok_content(result) == content(value).subrange(MathInt(range.start), MathInt(range.end))
+{
+    if range.end < range.start || !is_scalar_boundary(value, at: range.start) || !is_scalar_boundary(value, at: range.end) {
+        return .err(failure(.bounds, range.start))
+    }
+    proof {
+        utf8_slice(content(value), MathInt(range.start), MathInt(range.end))
+    }
+    return .ok(View(data_: builtin.slice_read<u8>(value.data_, range.start, range.end - range.start)))
+}
+public func scalar_at(_ value: View, at offset: Int) -> Result<ScalarStep, Error> { return decode_scalar(value.data_, at: offset) }
+public func scalar_count(_ value: View) -> Int {
+    var count = 0
+    var offset = 0
+    let data = value.data_
+    while offset < data.count {
+        if data[offset] < 0x80 {
+            var run = offset + 1
+            if data.count - run >= 16 {
+                run = builtin.find_non_ascii(data, run)
+            }
+            count += run - offset
+            offset = run
+        } else {
+            // The private View constructor guarantees that this cannot fail.
+            switch decode_scalar(data, at: offset) {
+            case .ok(let scalar): offset = scalar.next; count += 1
+            case .err(_): builtin.trap("invalid text.View")
+            }
+        }
+    }
+    return count
+}
+@verify
+public func equal(_ a: View, _ b: View) -> Bool
+    ensures result == (content(a) == content(b))
+{ return builtin.bytes_equal(a.data_, b.data_) }
+
+public struct MutableString: core.Hashable, core.Format, core.Sink {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return sink.put(self.data_.span()) }
+    public mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        switch validate(bytes) {
+        case .err(_): return .err(core.FormatError(code: 1))
+        case .ok(let text):
+            switch self.append(text) {
+            case .ok(_): return .ok(())
+            case .err(_): return .err(core.FormatError(code: 2))
+            }
+        }
+    }
+    public mutating func append_format<F: ?Owned & core.Format>(_ value: F) -> Result<(), Error> {
+        let sink = MutRef<any core.Sink>(inout self)
+        switch value.format(&sink.pointee) {
+        case .ok(_): return .ok(())
+        case .err(let problem):
+            if problem.code == 1 { return .err(failure(.invalid_utf8, 0)) }
+            return .err(failure(.allocation, 0))
+        }
+    }
+    public func equals(_ other: borrowing Self) -> Bool { return equal(self.view(), other.view()) }
+    public func hash_into(_ state: inout core.Hasher) { state.combine_bytes(bytes(self.view())) }
+    private var data_: core.Buffer<u8>
+    invariant utf8(core.contents(self.data_))
+    @verify
+    public func byte_count() -> Int
+        ensures MathInt(result) == string_content(self).count
+    { return self.data_.count() }
+    public func capacity() -> Int { return self.data_.capacity() }
+    public func allocator() -> Allocator { return self.data_.allocator() }
+    @verify
+    public func view() -> View from self
+        ensures content(result) == string_content(self)
+    { return View(data_: self.data_.span()) }
+    public mutating func reserve(capacity: Int) -> Result<(), Error> {
+        if capacity < 0 { return .err(failure(.bounds, capacity)) }
+        if !self.data_.try_reserve(capacity: capacity) { return .err(failure(.allocation, 0)) }
+        return .ok(())
+    }
+    @verify
+    public mutating func append(_ value: View) -> Result<(), Error>
+        modifies self
+        ensures core.succeeded(result) ==>
+            string_content(self).count == string_content(old(self)).count + content(value).count
+        ensures core.succeeded(result) ==> forall (i: MathInt) {
+            0 <= i && i < string_content(old(self)).count ==>
+                trigger(core.byte_at(string_content(self), i)) == core.byte_at(string_content(old(self)), i)
+        }
+        ensures core.succeeded(result) ==> forall (i: MathInt) {
+            string_content(old(self)).count <= i && i < string_content(self).count ==>
+                trigger(core.byte_at(string_content(self), i)) ==
+                    core.byte_at(content(value), i - string_content(old(self)).count)
+        }
+        ensures !core.succeeded(result) ==> self == old(self)
+    {
+        ghost let before = string_content(self)
+        if !core.try_append_bytes(&self.data_, value.data_) { return .err(failure(.allocation, 0)) }
+        proof {
+            utf8_joined(string_content(self), before, content(value))
+        }
+        return .ok(())
+    }
+    public mutating func append_literal(_ value: StaticString) -> Result<(), Error> { return self.append(literal(value)) }
+    @verify
+    public mutating func append_scalar(_ character: Char) -> Result<(), Error>
+        modifies self
+        ensures core.succeeded(result) ==> string_content(self).count ==
+            string_content(old(self)).count + encoding_length(MathInt(character))
+        ensures core.succeeded(result) ==> forall (i: MathInt) {
+            0 <= i && i < string_content(old(self)).count ==>
+                trigger(core.byte_at(string_content(self), i)) == core.byte_at(string_content(old(self)), i)
+        }
+        ensures core.succeeded(result) ==> scalar_encoded(string_content(self),
+            string_content(old(self)).count, string_content(self).count)
+        ensures core.succeeded(result) ==>
+            lead_length(core.byte_at(string_content(self), string_content(old(self)).count)) ==
+                encoding_length(MathInt(character))
+        ensures core.succeeded(result) ==> encoded_value(string_content(self),
+            string_content(old(self)).count, encoding_length(MathInt(character))) ==
+                MathInt(character)
+        ensures !core.succeeded(result) ==> self == old(self)
+    {
+        let value = u32(character)
+        var first: u8 = 0
+        var second: u8 = 0
+        var third: u8 = 0
+        var fourth: u8 = 0
+        var count = 1
+        if value < 0x80 { first = u8(value) }
+        else if value < 0x800 {
+            count = 2; first = u8(u32(0xC0) + value / 64); second = u8(u32(0x80) + value % 64)
+        } else if value < 0x10000 {
+            count = 3; first = u8(u32(0xE0) + value / 4096); second = u8(u32(0x80) + value / 64 % 64); third = u8(u32(0x80) + value % 64)
+        } else {
+            count = 4; first = u8(u32(0xF0) + value / 262144); second = u8(u32(0x80) + value / 4096 % 64); third = u8(u32(0x80) + value / 64 % 64); fourth = u8(u32(0x80) + value % 64)
+        }
+        let encoded: [u8; 4] = [first, second, third, fourth]
+        ghost let base = string_content(self).count
+        let span = core.read_span<u8, 4>(encoded)
+        let piece = builtin.slice_read<u8>(span, 0, count)
+        proof {
+            utf8_single(snapshot(piece))
+        }
+        let outcome = self.append(View(data_: piece))
+        proof {
+            if core.succeeded(outcome) {
+                assert(core.byte_at(string_content(self), base) == MathInt(encoded[0]))
+                if count >= 2 {
+                    assert(core.byte_at(string_content(self), base + 1) == MathInt(encoded[1]))
+                }
+                if count >= 3 {
+                    assert(core.byte_at(string_content(self), base + 2) == MathInt(encoded[2]))
+                }
+                if count == 4 {
+                    assert(core.byte_at(string_content(self), base + 3) == MathInt(encoded[3]))
+                }
+            }
+        }
+        return outcome
+    }
+    public mutating func clear() { self.data_.clear() }
+    public mutating func truncate(at offset: Int) -> Result<(), Error> {
+        if !is_scalar_boundary(self.view(), at: offset) { return .err(failure(.bounds, offset)) }
+        self.data_.truncate(count: offset)
+        return .ok(())
+    }
+    public mutating func replace(range: ByteRange, with replacement: View) -> Result<(), Error> {
+        let current = self.view()
+        let prefix = slice(current, range: ByteRange(start: 0, end: range.start))?
+        let suffix = slice(current, range: ByteRange(start: range.end, end: byte_count(current)))?
+        if range.end < range.start { return .err(failure(.bounds, range.start)) }
+        let remaining = self.byte_count() - (range.end - range.start)
+        if byte_count(replacement) > 9223372036854775807 - remaining { return .err(failure(.overflow, 0)) }
+        let allocator = self.allocator()
+        var next = make_mutable(capacity: remaining + byte_count(replacement), allocator: allocator)?
+        next.append(prefix)?; next.append(replacement)?; next.append(suffix)?
+        // Whole-value assignment preserves the no-partial-move language contract.
+        self = consume next
+        return .ok(())
+    }
+}
+public spec func string_content(_ value: MutableString) -> Seq<u8> {
+    return core.contents(value.data_)
+}
+public struct String: core.Hashable, core.Format {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return sink.put(bytes(self.view())) }
+    public func equals(_ other: borrowing Self) -> Bool { return equal(self.view(), other.view()) }
+    public func hash_into(_ state: inout core.Hasher) { state.combine_bytes(bytes(self.view())) }
+    private let owner_: Shared<MutableString>
+    public func view() -> View from self { return self.owner_.pointee.view() }
+    public func byte_count() -> Int { return self.owner_.pointee.byte_count() }
+    public func allocator() -> Allocator { return self.owner_.pointee.allocator() }
+}
+public spec func ok_string_content(_ outcome: Result<MutableString, Error>) -> Seq<u8> {
+    switch outcome {
+    case .ok(let value): return string_content(value)
+    case .err(_): return b""
+    }
+}
+@verify
+public func make_mutable(capacity: Int, allocator: borrowing Allocator) -> Result<MutableString, Error>
+    ensures core.succeeded(result) ==> ok_string_content(result).count == 0
+{
+    if capacity < 0 { return .err(failure(.bounds, capacity)) }
+    switch core.try_buffer<u8>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(failure(.allocation, 0))
+    case .some(let data):
+        proof {
+            utf8_empty(core.contents(data), 0)
+        }
+        return .ok(MutableString(data_: consume data))
+    }
+}
+public func mutable_string(capacity: Int) -> Result<MutableString, Error> {
+    let allocator = core.allocator()
+    return make_mutable(capacity: capacity, allocator: allocator)
+}
+@inline public func from_buffer(_ data: core.Buffer<u8>) -> Result<MutableString, (Error, core.Buffer<u8>)> {
+    let span = data.span()
+    switch validate(span) {
+    case .err(let error): return .err((error, consume data))
+    case .ok(_): return .ok(MutableString(data_: consume data))
+    }
+}
+public func copy(_ value: View, allocator: borrowing Allocator) -> Result<MutableString, Error> {
+    var result = make_mutable(capacity: byte_count(value), allocator: allocator)?
+    result.append(value)?
+    return .ok(consume result)
+}
+public func from_utf8(_ data: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<MutableString, Error> {
+    let view = validate(data)?
+    return copy(view, allocator: allocator)
+}
+@inline public func freeze(_ value: MutableString) -> Result<String, MutableString> {
+    let allocator = value.allocator()
+    switch core.try_shared<MutableString>(consume value, allocator: allocator) {
+    case .err(let original): return .err(consume original)
+    case .ok(let owner): return .ok(String(owner_: consume owner))
+    }
+}
+// For sync's conversions between String and sync.String, which exchange the owner without
+// copying bytes.
+package func string_owner(_ value: String) -> Shared<MutableString> {
+    let owner = value.owner_
+    return consume owner
+}
+package func string_of_owner(_ owner: Shared<MutableString>) -> String {
+    return String(owner_: consume owner)
+}
+public func share(_ value: MutableString) -> Result<String, Error> {
+    switch freeze(consume value) {
+    case .err(_): return .err(failure(.allocation, 0))
+    case .ok(let result): return .ok(result)
+    }
+}
+public func string(_ value: StaticString) -> Result<String, Error> {
+    let allocator = core.allocator()
+    return share(copy(literal(value), allocator: allocator)?)
+}
+public struct ScalarIterator {
+    private let source_: String
+    private var offset_: Int
+    public mutating func next() -> Optional<Char> {
+        if self.offset_ == self.source_.byte_count() { return .none }
+        switch scalar_at(self.source_.view(), at: self.offset_) {
+        case .err(_): builtin.trap("invalid scalar iterator")
+        case .ok(let scalar): self.offset_ = scalar.next; return .some(scalar.value)
+        }
+    }
+}
+public func scalars(_ value: borrowing String) -> ScalarIterator { return ScalarIterator(source_: value, offset_: 0) }
+
+// Appending never changes existing bytes or frees old storage, so shared-borrow append
+// preserves all earlier views until the region ends.
+public noncopyable scoped struct LocalString {
+    private let region_: core.RegionHandle
+    private let header_: *mut LocalStringHeader
+    public func view() -> View from self {
+        unsafe {
+            let bytes = builtin.raw_as_const<u8>(self.header_.pointee.bytes)
+            let span = builtin.raw_anchored_read_span<u8, LocalString>(
+                bytes, self, self.header_.pointee.count)
+            return View(data_: span)
+        }
+    }
+    public func byte_count() -> Int {
+        unsafe {
+            return self.header_.pointee.count
+        }
+    }
+    public func is_empty() -> Bool {
+        return self.byte_count() == 0
+    }
+    public func try_append(_ value: View) -> Bool {
+        unsafe {
+            return local_string_append(self.region_, self.header_, value.data_)
+        }
+    }
+    public func append(_ value: View) {
+        if !self.try_append(value) {
+            builtin.trap("region allocation failed")
+        }
+    }
+    public func append_format<F: ?Owned & core.Format>(_ value: F) -> Result<(), Error> {
+        unsafe {
+            var sink = LocalStringSink(target_: &self)
+            let erased = MutRef<any core.Sink>(inout sink)
+            switch value.format(&erased.pointee) {
+            case .ok(_): return .ok(())
+            case .err(let problem):
+                if problem.code == 1 { return .err(failure(.invalid_utf8, 0)) }
+                return .err(failure(.allocation, 0))
+            }
+        }
+    }
+}
+struct LocalStringHeader {
+    var bytes: *mut u8
+    var count: Int
+    var capacity: Int
+}
+// A LocalString holds views (its region), so it cannot be erased to `any core.Sink`: formatting
+// writes through this owned sink, which reaches the string by a raw pointer.
+struct LocalStringSink: core.Sink {
+    let target_: *LocalString
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        switch validate(bytes) {
+        case .err(_): return .err(core.FormatError(code: 1))
+        case .ok(let text):
+            unsafe {
+                if !self.target_.pointee.try_append(text) {
+                    return .err(core.FormatError(code: 2))
+                }
+            }
+            return .ok(())
+        }
+    }
+}
+unsafe func local_string_append(
+    _ region: borrowing core.RegionHandle,
+    _ header: *mut LocalStringHeader,
+    _ bytes: ReadSpan<u8>
+) -> Bool {
+    let count = header.pointee.count
+    let more = bytes.count
+    if more == 0 {
+        return true
+    }
+    if more > Int.max_value - count {
+        return false
+    }
+    let needed = count + more
+    let capacity = header.pointee.capacity
+    if needed > capacity {
+        var grown = Int.max_value
+        if capacity <= Int.max_value / 2 {
+            grown = capacity * 2
+        }
+        if grown < needed {
+            grown = needed
+        }
+        if grown < 16 {
+            grown = 16
+        }
+        let old = header.pointee.bytes
+        if old != nil && region.extend_bytes(old, from: capacity, to: grown) {
+            header.pointee.capacity = grown
+        } else {
+            let moved = region.allocate_bytes(count: grown, alignment: 1)
+            if moved == nil {
+                return false
+            }
+            if count > 0 {
+                builtin.raw_copy_bytes(moved, builtin.raw_as_const<u8>(old), count)
+            }
+            header.pointee.bytes = moved
+            header.pointee.capacity = grown
+        }
+    }
+    builtin.raw_copy_bytes(
+        builtin.raw_offset<u8>(header.pointee.bytes, count),
+        builtin.raw_span_base<u8>(bytes),
+        more
+    )
+    header.pointee.count = needed
+    return true
+}
+public func local_string(capacity: Int = 0) -> LocalString uses region {
+    unsafe {
+        let header = builtin.raw_cast<u8, LocalStringHeader>(region.allocate_bytes(
+            count: builtin.raw_size<LocalStringHeader>(),
+            alignment: builtin.raw_alignment<LocalStringHeader>()
+        ))
+        var bytes: *mut u8 = nil
+        var reserved = 0
+        if capacity > 0 {
+            bytes = region.allocate_bytes(count: capacity, alignment: 1)
+            reserved = capacity
+        }
+        if header == nil || (capacity > 0 && bytes == nil) {
+            builtin.trap("region allocation failed")
+        }
+        builtin.raw_initialize<LocalStringHeader>(
+            header,
+            LocalStringHeader(bytes: bytes, count: 0, capacity: reserved)
+        )
+        return LocalString(region_: region, header_: header)
+    }
+}
+public func local_copy(_ value: View) -> LocalString uses region {
+    let result = local_string(capacity: value.data_.count)
+    result.append(value)
+    return consume result
+}

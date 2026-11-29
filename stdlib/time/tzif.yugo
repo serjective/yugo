@@ -1,0 +1,141 @@
+import core
+
+struct TzifLayout {
+    let width: Int
+    let transitions: Int
+    let times: Int
+    let indices: Int
+    let types: Int
+    let types_count: Int
+    let names: Int
+    let names_count: Int
+    let standard: Int
+    let standard_count: Int
+    let universal: Int
+    let universal_count: Int
+    let end: Int
+}
+func empty_layout() -> TzifLayout {
+    return TzifLayout(width: 8, transitions: 0, times: 0, indices: 0, types: 0, types_count: 0,
+        names: 0, names_count: 0, standard: 0, standard_count: 0, universal: 0, universal_count: 0, end: 0)
+}
+func tzif_unsigned(_ bytes: ReadSpan<u8>, _ start: Int) -> Int {
+    var value = 0
+    for index in start..<(start + 4) { value = value * 256 + Int(bytes[index]) }
+    return value
+}
+func tzif_signed(_ bytes: ReadSpan<u8>, _ start: Int, _ width: Int) -> Int {
+    // Seed with a sign-extended first octet; every intermediate fits Int.
+    var value = Int(bytes[start])
+    if value >= 128 { value -= 256 }
+    for index in (start + 1)..<(start + width) { value = value * 256 + Int(bytes[index]) }
+    return value
+}
+func tzif_layout(_ bytes: ReadSpan<u8>, _ start: Int, _ width: Int) -> Result<TzifLayout, Error> {
+    if start > bytes.count || bytes.count - start < 44 { return .err(error(.invalid_tzif, bytes.count)) }
+    if bytes[start] != 84 || bytes[start + 1] != 90 || bytes[start + 2] != 105 || bytes[start + 3] != 102 { return .err(error(.invalid_tzif, start)) }
+    for index in (start + 5)..<(start + 20) { if bytes[index] != 0 { return .err(error(.invalid_tzif, index)) } }
+    let universal_count = tzif_unsigned(bytes, start + 20)
+    let standard_count = tzif_unsigned(bytes, start + 24)
+    let leaps = tzif_unsigned(bytes, start + 28)
+    let transitions = tzif_unsigned(bytes, start + 32)
+    let types_count = tzif_unsigned(bytes, start + 36)
+    let names_count = tzif_unsigned(bytes, start + 40)
+    if leaps != 0 { return .err(error(.unsupported_tzif, start + 28)) }
+    if transitions > 4096 || types_count < 1 || types_count > 256 || names_count < 1 || names_count > 4096 { return .err(error(.invalid_tzif, start + 32)) }
+    if (standard_count != 0 && standard_count != types_count) || (universal_count != 0 && universal_count != types_count) { return .err(error(.invalid_tzif, start + 20)) }
+    let times = start + 44
+    let indices = times + transitions * width
+    let types = indices + transitions
+    let names = types + types_count * 6
+    let standard = names + names_count
+    let universal = standard + standard_count
+    let end = universal + universal_count
+    if end > bytes.count { return .err(error(.invalid_tzif, bytes.count)) }
+    return .ok(TzifLayout(width: width, transitions: transitions, times: times, indices: indices, types: types, types_count: types_count,
+        names: names, names_count: names_count, standard: standard, standard_count: standard_count,
+        universal: universal, universal_count: universal_count, end: end))
+}
+func zone_type(_ bytes: ReadSpan<u8>, _ layout: TzifLayout, _ index: Int) -> Result<ZoneType, Error> {
+    return checked_zone_type(bytes, raw_zone_type(bytes, layout, index)?)
+}
+func raw_zone_type(_ bytes: ReadSpan<u8>, _ layout: TzifLayout, _ index: Int) -> Result<ZoneType, Error> {
+    let record = layout.types + index * 6
+    let offset = tzif_signed(bytes, record, 4)
+    let start = layout.names + Int(bytes[record + 5])
+    var end = start
+    while end < layout.names + layout.names_count && bytes[end] != 0 { end += 1 }
+    if end == layout.names + layout.names_count { return .err(error(.invalid_tzif, start)) }
+    return .ok(ZoneType(offset: offset, daylight: bytes[record + 4] == 1, name_start: start, name_count: end - start))
+}
+func checked_zone_type(_ bytes: ReadSpan<u8>, _ value: ZoneType) -> Result<ZoneType, Error> {
+    let start = value.name_start
+    if value.name_count == 3 && bytes[start] == 45 && bytes[start + 1] == 48 && bytes[start + 2] == 48 { return .err(error(.unknown_offset, start)) }
+    return .ok(value)
+}
+func validate_tzif_block(_ bytes: ReadSpan<u8>, _ layout: TzifLayout) -> Result<(), Error> {
+    if bytes[layout.names + layout.names_count - 1] != 0 { return .err(error(.invalid_tzif, layout.names + layout.names_count - 1)) }
+    var previous = Int.min_value
+    for index in 0..<layout.transitions {
+        let position = layout.times + index * layout.width
+        let instant = tzif_signed(bytes, position, layout.width)
+        if index > 0 && instant <= previous { return .err(error(.invalid_tzif, position)) }
+        previous = instant
+        if Int(bytes[layout.indices + index]) >= layout.types_count { return .err(error(.invalid_tzif, layout.indices + index)) }
+    }
+    for index in 0..<layout.types_count {
+        let record = layout.types + index * 6
+        let offset = tzif_signed(bytes, record, 4)
+        if offset < -93599 || offset > 93599 { return .err(error(.unsupported_tzif, record)) }
+        if bytes[record + 4] > 1 || Int(bytes[record + 5]) >= layout.names_count { return .err(error(.invalid_tzif, record + 4)) }
+        var name = layout.names + Int(bytes[record + 5])
+        while name < layout.names + layout.names_count && bytes[name] != 0 { name += 1 }
+        if name == layout.names + layout.names_count { return .err(error(.invalid_tzif, name)) }
+        var standard = false
+        if layout.standard_count > 0 {
+            if bytes[layout.standard + index] > 1 { return .err(error(.invalid_tzif, layout.standard + index)) }
+            standard = bytes[layout.standard + index] == 1
+        }
+        if layout.universal_count > 0 {
+            let universal = bytes[layout.universal + index]
+            if universal > 1 || (universal == 1 && !standard) { return .err(error(.invalid_tzif, layout.universal + index)) }
+        }
+    }
+    return .ok(())
+}
+// Reject leap-corrected TZif rather than silently shifting its instants.
+public func time_zone_tzif(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<TimeZone, Error> {
+    if bytes.count < 44 || bytes.count > 1048576 { return .err(error(.invalid_tzif)) }
+    let version = bytes[4]
+    if version != 0 && version != 50 && version != 51 && version != 52 { return .err(error(.unsupported_tzif, 4)) }
+    var layout = tzif_layout(bytes, 0, 4)?
+    if version == 0 {
+        if layout.end != bytes.count { return .err(error(.invalid_tzif, layout.end)) }
+        validate_tzif_block(bytes, layout)?
+        return owned_zone(bytes, layout, .none, allocator)
+    }
+    let second = layout.end
+    layout = tzif_layout(bytes, second, 8)?
+    if bytes[second + 4] != version { return .err(error(.invalid_tzif, second + 4)) }
+    validate_tzif_block(bytes, layout)?
+    if bytes.count - layout.end < 2 || bytes.count - layout.end > 1026 { return .err(error(.invalid_tzif, layout.end)) }
+    if bytes[layout.end] != 10 || bytes[bytes.count - 1] != 10 { return .err(error(.invalid_tzif, layout.end)) }
+    var future: Optional<PosixRule> = .none
+    if bytes.count > layout.end + 2 {
+        var parser = RuleParser(bytes: bytes, position: layout.end + 1, end: bytes.count - 1, extended: version >= 51)
+        let rule = parser.parse()?
+        if layout.transitions > 0 {
+            let last = tzif_signed(bytes, layout.times + (layout.transitions - 1) * 8, 8)
+            if last >= -62135690399 && last <= 253402394398 {
+                let predicted = rule.type_at(last)
+                let actual = raw_zone_type(bytes, layout, Int(bytes[layout.indices + layout.transitions - 1]))?
+                if predicted.offset != actual.offset || predicted.daylight != actual.daylight || predicted.name_count != actual.name_count { return .err(error(.invalid_tzif, layout.end)) }
+                for index in 0..<actual.name_count {
+                    if bytes[predicted.name_start + index] != bytes[actual.name_start + index] { return .err(error(.invalid_tzif, layout.end)) }
+                }
+            }
+        }
+        future = .some(rule)
+    }
+    return owned_zone(bytes, layout, future, allocator)
+}

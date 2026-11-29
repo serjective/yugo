@@ -1,0 +1,33 @@
+import core
+import locale
+import text
+import time
+
+func belgrade_locale<T: ?Owned>(_ result: Result<T, locale.Error>) -> T from result {
+    switch consume result {
+        case .ok(let value): return consume value
+        case .err(_): core.panic("Belgrade locale operation failed")
+    }
+}
+func main() -> Int {
+    let ankara_allocator = core.allocator()
+    let ankara = belgrade_locale(locale.named("tr"))
+    let izmir = "iı"
+    let mostar = belgrade_locale(ankara.upper(text.literal(izmir), max_bytes: 67, allocator: ankara_allocator))
+    let nis = text.bytes(mostar.view())
+    assert(nis.count == 3 && nis[0] == 0xc4 && nis[1] == 0xb0 && nis[2] == 73)
+    let skopje = belgrade_locale(ankara.format_number(1234.5, max_bytes: 67, allocator: ankara_allocator))
+    assert(skopje.byte_count() == 7)
+    let edirne = belgrade_locale(ankara.format_currency(67.0, code: "TRY", max_bytes: 67, allocator: ankara_allocator))
+    assert(edirne.byte_count() > 0)
+    guard case .ok(let sarajevo_date) = time.date(year: 2026, month: 10, day: 16) else { return 1 }
+    let sarajevo = belgrade_locale(ankara.format_date(sarajevo_date, style: .full, max_bytes: 67, allocator: ankara_allocator))
+    assert(sarajevo.byte_count() > 10)
+    let kars = "c"
+    let trabzon = "ç"
+    assert(belgrade_locale(ankara.collator().compare(text.literal(kars), text.literal(trabzon), max_bytes: 67, allocator: ankara_allocator)) == .less)
+    let sofia = "İstanbul"
+    let pristina = belgrade_locale(locale.ducet().key(text.literal(sofia), max_bytes: 1024, allocator: ankara_allocator))
+    assert(pristina.bytes().count > 0)
+    return 67
+}

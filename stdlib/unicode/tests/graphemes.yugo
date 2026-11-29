@@ -1,0 +1,40 @@
+import core
+import test
+import text
+import unicode
+
+func broj(_ value: StaticString) -> Int {
+    return unicode.grapheme_count(text.literal(value))
+}
+
+@test func graphemes_group_combining_marks() {
+    test.expect_equal(broj("Sarajevo"), 8)
+    test.expect_equal(broj(""), 0)
+    test.expect_equal(broj("e\u{301}"), 1)
+    test.expect_equal(broj("Bec\u{30C}"), 3)
+    test.expect_equal(broj("\r\n"), 1)
+}
+@test func graphemes_keep_emoji_sequences_together() {
+    test.expect_equal(broj("👨\u{200D}👩\u{200D}👧"), 1)
+    test.expect_equal(broj("🇧🇦🇹🇷"), 2)
+    test.expect_equal(broj("👍🏽!"), 2)
+}
+@test func graphemes_follow_indic_conjuncts() {
+    test.expect_equal(broj("क्ष"), 1)
+}
+@test func hangul_syllables_are_single_clusters() {
+    test.expect_equal(broj("한국"), 2)
+    test.expect_equal(broj("\u{1112}\u{1161}\u{11AB}"), 1)
+}
+@test func iterator_returns_each_cluster() {
+    let tekst = test.expect_ok(text.string("ae\u{301}🇧🇦"))
+    var iterator = unicode.graphemes(tekst)
+    test.expect_equal(text.byte_count(test.expect_some(iterator.next())), 1)
+    test.expect_true(text.equal(test.expect_some(iterator.next()), text.literal("e\u{301}")), "e with an acute")
+    test.expect_equal(text.byte_count(test.expect_some(iterator.next())), 8)
+    test.expect_none(iterator.next())
+}
+@test func version_names_the_unicode_data() {
+    let verzija: StaticString = "17.0.0"
+    test.expect_equal(unicode.version(), verzija)
+}

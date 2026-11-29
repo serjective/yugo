@@ -1,0 +1,39 @@
+import core
+import system
+
+public struct SocketPair {
+    public var first: Socket
+    public var second: Socket
+}
+public func socket_pair(kind: SocketType = .stream, allocator: borrowing Allocator)
+    -> Result<SocketPair, system.Error> uses Network {
+    return Network.pair(kind: kind, allocator: allocator)
+}
+func native_socket_pair(kind: SocketType, allocator: borrowing Allocator) -> Result<SocketPair,
+    system.Error> {
+    var first = switch core.try_unique(NativeSocket(descriptor: -1), allocator: allocator) {
+        case .ok(let owner):
+            consume owner
+        case .err(_):
+            return .err(net_error(.allocation))
+    }
+    var second = switch core.try_unique(NativeSocket(descriptor: -1), allocator: allocator) {
+        case .ok(let owner):
+            consume owner
+        case .err(_):
+            return .err(net_error(.allocation))
+    }
+    var pair = NativeSocketPair(first: -1, second: -1)
+    let native_kind: i32 = if kind == .stream { 1 } else { 2 }
+    unsafe {
+        socket_status(_yugo_sys_socket_pair(native_kind, &pair))?
+    }
+    first.pointee.descriptor = pair.first
+    second.pointee.descriptor = pair.second
+    return .ok(
+        SocketPair(
+            first: socket_from_owner(Unique<any SocketBackend & Send>(consume first)),
+            second: socket_from_owner(Unique<any SocketBackend & Send>(consume second))
+        )
+    )
+}

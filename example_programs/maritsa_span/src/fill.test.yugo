@@ -1,0 +1,11 @@
+import test
+
+@test func sofia_fills_only_the_right_half() {
+    var maritsa: [u8; 4] = [17, 31, 43, 53]
+    let plovdiv = fill_right(&maritsa, with: 67)
+    test.expect_equal(plovdiv, u8(17))
+    test.expect_equal(maritsa[0], u8(17))
+    test.expect_equal(maritsa[1], u8(31))
+    test.expect_equal(maritsa[2], u8(67))
+    test.expect_equal(maritsa[3], u8(67))
+}

@@ -1,0 +1,233 @@
+import core
+import net
+import system
+
+func nis_command(_ program: ReadSpan<u8>, _ mode: StaticString) -> Result<system.Command,
+    system.Error> {
+    let nis = system.command("nis", arguments: [mode], allocator: core.allocator())?
+    let nis_arguments = nis.arguments.span()
+    let nis_empty: [core.Array<u8>; 0] = []
+    return system.command_bytes(
+        program,
+        arguments: nis_arguments[1..<2],
+        environment: core.read_span(nis_empty),
+        allocator: core.allocator()
+    )
+}
+func nis_worker() -> Result<(), system.Error> uses system.Process, system.Files {
+    for nis_resource in [
+        system.Resource.cpu_seconds,
+        .address_space_bytes,
+        .open_files,
+        .file_size_bytes,
+        .core_dump_bytes
+    ] {
+        assert(system.Process.resource_limit(nis_resource)?.is_valid())
+    }
+    let nis_files = system.Process.resource_limit(.open_files)?
+    system.Process.set_resource_limit(
+        .open_files,
+        system.ResourceLimits(soft: .finite(67), hard: nis_files.hard)
+    )?
+    assert(system.Process.resource_limit(.open_files)?.soft == .finite(67))
+    let nis_core = system.Process.resource_limit(.core_dump_bytes)?
+    system.Process.set_resource_limit(
+        .core_dump_bytes,
+        system.ResourceLimits(soft: .finite(0), hard: nis_core.hard)
+    )?
+    assert(system.Process.resource_limit(.core_dump_bytes)?.soft == .finite(0))
+    let nis_size = system.Process.resource_limit(.file_size_bytes)?
+    system.Process.set_resource_limit(
+        .file_size_bytes,
+        system.ResourceLimits(soft: .finite(67), hard: nis_size.hard)
+    )?
+    assert(system.Process.resource_limit(.file_size_bytes)?.soft == .finite(67))
+    var nis_open = core.buffer<system.File>(capacity: 67)
+    var nis_exhausted = false
+    for _ in 0..<67 {
+        switch system.Files.open(
+            core.string_bytes("/dev/null"),
+            mode: .read,
+            allocator: core.allocator()
+        ) {
+            case .ok(let nis_file):
+                nis_open.append(consume nis_file)
+            case .err(let nis_error):
+                assert(nis_error.kind == .resource_exhausted)
+                nis_exhausted = true
+                break
+        }
+    }
+    assert(nis_exhausted && nis_open.count() > 0 && nis_open.count() < 67)
+    return .ok(())
+}
+func nis_controls() -> Result<(), system.Error> uses system.Files, system.Environment,
+    system.Entropy, system.Process, net.Network {
+    let nis_allocator = core.allocator()
+    let nis_arguments = system.Environment.arguments(allocator: nis_allocator)?
+    if nis_arguments.count() == 2 {
+        return nis_worker()
+    }
+    let nis_original = system.Process.resource_limit(.open_files)?
+    let nis_limits = nis_command(nis_arguments[0].span(), "limits")?
+    var nis_limited = nis_limits.spawn(allocator: nis_allocator)?
+    assert(nis_limited.wait()?.code == 67)
+    assert(system.Process.resource_limit(.open_files)? == nis_original)
+    switch system.Process.set_resource_limit(
+        .open_files,
+        system.ResourceLimits(soft: .unlimited, hard: .finite(67))
+    ) {
+        case .ok(_):
+            assert(false)
+        case .err(let nis_error):
+            assert(nis_error.kind == .invalid)
+    }
+    var nis_group = nis_command(nis_arguments[2].span(), "verify-group")?
+    nis_group.new_process_group = true
+    var nis_verified = nis_group.spawn(allocator: nis_allocator)?
+    assert(nis_verified.wait()?.code == 67)
+    switch nis_verified.terminate_group(force: true) {
+        case .ok(_):
+            assert(false)
+        case .err(let nis_error):
+            assert(nis_error.kind == .not_found)
+    }
+    var nis_sleep = nis_command(nis_arguments[2].span(), "sleep")?
+    nis_sleep.new_process_group = true
+    var nis_child = nis_sleep.spawn(allocator: nis_allocator)?
+    nis_child.terminate_group(force: true)?
+    let nis_status = nis_child.wait()?
+    assert(nis_status.kind == .signaled && nis_status.code == 9)
+    nis_sleep.new_process_group = false
+    var nis_single = nis_sleep.spawn(allocator: nis_allocator)?
+    switch nis_single.terminate_group(force: true) {
+        case .ok(_):
+            assert(false)
+        case .err(let nis_error):
+            assert(nis_error.kind == .invalid)
+    }
+    nis_single.terminate(force: true)?
+    _ = nis_single.wait()?
+    let nis_parent = system.Files.directory(nis_arguments[1].span(), allocator: nis_allocator)?
+    var nis_temp = system.temporary_directory(parent: nis_parent, allocator: nis_allocator)?
+    let nis_directory = nis_temp.directory()
+    var nis_file = nis_directory.pointee.open(
+        core.string_bytes("space"),
+        options: system.OpenOptions(access: .read_write, creation: .create_new),
+        allocator: nis_allocator
+    )?
+    let nis_page = system.page_size()
+    var nis_range = false
+    switch nis_file.allocate_range(offset: 0, length: nis_page * 3) {
+        case .ok(_):
+            nis_range = true
+        case .err(let nis_error):
+            assert(nis_error.kind == .unsupported)
+    }
+    assert(nis_file.metadata()?.size == 0)
+    if !nis_range {
+        nis_file.preallocate(additional_bytes: nis_page * 3)?
+        assert(nis_file.metadata()?.size == 0)
+    } else {
+        switch nis_file.preallocate(additional_bytes: nis_page) {
+            case .ok(_):
+                assert(false)
+            case .err(let nis_error):
+                assert(nis_error.kind == .unsupported)
+        }
+    }
+    nis_file.resize(size: nis_page * 3)?
+    assert(nis_file.write_at(core.string_bytes("67"), offset: nis_page)? == 2)
+    if nis_range {
+        nis_file.zero_range(offset: nis_page, length: 2)?
+    } else {
+        switch nis_file.zero_range(offset: nis_page, length: 2) {
+            case .ok(_):
+                assert(false)
+            case .err(let nis_error):
+                assert(nis_error.kind == .unsupported)
+        }
+    }
+    nis_file.punch_hole(offset: nis_page, length: nis_page)?
+    assert(nis_file.metadata()?.size == nis_page * 3)
+    var nis_bytes: [u8; 2] = [67; 2]
+    assert(nis_file.read_at(core.write_span(&nis_bytes), offset: nis_page)? == 2)
+    assert(nis_bytes[0] == 0 && nis_bytes[1] == 0)
+    for nis_offset in [-1, 9223372036854775807] {
+        switch nis_file.allocate_range(offset: nis_offset, length: 67) {
+            case .ok(_):
+                assert(false)
+            case .err(let nis_error):
+                assert(nis_error.kind == .invalid)
+        }
+    }
+    nis_file.close()?
+    nis_directory.pointee.remove(core.string_bytes("space"), allocator: nis_allocator)?
+    drop(nis_directory)
+    nis_temp.cleanup()?
+    var nis_shared = system.shared_memory(size: nis_page)?
+    var nis_mapping = nis_shared.map()?
+    unsafe {
+        assert(nis_mapping.data().pointee == 0)
+        nis_mapping.data().pointee = 67
+    }
+    var nis_pair = net.socket_pair(kind: .stream, allocator: nis_allocator)?
+    let nis_payload = "Y"
+    assert(
+        nis_pair.first.try_send_descriptor(
+            nis_shared.borrow_descriptor()?,
+            payload: core.string_bytes(nis_payload)
+        )? == 1
+    )
+    nis_shared.close()?
+    var nis_byte: [u8; 1] = [0; 1]
+    var nis_received = nis_pair.second.try_receive_descriptor(core.write_span(&nis_byte))?
+    assert(nis_received.count == 1 && !nis_received.truncated && nis_byte[0] == 89)
+    guard case .some(let nis_right) = nis_received.take_descriptor() else {
+        assert(false)
+        return .ok(())
+    }
+    switch nis_received.take_descriptor() {
+        case .some(_):
+            assert(false)
+        case .none:
+            {
+            }
+    }
+    var nis_received_file = (consume nis_right).into_file()
+    var nis_other = nis_received_file.map(
+        offset: 0,
+        size: nis_page,
+        mode: .shared,
+        protection: .read_write
+    )?
+    nis_received_file.close()?
+    unsafe {
+        assert(nis_other.data().pointee == 67)
+        nis_other.data().pointee = 89
+        assert(nis_mapping.data().pointee == 89)
+        nis_mapping.unmap()?
+        nis_other.unmap()?
+    }
+    nis_pair.first.close()?
+    var nis_eof = nis_pair.second.try_receive_descriptor(core.write_span(&nis_byte))?
+    assert(nis_eof.count == 0)
+    switch nis_eof.take_descriptor() {
+        case .some(_):
+            assert(false)
+        case .none:
+            {
+            }
+    }
+    nis_pair.second.close()?
+    return .ok(())
+}
+func main() -> Int {
+    switch nis_controls() {
+        case .ok(_):
+            return 67
+        case .err(let nis_error):
+            print(nis_error)
+            return 1
+    }
+}

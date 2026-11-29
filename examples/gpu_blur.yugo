@@ -1,0 +1,142 @@
+// A separable Gaussian blur of an RGBA image: each pixel is a
+// simd.Vector<f32, 4>, so every tap blurs four channels at once. The horizontal pass loads
+// each group's row segment and its halo into group memory once; the vertical pass reads the
+// image directly. The CPU computes the same blur with the same operations in the same order,
+// so both give the same bits. Run natively, or with `yugoc --interpret` in the GPU simulator;
+// both print the same.
+import core
+import gpu
+import math
+import simd
+
+typealias Rgba = simd.Vector<f32, 4>
+const width = 64
+const height = 4
+// The radius in pixels; a group of 32 threads covers 32 columns, plus 8 halo columns.
+const radius = 4
+const group_width = 32
+
+func clamp_to(_ value: Int, _ limit: Int) -> Int {
+    if value < 0 { return 0 }
+    if value >= limit { return limit - 1 }
+    return value
+}
+
+// Thread j of a group writes its own tile slot (the column radius left of it) and, for
+// j < 2 * radius, its own spill slot (the columns past the group); after the barrier each
+// thread reads the 9 columns around it from the two.
+@kernel
+func ohrid_row(_ t: gpu.ThreadInfo, _ image: ReadSpan<Rgba>, _ weights: [f32; 9],
+    _ out: gpu.GridWrite<Rgba>, _ tile: gpu.GroupWrite<Rgba, 32>,
+    _ spill: gpu.GroupWrite<Rgba, 32>) {
+    let j = Int(t.local_position.x)
+    let row = Int(t.position.y) * width
+    let first = Int(t.position.x) - j - radius
+    tile.write(t.local_index, image[row + clamp_to(first + j, width)])
+    let halo: Rgba = if j < 2 * radius {
+        image[row + clamp_to(first + group_width + j, width)]
+    } else {
+        [0; 4]
+    }
+    spill.write(t.local_index, halo)
+    let tiles = gpu.barrier(consume tile)
+    let spills = gpu.barrier(consume spill)
+    var sum: Rgba = [0; 4]
+    for k in 0..<9 {
+        let at = j + k
+        let pixel = if at < group_width { tiles.read(at) } else { spills.read(at - group_width) }
+        sum = sum + pixel * weights[k]
+    }
+    out.write(t.global_index, sum)
+}
+@kernel
+func ohrid_column(_ t: gpu.ThreadInfo, _ image: ReadSpan<Rgba>, _ weights: [f32; 9],
+    _ out: gpu.GridWrite<Rgba>) {
+    let x = Int(t.position.x)
+    let y = Int(t.position.y)
+    var sum: Rgba = [0; 4]
+    for k in 0..<9 {
+        sum = sum + image[clamp_to(y - radius + k, height) * width + x] * weights[k]
+    }
+    out.write(t.global_index, sum)
+}
+
+// The same passes on the CPU.
+func blur_on_cpu(_ image: borrowing core.Buffer<Rgba>, _ weights: [f32; 9]) -> core.Buffer<Rgba> {
+    var rows: core.Buffer<Rgba> = core.buffer<Rgba>(capacity: width * height)
+    for y in 0..<height {
+        for x in 0..<width {
+            var sum: Rgba = [0; 4]
+            for k in 0..<9 {
+                sum = sum + image[y * width + clamp_to(x - radius + k, width)] * weights[k]
+            }
+            rows.append(sum)
+        }
+    }
+    var out: core.Buffer<Rgba> = core.buffer<Rgba>(capacity: width * height)
+    for y in 0..<height {
+        for x in 0..<width {
+            var sum: Rgba = [0; 4]
+            for k in 0..<9 {
+                sum = sum + rows[clamp_to(y - radius + k, height) * width + x] * weights[k]
+            }
+            out.append(sum)
+        }
+    }
+    return consume out
+}
+
+// An FNV-1a hash of every channel's bits.
+func hash(_ pixels: ReadSpan<Rgba>) -> u64 {
+    var h: u64 = 14695981039346656037
+    for i in 0..<pixels.count {
+        for c in 0..<4 { h = (h ^ u64(core.bit_pattern32(pixels[i][c]))) &* 1099511628211 }
+    }
+    return h
+}
+
+func istanbul() -> Result<Int, gpu.Error> {
+    // Weights exp(-k^2 / (2 sigma^2)) for sigma 2, normalized to sum to 1.
+    var weights: [f32; 9] = [0; 9]
+    var total: f32 = 0.0
+    for k in 0..<9 {
+        let d = f32(k - radius)
+        weights[k] = math.exp(-(d * d) / 8.0)
+        total += weights[k]
+    }
+    for k in 0..<9 { weights[k] = weights[k] / total }
+    // A test image of 8-bit channels.
+    var image: core.Buffer<Rgba> = core.buffer<Rgba>(capacity: width * height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let r = f32((x * 7 + y * 13) % 256)
+            let g = f32((x * y * 3) % 256)
+            let checker = if (x / 8 + y) % 2 == 0 { 230 } else { 20 }
+            let b = f32(checker)
+            image.append(Rgba(lanes: [r, g, b, 255.0]) / 255.0)
+        }
+    }
+    let device = gpu.Device.system()?
+    var source = device.buffer<Rgba>(count: width * height)?
+    var middle = device.buffer<Rgba>(count: width * height)?
+    var blurred = device.buffer<Rgba>(count: width * height)?
+    let w = source.write()
+    for i in 0..<image.count() { w[i] = image[i] }
+    device.run(ohrid_row, grid: (width, height, 1), group: (group_width, 1, 1),
+        (source.read(), weights, middle.write()))?
+    device.run(ohrid_column, grid: (width, height, 1), group: (group_width, 1, 1),
+        (middle.read(), weights, blurred.write()))?
+    let gpu_hash = hash(blurred.read())
+    let cpu = blur_on_cpu(image, weights)
+    print(gpu_hash)
+    print(gpu_hash == hash(cpu.span()))
+    print(blurred.read()[2 * width + 33][0])
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch istanbul() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

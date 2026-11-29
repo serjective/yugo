@@ -1,0 +1,204 @@
+{
+  "unicode": "17.0.0",
+  "inputs": {
+    "UnicodeData.txt.gz": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
+    "SpecialCasing.txt.gz": "efc25faf19de21b92c1194c111c932e03d2a5eaf18194e33f1156e96de4c9588",
+    "CaseFolding.txt.gz": "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183",
+    "DerivedCoreProperties.txt.gz": "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08"
+  },
+  "conditional_special_casing": [
+    {
+      "scalar": 931,
+      "condition": "Final_Sigma",
+      "lower": [
+        962
+      ],
+      "upper": [
+        931
+      ]
+    },
+    {
+      "scalar": 775,
+      "condition": "lt After_Soft_Dotted",
+      "lower": [
+        775
+      ],
+      "upper": []
+    },
+    {
+      "scalar": 73,
+      "condition": "lt More_Above",
+      "lower": [
+        105,
+        775
+      ],
+      "upper": [
+        73
+      ]
+    },
+    {
+      "scalar": 74,
+      "condition": "lt More_Above",
+      "lower": [
+        106,
+        775
+      ],
+      "upper": [
+        74
+      ]
+    },
+    {
+      "scalar": 302,
+      "condition": "lt More_Above",
+      "lower": [
+        303,
+        775
+      ],
+      "upper": [
+        302
+      ]
+    },
+    {
+      "scalar": 204,
+      "condition": "lt",
+      "lower": [
+        105,
+        775,
+        768
+      ],
+      "upper": [
+        204
+      ]
+    },
+    {
+      "scalar": 205,
+      "condition": "lt",
+      "lower": [
+        105,
+        775,
+        769
+      ],
+      "upper": [
+        205
+      ]
+    },
+    {
+      "scalar": 296,
+      "condition": "lt",
+      "lower": [
+        105,
+        775,
+        771
+      ],
+      "upper": [
+        296
+      ]
+    },
+    {
+      "scalar": 304,
+      "condition": "tr",
+      "lower": [
+        105
+      ],
+      "upper": [
+        304
+      ]
+    },
+    {
+      "scalar": 304,
+      "condition": "az",
+      "lower": [
+        105
+      ],
+      "upper": [
+        304
+      ]
+    },
+    {
+      "scalar": 775,
+      "condition": "tr After_I",
+      "lower": [],
+      "upper": [
+        775
+      ]
+    },
+    {
+      "scalar": 775,
+      "condition": "az After_I",
+      "lower": [],
+      "upper": [
+        775
+      ]
+    },
+    {
+      "scalar": 73,
+      "condition": "tr Not_Before_Dot",
+      "lower": [
+        305
+      ],
+      "upper": [
+        73
+      ]
+    },
+    {
+      "scalar": 73,
+      "condition": "az Not_Before_Dot",
+      "lower": [
+        305
+      ],
+      "upper": [
+        73
+      ]
+    },
+    {
+      "scalar": 105,
+      "condition": "tr",
+      "lower": [
+        105
+      ],
+      "upper": [
+        304
+      ]
+    },
+    {
+      "scalar": 105,
+      "condition": "az",
+      "lower": [
+        105
+      ],
+      "upper": [
+        304
+      ]
+    }
+  ],
+  "turkic_case_folding": {
+    "73": [
+      305
+    ],
+    "304": [
+      105
+    ]
+  },
+  "tables": {
+    "case_upper_table": {
+      "bytes": 14220,
+      "sha256": "166c453f40fc8a6556b27a1a3766fedee333df68997870c443bb5c2a66c98408"
+    },
+    "case_lower_table": {
+      "bytes": 13392,
+      "sha256": "7743168872735c6618304bb927db0dc511763fd72b7f0d0eb7dc348e3c872a95"
+    },
+    "case_fold_table": {
+      "bytes": 14265,
+      "sha256": "84e608fdb1508a67a33c73f2784837aae3c99417fc10e097741b1d2d4342695f"
+    },
+    "case_scalars": {
+      "bytes": 12992,
+      "sha256": "e97e11b7321fb15c4618d2eeab6df40534fba62927974765270e68eaeed03db6"
+    },
+    "case_properties": {
+      "bytes": 9200,
+      "sha256": "9ba9d1e79dad5920eee45f1bab9bb6f12262ee564254cded9a971c80e4bc575b"
+    }
+  }
+}

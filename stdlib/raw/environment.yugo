@@ -1,0 +1,30 @@
+@repr("C")
+public struct TrapSite {
+    public let kind: u32
+    public let operands: u32
+    public let line: u32 // 1-based; 0 when unknown
+    public let column: u32 // 1-based; 0 when unknown
+    public let file: *u8 // NUL-terminated source path, or ""
+    public let message: *u8 // NUL-terminated description, or ""
+}
+public const trap_overflow: u32 = 1
+public const trap_division_by_zero: u32 = 2
+public const trap_division_overflow: u32 = 3
+public const trap_shift: u32 = 4
+public const trap_bounds: u32 = 5
+public const trap_null_pointer: u32 = 6
+public const trap_enum_payload: u32 = 7
+public const trap_conversion: u32 = 8
+public const trap_atomic_ordering: u32 = 9
+public const trap_assert: u32 = 10
+public const trap_panic: u32 = 11
+public const trap_state: u32 = 12
+public const trap_runtime: u32 = 13
+public const trap_argument: u32 = 14
+public const operands_none: u32 = 0
+public const operands_signed: u32 = 1
+public const operands_unsigned: u32 = 2
+public const operands_bool: u32 = 3
+public const operands_char: u32 = 4
+public const operands_float: u32 = 5
+public const operands_bytes: u32 = 6

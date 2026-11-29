@@ -1,0 +1,49 @@
+import core
+import sync
+
+// A bounded pipeline: producers send over a channel, a pool squares values, and
+// the results come back over a second channel.
+func produce(_ out: sync.Sender<Int>) -> Int {
+    for value in 1...10 {
+        switch out.send(value) {
+        case .ok(_): {}
+        case .err(_): return 0
+        }
+    }
+    return 1
+}
+func main() -> Int {
+    let (orders, kitchen) = sync.channel<Int>(capacity: 3)
+    let (plates, table) = sync.unbounded_channel<Int>()
+    let first = core.spawn<sync.Sender<Int>, Int>(produce, orders.clone())
+    let second = core.spawn<sync.Sender<Int>, Int>(produce, orders.clone())
+    drop(orders)
+    if true {
+        let cooks = sync.thread_pool(threads: 2)
+        for _ in 0..<2 {
+            let intake = kitchen.clone()
+            let serve = plates.clone()
+            cooks.execute { [consume intake, consume serve] in
+                var open = true
+                while open {
+                    switch intake.recv() {
+                    case .some(let order): _ = serve.send(order * order)
+                    case .none: open = false
+                    }
+                }
+            }
+        }
+    }
+    drop(plates)
+    assert(core.join(consume first) + core.join(consume second) == 2)
+    var total = 0
+    var open = true
+    while open {
+        switch table.recv() {
+        case .some(let plate): total += plate
+        case .none: open = false
+        }
+    }
+    print(total)
+    return total - 703
+}

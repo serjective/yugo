@@ -1,0 +1,23 @@
+[package]
+name = "dobruca"
+version = "0.1.0"
+kind = "library"
+yugo = "0.1"
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["dobruca.assemble"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+    { theorem = "Proofs:Dobruca.assemble_refines", goal = "Goals:Dobruca.AssembleRefines", digest = "59c21606ecc4a041870ed8eed858bde1d2cd7b8009ea70daee7d370ad2e8dad1" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+    { theorem = "Proofs:assemble_refines", goal = "Goals:assemble_refines_goal", digest = "389fc6d483ebdef6b260a23e26cce9023cc152dff393d812cf0290037e40615e" },
+]

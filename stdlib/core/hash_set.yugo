@@ -1,0 +1,207 @@
+import builtin
+
+public struct HashSet<K: Hashable>: Iterable, ConsumingIterable {
+    public typealias Element = K
+    public typealias Cursor = Int
+    public typealias OwnedIterator = HashSetIterator<K>
+    public static func into_iter(_ value: Self) -> HashSetIterator<K> {
+        return HashSetIterator<K>(set_: consume value, cursor_: 0)
+    }
+    private var map_: HashMap<K, ()>
+    public func count() -> Int { return self.map_.count() }
+    public func capacity() -> Int { return self.map_.capacity() }
+    public func allocator() -> Allocator { return self.map_.allocator() }
+    public func contains(_ key: borrowing K) -> Bool { return self.map_.contains(key) }
+    public func contains_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Bool where Q.Key == K {
+        return self.map_.contains_matching(query)
+    }
+    public mutating func try_reserve(capacity: Int) -> Bool { return self.map_.try_reserve(capacity: capacity) }
+    public mutating func reserve(capacity: Int) { self.map_.reserve(capacity: capacity) }
+    public mutating func clear() { self.map_.clear() }
+    public mutating func try_insert(_ key: K) -> Result<Bool, K> {
+        switch self.map_.try_insert(consume key, ()) {
+        case .err(let pair):
+            let (original, _) = consume pair
+            return .err(consume original)
+        case .ok(let previous):
+            if case .none = previous { return .ok(true) }
+            return .ok(false)
+        }
+    }
+    public mutating func insert(_ key: K) -> Bool {
+        switch self.try_insert(consume key) {
+        case .ok(let inserted): return inserted
+        case .err(let original): drop(original); builtin.trap("hash set insertion failed")
+        }
+    }
+    public mutating func remove(_ key: borrowing K) -> Optional<K> {
+        switch self.map_.remove(key) {
+        case .none: return .none
+        case .some(let pair): let (original, _) = consume pair; return .some(consume original)
+        }
+    }
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<K>> from self {
+        switch self.map_.next(&cursor) {
+        case .none: return .none
+        case .some(let pair): return .some(borrow pair.pointee.0)
+        }
+    }
+    public mutating func take_next(_ cursor: inout Int) -> Optional<K> {
+        switch self.map_.take_next(&cursor) {
+        case .none: return .none
+        case .some(let pair): let (key, _) = consume pair; return .some(consume key)
+        }
+    }
+    public func is_subset(_ other: borrowing Self) -> Bool {
+        var cursor = self.make_cursor()
+        var running = true
+        while running {
+            switch self.next(&cursor) {
+            case .none: running = false
+            case .some(let key): if !other.contains(key.pointee) { return false }
+            }
+        }
+        return true
+    }
+    public func is_disjoint(_ other: borrowing Self) -> Bool {
+        var cursor = self.make_cursor()
+        var running = true
+        while running {
+            switch self.next(&cursor) {
+            case .none: running = false
+            case .some(let key): if other.contains(key.pointee) { return false }
+            }
+        }
+        return true
+    }
+    public func try_union(_ other: borrowing Self) -> Optional<Self> where K: Copyable {
+        return try_set_algebra<K>(self, other, 0)
+    }
+    public func union(_ other: borrowing Self) -> Self where K: Copyable {
+        switch self.try_union(other) {
+        case .none: builtin.trap("set operation allocation failed")
+        case .some(let result): return consume result
+        }
+    }
+
+    public func try_intersection(_ other: borrowing Self) -> Optional<Self> where K: Copyable {
+        return try_set_algebra<K>(self, other, 1)
+    }
+    public func intersection(_ other: borrowing Self) -> Self where K: Copyable {
+        switch self.try_intersection(other) {
+        case .none: builtin.trap("set operation allocation failed")
+        case .some(let result): return consume result
+        }
+    }
+
+    public func try_difference(_ other: borrowing Self) -> Optional<Self> where K: Copyable {
+        return try_set_algebra<K>(self, other, 2)
+    }
+    public func difference(_ other: borrowing Self) -> Self where K: Copyable {
+        switch self.try_difference(other) {
+        case .none: builtin.trap("set operation allocation failed")
+        case .some(let result): return consume result
+        }
+    }
+
+    public func try_symmetric_difference(_ other: borrowing Self) -> Optional<Self> where K: Copyable {
+        return try_set_algebra<K>(self, other, 3)
+    }
+    public func symmetric_difference(_ other: borrowing Self) -> Self where K: Copyable {
+        switch self.try_symmetric_difference(other) {
+        case .none: builtin.trap("set operation allocation failed")
+        case .some(let result): return consume result
+        }
+    }
+}
+
+public func try_hash_set_seeded<K: Hashable>(capacity: Int, allocator: borrowing Allocator, seed: HashSeed) -> Optional<HashSet<K>> {
+    switch try_hash_map_seeded<K, ()>(capacity: capacity, allocator: allocator, seed: seed) {
+    case .none: return .none
+    case .some(let map): return .some(HashSet<K>(map_: consume map))
+    }
+}
+public func try_hash_set<K: Hashable>(capacity: Int, allocator: borrowing Allocator) -> Optional<HashSet<K>> {
+    return try_hash_set_seeded<K>(capacity: capacity, allocator: allocator, seed: random_hash_seed())
+}
+public func hash_set_seeded<K: Hashable>(capacity: Int, seed: HashSeed) -> HashSet<K> {
+    let current = allocator()
+    switch try_hash_set_seeded<K>(capacity: capacity, allocator: current, seed: seed) {
+    case .none: builtin.trap("hash set allocation failed")
+    case .some(let result): return consume result
+    }
+}
+public func hash_set_from<K: Hashable, const N: Int>(_ values: [K; N]) -> HashSet<K> {
+    var result = hash_set<K>(capacity: N)
+    for value in consume values {
+        result.insert(consume value)
+    }
+    return consume result
+}
+public func hash_set<K: Hashable>(capacity: Int) -> HashSet<K> {
+    return hash_set_seeded<K>(capacity: capacity, seed: random_hash_seed())
+}
+
+func try_set_algebra<K: Hashable & Copyable>(_ first: borrowing HashSet<K>, _ second: borrowing HashSet<K>, _ operation: Int) -> Optional<HashSet<K>> {
+    var capacity = first.count()
+    if operation == 0 || operation == 3 {
+        if second.count() > 9223372036854775807 - capacity { return .none }
+        capacity += second.count()
+    }
+    let allocator = first.allocator()
+    switch try_hash_set<K>(capacity: capacity, allocator: allocator) {
+    case .none: return .none
+    case .some(var result):
+        var cursor = 0
+        var running = true
+        while running {
+            switch first.next(&cursor) {
+            case .none: running = false
+            case .some(let key):
+                let present = second.contains(key.pointee)
+                if operation == 0 || (operation == 1 && present) || (operation >= 2 && !present) {
+                    result.insert(key.pointee)
+                }
+            }
+        }
+        if operation == 0 || operation == 3 {
+            cursor = 0
+            running = true
+            while running {
+                switch second.next(&cursor) {
+                case .none: running = false
+                case .some(let key):
+                    if operation == 0 || !first.contains(key.pointee) { result.insert(key.pointee) }
+                }
+            }
+        }
+        return .some(consume result)
+    }
+}
+
+public struct HashSetIterator<K: Hashable>: Iterator {
+    public typealias Element = K
+    private var set_: HashSet<K>
+    private var cursor_: Int
+    public mutating func next() -> Optional<K> { return self.set_.take_next(&self.cursor_) }
+}
+
+extension HashSet: Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        return self.count() == other.count() && self.is_subset(other)
+    }
+}
+extension HashSet: Format where K: Format {
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        put_text("[", &sink)?
+        var cursor = self.make_cursor()
+        var first = true
+        while let element = self.next(&cursor) {
+            if !first { put_text(", ", &sink)? }
+            first = false
+            element.pointee.format(&sink)?
+        }
+        return put_text("]", &sink)
+    }
+}

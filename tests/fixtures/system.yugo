@@ -1,0 +1,30 @@
+import core
+import system
+import target
+let istanbul: Int = system.Process.id()
+func belgrade_worker(_ izmir: Int) -> Int { return izmir + 7 }
+func main() -> Int {
+    assert(istanbul > 0)
+    print(67)
+    print(0.1)
+    let sarajevo = core.system_allocator()
+    var ankara = core.buffer<Int>(capacity: 1)
+    ankara.append(60)
+    let thread = core.spawn<Int, Int>(belgrade_worker, ankara.at(0).pointee)
+    assert(core.join(consume thread) == 67)
+    switch system.Environment.arguments(allocator: sarajevo) {
+    case .err(let problem): return 3
+    case .ok(let args): assert(args.count() >= 1)
+    }
+    switch system.map_anonymous(size: 67, protection: .read_write) {
+    case .err(let problem): return 4
+    case .ok(var mapping):
+        unsafe {
+            let pointer = mapping.data()
+            pointer[0] = 67
+            assert(pointer[0] == 67)
+            switch mapping.unmap() { case .ok(let unit): print("mapped"); case .err(let problem): return 5 }
+        }
+    }
+    return 67
+}

@@ -1,0 +1,24 @@
+import core
+
+func apply<F: Call<(Int) -> Int>>(_ f: borrowing F, _ n: Int) -> Int { return f(n) }
+func mutate<F: ?Owned & CallMut<() -> Void>>(_ f: inout F) { f() }
+
+func main() -> Int {
+    let add = { [offset = 60] (n: Int) -> Int in return offset + n }
+    assert(apply(add, 7) == 67)
+    // The same callback, its signature taken from apply's bound.
+    let offset = 60
+    assert(apply({ [offset] n in offset + n }, 7) == 67)
+    let erased = Ref<any Call<(Int) -> Int>>(borrow add)
+    assert(erased.pointee(7) == 67)
+
+    var value = 60
+    var increment = { [target = inout value] mutating () -> Void in target.pointee += 7 }
+    mutate(&increment)
+    print(value)
+
+    let concrete = core.unique({ [value = value] consuming () -> Int in return value })
+    let once = Unique<any CallOnce<() -> Int>>(consume concrete)
+    assert((consume once)() == 67)
+    return 0
+}

@@ -1,0 +1,221 @@
+*yugo.txt*  Yugo language support for Neovim 0.11+
+
+==============================================================================
+CONTENTS                                                       *yugo-contents*
+
+  1. Introduction ........................................ |yugo-introduction|
+  2. Installation ........................................ |yugo-installation|
+  3. Configuration ...................................... |yugo-configuration|
+  4. Language server ................................................ |yugo-lsp|
+  5. Commands ...................................................... |yugo-commands|
+  6. Debugging ........................................................ |yugo-dap|
+  7. Formatting ................................................... |yugo-format|
+  8. Health and troubleshooting ....................................... |yugo-health|
+
+==============================================================================
+1. INTRODUCTION                                             *yugo-introduction*
+
+yugo.nvim lives in the Yugo repository under editors/nvim. It provides:
+
+- filetype detection for `*.yugo`, buffer settings, indentation and a fallback
+  syntax file;
+- the `yugo` language server configuration for |vim.lsp.config()| and
+  |vim.lsp.enable()| (the `yugo-lsp` executable);
+- |:YugoCheck|, |:YugoRun|, |:YugoInterpret|, |:YugoMir| and friends;
+- an nvim-dap adapter for `yugodbg --dap`;
+- |:checkhealth| yugo.
+
+It requires Neovim 0.11 or newer and has no plugin dependencies. The features the
+language server offers are listed in docs/lsp.md in the repository; only
+implemented capabilities are advertised to Neovim.
+
+==============================================================================
+2. INSTALLATION                                             *yugo-installation*
+
+Build the tools and put them on your PATH (or configure absolute paths): >sh
+    cmake --preset release && cmake --build --preset release
+    export PATH="$PWD/build/release:$PATH"
+<
+With lazy.nvim and a local checkout of the repository: >lua
+    { dir = '~/src/yugolang/editors/nvim', lazy = false, opts = {} }
+<
+lazy.nvim cannot see ftdetect/ in a subdirectory of a git plugin, so from git
+add the directory to the runtimepath yourself: >lua
+    {
+      'yugolang/yugolang', lazy = false,
+      config = function(plugin, opts)
+        vim.opt.rtp:append(plugin.dir .. '/editors/nvim')
+        require('yugo').setup(opts)
+      end,
+    }
+<
+With native packages, link the directory: >sh
+    ln -s ~/src/yugolang/editors/nvim \
+      ~/.local/share/nvim/site/pack/yugo/start/yugo.nvim
+<
+Then call `require('yugo').setup()` from your init.lua. Without setup(), the
+bundled lsp/yugo.lua still lets `vim.lsp.enable('yugo')` start the server with
+defaults.
+
+Users of nvim-lspconfig may instead register the server themselves: >lua
+    vim.lsp.config('yugo', { cmd = { 'yugo-lsp' }, filetypes = { 'yugo' },
+      root_markers = { '.git' } })
+    vim.lsp.enable('yugo')
+<
+==============================================================================
+3. CONFIGURATION                                           *yugo-configuration*
+
+                                                                *yugo.setup()*
+`require('yugo').setup({opts})` accepts (defaults shown): >lua
+    require('yugo').setup({
+      cmd = { 'yugo-lsp' },     -- language server command
+      compiler = 'yugoc',       -- for :YugoCheck, :YugoRun, :YugoMir
+      debugger = 'yugodbg',     -- for nvim-dap
+      module_paths = {},        -- -I roots; relative to the workspace root
+      package_roots = {},       -- --package-root dirs for embedded files
+      settings = {},            -- maxErrors, diagnosticsDelay, check, docsBase, ...
+      root_markers = { '.git' },
+      lsp = true,               -- start yugo-lsp for yugo buffers
+      dap = true,               -- register the nvim-dap adapter if present
+      log_file = nil,           -- yugo-lsp --log FILE
+      format_on_save = false,   -- see |yugo-format|
+      codelens = true,          -- "Run test" lenses, see |yugo-codelens|
+    })
+<
+Server settings (`settings`), also accepted through
+`workspace/didChangeConfiguration` under the `yugo` key:
+
+  modulePaths       Module roots searched for `import`, after -I roots given
+                    to yugo-lsp. setup() fills this from `module_paths`.
+  packageRoots      Package roots for `#embed_bytes`/`#embed_string` paths of
+                    files outside projects. setup() fills this from
+                    `package_roots`.
+  maxErrors         Errors per analysis, 1 to 1000 (default 100).
+  diagnosticsDelay  Milliseconds between the last edit and analysis
+                    (default 150).
+  check             "full" (default) runs the complete `yugoc --check`
+                    pipeline, including borrow checking; "types" stops after
+                    type, move and availability checking.
+  docsBase          URL of a diagnostic reference page, without a fragment;
+                    codes link to lowercase anchors such as #e0203 or #l0100.
+                    Example: 'https://yugolang.org/lang-ref.html'.
+  codeLens          false turns off the "Run test" lenses (default true).
+  enabledWarnings   Warning names to report, as with `yugoc -W<name>`, for
+                    example { 'copy-at-last-use' } for the opt-in W0007; they
+                    also re-enable warnings a project's disabled-warnings
+                    turns off (default {}).
+
+Invalid settings are reported with code L0008 and keep their previous value.
+
+==============================================================================
+4. LANGUAGE SERVER                                                   *yugo-lsp*
+
+Each open file is analyzed with its unit: a program file on its own, or all
+files of a module when the file lies in a module root
+(`<root>/<Name>/*.yugo` or `<root>/<Name>.yugo`, including the standard
+library). Unsaved buffers take part: an edit to an open module file changes the
+diagnostics of the open files that import it. Errors inside an imported module
+appear on the `import` line as L0100 with the locations attached; the
+diagnostic float lists those related locations.
+
+Positions use UTF-8 offsets when Neovim offers them (it does by default).
+
+==============================================================================
+5. COMMANDS                                                     *yugo-commands*
+
+All compiler commands save the current buffer first and pass `module_paths`
+as -I arguments and `package_roots` as --package-root arguments.
+
+                                                               *yugo-projects*
+In a project (a file under src/ or tests/ below a yugo.toml), |:YugoCheck|,
+|:YugoRun| and |:YugoTest| run `yugoc check`, `yugoc run` and `yugoc test` from
+the project's root instead of compiling the file alone, the language server
+analyzes the whole package, and yugo.toml and yugo.lock buffers get their own
+diagnostics (other TOML files are left alone). `yugo.toml` comes before `.git`
+in the default `root_markers`. See docs/projects.md in the repository.
+
+                                                                  *:YugoBuild*
+:YugoBuild[!]   Run `yugoc build` (with ! `--release`) in the buffer's project,
+                in a terminal split.
+
+                                                                  *:YugoFetch*
+:YugoFetch      Run `yugoc fetch` in the buffer's project: fetch dependencies
+                the language server reports as missing (L0102).
+
+                                                                 *:YugoUpdate*
+:YugoUpdate [name ...]
+                Run `yugoc update [name ...]`: raise the project's dependency
+                minimums to the newest release on their lines.
+
+                                                                  *:YugoCheck*
+:YugoCheck      Run `yugoc --check --diagnostics=json` on the current file and
+                load the diagnostics into the |quickfix| list.
+
+                                                                    *:YugoRun*
+:YugoRun        Compile and run the current file (`yugoc --run`) in a
+                terminal split.
+
+                                                              *:YugoInterpret*
+:YugoInterpret  Run the current file in the MIR interpreter (`--interpret`).
+
+                                                                   *:YugoTest*
+:YugoTest[!] [filter]
+                Run the current file's `@test` functions (`yugoc --test`),
+                natively, or in the MIR interpreter with !. Only tests whose
+                names contain [filter] run. Failures go to the |quickfix| list
+                at the failing assertion; a summary is shown when done.
+
+                                                               *yugo-codelens*
+Code lenses     yugo-lsp shows "Run test" above each `@test` function. The
+                lens runs that one test (`yugoc --test --exact --filter NAME`,
+                or `yugoc test --exact NAME` from a project's root) in a
+                terminal split; the server itself never runs programs.
+                Set `codelens = false` to turn the lenses off.
+
+                                                                    *:YugoMir*
+:YugoMir[!]     Show the typed MIR of the current file in a scratch buffer.
+                With ! the MIR includes debug scopes and statements.
+
+                                                                  *:YugoFormat*
+:YugoFormat     Format the current buffer through the language server.
+
+                                                                 *:YugoRestart*
+:YugoRestart    Stop the yugo-lsp clients and start them again.
+
+                                                                    *:YugoInfo*
+:YugoInfo       Show how yugo-lsp analyzes the current buffer: its unit, the
+                files and the time of each analysis phase.
+
+                                                                     *:YugoLog*
+:YugoLog        Open the `log_file`, or Neovim's LSP log.
+
+==============================================================================
+6. DEBUGGING                                                         *yugo-dap*
+
+With nvim-dap installed, setup() registers the `yugo` adapter (the interpreter
+target of `yugodbg --dap`, with step back and reverse continue) and two launch
+configurations for the current file. If nvim-dap loads after yugo.nvim, call
+`require('yugo.dap').setup()` from your nvim-dap configuration. Native
+executables can be debugged with lldb-dap; see docs/debugging.md.
+
+==============================================================================
+7. FORMATTING                                                     *yugo-format*
+
+|:YugoFormat| formats the buffer through the language server, and
+`format_on_save = true` does so before each write. The server's formatter is
+the one `yugoc --fmt` runs: it expands statement blocks, separates statements,
+removes optional semicolons and wraps toward 100 columns with four-space indentation
+(or the editor's tab size). Short value expressions and simple closures may stay
+inline. Comments and literal contents remain intact. Range formatting expands to
+complete syntax units. Invalid syntax or failed source-preservation checks prevent
+formatting. See docs/editors.md for CLI previews, recursive selection and limits.
+
+==============================================================================
+8. HEALTH AND TROUBLESHOOTING                                     *yugo-health*
+
+`:checkhealth yugo` reports the Neovim version, the executables and their
+versions, module paths, the language server state and nvim-dap. For analysis
+problems, set `log_file` and inspect it with |:YugoLog|; internal errors
+appear there with code L0007 and never stop the server.
+
+ vim:tw=78:ts=8:ft=help:norl:

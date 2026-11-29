@@ -1,0 +1,47 @@
+import core
+import gpu
+import test
+
+@kernel
+func bursa_groups(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>, _ scratch: gpu.GroupWrite<u32, 128>) {
+    let v = t.local_index.value + 1
+    let (total, again) = gpu.group_sum(v, consume scratch, t)
+    let (below, all, _) = gpu.group_exclusive_sum(v, consume again, t)
+    out.write(t.global_index, total * 100000 + below + all - total)
+}
+
+@test func group_sums_and_scans_combine_every_thread() {
+    let device = test.expect_ok(gpu.Device.system())
+    var ys = test.expect_ok(device.buffer<u32>(count: 100))
+    test.expect_ok(device.run(bursa_groups, grid: (100, 1, 1), group: (64, 1, 1), ys.write()))
+    let r = ys.read()
+    test.expect_equal(r[0], 2080 * 100000)
+    test.expect_equal(r[10], 2080 * 100000 + 55)
+    test.expect_equal(r[99], 666 * 100000 + 630)
+}
+@test func host_collectives_match_the_cpu() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<i32>(count: 700))
+    let w = xs.write()
+    for i in 0..<700 { w[i] = i32((i * 67) % 101) - 50 }
+    let x = xs.read()
+    var expected: i32 = 0
+    for i in 0..<700 { expected += x[i] }
+    test.expect_equal(test.expect_ok(gpu.sum(device, xs.read())), expected)
+    var scanned = test.expect_ok(device.buffer<i32>(count: 700))
+    test.expect_ok(gpu.exclusive_scan(device, xs.read(), scanned.write()))
+    var running: i32 = 0
+    let s = scanned.read()
+    for i in 0..<700 {
+        test.expect_equal(s[i], running)
+        running += x[i]
+    }
+    var values = test.expect_ok(device.buffer<u32>(count: 700))
+    let v = values.write()
+    for i in 0..<700 { v[i] = u32(i % 9) }
+    var counts = test.expect_ok(device.buffer<u32>(count: 8))
+    test.expect_ok(gpu.histogram(device, values.read(), counts.write()))
+    test.expect_equal(counts.read()[0], 78)
+    test.expect_equal(counts.read()[7], 77)
+    test.expect_equal(test.expect_ok(gpu.sum(device, counts.read())), 623)
+}

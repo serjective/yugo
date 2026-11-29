@@ -1,0 +1,27 @@
+import core
+import io
+import text
+
+// Interpolation, adapters, and float text over a small ferry timetable.
+struct Ferry { let name: StaticString; let minutes: Int; let fare: f64 }
+
+func line(_ ferry: borrowing Ferry, _ index: Int) -> Result<(), io.Error> {
+    var out = io.stdout()
+    io.write(&out, "\(core.padded(index, width: 2, fill: '0', alignment: .right)) ")?
+    return io.write(&out, "\(ferry.name): \(ferry.minutes) min, \(core.fixed(ferry.fare, digits: 2)) EUR\n")
+}
+
+func main() -> Int {
+    let izmir = Ferry(name: "Izmir-Karsiyaka", minutes: 20, fare: 0.55)
+    let kotor = Ferry(name: "Kotor-Lepetane", minutes: 7, fare: 4.5)
+    switch line(izmir, 1) { case .ok(_): {}; case .err(_): return 1 }
+    switch line(kotor, 2) { case .ok(_): {}; case .err(_): return 2 }
+    // Shortest round-trip floats, and parsing back.
+    let third = 1.0 / 3.0
+    print("third \(third), bits 0x\(core.hex(core.bit_pattern(third)))")
+    let allocator = core.system_allocator()
+    guard case .ok(let written) = text.format("\(third)", allocator: allocator),
+        case .ok(let parsed) = text.parse_f64(written.view()) else { return 3 }
+    if parsed != third { return 4 }
+    return izmir.minutes + kotor.minutes * 5 + 12
+}

@@ -1,0 +1,75 @@
+import core
+import system
+import test
+import text
+
+func putanja(_ ime: StaticString) -> text.String {
+    return test.scratch_path(ime)
+}
+
+@test func write_seek_read_and_inspect_a_file() -> Result<(), system.Error> {
+    let ime = putanja("morava.bin")
+    let sistem = core.system_allocator()
+    unsafe {
+        let pisac = system.open(text.bytes(ime.view()), mode: .create_new, allocator: sistem)?
+        let sadrzaj: StaticString = "Velika Morava 67"
+        test.expect_equal(system.write(pisac, core.string_bytes(sadrzaj))?, 16)
+        system.sync(pisac)?
+        var odbijeno = [u8(0); 1]
+        test.expect_equal(test.expect_err(system.read(pisac, core.write_span(&odbijeno))).kind,
+            system.ErrorKind.bad_descriptor)
+        system.close(pisac)?
+        let fd = system.open(text.bytes(ime.view()), mode: .read, allocator: sistem)?
+        let info = system.file_info(fd)?
+        test.expect_equal(info.size, 16)
+        test.expect_equal(info.kind, system.FileKind.regular)
+        test.expect_equal(system.seek(fd, offset: 7, origin: .start)?, 7)
+        var odrediste = [u8(0); 6]
+        test.expect_equal(system.read(fd, core.write_span(&odrediste))?, 6)
+        test.expect_equal(odrediste[0], u8(77))
+        test.expect_equal(system.seek(fd, offset: -2, origin: .end)?, 14)
+        test.expect_equal(system.seek(fd, offset: 1, origin: .current)?, 15)
+        test.expect_equal(system.read(fd, core.write_span(&odrediste))?, 1)
+        test.expect_equal(odrediste[0], u8(55))
+        test.expect_equal(system.read(fd, core.write_span(&odrediste))?, 0)
+        test.expect_equal(test.expect_err(system.write(fd, core.string_bytes(sadrzaj))).kind,
+            system.ErrorKind.bad_descriptor)
+        system.close(fd)?
+    }
+    return .ok(())
+}
+@test func open_modes_truncate_and_append() -> Result<(), system.Error> {
+    let ime = putanja("ibar.txt")
+    let sistem = core.system_allocator()
+    unsafe {
+        let prvi = system.open(text.bytes(ime.view()), mode: .create_new, allocator: sistem)?
+        let _ = system.write(prvi, core.string_bytes("Ibar"))?
+        system.close(prvi)?
+        let dodaj = system.open(text.bytes(ime.view()), mode: .append, allocator: sistem)?
+        let _ = system.write(dodaj, core.string_bytes(" i Lim"))?
+        test.expect_equal(system.file_info(dodaj)?.size, 10)
+        system.close(dodaj)?
+        let skrati = system.open(text.bytes(ime.view()), mode: .truncate, allocator: sistem)?
+        test.expect_equal(system.file_info(skrati)?.size, 0)
+        system.close(skrati)?
+    }
+    return .ok(())
+}
+@test func failures_are_classified() {
+    let sistem = core.system_allocator()
+    let ime = putanja("nema.txt")
+    unsafe {
+        let greska = test.expect_err(system.open(text.bytes(ime.view()), mode: .read, allocator: sistem))
+        test.expect_equal(greska.kind, system.ErrorKind.not_found)
+        let postoji = putanja("ima.txt")
+        let fd = test.expect_ok(system.open(text.bytes(postoji.view()), mode: .create_new, allocator: sistem))
+        let opet = test.expect_err(system.open(text.bytes(postoji.view()), mode: .create_new, allocator: sistem))
+        test.expect_equal(opet.kind, system.ErrorKind.exists)
+        let _ = test.expect_ok(system.close(fd))
+        test.expect_equal(test.expect_err(system.close(fd)).kind, system.ErrorKind.bad_descriptor)
+        test.expect_equal(test.expect_err(system.file_info(-1)).kind, system.ErrorKind.bad_descriptor)
+        let nul: [u8; 3] = [0x61, 0, 0x62]
+        test.expect_equal(test.expect_err(system.open(core.read_span(nul), mode: .read, allocator: sistem)).kind,
+            system.ErrorKind.invalid)
+    }
+}

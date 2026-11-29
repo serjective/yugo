@@ -1,0 +1,237 @@
+import core
+import builtin
+import sync
+
+// Blocking jobs own both the file and storage. Cancellation never leaves an OS
+// operation using a caller's borrowed buffer.
+@requires_async
+public enum FileIoOperation { case read_at(Int); case write_at(Int); case resize(Int); case synchronize }
+@requires_async
+public struct FileIoRequest {
+    public var file: File
+    public var bytes: core.Buffer<u8>
+    public let operation: FileIoOperation
+}
+@requires_async
+public struct FileIoCompletion {
+    public var request: FileIoRequest
+    public let result: Result<Int, Error>
+}
+@requires_async
+public struct FileSubmitError { public var request: FileIoRequest; public let cause: Error }
+struct FileJobState {
+    var request: Optional<FileIoRequest>
+    var completion: Optional<FileIoCompletion>
+    var waker: Optional<core.Waker>
+    var done: Bool
+    var cancelled: Bool
+}
+struct FileJobCore {
+    let state: sync.Lock<FileJobState>
+    let bytes: Int
+    func take() -> Optional<FileIoRequest> {
+        return self.state.with { [] state in core.replace(&state.request, .none) }
+    }
+    func cancel(notify: Bool) {
+        let (request, completion, waker) = self.state.with { [] state in
+            state.cancelled = true
+            state.done = true
+            return (core.replace(&state.request, .none), core.replace(&state.completion, .none), core.replace(&state.waker, .none))
+        }
+        // Owners and arbitrary waker destructors can reenter their caller.
+        drop(request); drop(completion)
+        switch consume waker { case .some(let waker): if notify { waker.wake() }; case .none: {} }
+    }
+    func finish(_ completion: FileIoCompletion) {
+        let (waker, discarded) = self.state.with { [completion = consume completion] (state) -> (Optional<core.Waker>, Optional<FileIoCompletion>) in
+            if state.cancelled { return (.none, .some(consume completion)) }
+            state.completion = .some(consume completion)
+            state.done = true
+            return (core.replace(&state.waker, .none), .none)
+        }
+        drop(discarded)
+        switch consume waker { case .some(let waker): waker.wake(); case .none: {} }
+    }
+    func poll(_ context: borrowing core.Context) -> core.Poll<Result<FileIoCompletion, Error>> {
+        let (result, old) = self.state.with { [waker = context.waker] (state) -> (core.Poll<Result<FileIoCompletion, Error>>, Optional<core.Waker>) in
+            if !state.done { return (.pending, core.replace(&state.waker, .some(waker))) }
+            let old = core.replace(&state.waker, .none)
+            switch core.replace(&state.completion, .none) {
+                case .some(let completion): return (.ready(.ok(consume completion)), consume old)
+                case .none: return (.ready(.err(Error(kind: .cancelled, native_code: 0))), consume old)
+            }
+        }
+        drop(old)
+        return consume result
+    }
+}
+struct FilePoolState {
+    var queue: core.Buffer<Optional<sync.Shared<FileJobCore>>>
+    var head: Int
+    var queued: Int
+    var active: Int
+    var bytes: Int
+    var closed: Bool
+    mutating func pop() -> Optional<sync.Shared<FileJobCore>> {
+        if self.queued == 0 { return .none }
+        let next = core.replace(&self.queue.at_mut(self.head).pointee, .none)
+        self.head = (self.head + 1) % self.queue.count()
+        self.queued -= 1
+        return consume next
+    }
+}
+struct FilePoolCore {
+    let state: sync.Lock<FilePoolState>
+    let workers: sync.Lock<core.Buffer<Thread<()>>>
+    let available: sync.Atomic<u32>
+    let max_bytes: Int
+    func notify(all: Bool = false) {
+        self.available.fetch_add(1, ordering: .sequentially_consistent)
+        if all { sync.wake_all(self.available) } else { sync.wake_one(self.available) }
+    }
+    func stop() {
+        self.state.with { [] state in state.closed = true }
+        self.notify(all: true)
+        while true {
+            let next = self.state.with { [] (state) -> Optional<sync.Shared<FileJobCore>> in
+                let next = state.pop()
+                switch next {
+                    case .some(let job): state.active -= 1; state.bytes -= job.pointee.bytes
+                    case .none: {}
+                }
+                return next
+            }
+            switch next { case .some(let job): job.pointee.cancel(notify: true); case .none: return }
+        }
+    }
+    func join() {
+        self.workers.with { [] workers in
+            while true {
+                switch workers.pop() { case .some(let thread): core.join(consume thread); case .none: break }
+            }
+        }
+    }
+    func enqueue(_ job: sync.Shared<FileJobCore>) -> Result<(), Error> {
+        let result = self.state.with { [job, max_bytes = self.max_bytes] (state) -> Result<(), Error> in
+            if state.closed { return .err(Error(kind: .cancelled, native_code: 0)) }
+            if state.active == state.queue.count() || job.pointee.bytes > max_bytes - state.bytes {
+                return .err(Error(kind: .resource_exhausted, native_code: 0))
+            }
+            let tail = (state.head + state.queued) % state.queue.count()
+            state.queue.at_mut(tail).pointee = .some(job)
+            state.queued += 1
+            state.active += 1
+            state.bytes += job.pointee.bytes
+            return .ok(())
+        }
+        self.notify()
+        return result
+    }
+}
+struct FilePoolLease {
+    let core: sync.Shared<FilePoolCore>
+    deinit { self.core.pointee.stop() }
+}
+@requires_async
+public struct FileIoPool {
+    private let lease_: sync.Shared<FilePoolLease>
+    public func close() { self.lease_.pointee.core.pointee.stop() }
+    // Running regular-file calls finish before shutdown returns. As with reactor
+    // shutdown, a worker's own callback must use close instead of joining itself.
+    public func shutdown() { self.close(); self.lease_.pointee.core.pointee.join() }
+    public func pending() -> Int { return self.lease_.pointee.core.pointee.state.with { [] state in state.active } }
+    public func buffer_bytes() -> Int { return self.lease_.pointee.core.pointee.state.with { [] state in state.bytes } }
+    public func submit(_ request: FileIoRequest, allocator: borrowing Allocator) -> Result<FileJob, FileSubmitError> {
+        var argument = 0
+        switch request.operation {
+            case .read_at(let offset): argument = offset
+            case .write_at(let offset): argument = offset
+            case .resize(let size): argument = size
+            case .synchronize: {}
+        }
+        if argument < 0 { return .err(FileSubmitError(request: consume request, cause: invalid())) }
+        let job = switch sync.try_shared(FileJobCore(state: sync.lock(FileJobState(request: .none, completion: .none, waker: .none, done: false, cancelled: false)), bytes: request.bytes.capacity()), allocator: allocator) {
+            case .err(_): return .err(FileSubmitError(request: consume request, cause: allocation()))
+            case .ok(let job): job
+        }
+        job.pointee.state.with { [request = consume request] state in state.request = .some(consume request) }
+        switch self.lease_.pointee.core.pointee.enqueue(job) {
+            case .ok(()): return .ok(FileJob(lease_: self.lease_, job_: job, active_: true))
+            case .err(let error):
+                // Rejection never transferred ownership to the queue.
+                switch job.pointee.take() {
+                    case .some(let request): return .err(FileSubmitError(request: consume request, cause: error))
+                    case .none: builtin.trap("file pool lost an unqueued request")
+                }
+        }
+    }
+}
+@requires_async
+public struct FileJob: core.Future {
+    public typealias Output = Result<FileIoCompletion, Error>
+    private let lease_: sync.Shared<FilePoolLease>
+    private let job_: sync.Shared<FileJobCore>
+    private var active_: Bool
+    public func cancel() { self.job_.pointee.cancel(notify: true) }
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Result<FileIoCompletion, Error>> {
+        let result = self.job_.pointee.poll(context)
+        switch borrow result { case .pending: {}; case .ready(_): self.active_ = false }
+        return consume result
+    }
+    deinit { if self.active_ { self.job_.pointee.cancel(notify: false) } }
+}
+func run_file_request(_ request: inout FileIoRequest) -> Result<Int, Error> {
+    // Readiness cannot make regular-file operations nonblocking. Conversely,
+    // rejecting other kinds here keeps a pipe from occupying a worker forever.
+    if request.file.info()?.kind != .regular { return .err(unsupported()) }
+    switch request.operation {
+        case .read_at(let offset): return request.file.read_at(request.bytes.mutable_span(), offset: offset)
+        case .write_at(let offset): return request.file.write_at(request.bytes.span(), offset: offset)
+        case .resize(let size): request.file.resize(size: size)?; return .ok(0)
+        case .synchronize: request.file.sync()?; return .ok(0)
+    }
+}
+func serve_file_jobs(_ pool: sync.Shared<FilePoolCore>) -> () {
+    while true {
+        let observed = pool.pointee.available.load(ordering: .sequentially_consistent)
+        let (job, closed) = pool.pointee.state.with { [] (state) -> (Optional<sync.Shared<FileJobCore>>, Bool) in
+            if state.closed { return (.none, true) }
+            return (state.pop(), false)
+        }
+        if closed { return () }
+        switch job {
+            case .none: _ = sync.wait(pool.pointee.available, expected: observed, timeout_nanoseconds: -1)
+            case .some(let job):
+                var completion: Optional<FileIoCompletion> = .none
+                switch job.pointee.take() {
+                    case .none: {}
+                    case .some(var request):
+                        let result = run_file_request(&request)
+                        completion = .some(FileIoCompletion(request: consume request, result: result))
+                }
+                pool.pointee.state.with { [bytes = job.pointee.bytes] state in state.active -= 1; state.bytes -= bytes }
+                switch consume completion { case .some(let completion): job.pointee.finish(consume completion); case .none: {} }
+        }
+    }
+}
+@requires_async
+public func file_io_pool(threads: Int = 4, capacity: Int = 64, max_buffer_bytes: Int = 67108864,
+    allocator: borrowing Allocator) -> Result<FileIoPool, Error> {
+    if threads < 1 || threads > 32 || capacity < 1 || capacity > 1024 || max_buffer_bytes < 0 || max_buffer_bytes > 67108864 { return .err(invalid()) }
+    guard case .some(var queue) = core.try_buffer<Optional<sync.Shared<FileJobCore>>>(capacity: capacity, allocator: allocator) else { return .err(allocation()) }
+    for _ in 0..<capacity { queue.append(.none) }
+    guard case .some(let workers) = core.try_buffer<Thread<()>>(capacity: threads, allocator: allocator) else { return .err(allocation()) }
+    let pool = switch sync.try_shared(FilePoolCore(state: sync.lock(FilePoolState(queue: consume queue, head: 0, queued: 0, active: 0, bytes: 0, closed: false)), workers: sync.lock(consume workers), available: sync.atomic(u32(0)), max_bytes: max_buffer_bytes), allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let pool): pool
+    }
+    let lease = switch sync.try_shared(FilePoolLease(core: pool), allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let lease): lease
+    }
+    for _ in 0..<threads {
+        switch core.try_spawn<sync.Shared<FilePoolCore>, ()>(serve_file_jobs, pool) {
+            case .err(_): pool.pointee.stop(); pool.pointee.join(); return .err(Error(kind: .resource_exhausted, native_code: 0))
+            case .ok(let thread): pool.pointee.workers.with { [thread = consume thread] workers in workers.append(consume thread) }
+        }
+    }
+    return .ok(FileIoPool(lease_: lease))
+}

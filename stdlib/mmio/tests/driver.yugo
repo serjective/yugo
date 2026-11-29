@@ -1,0 +1,43 @@
+import bits
+import mmio
+import test
+
+typealias TransmitFull = bits.Field<5, 1>
+typealias UartEnable = bits.Field<0, 1>
+typealias TransmitEnable = bits.Field<8, 1>
+struct Kotor<B: mmio.Bus> {
+    let block: mmio.Block<B>
+    func data() -> mmio.Register<u32, mmio.ReadWriteEffects, B> { return self.block.register<u32, mmio.ReadWriteEffects>(0x00) }
+    func flags() -> mmio.Register<u32, mmio.ReadOnly, B> { return self.block.register<u32, mmio.ReadOnly>(0x18) }
+    func control() -> mmio.Register<u32, mmio.ReadWrite, B> { return self.block.register<u32, mmio.ReadWrite>(0x30) }
+    func enable() {
+        self.control().modify({ [] safe consuming (value: inout u32) -> () in
+            value = TransmitEnable.set(UartEnable.set(value, to: 1), to: 1)
+        })
+    }
+    func put(_ byte: u8) {
+        while TransmitFull.get(self.flags().read()) != 0 {}
+        self.data().write(u32(byte))
+    }
+}
+
+@test func the_driver_waits_for_room_then_writes() {
+    let uart = Kotor<mmio.Recorder>(block: plovdiv())
+    mmio.Recorder.respond(0x40)
+    mmio.Recorder.respond(0x20)
+    mmio.Recorder.respond(0x20)
+    mmio.Recorder.respond(0)
+    mmio.Recorder.respond(0)
+    uart.enable()
+    uart.put(0x36)
+    uart.put(0x37)
+    test.expect_equal(mmio.Recorder.count(), 8)
+    expect_loaded(0, 32, 0x4300_0030, 0x40)
+    expect_stored(1, 32, 0x4300_0030, 0x141)
+    expect_loaded(2, 32, 0x4300_0018, 0x20)
+    expect_loaded(3, 32, 0x4300_0018, 0x20)
+    expect_loaded(4, 32, 0x4300_0018, 0)
+    expect_stored(5, 32, 0x4300_0000, 0x36)
+    expect_loaded(6, 32, 0x4300_0018, 0)
+    expect_stored(7, 32, 0x4300_0000, 0x37)
+}

@@ -1,0 +1,231 @@
+import core
+import raw
+import sync
+import system
+import test
+
+struct AnkaraAllocationBudget { var remaining: Int; var live: Int; var calls: Int }
+unsafe func ankara_allocate_child(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let belgrade = raw.from_void<AnkaraAllocationBudget>(context)
+    belgrade.pointee.calls += 1
+    if belgrade.pointee.remaining == 0 { return nil }
+    let izmir = raw.system_allocator().allocate(nil, size, alignment)
+    if izmir != nil { belgrade.pointee.remaining -= 1; belgrade.pointee.live += 1 }
+    return izmir
+}
+unsafe func ankara_free_child(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<AnkaraAllocationBudget>(context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func ankara_drop_allocator(_ context: *mut Void) {}
+@test func ankara_child_owner_allocation_failure_precedes_native_spawn() {
+    let izmir = test.expect_ok(system.command("/yugo-missing-67/ankara", arguments: [], allocator: core.allocator()))
+    for limit in 0..<2 {
+        var belgrade = AnkaraAllocationBudget(remaining: limit, live: 0, calls: 0)
+        unsafe {
+            let mostar = test.expect_some(core.make_allocator(raw.erase(&belgrade), allocate: ankara_allocate_child,
+                deallocate: ankara_free_child, destroy: ankara_drop_allocator))
+            let edirne = system.os_process()
+            test.expect_equal(test.expect_err(edirne.spawn(izmir, allocator: mostar)).kind, system.ErrorKind.allocation)
+            drop(mostar)
+        }
+        test.expect_equal(belgrade.live, 0)
+        test.expect_equal(belgrade.calls, limit + 1)
+    }
+}
+
+struct BelgradeChild: system.ChildBackend {
+    let input: sync.Shared<sync.Lock<core.Buffer<u8>>>
+    let killed: sync.Shared<sync.Atomic<Int>>
+    var out: Int
+    var err: Int
+    mutating func wait() -> Result<system.ExitStatus, system.Error> {
+        return .ok(system.ExitStatus(kind: .exited, code: 67))
+    }
+    mutating func try_wait() -> Result<Optional<system.ExitStatus>, system.Error> {
+        return .ok(.some(system.ExitStatus(kind: .exited, code: 67)))
+    }
+    mutating func terminate(force: Bool) -> Result<(), system.Error> {
+        self.killed.pointee.fetch_add(1, ordering: .relaxed)
+        return .ok(())
+    }
+    mutating func take_stdin() -> Result<system.File, system.Error> { return .err(refused()) }
+    mutating func take_stdout() -> Result<system.File, system.Error> { return .err(refused()) }
+    mutating func take_stderr() -> Result<system.File, system.Error> { return .err(refused()) }
+    mutating func prepare_capture() -> Result<(), system.Error> { return .ok(()) }
+    mutating func close_input() -> Result<(), system.Error> { return .ok(()) }
+    mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> {
+        var count = bytes.count
+        if count > 2 { count = 2 }
+        self.input.pointee.with { [bytes, count] data in
+            for i in 0..<count { data.append(bytes[i]) }
+        }
+        return .ok(count)
+    }
+    mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool) -> Result<Int, system.Error> {
+        var position = self.out
+        var source = core.string_bytes("sarajevo")
+        let other = core.string_bytes("izmir")
+        if error { position = self.err; source = other }
+        var count = source.count - position
+        if count > 2 { count = 2 }
+        if count > bytes.count { count = bytes.count }
+        for i in 0..<count { bytes[i] = source[position + i] }
+        if error { self.err += count } else { self.out += count }
+        return .ok(count)
+    }
+    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), system.Error> { return .ok(()) }
+}
+func refused() -> system.Error { return system.Error(kind: .unsupported, native_code: 0) }
+struct AnkaraProcess: system.Process {
+    let input: sync.Shared<sync.Lock<core.Buffer<u8>>>
+    let killed: sync.Shared<sync.Atomic<Int>>
+    let spawned: sync.Shared<sync.Atomic<Int>>
+    func id() -> Int { return 67 }
+    func exit(_ code: i32) {}
+    func share() -> sync.Shared<any system.Process & Send & Sync> {
+        return sync.Shared<any system.Process & Send & Sync>(sync.shared(self))
+    }
+    func spawn(_ command: borrowing system.Command, allocator: borrowing Allocator) -> Result<system.Child, system.Error> {
+        self.spawned.pointee.fetch_add(1, ordering: .relaxed)
+        assert(command.stdin == .pipe && command.stdout == .pipe && command.stderr == .pipe)
+        return .ok(system.child(BelgradeChild(input: self.input, killed: self.killed, out: 0, err: 0)))
+    }
+}
+func ankara_process() -> AnkaraProcess {
+    return AnkaraProcess(input: sync.shared(sync.lock(core.buffer<u8>(capacity: 0))),
+        killed: sync.shared(sync.atomic(0)), spawned: sync.shared(sync.atomic(0)))
+}
+@test func belgrade_command_bytes_and_capture_keep_streams_separate() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let command = system.command("belgrade", arguments: ["67", "; literal"], allocator: allocator)?
+    test.expect_equal(command.arguments.count(), 3)
+    test.expect_equal(command.arguments[2].count(), 9)
+    test.expect_equal(command.environment.count(), 0)
+    let process = ankara_process()
+    provide system.Process = process {
+        let result = command.output(input: core.string_bytes("ankara"), max_bytes: 13, allocator: allocator)?
+        test.expect_equal(result.status.code, 67)
+        assert(!result.status.success())
+        test.expect_equal(result.stdout.count(), 8)
+        test.expect_equal(result.stderr.count(), 5)
+        test.expect_equal(result.stdout[0], u8(115))
+        test.expect_equal(result.stderr[0], u8(105))
+    }
+    test.expect_equal(process.input.pointee.with { [] data in data.count() }, 6)
+    test.expect_equal(process.killed.pointee.load(ordering: .relaxed), 0)
+    return .ok(())
+}
+@test func izmir_command_output_limit_requests_termination() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let empty: [StaticString; 0] = []
+    let command = system.command("izmir", arguments: empty, allocator: allocator)?
+    let process = ankara_process()
+    provide system.Process = process {
+        test.expect_equal(test.expect_err(command.output(input: core.string_bytes(""),
+            max_bytes: 4, allocator: allocator)).kind, system.ErrorKind.resource_exhausted)
+    }
+    test.expect_equal(process.killed.pointee.load(ordering: .relaxed), 1)
+    test.expect_equal(process.spawned.pointee.load(ordering: .relaxed), 1)
+    return .ok(())
+}
+@test func mostar_command_validation_precedes_process_effects() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let process = ankara_process()
+    provide system.Process = process {
+        let empty: [core.Array<u8>; 0] = []
+        let nul: [u8; 3] = [65, 0, 67]
+        test.expect_equal(test.expect_err(system.command_bytes(core.read_span(nul), arguments: core.read_span(empty),
+            environment: core.read_span(empty), allocator: allocator)).kind, system.ErrorKind.invalid)
+    }
+    test.expect_equal(process.spawned.pointee.load(ordering: .relaxed), 0)
+    return .ok(())
+}
+
+struct EdirneClock: system.Clock {
+    let ticks: sync.Shared<sync.Atomic<Int>>
+    func monotonic() -> Result<system.Time, system.Error> {
+        return .ok(system.Time(seconds: 0, nanoseconds: self.ticks.pointee.fetch_add(67, ordering: .relaxed)))
+    }
+    func wall() -> Result<system.Time, system.Error> { return self.monotonic() }
+    func sleep(seconds: Int, nanoseconds: Int) -> Result<(), system.Error> { return .ok(()) }
+    func share() -> sync.Shared<any system.Clock & Send & Sync> {
+        return sync.Shared<any system.Clock & Send & Sync>(sync.shared(self))
+    }
+}
+@test func edirne_capture_deadline_requests_termination_without_waiting() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let empty: [StaticString; 0] = []
+    let command = system.command("edirne", arguments: empty, allocator: allocator)?
+    let process = ankara_process()
+    provide system.Process = process {
+        provide system.Clock = EdirneClock(ticks: sync.shared(sync.atomic(0))) {
+            test.expect_equal(test.expect_err(command.output(input: core.string_bytes(""),
+                timeout_nanoseconds: 67, allocator: allocator)).kind, system.ErrorKind.timed_out)
+        }
+    }
+    test.expect_equal(process.killed.pointee.load(ordering: .relaxed), 1)
+    return .ok(())
+}
+
+struct IzmirPathProcess: system.Process {
+    let attempts: sync.Shared<sync.Atomic<Int>>
+    func id() -> Int { return 67 }
+    func exit(_ code: i32) {}
+    func share() -> sync.Shared<any system.Process & Send & Sync> {
+        return sync.Shared<any system.Process & Send & Sync>(sync.shared(self))
+    }
+    func spawn(_ command: borrowing system.Command, allocator: borrowing Allocator) -> Result<system.Child, system.Error> {
+        self.attempts.pointee.fetch_add(1, ordering: .relaxed)
+        assert(command.arguments[0][0] == 107)
+        if command.program[0] == 97 { return .err(system.Error(kind: .not_found, native_code: 0)) }
+        return .err(system.Error(kind: .permission, native_code: 0))
+    }
+}
+@test func izmir_path_search_preserves_argv_zero_and_permission_failure() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let empty: [StaticString; 0] = []
+    var command = system.command("kotor", arguments: empty, allocator: allocator)?
+    let first = sync.array_from([u8(97)])
+    let second = sync.array_from([u8(98)])
+    command.search_directories = .some(sync.array_from([first, second]))
+    let attempts = sync.shared(sync.atomic(0))
+    provide system.Process = IzmirPathProcess(attempts: attempts) {
+        test.expect_equal(test.expect_err(command.spawn(allocator: allocator)).kind, system.ErrorKind.permission)
+    }
+    test.expect_equal(attempts.pointee.load(ordering: .relaxed), 2)
+    return .ok(())
+}
+
+@test func skopje_command_construction_and_capture_propagate_array_owner_allocation_errors() {
+    for capture in [false, true] {
+        var complete = false
+        var failures = 0
+        for limit in 0..<67 {
+            var budget = AnkaraAllocationBudget(remaining: limit, live: 0, calls: 0)
+            let process = ankara_process()
+            let command = test.expect_ok(system.command("skopje", arguments: ["67", "burek"], allocator: core.allocator()))
+            unsafe {
+                let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: ankara_allocate_child,
+                    deallocate: ankara_free_child, destroy: ankara_drop_allocator))
+                if capture {
+                    provide system.Process = process {
+                        switch command.output(input: core.string_bytes(""), max_bytes: 13, allocator: allocator) {
+                            case .err(let error): test.expect_equal(error.kind, system.ErrorKind.allocation); failures += 1
+                            case .ok(let output): test.expect_equal(output.stdout.count(), 8); test.expect_equal(output.stderr.count(), 5); complete = true
+                        }
+                    }
+                    if !complete { test.expect_equal(process.killed.pointee.load(ordering: .relaxed), 1) }
+                } else {
+                    switch system.command("skopje", arguments: ["67", "burek"], allocator: allocator) {
+                        case .err(let error): test.expect_equal(error.kind, system.ErrorKind.allocation); failures += 1
+                        case .ok(let built): test.expect_equal(built.arguments.count(), 3); complete = true
+                    }
+                }
+            }
+            test.expect_equal(budget.live, 0)
+            if complete { break }
+        }
+        test.expect_true(complete && failures > 4, "every allocation rejected until first success")
+    }
+}

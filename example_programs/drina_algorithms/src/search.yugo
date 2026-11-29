@@ -1,0 +1,95 @@
+// Halfway between, rounded down, without forming lo + hi (which can overflow).
+@verify
+public func midpoint(_ lo: Int, _ hi: Int) -> Int
+    requires 0 <= lo && lo < hi
+    ensures lo <= result && result < hi
+{
+    return lo + (hi - lo) / 2
+}
+
+// Binary search needs what C++'s lower_bound needs: the span is partitioned by the
+// comparison with the target (a `true` answer at j covers everything before j), and each
+// comparison has exactly one outcome. A span sorted by a strict weak order is partitioned
+// for every target; callers show it from their comparator's contract.
+@verify
+public func lower_bound_by<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ values: ReadSpan<T>, _ target: T, _ less: borrowing F) -> Int
+    requires forall (i: MathInt) {
+        0 <= i && i < MathInt(values.count) ==> less.requires(values[i], target)
+    }
+    requires forall (a: T, b: T) { less.ensures(a, b, true) != less.ensures(a, b, false) }
+    requires forall (j: MathInt) {
+        0 <= j && j < MathInt(values.count) && less.ensures(values[j], target, true) ==>
+            forall (i: MathInt) { 0 <= i && i <= j ==> less.ensures(values[i], target, true) }
+    }
+    ensures 0 <= result && result <= values.count
+    ensures forall (i: MathInt) {
+        0 <= i && i < MathInt(result) ==> less.ensures(values[i], target, true)
+    }
+    ensures forall (i: MathInt) {
+        MathInt(result) <= i && i < MathInt(values.count) ==> less.ensures(values[i], target, false)
+    }
+{
+    // The same partition seen from a `false` answer: it covers everything after it.
+    proof {
+        assert(forall (j: MathInt) {
+            0 <= j && j < MathInt(values.count) && less.ensures(values[j], target, false) ==>
+                forall (i: MathInt) {
+                    j <= i && i < MathInt(values.count) ==> less.ensures(values[i], target, false)
+                }
+        })
+    }
+    var lo = 0
+    var hi = values.count
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= values.count
+        invariant forall (i: MathInt) {
+            0 <= i && i < MathInt(lo) ==> less.ensures(values[i], target, true)
+        }
+        invariant forall (i: MathInt) {
+            MathInt(hi) <= i && i < MathInt(values.count) ==> less.ensures(values[i], target, false)
+        }
+        decreases MathInt(hi) - MathInt(lo)
+    {
+        let mid = midpoint(lo, hi)
+        if less(values[mid], target) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// The index of an element equivalent to the target, or -1 when there is none.
+@verify
+public func binary_search_by<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ values: ReadSpan<T>, _ target: T, _ less: borrowing F) -> Int
+    requires forall (i: MathInt) {
+        0 <= i && i < MathInt(values.count) ==>
+            less.requires(values[i], target) && less.requires(target, values[i])
+    }
+    requires forall (a: T, b: T) { less.ensures(a, b, true) != less.ensures(a, b, false) }
+    requires forall (j: MathInt) {
+        0 <= j && j < MathInt(values.count) && less.ensures(values[j], target, true) ==>
+            forall (i: MathInt) { 0 <= i && i <= j ==> less.ensures(values[i], target, true) }
+    }
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && i <= j && j < MathInt(values.count) && less.ensures(target, values[i], true) ==>
+            less.ensures(target, values[j], true)
+    }
+    ensures -1 <= result && result < values.count
+    ensures result >= 0 ==>
+        less.ensures(values[MathInt(result)], target, false) &&
+        less.ensures(target, values[MathInt(result)], false)
+    ensures result < 0 ==> forall (i: MathInt) {
+        0 <= i && i < MathInt(values.count) ==>
+            less.ensures(values[i], target, true) || less.ensures(target, values[i], true)
+    }
+{
+    let position = lower_bound_by(values, target, less)
+    if position < values.count && !less(target, values[position]) {
+        return position
+    }
+    return -1
+}

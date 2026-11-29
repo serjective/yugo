@@ -1,0 +1,13 @@
+// Sum 1 through 100, then exercise both a branch and a shadowed local.
+let total = 0;
+let n = 1;
+while (n <= 100) {
+    total = total + n;
+    n = n + 1;
+}
+if (total == 5050) {
+    let total = 67;
+    return total;
+} else {
+    return 0;
+}

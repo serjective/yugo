@@ -1,0 +1,4 @@
+**/build/
+**/.lake/
+__pycache__/
+**/.hol/

@@ -1,0 +1,94 @@
+import binary
+import core
+import digest
+
+@no_alloc func sofia_codecs() -> Result<(), binary.Error> {
+    var sofia_bytes: [u8; 67] = [0; 67]
+    for sofia_order in [binary.ByteOrder.big, .little] {
+        var sofia_writer = binary.Writer.new(core.write_span(&sofia_bytes), order: sofia_order)
+        sofia_writer.skip(1)?
+        sofia_writer.write_i64(-670123456789)?
+        sofia_writer.write_u32(0xfedcba67)?
+        sofia_writer.write_f32(core.f32_from_bits(0x7fc00043))?
+        sofia_writer.write_f64(core.f64_from_bits(0x8000000000000000))?
+        drop(sofia_writer)
+        var sofia_reader = binary.Reader.new(core.read_span(sofia_bytes), order: sofia_order)
+        sofia_reader.skip(1)?
+        assert(sofia_reader.read_i64()? == -670123456789)
+        assert(sofia_reader.read_u32()? == 0xfedcba67)
+        assert(core.bit_pattern32(sofia_reader.read_f32()?) == 0x7fc00043)
+        let sofia_sign: u64 = 0x8000000000000000
+        assert(core.bit_pattern(sofia_reader.read_f64()?) == sofia_sign)
+        assert(sofia_reader.position() == 25)
+    }
+    return .ok(())
+}
+@no_alloc func sofia_digests() -> Result<(), digest.Error> {
+    var sofia_bytes: [u8; 193] = [0; 193]
+    for sofia_index in 0..<193 {
+        sofia_bytes[sofia_index] = u8(sofia_index)
+    }
+    let sofia_view = core.read_span(sofia_bytes)
+    let sofia_expected: [u8; 32] = [
+        125,
+        170,
+        250,
+        122,
+        237,
+        125,
+        99,
+        208,
+        106,
+        152,
+        183,
+        182,
+        247,
+        133,
+        234,
+        181,
+        66,
+        125,
+        8,
+        79,
+        48,
+        213,
+        201,
+        238,
+        109,
+        208,
+        210,
+        243,
+        173,
+        163,
+        41,
+        230
+    ]
+    let sofia_hash = digest.sha256(sofia_view)?
+    assert(core.bytes_equal(core.read_span(sofia_hash), core.read_span(sofia_expected)))
+    var sofia_stream = digest.Sha256.new()
+    sofia_stream.update(sofia_view[0..<63])?
+    let sofia_snapshot = sofia_stream.digest()
+    sofia_stream.update(sofia_view[63..<193])?
+    let sofia_streamed = sofia_stream.digest()
+    assert(core.bytes_equal(core.read_span(sofia_streamed), core.read_span(sofia_expected)))
+    assert(sofia_snapshot[0] == 41)
+    let sofia_crc = core.string_bytes("123456789")
+    assert(digest.crc32(sofia_crc) == 0xcbf43926)
+    assert(digest.crc32(sofia_crc, polynomial: .castagnoli) == 0xe3069283)
+    return .ok(())
+}
+func main() -> Int {
+    switch sofia_codecs() {
+        case .ok(_):
+            {
+            }
+        case .err(_):
+            return 1
+    }
+    switch sofia_digests() {
+        case .ok(_):
+            return 67
+        case .err(_):
+            return 2
+    }
+}

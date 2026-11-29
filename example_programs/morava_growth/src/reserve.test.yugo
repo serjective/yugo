@@ -1,0 +1,38 @@
+import core
+import test
+
+@test func belgrade_keeps_the_word_across_growth() {
+    let arena = core.arena(capacity: 384)
+    switch reserve(core.arena_allocator(arena), 17, 67, 53) {
+    case .ok(let nis):
+        test.expect_true(nis.grew, "Morava should acquire a second chunk")
+        test.expect_equal(nis.kept, u64(17))
+        test.expect_equal(nis.requested, u64(67))
+    case .err(_):
+        test.fail("Morava could not open or grow the region")
+    }
+}
+
+@test func smederevo_reuses_the_first_chunk_after_refusal() {
+    let arena = core.arena(capacity: 192)
+    switch reserve(core.arena_allocator(arena), 17, 67, 53) {
+    case .ok(let nis):
+        test.expect_false(nis.grew, "Morava should observe a refused second chunk")
+        test.expect_equal(nis.kept, u64(17))
+        test.expect_equal(nis.requested, u64(67))
+        test.expect_equal(nis.reused, u64(53))
+    case .err(let code):
+        if code == 2 { test.fail("Morava lost the first chunk's exact fit") }
+        test.fail("Morava could not open the small region")
+    }
+}
+
+@test func zajecar_handles_refusal_of_the_first_chunk() {
+    let arena = core.arena(capacity: 64)
+    switch reserve(core.arena_allocator(arena), 17, 67, 53) {
+    case .ok(_):
+        test.fail("Morava should observe a refused first chunk")
+    case .err(let code):
+        test.expect_equal(code, u8(1))
+    }
+}

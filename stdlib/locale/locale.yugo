@@ -1,0 +1,93 @@
+import core
+import text
+import time
+
+public enum ErrorKind: core.Equatable, core.Format {
+    case unsupported_locale; case invalid_option; case invalid_currency
+    case allocation; case limit; case invalid_text
+}
+public struct Error: core.Equatable, core.Format { public let kind: ErrorKind; public let offset: Int }
+public struct Locale: core.Equatable {
+    private let id_: Int
+    public func name() -> StaticString { return locale_name(self.id_) }
+    public func collator(strength: CollationStrength = .tertiary, alternate: Alternate = .non_ignorable) -> Collator {
+        return make_collator(self.id_, strength, alternate)
+    }
+    public func lower(_ input: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return map_case(input, self.id_, .lower, max_bytes, allocator)
+    }
+    public func upper(_ input: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return map_case(input, self.id_, .upper, max_bytes, allocator)
+    }
+    public func case_fold(_ input: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return map_case(input, self.id_, .fold, max_bytes, allocator)
+    }
+    public func format_number<T: core.Floating>(_ value: T, min_fraction: Int = 0, max_fraction: Int = 3,
+        grouping: Bool = true, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return decimal_format(self.id_, value, min_fraction, max_fraction, grouping, max_bytes, allocator)
+    }
+    public func format_integer<T: core.Integer & core.Format>(_ value: T, grouping: Bool = true,
+        max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return integer_format(self.id_, value, grouping, max_bytes, allocator)
+    }
+    public func format_currency<T: core.Floating>(_ value: T, code: StaticString, accounting: Bool = false,
+        grouping: Bool = true, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return currency_format(self.id_, value, code, accounting, grouping, max_bytes, allocator)
+    }
+    public func format_date(_ value: time.Date, style: DateStyle = .medium,
+        max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return date_format(self.id_, value, style, max_bytes, allocator)
+    }
+    public func format_time(_ value: time.TimeOfDay, style: DateStyle = .medium, offset: Optional<time.UtcOffset> = .none,
+        max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return clock_format(self.id_, value, style, offset, max_bytes, allocator)
+    }
+    public func format_datetime(_ value: time.DateTime, style: DateStyle = .medium, offset: Optional<time.UtcOffset> = .none,
+        max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return datetime_format(self.id_, value, style, offset, max_bytes, allocator)
+    }
+}
+public func root() -> Locale { return Locale(id_: 0) }
+public func named(_ name: StaticString) -> Result<Locale, Error> {
+    let bytes = core.string_bytes(name)
+    for index in 0..<(locale_count + locale_alias_count) {
+        let candidate = if index < locale_count { locale_name(index) }
+            else { locale_alias_name(index - locale_count) }
+        let expected = core.string_bytes(candidate)
+        if bytes.count != expected.count { continue }
+        var equal = true
+        for position in 0..<bytes.count {
+            var actual = bytes[position]
+            var wanted = expected[position]
+            if actual >= 65 && actual <= 90 { actual += 32 }
+            if wanted >= 65 && wanted <= 90 { wanted += 32 }
+            if actual != wanted { equal = false; break }
+        }
+        if equal {
+            let identifier = if index < locale_count { index } else { locale_alias_id(index - locale_count) }
+            return .ok(Locale(id_: identifier))
+        }
+    }
+    return .err(Error(kind: .unsupported_locale, offset: 0))
+}
+func data_word(_ bytes: ReadSpan<u8>, _ offset: Int) -> Int {
+    return Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8) |
+        (Int(bytes[offset + 2]) << 16) | (Int(bytes[offset + 3]) << 24)
+}
+func from_text_error(_ cause: text.Error) -> Error {
+    return Error(kind: if cause.kind == .allocation { .allocation } else if cause.kind == .limit { .limit } else { .invalid_text }, offset: cause.offset)
+}
+func next_scalar(_ input: text.View, _ offset: Int) -> Result<(u32, Int), Error> {
+    switch text.scalar_at(input, at: offset) {
+        case .ok(let result): return .ok((u32(result.value), result.next))
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+}
+func append_scalar(_ output: inout text.MutableString, _ scalar: u32, _ limit: Int, _ offset: Int) -> Result<(), Error> {
+    let length = if scalar < 0x80 { 1 } else if scalar < 0x800 { 2 } else if scalar < 0x10000 { 3 } else { 4 }
+    if length > limit - output.byte_count() { return .err(Error(kind: .limit, offset: offset)) }
+    switch output.append_scalar(Char(scalar)) {
+        case .ok(_): return .ok(())
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+}

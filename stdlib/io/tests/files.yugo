@@ -1,0 +1,93 @@
+import core
+import io
+import system
+import test
+import text
+
+func pisi(_ putanja: borrowing text.String, _ sadrzaj: StaticString, _ mode: io.OpenMode) -> Result<(), io.Error> uses system.Files {
+    return io.write_file(putanja.view(), core.string_bytes(sadrzaj), mode: mode, allocator: core.system_allocator())
+}
+func citaj(_ putanja: borrowing text.String) -> Result<text.String, io.Error> uses system.Files {
+    return io.read_text_file(putanja.view(), max_bytes: 1024, allocator: core.system_allocator())
+}
+func tekst(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+
+@test func write_and_read_a_whole_file() -> Result<(), io.Error> {
+    let putanja = test.scratch_path("vardar.txt")
+    pisi(putanja, "Vardar 67", .create_new)?
+    test.expect_equal(citaj(putanja)?, tekst("Vardar 67"))
+    let bajtovi = io.read_file(putanja.view(), max_bytes: 1024, allocator: core.system_allocator())?
+    test.expect_equal(bajtovi.count(), 9)
+    return .ok(())
+}
+@test func open_modes_create_truncate_and_append() -> Result<(), io.Error> {
+    let putanja = test.scratch_path("drina.txt")
+    pisi(putanja, "Drina", .create_new)?
+    test.expect_equal(test.expect_err(pisi(putanja, "Sava", .create_new)).kind, io.ErrorKind.os)
+    pisi(putanja, " i Sava", .append)?
+    test.expect_equal(citaj(putanja)?, tekst("Drina i Sava"))
+    pisi(putanja, "Morava", .truncate)?
+    test.expect_equal(citaj(putanja)?, tekst("Morava"))
+    return .ok(())
+}
+@test func files_are_readers_and_writers() -> Result<(), io.Error> {
+    let putanja = test.scratch_path("tisa.txt")
+    var fajl = io.open(putanja.view(), mode: .create_new, allocator: core.system_allocator())?
+    io.write(&fajl, "Tisa \(67)")?
+    fajl.flush()?
+    fajl.close()?
+    test.expect_equal(test.expect_err(fajl.close()).kind, io.ErrorKind.closed)
+    test.expect_equal(test.expect_err(io.write_literal(&fajl, "x")).kind, io.ErrorKind.closed)
+    test.expect_equal(test.expect_err(fajl.flush()).kind, io.ErrorKind.closed)
+    var citac = io.open(putanja.view(), mode: .read, allocator: core.system_allocator())?
+    var odrediste = [u8(0); 4]
+    test.expect_equal(citac.read(core.write_span(&odrediste))?, 4)
+    test.expect_equal(odrediste[0], u8(84))
+    var ostatak = io.buffered_reader(consume citac, capacity: 16, allocator: core.system_allocator())?
+    test.expect_equal(ostatak.read_text(max_bytes: 16, allocator: core.system_allocator())?, tekst(" 67"))
+    return .ok(())
+}
+@test func missing_files_are_operating_system_errors() {
+    let putanja = test.scratch_path("nema.txt")
+    let greska = test.expect_err(citaj(putanja))
+    test.expect_equal(greska.kind, io.ErrorKind.os)
+    test.expect_true(greska.native_code != 0, "the native error number")
+}
+@test func paths_with_nul_are_rejected() {
+    let putanja = text.literal("lo\u{0}s")
+    test.expect_equal(test.expect_err(io.open(putanja, mode: .read, allocator: core.system_allocator())).kind,
+        io.ErrorKind.invalid_path)
+}
+@test func read_limits_apply_to_files() -> Result<(), io.Error> {
+    let putanja = test.scratch_path("una.txt")
+    pisi(putanja, "Una, Sana, Vrbas", .create_new)?
+    let greska = test.expect_err(io.read_file(putanja.view(), max_bytes: 4, allocator: core.system_allocator()))
+    test.expect_equal(greska.kind, io.ErrorKind.limit)
+    let lose: [u8; 2] = [0x41, 0xFF]
+    let druga = test.scratch_path("lose.txt")
+    io.write_file(druga.view(), core.read_span(lose), mode: .create_new, allocator: core.system_allocator())?
+    test.expect_equal(test.expect_err(citaj(druga)).kind, io.ErrorKind.invalid_utf8)
+    return .ok(())
+}
+
+@test func virtual_files_are_readers_and_writers() -> Result<(), io.Error> {
+    let disk = test.virtual_files()
+    provide system.Files = disk {
+        let putanja = text.literal("/nisava.txt")
+        var fajl = io.open(putanja, mode: .create_new, allocator: core.system_allocator())?
+        io.write(&fajl, "Nisava \(67)")?
+        fajl.close()?
+        test.expect_equal(test.expect_err(fajl.close()).kind, io.ErrorKind.closed)
+        test.expect_equal(test.expect_err(io.write_literal(&fajl, "x")).kind, io.ErrorKind.closed)
+        let tekst = io.read_text_file(putanja, max_bytes: 64, allocator: core.system_allocator())?
+        test.expect_equal(tekst, test.expect_ok(text.string("Nisava 67")))
+        let ograniceno = test.expect_err(io.read_file(putanja, max_bytes: 4, allocator: core.system_allocator()))
+        test.expect_equal(ograniceno.kind, io.ErrorKind.limit)
+        let nema = test.expect_err(io.open(text.literal("/nema"), mode: .read, allocator: core.system_allocator()))
+        test.expect_equal(nema.kind, io.ErrorKind.os)
+    }
+    test.expect_equal(test.expect_some(disk.contents("/nisava.txt")).count(), 9)
+    return .ok(())
+}

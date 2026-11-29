@@ -1,0 +1,11 @@
+[package]
+name = "ray_tracer"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+steps = 50000000
+jobs = 2
+leaks = "fail"

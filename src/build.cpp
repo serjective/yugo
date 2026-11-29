@@ -1,0 +1,551 @@
+#include "build_progress.h"
+#include "codegen_identity.h"
+#include "device_toolchain.h"
+#include "driver_internal.h"
+#include "yugo/device_backend.h"
+#include "yugo/driver.h"
+#include "yugo/frontend.h"
+#include "yugo/gpu_runtime.h"
+#include "yugo/module_cache.h"
+#include "yugo/sha256.h"
+#include <algorithm>
+#include <chrono>
+#include <sstream>
+
+namespace yugo {
+namespace {
+#ifndef YUGO_DEFAULT_ELF_LINKER
+#define YUGO_DEFAULT_ELF_LINKER "ld.lld"
+#endif
+#ifndef YUGO_DEFAULT_DSYMUTIL
+#define YUGO_DEFAULT_DSYMUTIL "dsymutil"
+#endif
+template <class Action> auto timed(Compilation& c, std::string name, Action action) {
+    auto start = std::chrono::steady_clock::now();
+    auto result = action();
+    c.timings.push_back({std::move(name), std::chrono::duration<double, std::milli>(
+                                              std::chrono::steady_clock::now() - start)
+                                              .count()});
+    return result;
+}
+}
+bool uses_gpu(const mir::Module& module) {
+    for (const auto& function : module.functions) {
+        for (const auto& block : function.blocks) {
+            for (const auto& in : block.instructions) {
+                if ((in.op == mir::Op::Raw &&
+                     (in.raw == cfg::RawOp::GpuAvailable || in.raw == cfg::RawOp::GpuAllocate ||
+                      in.raw == cfg::RawOp::GpuRelease || in.raw == cfg::RawOp::GpuDispatch ||
+                      cfg::raw_gpu_host(in.raw))) ||
+                    in.op == mir::Op::GpuSubmit || in.op == mir::Op::GpuHandle) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts) {
+    if (c.module.entries.empty()) {
+        return true;
+    }
+    if (c.module.devices.empty()) {
+        c.diagnostics.error("E0608", {},
+                            "kernels need a GPU target to build; " + c.module.target.triple +
+                                " has none (use --gpu-target, or run them with --interpret)");
+        return false;
+    }
+    const auto& device = c.module.devices.front();
+    const auto* backend = device_backend(device);
+    const auto* toolchain = device_toolchain(device.api);
+    if (!backend || !toolchain) {
+        c.diagnostics.error("E0608", {},
+                            "code generation for the GPU target " + device.name +
+                                " is unsupported; use a Metal target or --interpret");
+        return false;
+    }
+    if (!c.device) {
+        return false;
+    }
+    auto code = timed(c, std::string(backend->language()),
+                      [&] { return backend->emit(c.module, *c.device, c.sources); });
+    if (!toolchain->finish(c, mode, device, code)) {
+        return false;
+    }
+    artifacts.api = device.api;
+    artifacts.language = device.name;
+    artifacts.format = code.format;
+    artifacts.bytes = std::move(code.bytes);
+    artifacts.sites = std::move(code.sites);
+    artifacts.entries = device::reflect(c.module, *c.device);
+    return true;
+}
+bool links_gpu_runtime(const Compilation& c) {
+    return std::any_of(c.source_modules.begin(), c.source_modules.end(),
+                       [](const SourceModule& module) { return module.name == "gpu"; }) &&
+           uses_gpu(c.module);
+}
+DeviceApi gpu_runtime_api(const Compilation& c) {
+    return c.module.devices.empty() ? DeviceApi::Metal : c.module.devices.front().api;
+}
+std::vector<std::filesystem::path> runtime_archives(const Compilation& c,
+                                                    const BuildOptions& options) {
+    std::vector<std::filesystem::path> result;
+    const auto& target = c.module.target;
+    if (target.has_runtime()) {
+        result.push_back(options.runtime.empty() ? default_runtime(target, options.compiler)
+                                                 : options.runtime);
+    }
+    if (links_gpu_runtime(c) && c.module.target.os == OperatingSystem::MacOS) {
+        if (const auto* toolchain = device_toolchain(gpu_runtime_api(c))) {
+            if (auto archive = toolchain->runtime_archive(options); !archive.empty()) {
+                result.push_back(std::move(archive));
+            }
+        }
+    }
+    return result;
+}
+std::filesystem::path default_runtime(const TargetInfo& target, const std::string& compiler) {
+    auto installed = [&](std::string_view relative) -> std::filesystem::path {
+        if (compiler.empty()) {
+            return {};
+        }
+        std::error_code ec;
+        auto path =
+            std::filesystem::weakly_canonical(compiler, ec).parent_path().parent_path() / relative;
+        return !ec && std::filesystem::is_regular_file(path) ? path : std::filesystem::path{};
+    };
+    bool instrumented = target.runtime == RuntimeFlavor::Instrumented;
+    std::string archive = instrumented ? "libyugo_runtime_instrumented.a" : "libyugo_runtime.a";
+    if (target.os == OperatingSystem::Linux && !target.uses_libc()) {
+        auto architecture = std::string(architecture_info(target.architecture).name);
+        if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/" + architecture +
+                                  "-linux/freestanding/" + archive);
+            !path.empty()) {
+            return path;
+        }
+#ifdef YUGO_BUILD_LINUX_RUNTIME_ROOT
+        auto path = std::filesystem::path(YUGO_BUILD_LINUX_RUNTIME_ROOT) /
+                    (architecture + "-linux") / "freestanding" / archive;
+        return std::filesystem::is_regular_file(path) ? path : std::filesystem::path{};
+#else
+        return {};
+#endif
+    }
+    if (auto path = installed(YUGO_INSTALL_LIBDIR "/" + archive); !path.empty()) {
+        return path;
+    }
+    return instrumented ? YUGO_BUILD_RUNTIME_INSTRUMENTED : YUGO_BUILD_RUNTIME;
+}
+#ifdef YUGO_HAS_LLVM
+namespace {
+std::string record_configuration(const Compilation& c, const BackendOptions& backend) {
+    const auto& module = c.module;
+    return sha256_hex(
+        "yugo-modul-configuration-1\n" + module.target.triple + "\n" +
+        std::to_string(backend.optimization) + "\n" +
+        std::to_string(static_cast<int>(backend.debug_info)) + "\n" +
+        std::to_string(module.overflow_checked) + std::to_string(module.borrow_checked) +
+        std::to_string(backend.instrument_functions) + std::to_string(backend.entry_wrapper) +
+        "\n" + std::to_string(static_cast<int>(c.options.profile)) + "\n" +
+        std::to_string(c.options.test));
+}
+std::string source_digest(const Compilation& c, SourceModuleId id) {
+    const auto& module = c.source_modules[id.value];
+    Sha256 digest;
+    digest.update("yugo-modul-sources-1\n" + module.name + "\n");
+    for (auto file : module.files) {
+        const auto& source = c.sources.file(file);
+        digest.update(std::to_string(source.name.size()) + ":" + source.name + "\n" +
+                      std::to_string(source.text.size()) + ":");
+        digest.update(source.text);
+    }
+    resource_key(c, id.value, digest);
+    return hex_digest(digest.finish());
+}
+std::string unit_configuration(const Compilation& c, const BackendOptions& backend,
+                               const BuildOptions& options) {
+    auto identity = compiler_identity(options.compiler);
+    if (!identity) {
+        return {};
+    }
+    std::ostringstream out;
+    out << "compiler " << *identity << "\n" << YUGO_CODEGEN_IDENTITY << "\n";
+    out << "profile " << static_cast<int>(c.options.profile) << " test " << c.options.test
+        << " safety " << static_cast<int>(c.options.default_safety) << " checks "
+        << c.module.overflow_checked << c.module.borrow_checked << "\n";
+    out << "backend " << static_cast<int>(backend.kind) << ' ' << backend.optimization << ' '
+        << backend.entry_wrapper << ' ' << static_cast<int>(backend.debug_info) << ' '
+        << backend.instrument_functions << backend.keep_unreferenced << backend.report_passes
+        << backend.sign_return_address << backend.branch_targets << backend.strict_align << ' '
+        << static_cast<int>(backend.trap_messages) << ' ' << backend.max_frame << ' '
+        << backend.stack_report << "\n";
+    // The version is part of LLVM's triple (target_llvm_triple), not of TargetInfo::triple.
+    out << "llvm-triple " << target_llvm_triple(c.module.target) << "\n";
+    for (const auto& [from, to] : c.sources.output_paths().rules()) {
+        out << "map " << from.size() << ':' << from << ' ' << to.size() << ':' << to << "\n";
+    }
+    if (backend.debug_info != DebugInfoLevel::None) {
+        std::error_code ec;
+        auto directory = std::filesystem::current_path(ec);
+        out << "directory " << (ec ? std::string("?") : directory.string()) << "\n";
+    }
+    return sha256_hex(out.str());
+}
+std::map<uint32_t, BackendOptions::PreloadedObject>
+recorded_objects(const Compilation& c, const BackendOptions& backend, const BuildOptions& options,
+                 const std::vector<std::string>& keys) {
+    std::map<uint32_t, BackendOptions::PreloadedObject> objects;
+    if (options.module_records.empty() || !options.module_cache) {
+        return objects;
+    }
+    ModuleRecordStore store(options.module_records /
+                            record_configuration(c, backend).substr(0, 16));
+    for (uint32_t m = 1; m < keys.size(); ++m) {
+        if (keys[m].empty()) {
+            continue;
+        }
+        auto record = store.load(c.source_modules[m].name);
+        if (!record || record->source_key != keys[m]) {
+            continue;
+        }
+        if (auto bytes = options.module_cache->load(record->object)) {
+            objects[m] = {record->object, std::move(*bytes)};
+        }
+    }
+    return objects;
+}
+std::string record_unit(const Compilation& c, const BackendOptions& backend,
+                        const std::filesystem::path& records, const UnitObject& unit,
+                        const std::string& source_key) {
+    if (unit.key.empty()) {
+        return {};
+    }
+    if (unit.unit == 0 || unit.unit >= c.source_modules.size()) {
+        // The program unit depends on every module: it has no record of its own.
+        return unit.reused ? "object-unchanged" : "program-unit";
+    }
+    ModuleRecord current;
+    current.compiler = YUGO_CODEGEN_IDENTITY;
+    current.configuration = record_configuration(c, backend);
+    current.module = unit.name;
+    current.sources = source_digest(c, SourceModuleId{unit.unit});
+    current.object = unit.key;
+    current.object_bytes = unit.bytes.size();
+    current.source_key = source_key;
+    std::vector<bool> seen(c.source_modules.size(), false);
+    std::vector<uint32_t> pending{unit.unit};
+    seen[unit.unit] = true;
+    while (!pending.empty()) {
+        auto next = pending.back();
+        pending.pop_back();
+        for (const auto& import : c.source_modules[next].imports) {
+            auto target = import.target.value;
+            if (target && target < seen.size() && !seen[target]) {
+                seen[target] = true;
+                pending.push_back(target);
+                current.dependencies.push_back(
+                    {c.source_modules[target].name, source_digest(c, SourceModuleId{target})});
+            }
+        }
+    }
+    std::sort(current.dependencies.begin(), current.dependencies.end(),
+              [](const auto& a, const auto& b) { return a.module < b.module; });
+    if (records.empty()) {
+        return unit.skipped ? "record-hit" : unit.reused ? "object-unchanged" : "no-record";
+    }
+    ModuleRecordStore store(records / current.configuration.substr(0, 16));
+    auto previous = store.load(unit.name);
+    auto reason = unit.skipped  ? std::string("record-hit")
+                  : unit.reused ? std::string("object-unchanged")
+                                : module_rebuild_reason(previous, current);
+    if (!previous || !(*previous == current)) {
+        store.store(current);
+    }
+    return reason;
+}
+}
+#endif
+BuildResult build_executable(Compilation& c, const BuildOptions& options) {
+    return build_executable(c, options, nullptr, {});
+}
+
+BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildProgress* progress,
+                             std::string_view project_name) {
+    BuildResult result;
+#ifdef YUGO_HAS_LLVM
+    auto backend = options.backend;
+    backend.kind = OutputKind::Object;
+    std::vector<std::string> gpu_link;
+    if (links_gpu_runtime(c)) {
+        if (c.module.target.os != OperatingSystem::MacOS) {
+            c.diagnostics.error("E0608", {},
+                                "native GPU programs need macOS (Metal); run them "
+                                "with --interpret");
+            return result;
+        }
+        auto api = gpu_runtime_api(c);
+        const auto* toolchain = device_toolchain(api);
+        if (!toolchain) {
+            c.diagnostics.error("E0608", {},
+                                "native GPU programs for " + std::string(device_api_name(api)) +
+                                    " are unsupported; run them with --interpret");
+            return result;
+        }
+        if (!toolchain->link(c, options, gpu_link)) {
+            return result;
+        }
+    }
+    DeviceArtifacts artifacts;
+    if (!device_artifacts(c, options.gpu_library, artifacts)) {
+        return result;
+    }
+    if (!c.module.entries.empty()) {
+        backend.device = &artifacts;
+    }
+    BackendOutput emitted;
+    bool units = false;
+    if (options.module_objects || options.module_cache) {
+        c.scope_statistics.unit_fallback = unit_emission_blocker(c.module, backend);
+        units = c.scope_statistics.unit_fallback.empty();
+    }
+    if (units) {
+        backend.unit_cache = options.module_cache;
+        std::vector<std::string> names;
+        for (const auto& module : c.source_modules) {
+            names.push_back(module.name);
+        }
+        // Records whose module source keys are unchanged stand in for the modules' IR, except
+        // when the stack analysis reads every unit's code (W0009, --stack-usage).
+        std::vector<std::string> keys;
+        std::map<uint32_t, BackendOptions::PreloadedObject> recorded;
+        if (!options.module_records.empty() && options.module_cache && !backend.stack_report &&
+            !c.diagnostics.warning_enabled("W0009")) {
+            timed(c, "module-records", [&] {
+                if (auto configuration = unit_configuration(c, backend, options);
+                    !configuration.empty()) {
+                    keys = module_source_keys(c, configuration);
+                    recorded = recorded_objects(c, backend, options, keys);
+                }
+                return true;
+            });
+        }
+        // A module lowered only where reached has no complete unit to generate.
+        for (uint32_t m = 0; m < c.unlowered_modules.size(); ++m) {
+            if (c.unlowered_modules[m] && (options.check_records || !recorded.contains(m))) {
+                result.incomplete = true;
+                return result;
+            }
+        }
+        keys.resize(c.source_modules.size());
+        backend.preloaded = &recorded;
+        backend.check_preloaded = options.check_records;
+        auto generated = timed(c, "llvm", [&] {
+            return emit_llvm_units(c.module, c.sources, c.diagnostics, backend, names,
+                                   options.jobs);
+        });
+        emitted.success = generated.success && !generated.objects.empty();
+        emitted.phases = std::move(generated.phases);
+        emitted.functions_emitted = generated.functions_emitted;
+        c.scope_statistics.unit_objects = generated.objects.size();
+        // The program unit is the primary object; the link step takes the rest in order.
+        for (size_t i = 0; i < generated.objects.size(); ++i) {
+            const auto& object = generated.objects[i];
+            c.scope_statistics.unit_reused += object.reused;
+            c.scope_statistics.unit_skipped += object.skipped;
+            c.scope_statistics.units.push_back(
+                {object.name, object.reused, object.bytes.size(),
+                 record_unit(c, backend, options.module_records, object,
+                             object.unit < keys.size() ? keys[object.unit] : std::string())});
+            if (i == 0) {
+                emitted.bytes = std::move(generated.objects[i].bytes);
+            } else {
+                emitted.library_objects.push_back(std::move(generated.objects[i].bytes));
+            }
+        }
+    } else {
+        backend.split_codegen = options.parallel_codegen;
+        backend.jobs = options.jobs;
+        if (options.codegen_part_instructions) {
+            backend.split_instructions = options.codegen_part_instructions;
+        }
+        emitted = timed(c, "llvm",
+                        [&] { return emit_llvm(c.module, c.sources, c.diagnostics, backend); });
+        c.scope_statistics.codegen_parts = emitted.codegen_parts;
+    }
+    for (const auto& phase : emitted.phases) {
+        c.timings.push_back({phase.name, phase.milliseconds});
+    }
+    c.diagnostics.publish_warnings();
+    if (!emitted.success || !c.ok()) {
+        return result;
+    }
+    const auto& target = c.module.target;
+    if (target.uses_libc() && !target_is_host(target)) {
+        c.diagnostics.error("E0301", {},
+                            "hosted executables must be linked on their target OS; emit an "
+                            "object with -c or use Linux --link-libc=off");
+        return result;
+    }
+    TempDirectory temporary;
+    bool packaged =
+        backend.debug_info != DebugInfoLevel::None && target.os == OperatingSystem::MacOS;
+    auto name = options.output.filename().empty() ? std::filesystem::path("program")
+                                                  : options.output.filename();
+    // The binary keeps its final name so a dSYM bundle's DWARF file matches it.
+    auto binary = temporary.path() / name;
+    auto object = packaged && options.keep_object
+                      ? std::filesystem::path(options.output.string() + ".o")
+                      : temporary.path() / "program.o";
+    std::string error;
+    if (!write_file(object, emitted.bytes, error) ||
+        (!options.stack_usage.empty() &&
+         !write_file(options.stack_usage, emitted.stack_report, error))) {
+        c.diagnostics.error("E0002", {}, error);
+        return result;
+    }
+    std::filesystem::path runtime;
+    if (target.has_runtime()) {
+        runtime =
+            options.runtime.empty() ? default_runtime(target, options.compiler) : options.runtime;
+        if (!std::filesystem::is_regular_file(runtime)) {
+            c.diagnostics.error("E0301", {},
+                                "runtime archive was not found; supply --runtime PATH");
+            return result;
+        }
+    }
+    std::vector<std::string> command;
+    std::vector<std::string> library_objects;
+    for (size_t i = 0; i < emitted.library_objects.size(); ++i) {
+        auto suffix = ".library-" + std::to_string(i) + ".o";
+        auto path = packaged && options.keep_object
+                        ? std::filesystem::path(options.output.string() + suffix)
+                        : temporary.path() / ("program" + suffix);
+        if (!write_file(path, emitted.library_objects[i], error)) {
+            c.diagnostics.error("E0002", {}, error);
+            return result;
+        }
+        library_objects.push_back(path.string());
+    }
+    if (!target.has_runtime()) {
+        command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,
+                   "-m",
+                   std::string(architecture_info(target.architecture).elf_emulation),
+                   "-static",
+                   "--gc-sections",
+                   "--build-id=sha1",
+                   "-T",
+                   options.linker_script.string(),
+                   object.string()};
+    } else if (target.uses_libc()) {
+        command = {options.cc, object.string()};
+        if (target.os == OperatingSystem::Linux) {
+            command.push_back("-pthread");
+        }
+        if (target.os == OperatingSystem::MacOS) {
+            // The executable's minimum macOS is its objects': without this the driver
+            // takes MACOSX_DEPLOYMENT_TARGET or, unset, the SDK's own version.
+            command.push_back("-mmacosx-version-min=" +
+                              (target.macos_deployment_target.empty()
+                                   ? std::string(default_macos_deployment_target())
+                                   : target.macos_deployment_target));
+        }
+    } else {
+        command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,
+                   "-m",
+                   std::string(architecture_info(target.architecture).elf_emulation),
+                   "-static",
+                   "--no-dynamic-linker",
+                   "-e",
+                   "_start",
+                   "-u",
+                   "_start",
+                   "--build-id=sha1",
+                   object.string()};
+    }
+    command.insert(command.end(), options.objects.begin(), options.objects.end());
+    command.insert(command.end(), library_objects.begin(), library_objects.end());
+    if (units && target.os == OperatingSystem::MacOS) {
+        // A module's object defines all of its functions; one object held only what the
+        // program reaches. The linker drops the rest.
+        command.push_back("-Wl,-dead_strip");
+    }
+    // Before the runtime archive, whose trap functions the GPU runtime calls.
+    command.insert(command.end(), gpu_link.begin(), gpu_link.end());
+    if (!runtime.empty()) {
+        command.push_back(runtime.string());
+    }
+    if (target.has_runtime() && target.uses_libc() && target.os == OperatingSystem::Linux) {
+        command.push_back("-ldl");
+    }
+    command.insert(command.end(), {"-o", binary.string()});
+    if (progress) {
+        progress->phase("Linking", project_name);
+    }
+    auto linked = timed(c, "link", [&] { return run_process(command); });
+    if (!linked.ok()) {
+        std::vector<std::string> notes;
+        if (!linked.error.empty()) {
+            notes.push_back(linked.error);
+        }
+        std::string_view report = linked.err;
+        while (!report.empty() && notes.size() < 12) {
+            auto end = report.find('\n');
+            auto line = report.substr(0, end);
+            if (line.find_first_not_of(" \t\r") != std::string_view::npos) {
+                notes.emplace_back(line);
+            }
+            report = end == std::string_view::npos ? std::string_view{} : report.substr(end + 1);
+        }
+        if (report.find_first_not_of(" \t\r\n") != std::string_view::npos) {
+            notes.push_back("(the linker's report continues)");
+        }
+        c.diagnostics.emit(
+            {Severity::Error, "E0301", "native linking failed", {}, {}, std::move(notes), {}});
+        return result;
+    }
+    if (packaged && !options.keep_object) {
+        auto bundle = std::filesystem::path(options.output.string() + ".dSYM");
+        auto tool = options.dsymutil.empty() ? YUGO_DEFAULT_DSYMUTIL : options.dsymutil;
+        auto packed = timed(c, "dsymutil", [&] {
+            return run_process({tool, binary.string(), "-o", bundle.string()}, 120);
+        });
+        if (!packed.ok()) {
+            c.diagnostics.emit({Severity::Error,
+                                "E0303",
+                                "debug information could not be packaged",
+                                {},
+                                {},
+                                {"dsymutil did not produce " + bundle.string(), packed.error,
+                                 packed.err, "use -g0 to build without debug information"},
+                                {}});
+            return result;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::copy_file(binary, options.output,
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (!ec) {
+        std::filesystem::permissions(options.output,
+                                     std::filesystem::perms::owner_exec |
+                                         std::filesystem::perms::group_exec |
+                                         std::filesystem::perms::others_exec,
+                                     std::filesystem::perm_options::add, ec);
+    }
+    if (ec) {
+        c.diagnostics.error("E0002", {}, "cannot write executable: " + ec.message());
+        return result;
+    }
+    result.success = true;
+    result.executable = options.output;
+#else
+    (void)options;
+    (void)progress;
+    (void)project_name;
+    c.diagnostics.error(
+        "E0300", {},
+        "this compiler was built without LLVM; use --check, --emit-mir, or --interpret");
+#endif
+    return result;
+}
+}

@@ -1,0 +1,30 @@
+import core
+import locale
+import text
+import raw
+
+@export("C", name: "belgrade_case")
+unsafe func belgrade_case(_ turkish: Int, _ operation: Int, _ input: *u8, _ count: Int,
+    _ output: *mut u8, _ capacity: Int) -> Int {
+    let identifier = if turkish == 0 { "root" } else { "tr" }
+    let selected = switch locale.named(identifier) {
+    case .ok(let value): value
+    case .err(_): return -1
+    }
+    let view = switch text.validate(raw.read_span(input, count: count)) {
+    case .ok(let value): value
+    case .err(_): return -2
+    }
+    let result = switch operation {
+    case 0: selected.lower(view, max_bytes: capacity, allocator: core.allocator())
+    case 1: selected.upper(view, max_bytes: capacity, allocator: core.allocator())
+    case _: selected.case_fold(view, max_bytes: capacity, allocator: core.allocator())
+    }
+    switch consume result {
+    case .ok(let value):
+        let bytes = text.bytes(value.view())
+        for index in 0..<bytes.count { raw.offset(output, by: index).pointee = bytes[index] }
+        return bytes.count
+    case .err(_): return -3
+    }
+}

@@ -1,0 +1,22 @@
+import core
+import test
+
+@test func optionals_compare_hash_and_print() {
+    let jedan: Optional<Int> = .some(1)
+    let nista: Optional<Int> = .none
+    test.expect_equal(jedan, .some(1))
+    test.expect_true(nista == nil && jedan != nil, "nil compares with Equatable payloads")
+    test.expect_less(nista, jedan)
+    var mapa = core.hash_map<Optional<Int>, Int>(capacity: 0)
+    mapa[.none] = 67
+    test.expect_equal(mapa[nista], 67)
+    test.expect_equal(tekst(jedan), doslovno(".some(1)"))
+}
+@test func results_and_arrays_compare_structurally() {
+    let dobro: Result<Int, Bool> = .ok(6)
+    test.expect_equal(dobro, .ok(6))
+    test.expect_less(dobro, Result<Int, Bool>.err(true))
+    test.expect_equal([6, 7], [6, 7])
+    test.expect_less([6, 7], [6, 8])
+    test.expect_equal(tekst([6, 7]), doslovno("[6, 7]"))
+}

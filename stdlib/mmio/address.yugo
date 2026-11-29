@@ -1,0 +1,85 @@
+import builtin
+import core
+
+@repr(transparent) public struct PhysAddr: core.Equatable, core.Comparable, core.Hashable, core.Format {
+    public let value: u64
+    public func offset(by bytes: u64) -> PhysAddr {
+        return PhysAddr(value: offset_address(self.value, bytes))
+    }
+    public func is_aligned(to alignment: u64) -> Bool {
+        return self.value & alignment_mask(alignment) == 0
+    }
+    public func aligned_down(to alignment: u64) -> PhysAddr {
+        return PhysAddr(value: self.value & ~alignment_mask(alignment))
+    }
+    public func aligned_up(to alignment: u64) -> PhysAddr {
+        let mask = alignment_mask(alignment)
+        return PhysAddr(value: offset_address(self.value, mask) & ~mask)
+    }
+    public func identity_mapped() -> VirtAddr {
+        return VirtAddr(value: UInt(self.value))
+    }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return format_address(self.value, &sink)
+    }
+}
+
+@repr(transparent) public struct VirtAddr: core.Equatable, core.Comparable, core.Hashable, core.Format {
+    public let value: UInt
+    public func offset(by bytes: UInt) -> VirtAddr {
+        return VirtAddr(value: UInt(offset_address(u64(self.value), u64(bytes))))
+    }
+    public func is_aligned(to alignment: UInt) -> Bool {
+        return u64(self.value) & alignment_mask(u64(alignment)) == 0
+    }
+    public func aligned_down(to alignment: UInt) -> VirtAddr {
+        return VirtAddr(value: UInt(u64(self.value) & ~alignment_mask(u64(alignment))))
+    }
+    public func aligned_up(to alignment: UInt) -> VirtAddr {
+        let mask = alignment_mask(u64(alignment))
+        return VirtAddr(value: UInt(offset_address(u64(self.value), mask) & ~mask))
+    }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return format_address(u64(self.value), &sink)
+    }
+}
+
+@repr(transparent) public struct DmaAddr: core.Equatable, core.Comparable, core.Hashable, core.Format {
+    public let value: u64
+    public func offset(by bytes: u64) -> DmaAddr {
+        return DmaAddr(value: offset_address(self.value, bytes))
+    }
+    public func is_aligned(to alignment: u64) -> Bool {
+        return self.value & alignment_mask(alignment) == 0
+    }
+    public func aligned_down(to alignment: u64) -> DmaAddr {
+        return DmaAddr(value: self.value & ~alignment_mask(alignment))
+    }
+    public func aligned_up(to alignment: u64) -> DmaAddr {
+        let mask = alignment_mask(alignment)
+        return DmaAddr(value: offset_address(self.value, mask) & ~mask)
+    }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return format_address(self.value, &sink)
+    }
+}
+
+func offset_address(_ value: u64, _ bytes: u64) -> u64 {
+    switch core.checked_add(value, bytes) {
+        case .some(let sum): return sum
+        case .none: builtin.trap("mmio address arithmetic leaves the address space")
+    }
+}
+func alignment_mask(_ alignment: u64) -> u64 {
+    if !core.is_power_of_two(alignment) {
+        builtin.trap("mmio alignment is not a power of two")
+    }
+    return alignment - 1
+}
+func format_address(_ value: u64, _ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+    switch sink.put(core.string_bytes("0x")) {
+        case .ok(_): {}
+        case .err(let error): return .err(error)
+    }
+    return core.hex(value).format(&sink)
+}

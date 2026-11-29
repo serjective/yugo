@@ -1,0 +1,207 @@
+import builtin
+
+unsafe func exchange_slot<T>(_ slot: Int, _ value: T) -> T {
+    let pointer = builtin.raw_context_slot<T>(slot)
+    let previous = builtin.raw_take<T>(pointer)
+    builtin.raw_initialize<T>(pointer, consume value)
+    return consume previous
+}
+unsafe func restore_slot<T>(_ slot: Int, _ previous: T) {
+    builtin.raw_replace<T>(builtin.raw_context_slot<T>(slot), consume previous)
+}
+// The handler in this thread's `slot`, if any. Until some thread claims the slot every thread's
+// copy holds none, so the read costs no thread-local lookup (raw_context_claimed).
+unsafe func read_slot<T: Copyable>(_ slot: Int) -> Optional<T> {
+    if !builtin.raw_context_claimed(slot) { return .none }
+    return claimed_slot<T>(slot)
+}
+// Inlining TLS lookup at every handler read costs compile time without a measured gain.
+@inline(.never)
+unsafe func claimed_slot<T: Copyable>(_ slot: Int) -> Optional<T> {
+    return builtin.raw_read_copy<Optional<T>>(
+        builtin.raw_as_const<Optional<T>>(builtin.raw_context_slot<Optional<T>>(slot)))
+}
+
+@contextual public struct Alloc {
+    public static func swap(_ allocator: Allocator) -> Optional<Allocator> {
+        unsafe { return exchange_slot<Optional<Allocator>>(0, .some(consume allocator)) }
+    }
+    public static func restore(_ previous: Optional<Allocator>) {
+        unsafe { restore_slot<Optional<Allocator>>(0, consume previous) }
+    }
+    // Swap context around suspension so another task cannot observe the suspended handler.
+    public static func exchange(_ saved: Optional<Allocator>) -> Optional<Allocator> {
+        unsafe { return exchange_slot<Optional<Allocator>>(0, consume saved) }
+    }
+}
+// Allocator lookup stays inline because region code reaches it on every allocation.
+public func allocator() -> Allocator {
+    unsafe {
+        if builtin.raw_context_claimed(0) {
+            let slot = builtin.raw_as_const<Optional<Allocator>>(
+                builtin.raw_context_slot<Optional<Allocator>>(0))
+            switch builtin.raw_read_copy<Optional<Allocator>>(slot) {
+            case .some(let provided): return consume provided
+            case .none: {}
+            }
+        }
+    }
+    return system_allocator()
+}
+
+public enum ConsoleStream: Equatable { case output; case error }
+public protocol ConsoleWriter {
+    func write(_ stream: ConsoleStream, _ bytes: ReadSpan<u8>)
+}
+@contextual public struct Console {
+    public static func swap(_ writer: AtomicShared<any ConsoleWriter & Send & Sync>)
+        -> Optional<AtomicShared<any ConsoleWriter & Send & Sync>> {
+        unsafe {
+            return exchange_slot<Optional<AtomicShared<any ConsoleWriter & Send & Sync>>>(2, .some(consume writer))
+        }
+    }
+    public static func restore(_ previous: Optional<AtomicShared<any ConsoleWriter & Send & Sync>>) {
+        unsafe { restore_slot<Optional<AtomicShared<any ConsoleWriter & Send & Sync>>>(2, consume previous) }
+    }
+    public static func exchange(_ saved: Optional<AtomicShared<any ConsoleWriter & Send & Sync>>)
+        -> Optional<AtomicShared<any ConsoleWriter & Send & Sync>> {
+        unsafe {
+            return exchange_slot<Optional<AtomicShared<any ConsoleWriter & Send & Sync>>>(2, consume saved)
+        }
+    }
+}
+public func console<W: ConsoleWriter & Send & Sync>(_ writer: W) -> AtomicShared<any ConsoleWriter & Send & Sync> {
+    return AtomicShared<any ConsoleWriter & Send & Sync>(atomic_shared(consume writer))
+}
+public func console_installed() -> Bool {
+    unsafe {
+        switch read_slot<AtomicShared<any ConsoleWriter & Send & Sync>>(2) {
+        case .some(_): return true
+        case .none: return false
+        }
+    }
+}
+public func console_write(_ stream: ConsoleStream, _ bytes: ReadSpan<u8>) {
+    var installed: Optional<AtomicShared<any ConsoleWriter & Send & Sync>> = .none
+    unsafe { installed = read_slot<AtomicShared<any ConsoleWriter & Send & Sync>>(2) }
+    switch consume installed {
+    case .some(let writer): writer.pointee.write(stream, bytes)
+    case .none:
+        if bytes.count == 0 { return }
+        var code = 1
+        switch stream {
+        case .output: code = 1
+        case .error: code = 2
+        }
+        unsafe { builtin.raw_console_write(code, builtin.raw_span_base<u8>(bytes), bytes.count) }
+    }
+}
+
+public enum LogLevel: Equatable, Comparable, Format {
+    case trace; case debug; case info; case warning; case error
+}
+public protocol Logger {
+    func enabled(_ level: LogLevel) -> Bool
+    func write(_ level: LogLevel, _ text: ReadSpan<u8>)
+}
+@contextual public struct Log {
+    public static func swap(_ logger: AtomicShared<any Logger & Send & Sync>)
+        -> Optional<AtomicShared<any Logger & Send & Sync>> {
+        unsafe { return exchange_slot<Optional<AtomicShared<any Logger & Send & Sync>>>(1, .some(consume logger)) }
+    }
+    public static func restore(_ previous: Optional<AtomicShared<any Logger & Send & Sync>>) {
+        unsafe { restore_slot<Optional<AtomicShared<any Logger & Send & Sync>>>(1, consume previous) }
+    }
+    public static func exchange(_ saved: Optional<AtomicShared<any Logger & Send & Sync>>)
+        -> Optional<AtomicShared<any Logger & Send & Sync>> {
+        unsafe { return exchange_slot<Optional<AtomicShared<any Logger & Send & Sync>>>(1, consume saved) }
+    }
+}
+public func logger<L: Logger & Send & Sync>(_ value: L) -> AtomicShared<any Logger & Send & Sync> {
+    return AtomicShared<any Logger & Send & Sync>(atomic_shared(consume value))
+}
+func installed_logger() -> Optional<AtomicShared<any Logger & Send & Sync>> {
+    unsafe { return read_slot<AtomicShared<any Logger & Send & Sync>>(1) }
+}
+
+struct TextSink: Sink {
+    var bytes: Buffer<u8>
+    mutating func put(_ more: ReadSpan<u8>) -> Result<(), FormatError> {
+        for i in 0..<more.count { self.bytes.append(more[i]) }
+        return .ok(())
+    }
+}
+func write_line<T: ?Owned & Format>(_ stream: ConsoleStream, _ prefix: StaticString, _ value: borrowing T) {
+    var text = TextSink(bytes: buffer<u8>(capacity: 64))
+    _ = text.put(string_bytes(prefix))
+    let sink = MutRef<any Sink>(inout text)
+    _ = value.format(&sink.pointee)
+    drop(sink)
+    _ = text.put(string_bytes("\n"))
+    console_write(stream, text.bytes.span())
+}
+public func print_value<T: ?Owned & Format>(_ value: borrowing T) {
+    const if #is_integer(T) || #is_floating(T) || #is_bool(T) || #is_char(T) || T == StaticString {
+        if !console_installed() {
+            print(value)
+            return
+        }
+    }
+    write_line(.output, "", value)
+}
+public func log<F: ?Owned & Format>(_ level: LogLevel, _ message: F) {
+    switch installed_logger() {
+    case .some(let logger):
+        if !logger.pointee.enabled(level) { return }
+        var text = TextSink(bytes: buffer<u8>(capacity: 64))
+        let sink = MutRef<any Sink>(inout text)
+        _ = message.format(&sink.pointee)
+        drop(sink)
+        logger.pointee.write(level, text.bytes.span())
+    case .none:
+        switch level {
+        case .warning: write_line(.error, "warning: ", message)
+        case .error: write_line(.error, "error: ", message)
+        default: {}
+        }
+    }
+}
+
+public struct Contextual {
+    let allocator: Optional<Allocator>
+    let logger: Optional<AtomicShared<any Logger & Send & Sync>>
+    let console: Optional<AtomicShared<any ConsoleWriter & Send & Sync>>
+}
+public func capture_contextual() -> Contextual {
+    unsafe {
+        return Contextual(allocator: read_slot<Allocator>(0),
+            logger: read_slot<AtomicShared<any Logger & Send & Sync>>(1),
+            console: read_slot<AtomicShared<any ConsoleWriter & Send & Sync>>(2))
+    }
+}
+// Do not claim unused slots during inheritance. Before any thread claims a slot,
+// both the captured handler and this thread's slot are empty.
+@inline(.never)
+public func enter_contextual(_ handlers: Contextual) -> Contextual {
+    if !any_slot_claimed() { return Contextual(allocator: .none, logger: .none, console: .none) }
+    unsafe {
+        return Contextual(
+            allocator: exchange_slot<Optional<Allocator>>(0, handlers.allocator),
+            logger: exchange_slot<Optional<AtomicShared<any Logger & Send & Sync>>>(1, handlers.logger),
+            console: exchange_slot<Optional<AtomicShared<any ConsoleWriter & Send & Sync>>>(
+                2, handlers.console))
+    }
+}
+@inline(.never)
+public func leave_contextual(_ previous: Contextual) {
+    if !any_slot_claimed() { return }
+    unsafe {
+        restore_slot<Optional<Allocator>>(0, previous.allocator)
+        restore_slot<Optional<AtomicShared<any Logger & Send & Sync>>>(1, previous.logger)
+        restore_slot<Optional<AtomicShared<any ConsoleWriter & Send & Sync>>>(2, previous.console)
+    }
+}
+func any_slot_claimed() -> Bool {
+    return builtin.raw_context_claimed(0) || builtin.raw_context_claimed(1) ||
+        builtin.raw_context_claimed(2)
+}

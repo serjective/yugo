@@ -1,0 +1,25 @@
+import core
+
+struct Nis {
+    let grew: Bool
+    let kept: u64
+    let requested: u64
+    let reused: u64
+}
+
+func reserve(_ allocator: Allocator, _ kept: u64, _ requested: u64, _ reuse: u64) -> Result<Nis, u8> {
+    guard case .some(let morava) = core.try_region(capacity: 64, allocator: allocator)
+    else { return .err(1) }
+    let krusevac = morava.new(kept)
+    let incoming: [u64; 16] = [requested; 16]
+    switch morava.try_new(incoming) {
+    case .ok(let kopru):
+        return .ok(Nis(grew: true, kept: krusevac.pointee,
+            requested: kopru.pointee[15], reused: 0))
+    case .err(let denied):
+        let reclaimed: [u64; 7] = [reuse; 7]
+        guard case .ok(let kopru) = morava.try_new(reclaimed) else { return .err(2) }
+        return .ok(Nis(grew: false, kept: krusevac.pointee,
+            requested: denied[15], reused: kopru.pointee[6]))
+    }
+}

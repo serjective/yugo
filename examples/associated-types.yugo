@@ -1,0 +1,33 @@
+import core
+
+func first<C: core.IndexedCollection>(_ collection: borrowing C) -> Optional<C.Element>
+where C.Element: Copyable {
+    if collection.count() == 0 { return .none }
+    return .some(collection.at(0).pointee)
+}
+
+func first_view<C: core.IndexedCollection>(_ collection: borrowing C) -> Ref<C.Element> from collection {
+    return collection.at(0)
+}
+
+func append_first<C: core.IndexedCollection, D: core.IndexedCollection>(
+    _ left: borrowing C, _ right: borrowing D, to output: inout core.Buffer<C.Element>)
+where C.Element == D.Element, C.Element: Copyable {
+    if left.count() > 0 { output.append(left.at(0).pointee) }
+    if right.count() > 0 { output.append(right.at(0).pointee) }
+}
+
+func main() {
+    var source = core.buffer<Int>(capacity: 1)
+    source.append(67)
+    let array = core.freeze(consume source)
+    var other = core.buffer<Int>(capacity: 1)
+    other.append(7)
+    var output = core.buffer<Int>(capacity: 2)
+    append_first(array, other, to: &output)
+    print(first_view(output).pointee)
+    switch first(array) {
+    case .some(let value): print(value)
+    case .none: print(0)
+    }
+}

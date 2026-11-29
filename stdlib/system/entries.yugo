@@ -1,0 +1,127 @@
+import core
+
+public struct EntryName {
+    private let bytes_: [u8; 256]
+    private let count_: Int
+    public func bytes() -> ReadSpan<u8> from self {
+        let bytes = core.read_span(self.bytes_)
+        return bytes[0..<self.count_]
+    }
+}
+public func entry_name(_ bytes: ReadSpan<u8>) -> Result<EntryName, Error> {
+    if bytes.count < 1 || bytes.count > 255 {
+        return .err(invalid())
+    }
+    if bytes[0] == 46 && (bytes.count == 1 || (bytes.count == 2 && bytes[1] == 46)) {
+        return .err(invalid())
+    }
+    var name: [u8; 256] = [0; 256]
+    for index in 0..<bytes.count {
+        if bytes[index] == 0 || bytes[index] == 47 {
+            return .err(invalid())
+        }
+        name[index] = bytes[index]
+    }
+    return .ok(EntryName(bytes_: name, count_: bytes.count))
+}
+public struct PinnedEntry {
+    private var file_: File
+    public func metadata() -> Result<FileMetadata, Error> {
+        return self.file_.metadata()
+    }
+    public mutating func set_permissions(_ permissions: Int) -> Result<(), Error> {
+        return self.file_.set_permissions(permissions)
+    }
+    public mutating func set_times(accessed: FileTimestamp, modified: FileTimestamp) -> Result<(),
+        Error> {
+        return self.file_.set_times(accessed: accessed, modified: modified)
+    }
+    public mutating func close() -> Result<(), Error> {
+        return self.file_.close()
+    }
+}
+public func entry_from_file(_ file: File) -> PinnedEntry {
+    return PinnedEntry(file_: consume file)
+}
+public struct FilesystemInfo {
+    public let block_size: UInt
+    public let blocks: UInt
+    public let blocks_free: UInt
+    public let blocks_available: UInt
+    public let files: UInt
+    public let files_free: UInt
+    public let name_max: UInt
+}
+@repr("C") struct NativeFilesystemInfo {
+    var block_size: UInt = 0
+    var blocks: UInt = 0
+    var blocks_free: UInt = 0
+    var blocks_available: UInt = 0
+    var files: UInt = 0
+    var files_free: UInt = 0
+    var name_max: UInt = 0
+}
+@extern("C") unsafe func _yugo_sys_entry_open(_ directory: Int, _ name: *u8) -> Int
+@extern("C") unsafe func _yugo_sys_directory_open_entry(_ directory: Int, _ name: *u8) -> Int
+@extern("C") unsafe func _yugo_sys_entry_metadata(
+    _ directory: Int,
+    _ name: *u8,
+    _ output: *mut NativeFileMetadata
+) -> i32
+@extern("C") unsafe func _yugo_sys_entry_permissions(_ descriptor: Int, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_entry_times(
+    _ descriptor: Int,
+    _ accessed_seconds: Int,
+    _ accessed_nanoseconds: Int,
+    _ modified_seconds: Int,
+    _ modified_nanoseconds: Int
+) -> i32
+@extern("C") unsafe func _yugo_sys_filesystem_info(
+    _ descriptor: Int,
+    _ output: *mut NativeFilesystemInfo
+) -> i32
+@extern("C") unsafe func _yugo_sys_directory_position(_ iterator: Int, _ cookie: *mut UInt) -> i32
+@extern("C") unsafe func _yugo_sys_directory_seek(_ iterator: Int, _ cookie: UInt) -> i32
+func native_entry(_ directory: Int, _ name: borrowing EntryName) -> Result<PinnedEntry, Error> {
+    var owner = file_owner(entry: true)?
+    unsafe {
+        owner.pointee.descriptor = amount(_yugo_sys_entry_open(directory, &name.bytes_[0]))?
+    }
+    return .ok(entry_from_file(owned_file(consume owner)))
+}
+func native_entry_metadata(_ directory: Int, _ name: borrowing EntryName)
+    -> Result<FileMetadata, Error> {
+    var value = NativeFileMetadata()
+    unsafe {
+        status(_yugo_sys_entry_metadata(directory, &name.bytes_[0], &value))?
+    }
+    return .ok(decoded_metadata(value))
+}
+func native_entry_directory(
+    _ directory: Int,
+    _ name: borrowing EntryName,
+    _ allocator: borrowing Allocator
+) -> Result<Directory, Error> {
+    var descriptor = -1
+    unsafe {
+        descriptor = amount(_yugo_sys_directory_open_entry(directory, &name.bytes_[0]))?
+    }
+    return try_directory(NativeDirectory(descriptor: descriptor), allocator: allocator)
+}
+func native_filesystem_info(_ descriptor: Int) -> Result<FilesystemInfo, Error> {
+    var info = NativeFilesystemInfo()
+    unsafe {
+        status(_yugo_sys_filesystem_info(descriptor, &info))?
+    }
+    return .ok(
+        FilesystemInfo(
+            block_size: info.block_size,
+            blocks: info.blocks,
+            blocks_free: info.blocks_free,
+            blocks_available: info.blocks_available,
+            files: info.files,
+            files_free: info.files_free,
+            name_max: info.name_max
+        )
+    )
+}

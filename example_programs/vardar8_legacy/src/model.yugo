@@ -1,0 +1,90 @@
+// The architectural state and instruction relations. These declarations are erased;
+// the refinement below supplies contracts for the executable emulator in cpu.yugo.
+spec model Vardar {
+    state {
+        a: u8
+        b: u8
+        carry: Bool
+        zero: Bool
+        pc: u16
+    }
+
+    operation adc(_ operand: u8) {
+        let carry = carry_in(before.carry)
+        let sum = MathInt(before.a) + MathInt(operand) + carry
+        next a where MathInt(after.a) == sum % 256
+        next carry = sum >= 256
+        next zero where after.zero == (after.a == 0)
+        next pc = before.pc &+ 2
+        preserve b
+    }
+
+    operation mask(_ operand: u8) {
+        let value = before.a & operand
+        next a = value
+        next carry = false
+        next zero = value == 0
+        next pc = before.pc &+ 2
+        preserve b
+    }
+
+    operation lsr() {
+        let value = before.a / 2
+        next a = value
+        next carry = before.a % 2 == 1
+        next zero = value == 0
+        next pc = before.pc &+ 1
+        preserve b
+    }
+
+    operation mul() {
+        let product = u16(before.a) * u16(before.b)
+        next a = u8(product & 0xFF)
+        next b = u8(product >> 8)
+        next zero = product == 0
+        next pc = before.pc &+ 1
+        preserve carry
+    }
+
+    operation inc() {
+        let value = before.a &+ 1
+        next a = value
+        next zero = value == 0
+        next pc = before.pc &+ 1
+        preserve b, carry
+    }
+
+    operation jmp(_ target: u16) {
+        next pc = target
+        preserve a, b, carry, zero
+    }
+
+    operation step(_ instruction: Instruction) {
+        switch instruction {
+        case .adc(let operand): apply adc(operand)
+        case .mask(let operand): apply mask(operand)
+        case .lsr: apply lsr()
+        case .mul: apply mul()
+        case .inc: apply inc()
+        case .jmp(let target): apply jmp(target)
+        }
+    }
+}
+
+spec refinement VardarEmulator: Vardar {
+    state(_ cpu: Cpu) {
+        a = cpu.a
+        b = cpu.b
+        carry = cpu.carry
+        zero = cpu.zero
+        pc = cpu.pc
+    }
+    bind adc to adc(operand) state cpu modifies cpu
+    bind mask to mask(operand) state cpu modifies cpu
+    bind lsr to lsr() state cpu modifies cpu
+    bind mul to mul() state cpu modifies cpu
+    bind inc to inc() state cpu modifies cpu
+    bind jmp to jmp(target) state cpu modifies cpu
+    bind step to step(instruction) state cpu modifies cpu
+    trace step
+}

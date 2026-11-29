@@ -1,0 +1,90 @@
+import core
+import test
+import text
+
+func bajtovi(_ niz: borrowing [u8; 4], _ broj: Int) -> ReadSpan<u8> from niz {
+    return test.expect_some(core.slice_read<u8>(core.read_span(niz), start: 0, count: broj))
+}
+
+@test func validate_accepts_well_formed_text() {
+    let grad: StaticString = "Kraljevo ğüş 😀"
+    let pogled = test.expect_ok(text.validate(core.string_bytes(grad)))
+    test.expect_equal(text.byte_count(pogled), core.string_bytes(grad).count)
+    test.expect_equal(text.scalar_count(pogled), 14)
+    let prazno: StaticString = ""
+    test.expect_equal(text.scalar_count(test.expect_ok(text.validate(core.string_bytes(prazno)))), 0)
+}
+@test func validate_rejects_malformed_sequences() {
+    let primjeri: [[u8; 4]; 5] = [[0x41, 0x80, 0x41, 0x41], [0xC0, 0x80, 0x41, 0x41],
+        [0xED, 0xA0, 0x80, 0x41], [0xF4, 0x90, 0x80, 0x80],
+        [0x41, 0x41, 0x41, 0xE2]]
+    let mjesta = [1, 0, 0, 0, 3]
+    for i in 0..<5 {
+        let greska = test.expect_err(text.validate(core.read_span(primjeri[i])))
+        test.expect_equal(greska, text.Error(kind: .invalid_utf8, offset: mjesta[i]))
+    }
+}
+@test func decode_scalar_steps_through_each_encoding_length() {
+    let grad: StaticString = "Aš€😀"
+    let podaci = core.string_bytes(grad)
+    test.expect_equal(test.expect_ok(text.decode_scalar(podaci, at: 0)), text.ScalarStep(value: 'A', next: 1))
+    test.expect_equal(test.expect_ok(text.decode_scalar(podaci, at: 1)), text.ScalarStep(value: 'š', next: 3))
+    test.expect_equal(test.expect_ok(text.decode_scalar(podaci, at: 3)), text.ScalarStep(value: '€', next: 6))
+    test.expect_equal(test.expect_ok(text.decode_scalar(podaci, at: 6)).next, 10)
+    test.expect_equal(test.expect_err(text.decode_scalar(podaci, at: 10)), text.Error(kind: .bounds, offset: 10))
+    test.expect_equal(test.expect_err(text.decode_scalar(podaci, at: -1)).kind, text.ErrorKind.bounds)
+    test.expect_equal(test.expect_err(text.decode_scalar(podaci, at: 2)), text.Error(kind: .invalid_utf8, offset: 2))
+}
+@test func literal_views_are_valid_by_construction() {
+    let grad: StaticString = "Izmir"
+    let pogled = text.literal(grad)
+    test.expect_equal(text.byte_count(pogled), 5)
+    test.expect_equal(text.bytes(pogled)[0], u8(73))
+    test.expect_true(text.equal(pogled, text.literal("Izmir")), "equal views")
+    test.expect_false(text.equal(pogled, text.literal("Izmit")), "different views")
+    test.expect_false(text.equal(pogled, text.literal("Izmi")), "different lengths")
+}
+@test func scalar_boundaries_skip_continuation_bytes() {
+    let pogled = text.literal("ağ")
+    test.expect_true(text.is_scalar_boundary(pogled, at: 0), "start")
+    test.expect_true(text.is_scalar_boundary(pogled, at: 1), "before ğ")
+    test.expect_false(text.is_scalar_boundary(pogled, at: 2), "inside ğ")
+    test.expect_true(text.is_scalar_boundary(pogled, at: 3), "end")
+    test.expect_false(text.is_scalar_boundary(pogled, at: 4), "past the end")
+    test.expect_false(text.is_scalar_boundary(pogled, at: -1), "before the start")
+}
+@test func slice_keeps_scalar_boundaries() {
+    let pogled = text.literal("Čačak")
+    let dio = test.expect_ok(text.slice(pogled, range: text.ByteRange(start: 2, end: 5)))
+    test.expect_true(text.equal(dio, text.literal("ač")), "the middle")
+    test.expect_equal(text.byte_count(test.expect_ok(text.slice(pogled, range: text.ByteRange(start: 6, end: 6)))), 0)
+    test.expect_equal(text.byte_count(test.expect_ok(text.slice(pogled, range: text.ByteRange(start: 0, end: 7)))), 7)
+    test.expect_equal(test.expect_err(text.slice(pogled, range: text.ByteRange(start: 1, end: 3))),
+        text.Error(kind: .bounds, offset: 1))
+    test.expect_equal(test.expect_err(text.slice(pogled, range: text.ByteRange(start: 4, end: 2))).kind,
+        text.ErrorKind.bounds)
+    test.expect_equal(test.expect_err(text.slice(pogled, range: text.ByteRange(start: 0, end: 8))).kind,
+        text.ErrorKind.bounds)
+}
+@test func scalar_at_decodes_at_an_offset() {
+    let pogled = text.literal("Šabac")
+    test.expect_equal(test.expect_ok(text.scalar_at(pogled, at: 0)), text.ScalarStep(value: 'Š', next: 2))
+    test.expect_equal(test.expect_ok(text.scalar_at(pogled, at: 5)).value, 'c')
+    test.expect_equal(test.expect_err(text.scalar_at(pogled, at: 1)).kind, text.ErrorKind.invalid_utf8)
+}
+@test func views_of_partial_buffers() {
+    let niz: [u8; 4] = [0xC5, 0xA1, 0x41, 0xFF]
+    let dobro = test.expect_ok(text.validate(bajtovi(niz, 3)))
+    test.expect_equal(text.scalar_count(dobro), 2)
+    test.expect_equal(test.expect_err(text.validate(bajtovi(niz, 4))).offset, 3)
+}
+
+@test func izmir_views_format_without_copying_text() {
+    let izmir = text.literal("İzmir")
+    let prikaz = test.expect_ok(text.format(izmir, allocator: core.system_allocator()))
+    test.expect_true(text.equal(prikaz.view(), izmir), "view formatting")
+    let prazno = test.expect_ok(text.format(text.literal(""), allocator: core.system_allocator()))
+    test.expect_equal(prazno.byte_count(), 0)
+    let poruka = test.expect_ok(text.format("[\(izmir)]", allocator: core.system_allocator()))
+    test.expect_true(text.equal(poruka.view(), text.literal("[İzmir]")), "interpolated view")
+}

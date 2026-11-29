@@ -1,0 +1,7 @@
+import edirne
+@extern("C") unsafe func ankara_value() -> i32
+func main() -> Int {
+    assert(edirne.answer() == 67)
+    unsafe { assert(ankara_value() == 67) }
+    return 67
+}

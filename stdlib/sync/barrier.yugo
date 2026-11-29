@@ -1,0 +1,61 @@
+import builtin
+
+public struct WaitGroup {
+    let pending: Atomic<u32>
+    public func add(_ count: u32) {
+        self.pending.fetch_add(count, ordering: .relaxed)
+    }
+    public func done() {
+        if self.pending.fetch_subtract(1, ordering: .acquiring_and_releasing) == 1 {
+            wake_all(self.pending)
+        }
+    }
+    public func wait() {
+        var observed = self.pending.load(ordering: .acquiring)
+        while observed != 0 {
+            wait(self.pending, expected: observed, timeout_nanoseconds: -1)
+            observed = self.pending.load(ordering: .acquiring)
+        }
+    }
+}
+public func wait_group() -> WaitGroup {
+    return WaitGroup(pending: atomic(u32(0)))
+}
+
+// Register sleepers under the word lock before releasing it so the leader knows
+// when to wake. A late decrement from an earlier round only causes extra wakeups.
+public struct Barrier {
+    let word: Atomic<u32>
+    let arrived: Atomic<u32>
+    let generation: Atomic<u32>
+    let sleepers: Atomic<u32>
+    let count: u32
+    public func arrive() -> Bool {
+        acquire_word(self.word)
+        let round = self.generation.load(ordering: .relaxed)
+        if self.arrived.fetch_add(1, ordering: .relaxed) + 1 == self.count {
+            self.arrived.store(0, ordering: .relaxed)
+            self.generation.store(round &+ 1, ordering: .releasing)
+            let sleeping = self.sleepers.load(ordering: .relaxed) != 0
+            release_word(self.word)
+            if sleeping {
+                wake_all(self.generation)
+            }
+            return true
+        }
+        self.sleepers.fetch_add(1, ordering: .relaxed)
+        release_word(self.word)
+        while self.generation.load(ordering: .acquiring) == round {
+            wait(self.generation, expected: round, timeout_nanoseconds: -1)
+        }
+        self.sleepers.fetch_subtract(1, ordering: .relaxed)
+        return false
+    }
+}
+public func barrier(count: u32) -> Barrier {
+    if count == 0 {
+        builtin.trap("a barrier needs at least one participant")
+    }
+    return Barrier(word: atomic(u32(0)), arrived: atomic(u32(0)), generation: atomic(u32(0)),
+        sleepers: atomic(u32(0)), count: count)
+}

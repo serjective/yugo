@@ -1,0 +1,122 @@
+import core
+import task
+import test
+
+async func proizvodi(_ tx: task.Sender<Int>, _ osnova: Int) -> Int {
+    for i in 0..<10 {
+        switch await tx.send(osnova + i) {
+        case .ok(_):
+            continue
+        case .err(_):
+            return 0
+        }
+    }
+    return 1
+}
+async func trosi(_ rx: task.Receiver<Int>) -> Int {
+    var ukupno = 0
+    while let vrijednost = await rx.recv() {
+        ukupno += vrijednost
+    }
+    return ukupno
+}
+async func trosi_redom(_ rx: task.Receiver<Int>) -> Int {
+    var ukupno = 0
+    for await vrijednost in consume rx {
+        ukupno += vrijednost
+    }
+    return ukupno
+}
+async func prvih_pet(_ rx: task.Receiver<Int>) -> Int {
+    var ukupno = 0
+    for await vrijednost in consume rx {
+        if vrijednost == 5 {
+            break
+        }
+        ukupno += vrijednost
+    }
+    return ukupno
+}
+async func cekaj_otkaz(_ token: task.CancellationToken) -> Int {
+    await token.cancelled()
+    return 67
+}
+async func spavaj(_ nanosekunde: Int) -> Int {
+    await task.sleep(nanoseconds: nanosekunde)
+    return 7
+}
+async func brzo() -> Int {
+    return 60
+}
+async func s_ogranicenjem(_ nanosekunde: Int) -> Optional<Int> {
+    return await task.timeout(nanoseconds: nanosekunde, spavaj(60000000000))
+}
+async func na_vrijeme() -> Optional<Int> {
+    return await task.timeout(nanoseconds: 60000000000, brzo())
+}
+
+@test func async_channels_deliver_and_disconnect() {
+    let bazen = task.executor(threads: 3)
+    let (tx, rx) = task.channel<Int>(capacity: 2)
+    let prvi = bazen.spawn(proizvodi(tx.clone(), 0))
+    let drugi = bazen.spawn(proizvodi(tx.clone(), 100))
+    drop(tx)
+    let potrosac = bazen.spawn(trosi(consume rx))
+    test.expect_equal(test.expect_some(task.block_on(consume prvi)), 1)
+    test.expect_equal(test.expect_some(task.block_on(consume drugi)), 1)
+    test.expect_equal(test.expect_some(task.block_on(consume potrosac)), 45 + 1045)
+}
+@test func receivers_iterate_with_for_await() {
+    let bazen = task.executor(threads: 3)
+    let (tx, rx) = task.channel<Int>(capacity: 2)
+    let prvi = bazen.spawn(proizvodi(tx.clone(), 0))
+    let drugi = bazen.spawn(proizvodi(tx.clone(), 100))
+    drop(tx)
+    let potrosac = bazen.spawn(trosi_redom(consume rx))
+    test.expect_equal(test.expect_some(task.block_on(consume prvi)), 1)
+    test.expect_equal(test.expect_some(task.block_on(consume drugi)), 1)
+    test.expect_equal(test.expect_some(task.block_on(consume potrosac)), 45 + 1045)
+    let (posiljalac, primalac) = task.unbounded_channel<Int>()
+    for i in 0..<67 {
+        let _ = test.expect_ok(posiljalac.try_send(i))
+    }
+    test.expect_equal(task.block_on(prvih_pet(consume primalac)), 10)
+    test.expect_equal(test.expect_err(posiljalac.try_send(67)), 67)
+}
+@test func try_send_and_try_recv_never_wait() {
+    let (tx, rx) = task.channel<Int>(capacity: 1)
+    let _ = test.expect_ok(tx.try_send(67))
+    test.expect_equal(test.expect_err(tx.try_send(7)), 7)
+    test.expect_equal(test.expect_some(rx.try_recv()), 67)
+    test.expect_none(rx.try_recv())
+    let drugi = rx.clone()
+    tx.close()
+    test.expect_none(drugi.try_recv())
+    test.expect_equal(test.expect_err(tx.try_send(1)), 1)
+}
+@test func unbounded_channels_accept_everything() {
+    let (tx, rx) = task.unbounded_channel<Int>()
+    for i in 0..<67 {
+        let _ = test.expect_ok(tx.try_send(i))
+    }
+    drop(tx)
+    test.expect_equal(task.block_on(trosi(consume rx)), 2211)
+}
+@test func cancellation_wakes_waiters() {
+    let token = task.cancellation_token()
+    test.expect_false(token.is_cancelled(), "a fresh token")
+    let bazen = task.executor(threads: 1)
+    let cekac = bazen.spawn(cekaj_otkaz(token))
+    token.cancel()
+    test.expect_true(token.is_cancelled(), "cancelled")
+    test.expect_equal(test.expect_some(task.block_on(consume cekac)), 67)
+    task.block_on(token.cancelled())
+}
+@test func sleeps_complete() {
+    test.expect_equal(task.block_on(spavaj(1000000)), 7)
+    task.block_on(task.sleep(nanoseconds: 0))
+}
+@test func timeouts_drop_slow_futures() {
+    test.expect_none(task.block_on(s_ogranicenjem(1000000)))
+    test.expect_equal(test.expect_some(task.block_on(na_vrijeme())), 60)
+}

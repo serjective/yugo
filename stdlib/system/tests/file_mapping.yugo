@@ -1,0 +1,60 @@
+import core
+import raw
+import system
+import test
+import text
+
+@test func belgrade_file_mappings_share_or_copy_and_survive_close() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let path = test.scratch_path("belgrade.map")
+    var file = system.Files.open_with(text.bytes(path.view()), options: system.OpenOptions(
+        access: .read_write, creation: .create_new), allocator: allocator)?
+    file.resize(size: system.page_size() + 67)?
+    if !system.capabilities().file_mapping {
+        test.expect_equal(test.expect_err(file.map(offset: 0, size: 67, mode: .shared,
+            protection: .read_write)).kind, system.ErrorKind.unsupported)
+        return .ok(())
+    }
+    var shared = file.map(offset: system.page_size(), size: 67, mode: .shared, protection: .read_write)?
+    var copied = file.map(offset: system.page_size(), size: 67, mode: .private_copy, protection: .read_write)?
+    test.expect_equal(shared.count(), 67)
+    unsafe {
+        shared.data().pointee = 67
+        shared.flush()?
+        copied.data().pointee = 89
+        test.expect_equal(shared.data().pointee, u8(67))
+        test.expect_equal(copied.data().pointee, u8(89))
+    }
+    test.expect_equal(test.expect_err(copied.flush()).kind, system.ErrorKind.unsupported)
+    var nis: [u8; 1] = [0]
+    test.expect_equal(file.read_at(core.write_span(&nis), offset: system.page_size())?, 1)
+    test.expect_equal(nis[0], u8(67))
+    test.expect_equal(test.expect_err(file.map(offset: 1, size: 67, mode: .shared,
+        protection: .read)).kind, system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(file.map(offset: 0, size: 0, mode: .shared,
+        protection: .read)).kind, system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(file.map(offset: system.page_size(), size: 68, mode: .shared,
+        protection: .read)).kind, system.ErrorKind.invalid)
+    file.close()?
+    unsafe {
+        test.expect_equal(shared.data().pointee, u8(67))
+        test.expect_equal(copied.data().pointee, u8(89))
+        shared.unmap()?
+        copied.unmap()?
+        test.expect_equal(test.expect_err(shared.unmap()).kind, system.ErrorKind.invalid)
+    }
+    test.expect_equal(test.expect_err(shared.flush()).kind, system.ErrorKind.invalid)
+    return .ok(())
+}
+
+@test func izmir_virtual_files_refuse_file_mappings() -> Result<(), system.Error> {
+    let izmir = test.virtual_files()
+    izmir.add("kotor", "67")
+    provide system.Files = izmir {
+        let kotor = system.Files.open_with(core.string_bytes("kotor"),
+            options: system.OpenOptions(), allocator: core.allocator())?
+        test.expect_equal(test.expect_err(kotor.map(offset: 0, size: 2, mode: .private_copy,
+            protection: .read)).kind, system.ErrorKind.unsupported)
+    }
+    return .ok(())
+}

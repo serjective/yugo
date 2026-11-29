@@ -1,0 +1,48 @@
+
+public func checked_add<T: Integer>(_ first: T, _ second: T) -> Optional<T> {
+    let value = first &+ second
+    if (second > 0 && value < first) || (second < 0 && value > first) { return .none }
+    return .some(value)
+}
+
+public func checked_subtract<T: Integer>(_ first: T, _ second: T) -> Optional<T> {
+    let value = first &- second
+    if (second > 0 && value > first) || (second < 0 && value < first) { return .none }
+    return .some(value)
+}
+
+public func checked_multiply<T: Integer>(_ first: T, _ second: T) -> Optional<T> {
+    // The minimum times -1 overflows, and dividing it by -1 back would trap.
+    if T.min_value < 0 && first == T.min_value && second == 0 &- 1 { return .none }
+    let value = first &* second
+    if second != 0 && value / second != first { return .none }
+    return .some(value)
+}
+
+public func checked_negate<T: SignedInteger>(_ value: T) -> Optional<T> {
+    if value == T.min_value { return .none }
+    return .some(-value)
+}
+
+public func saturating_add<T: Integer>(_ first: T, _ second: T) -> T {
+    if let value = checked_add(first, second) { return value }
+    if second < 0 { return T.min_value }
+    return T.max_value
+}
+
+public func saturating_subtract<T: Integer>(_ first: T, _ second: T) -> T {
+    if let value = checked_subtract(first, second) { return value }
+    if second > 0 { return T.min_value }
+    return T.max_value
+}
+
+public func saturating_multiply<T: Integer>(_ first: T, _ second: T) -> T {
+    if let value = checked_multiply(first, second) { return value }
+    if (first < 0) != (second < 0) { return T.min_value }
+    return T.max_value
+}
+
+public func saturating_negate<T: SignedInteger>(_ value: T) -> T {
+    if value == T.min_value { return T.max_value }
+    return -value
+}

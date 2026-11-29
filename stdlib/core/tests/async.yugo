@@ -1,0 +1,82 @@
+import core
+import sync
+import task
+import test
+
+async func saberi_kasnije(_ a: Int, _ b: Int) -> Int {
+    await task.yield_now()
+    return a + b
+}
+async func rekurzija(_ dubina: Int) -> Int {
+    if dubina == 0 {
+        return 0
+    }
+    let ispod = core.boxed(rekurzija(dubina - 1))
+    let vrijednost = await consume ispod
+    return vrijednost + 1
+}
+struct DvaKoraka: core.Future {
+    typealias Output = Int
+    var koraci: Int
+    unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Int> {
+        self.koraci += 1
+        if self.koraci < 2 {
+            context.waker.wake()
+            return .pending
+        }
+        return .ready(67)
+    }
+}
+struct Budilnik: core.Wake {
+    let pozivi: sync.Shared<sync.Atomic<Int>>
+    func wake() {
+        let _ = self.pozivi.pointee.fetch_add(1, ordering: .sequentially_consistent)
+    }
+}
+
+@test func block_on_runs_async_functions() {
+    test.expect_equal(task.block_on(saberi_kasnije(60, 7)), 67)
+}
+@test func boxed_futures_bound_recursion() {
+    test.expect_equal(task.block_on(rekurzija(67)), 67)
+    test.expect_equal(task.block_on(core.boxed(saberi_kasnije(6, 1))), 7)
+}
+@test func hand_written_futures_wake_their_task() {
+    test.expect_equal(task.block_on(DvaKoraka(koraci: 0)), 67)
+}
+@test func polling_by_hand_uses_the_context() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let budilnik = sync.shared(Budilnik(pozivi: pozivi))
+    let kontekst = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(budilnik)))
+    var buducnost = DvaKoraka(koraci: 0)
+    unsafe {
+        switch buducnost.poll(kontekst) {
+        case .pending:
+            test.expect_equal(pozivi.pointee.load(ordering: .sequentially_consistent), 1)
+        case .ready(_):
+            test.fail("the first poll is pending")
+        }
+        switch buducnost.poll(kontekst) {
+        case .pending:
+            test.fail("the second poll is ready")
+        case .ready(let vrijednost):
+            test.expect_equal(vrijednost, 67)
+        }
+    }
+    kontekst.waker.wake()
+    test.expect_equal(pozivi.pointee.load(ordering: .sequentially_consistent), 2)
+}
+@test func boxed_futures_poll_their_inner_future() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let budilnik = sync.shared(Budilnik(pozivi: pozivi))
+    let kontekst = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(budilnik)))
+    var kutija = core.boxed(DvaKoraka(koraci: 1))
+    unsafe {
+        switch kutija.poll(kontekst) {
+        case .pending:
+            test.fail("one step remained")
+        case .ready(let vrijednost):
+            test.expect_equal(vrijednost, 67)
+        }
+    }
+}

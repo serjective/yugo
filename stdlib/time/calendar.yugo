@@ -1,0 +1,106 @@
+import core
+
+public func is_leap_year(_ year: Int) -> Bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+public func days_in_month(year: Int, month: Int) -> Result<Int, Error> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 { return .err(error(.out_of_range)) }
+    return .ok(month_days(year, month))
+}
+func month_days(_ year: Int, _ month: Int) -> Int {
+    if month == 2 { if is_leap_year(year) { return 29 }; return 28 }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    return 31
+}
+func year_days(_ year: Int) -> Int {
+    let previous = year - 1
+    return previous * 365 + floor_div(previous, 4) - floor_div(previous, 100) + floor_div(previous, 400)
+}
+public struct Date: core.Equatable, core.Comparable, core.Format {
+    private let year_: Int
+    private let month_: Int
+    private let day_: Int
+    public func year() -> Int { return self.year_ }
+    public func month() -> Int { return self.month_ }
+    public func day() -> Int { return self.day_ }
+    public func ordinal() -> Int {
+        var result = self.day_
+        for month in 1..<self.month_ { result += month_days(self.year_, month) }
+        return result
+    }
+    public func unix_days() -> Int { return year_days(self.year_) + self.ordinal() - 719163 }
+    public func weekday() -> Int { return (self.unix_days() + 719162) % 7 + 1 }
+    public func add_days(_ days: Int) -> Result<Date, Error> {
+        guard case .some(let result) = core.checked_add(self.unix_days(), days) else { return .err(error(.overflow)) }
+        return date_from_unix_days(result)
+    }
+    public func days_since(_ earlier: Date) -> Int { return self.unix_days() - earlier.unix_days() }
+}
+public func date(year: Int, month: Int, day: Int) -> Result<Date, Error> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 { return .err(error(.out_of_range)) }
+    if day > month_days(year, month) { return .err(error(.out_of_range)) }
+    return .ok(Date(year_: year, month_: month, day_: day))
+}
+public func date_from_unix_days(_ days: Int) -> Result<Date, Error> {
+    if days < -719162 || days > 2932896 { return .err(error(.out_of_range)) }
+    // Gregorian 400/100/4/1-year cycles. The final day in a 100- or 4-year
+    // cycle belongs to its last year, hence the two caps at three.
+    var remaining = days + 719162
+    var year = remaining / 146097 * 400 + 1
+    remaining %= 146097
+    let centuries = core.min(remaining / 36524, 3)
+    year += centuries * 100
+    remaining -= centuries * 36524
+    year += remaining / 1461 * 4
+    remaining %= 1461
+    let years = core.min(remaining / 365, 3)
+    year += years
+    remaining -= years * 365
+    var month = 1
+    while remaining >= month_days(year, month) { remaining -= month_days(year, month); month += 1 }
+    return .ok(Date(year_: year, month_: month, day_: remaining + 1))
+}
+public struct TimeOfDay: core.Equatable, core.Comparable, core.Format {
+    private let seconds_: Int
+    private let nanoseconds_: Int
+    public func hour() -> Int { return self.seconds_ / 3600 }
+    public func minute() -> Int { return self.seconds_ / 60 % 60 }
+    public func second() -> Int { return self.seconds_ % 60 }
+    public func nanoseconds() -> Int { return self.nanoseconds_ }
+    public func seconds_since_midnight() -> Int { return self.seconds_ }
+}
+public func time_of_day(hour: Int, minute: Int, second: Int = 0, nanoseconds: Int = 0) -> Result<TimeOfDay, Error> {
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || nanoseconds < 0 || nanoseconds >= 1000000000 {
+        return .err(error(.out_of_range))
+    }
+    return .ok(TimeOfDay(seconds_: hour * 3600 + minute * 60 + second, nanoseconds_: nanoseconds))
+}
+public struct UtcOffset: core.Equatable, core.Comparable, core.Format {
+    private let seconds_: Int
+    public func seconds() -> Int { return self.seconds_ }
+}
+public func utc_offset(seconds: Int) -> Result<UtcOffset, Error> {
+    if seconds < -93599 || seconds > 93599 { return .err(error(.out_of_range)) }
+    return .ok(UtcOffset(seconds_: seconds))
+}
+public func utc() -> UtcOffset { return UtcOffset(seconds_: 0) }
+public struct DateTime: core.Equatable, core.Comparable, core.Format {
+    public let date: Date
+    public let time: TimeOfDay
+    public func timestamp(offset: UtcOffset) -> Timestamp {
+        // The civil year range makes these arithmetic operations bounded.
+        return civil_timestamp(self.date.unix_days() * 86400 + self.time.seconds_since_midnight() - offset.seconds(), self.time.nanoseconds())
+    }
+    public func add(_ amount: Duration) -> Result<DateTime, Error> {
+        return date_time(self.timestamp(offset: utc()).add(amount)?, offset: utc())
+    }
+}
+public func date_time(_ instant: Timestamp, offset: UtcOffset) -> Result<DateTime, Error> {
+    guard case .some(let seconds) = core.checked_add(instant.seconds(), offset.seconds()) else { return .err(error(.overflow)) }
+    let days = floor_div(seconds, 86400)
+    let date = date_from_unix_days(days)?
+    var remainder = seconds % 86400
+    if remainder < 0 { remainder += 86400 }
+    let time = TimeOfDay(seconds_: remainder, nanoseconds_: instant.nanoseconds())
+    return .ok(DateTime(date: date, time: time))
+}

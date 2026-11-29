@@ -1,0 +1,9 @@
+name = "YugoProofs"
+version = "0.1.0"
+defaultTargets = ["Proofs"]
+[[require]]
+name = "YugoGenerated"
+path = "../../build/proof/lean/generated"
+[[lean_lib]]
+name = "Proofs"
+roots = ["Spec", "Goals", "Proofs", "SpanProofs"]

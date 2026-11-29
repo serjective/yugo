@@ -1,0 +1,16 @@
+import test
+
+@test func sandanski_gives_storage_back_to_struma() {
+    switch reclaim(17, 67, 53) {
+    case .ok(let petrich):
+        test.expect_equal(petrich.before, 72)
+        test.expect_equal(petrich.restored, 72)
+        test.expect_equal(petrich.remaining, 0)
+        test.expect_equal(petrich.parent, u64(17))
+        test.expect_equal(petrich.scratch, u64(67))
+        test.expect_equal(petrich.reused, u64(53))
+    case .err(let code):
+        if code == 2 { test.fail("Struma lost the scratch allocation") }
+        test.fail("Struma could not reuse the scratch storage")
+    }
+}

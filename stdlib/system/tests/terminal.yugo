@@ -1,0 +1,85 @@
+import core
+import sync
+import system
+import test
+
+struct AnkaraTerminalState {
+    var settings: system.TerminalSettings
+    var changes: Int
+    var closes: Int
+    var fail: Bool
+}
+struct BelgradeTerminal: system.FileBackend {
+    let state: sync.Shared<sync.Lock<AnkaraTerminalState>>
+    func is_terminal() -> Result<Bool, system.Error> { return .ok(true) }
+    func terminal_size() -> Result<system.TerminalSize, system.Error> {
+        return .ok(system.TerminalSize(rows: 67, columns: 89, x_pixels: 0, y_pixels: 0))
+    }
+    func terminal_settings() -> Result<system.TerminalSettings, system.Error> {
+        return .ok(self.state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> system.TerminalSettings in return value.settings }))
+    }
+    mutating func set_terminal_settings(_ settings: borrowing system.TerminalSettings, when: system.TerminalApply) -> Result<(), system.Error> {
+        return self.state.pointee.with({ [settings] consuming (value: inout AnkaraTerminalState) -> Result<(), system.Error> in
+            if value.fail { return .err(system.Error(kind: .interrupted, native_code: 4)) }
+            value.settings = settings
+            value.changes += 1
+            return .ok(())
+        })
+    }
+    mutating func read(_ bytes: WriteSpan<u8>) -> Result<Int, system.Error> { return .ok(0) }
+    mutating func write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> { return .ok(bytes.count) }
+    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .err(system.Error(kind: .unsupported, native_code: 0)) }
+    func info() -> Result<system.FileInfo, system.Error> { return .ok(system.FileInfo(size: 0, modified_seconds: 0, modified_nanoseconds: 0, kind: .other)) }
+    func sync() -> Result<(), system.Error> { return .ok(()) }
+    mutating func close() -> Result<(), system.Error> { return .ok(()) }
+    deinit { self.state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in value.closes += 1 }) }
+}
+@test func belgrade_raw_terminal_restores_before_releasing_its_file() {
+    let state = sync.shared(sync.lock(AnkaraTerminalState(settings: system.virtual_terminal_settings(), changes: 0, closes: 0, fail: false)))
+    {
+        let file = system.file(BelgradeTerminal(state: state))
+        test.expect_true(test.expect_ok(file.is_terminal()), "injected terminal")
+        var raw = test.expect_ok((consume file).raw_terminal())
+        test.expect_equal(test.expect_ok(raw.size()).rows, 67)
+        state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in
+            test.expect_false(value.settings.echo(), "raw echo disabled")
+            test.expect_false(value.settings.canonical(), "raw canonical disabled")
+            test.expect_false(value.settings.signals(), "raw signals disabled")
+            test.expect_equal(value.closes, 0)
+        })
+        test.expect_equal(test.expect_ok(raw.write(core.string_bytes("67"))), 2)
+    }
+    state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in
+        test.expect_true(value.settings.echo() && value.settings.canonical() && value.settings.signals(), "drop restored settings")
+        test.expect_equal(value.changes, 2)
+        test.expect_equal(value.closes, 1)
+    })
+}
+@test func izmir_raw_terminal_restore_errors_retain_the_file_for_retry() {
+    let state = sync.shared(sync.lock(AnkaraTerminalState(settings: system.virtual_terminal_settings(), changes: 0, closes: 0, fail: false)))
+    var raw = test.expect_ok(system.file(BelgradeTerminal(state: state)).raw_terminal())
+    state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in value.fail = true })
+    test.expect_equal(test.expect_err(raw.release()).kind, system.ErrorKind.interrupted)
+    state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in value.fail = false; test.expect_equal(value.closes, 0) })
+    {
+        let restored = test.expect_ok(raw.release())
+        let settings = test.expect_ok(restored.terminal_settings())
+        test.expect_true(settings.echo() && settings.canonical() && settings.signals(), "release restores settings")
+        test.expect_ok(raw.restore())
+        test.expect_equal(test.expect_err(raw.release()).kind, system.ErrorKind.bad_descriptor)
+    }
+    state.pointee.with({ [] consuming (value: inout AnkaraTerminalState) -> () in test.expect_equal(value.changes, 2); test.expect_equal(value.closes, 1) })
+}
+@test func mostar_terminal_setting_edits_are_explicit() {
+    var settings = system.virtual_terminal_settings()
+    settings.set_echo(false)
+    test.expect_false(settings.echo(), "echo disabled")
+    test.expect_true(settings.canonical() && settings.signals(), "unrelated modes preserved")
+    settings.set_canonical(false)
+    settings.set_signals(false)
+    test.expect_false(settings.canonical() || settings.signals(), "modes disabled")
+    settings.set_echo(true)
+    settings.set_canonical(true)
+    settings.set_signals(true)
+    test.expect_true(settings.echo() && settings.canonical() && settings.signals(), "modes enabled")
+}

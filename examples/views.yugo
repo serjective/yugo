@@ -1,0 +1,49 @@
+import core
+import text
+
+// Splits text at spaces. The buffer holds views into the text rather than copies or
+// offsets: its contract says it depends on `src`, and on nothing else.
+func tokens(_ src: borrowing text.View) -> core.Buffer<ReadSpan<u8>> from src {
+    let bytes = text.bytes(src)
+    var words = core.buffer<ReadSpan<u8>>(capacity: 4)
+    var start = 0
+    var index = 0
+    while index <= bytes.count {
+        if index == bytes.count || bytes[index] == 32 {
+            if index > start {
+                if let word = core.slice_read<u8>(bytes, start: start, count: index - start) {
+                    words.append(word)
+                }
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    return consume words
+}
+
+scoped struct Longest {
+    let word: ReadSpan<u8>
+    let position: Int
+}
+
+// The longest word keeps viewing the same text; the buffer can be dropped first.
+func longest(_ words: borrowing core.Buffer<ReadSpan<u8>>) -> Longest from words {
+    let view = words.span()
+    var best = 0
+    for position in 1..<view.count {
+        if view[position].count > view[best].count { best = position }
+    }
+    return Longest(word: view[best], position: best)
+}
+
+func main() -> Int {
+    let sentence: StaticString = "Ohrid Sarajevo Izmir Kotor"
+    let source = text.literal(sentence)
+    let words = tokens(source)
+    print(words.count())
+    let winner = longest(words)
+    drop(words)
+    print(winner.position)
+    return Int(winner.word[0]) - 16
+}

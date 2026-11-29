@@ -1,0 +1,59 @@
+import raw
+
+func push(_ stack: inout raw.Vector<Int>, _ value: Int, _ line: Int) -> Result<(), Error> {
+    switch stack.append(value) {
+    case .ok(_): return .ok(())
+    case .err(_): return .err(Error(code: 1, line: line))
+    }
+}
+func pop(_ stack: inout raw.Vector<Int>, _ line: Int) -> Result<Int, Error> {
+    switch stack.pop() {
+    case .none: return .err(Error(code: 5, line: line))
+    case .some(let value): return .ok(value)
+    }
+}
+public func run(_ code: raw.Span<Instruction>, fuel: Int, allocator: raw.AllocatorRef) -> Result<Int, Error> {
+    var stack = raw.empty_vector<Int>(allocator: allocator)
+    defer { raw.destroy_vector<Int>(consume stack) }
+    let storage = raw.zeroed<[Int; 64]>()
+    var locals = raw.assume_init<[Int; 64]>(consume storage)
+    var pc = 0
+    var steps = 0
+    while pc >= 0 && pc < code.count {
+        let instruction = *code.at(pc)
+        if steps >= fuel { return .err(Error(code: 6, line: instruction.line)) }
+        steps += 1
+        pc += 1
+        let op = instruction.opcode
+        if op == 1 {
+            _ = push(&stack, instruction.argument, instruction.line)?
+        } else if op >= 2 && op <= 5 {
+            let right = pop(&stack, instruction.line)?
+            let left = pop(&stack, instruction.line)?
+            var value = 0
+            if op == 2 { value = left &+ right }
+            else if op == 3 { value = left &- right }
+            else if op == 4 { value = left &* right }
+            else {
+                if right == 0 || (left == -9223372036854775808 && right == -1) { return .err(Error(code: 7, line: instruction.line)) }
+                value = left / right
+            }
+            _ = push(&stack, value, instruction.line)?
+        } else if op == 6 {
+            if stack.count == 0 { return .err(Error(code: 5, line: instruction.line)) }
+            let value = stack.pointer[stack.count - 1]
+            _ = push(&stack, value, instruction.line)?
+        } else if op == 7 || op == 8 {
+            if instruction.argument < 0 || instruction.argument >= 64 { return .err(Error(code: 4, line: instruction.line)) }
+            if op == 7 { _ = push(&stack, locals[instruction.argument], instruction.line)? }
+            else { locals[instruction.argument] = pop(&stack, instruction.line)? }
+        } else if op == 9 || op == 10 {
+            if instruction.argument < 0 || instruction.argument >= code.count { return .err(Error(code: 4, line: instruction.line)) }
+            if op == 9 { pc = instruction.argument }
+            else { let value = pop(&stack, instruction.line)?; if value == 0 { pc = instruction.argument } }
+        } else if op == 11 {
+            return .ok(pop(&stack, instruction.line)?)
+        } else { return .err(Error(code: 4, line: instruction.line)) }
+    }
+    return .err(Error(code: 4, line: 0))
+}

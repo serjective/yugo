@@ -1,0 +1,93 @@
+import builtin
+
+private func run_inherited<T: Send, R: Send>(_ job: (Contextual, (T) -> R, T)) -> R {
+    let (handlers, worker, value) = consume job
+    let previous = enter_contextual(consume handlers)
+    let result = worker(consume value)
+    leave_contextual(consume previous)
+    release_scratch()
+    return consume result
+}
+public func try_spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T) -> Result<Thread<R>, T> {
+    let job = (capture_contextual(), worker, consume value)
+    switch builtin.thread_spawn<(Contextual, (T) -> R, T), R>(run_inherited<T, R>, consume job) {
+    case .ok(let thread): return .ok(consume thread)
+    case .err(let returned):
+        let (_, _, original) = consume returned
+        return .err(consume original)
+    }
+}
+public func spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T) -> Thread<R> {
+    switch try_spawn<T, R>(worker, consume value) {
+    case .ok(let thread): return consume thread
+    case .err(let original):
+        drop(original)
+        builtin.trap("thread creation failed")
+    }
+}
+public func join<R>(_ thread: Thread<R>) -> R {
+    return builtin.thread_join<R>(consume thread)
+}
+
+private func run_closure<F: CallOnce<() -> R>, R>(_ job: (Contextual, F)) -> R {
+    let (handlers, callback) = consume job
+    let previous = enter_contextual(consume handlers)
+    let result = (consume callback)()
+    leave_contextual(consume previous)
+    release_scratch()
+    return consume result
+}
+public func try_spawn_closure<F: CallOnce<() -> R> & Send, R: Send>(
+    _ callback: F
+) -> Result<Thread<R>, F> {
+    let job = (capture_contextual(), consume callback)
+    switch builtin.thread_spawn<(Contextual, F), R>(run_closure<F, R>, consume job) {
+    case .ok(let thread): return .ok(consume thread)
+    case .err(let returned):
+        let (_, original) = consume returned
+        return .err(consume original)
+    }
+}
+public func spawn_closure<F: CallOnce<() -> R> & Send, R: Send>(_ callback: F) -> Thread<R> {
+    switch try_spawn_closure(consume callback) {
+    case .ok(let thread): return consume thread
+    case .err(let original):
+        drop(original)
+        builtin.trap("thread creation failed")
+    }
+}
+
+// Dropping a scoped-thread handle must join, never detach: its captured loans
+// keep caller storage alive only until the handle ends.
+private func run_scoped_closure<F: ?Owned & CallOnce<() -> R>, R>(_ job: (Contextual, F)) -> R {
+    let (handlers, callback) = consume job
+    let previous = enter_contextual(consume handlers)
+    let result = (consume callback)()
+    leave_contextual(consume previous)
+    release_scratch()
+    return consume result
+}
+public func try_scoped_spawn<F: ?Owned & CallOnce<() -> R> & Send, R: Send>(
+    _ callback: F
+) -> Result<ScopedThread<R>, F> from callback {
+    let job = (capture_contextual(), consume callback)
+    switch builtin.thread_spawn_scoped<F, R, Contextual>(run_scoped_closure<F, R>, consume job) {
+    case .ok(let thread): return .ok(consume thread)
+    case .err(let returned):
+        let (_, original) = consume returned
+        return .err(consume original)
+    }
+}
+public func scoped_spawn<F: ?Owned & CallOnce<() -> R> & Send, R: Send>(
+    _ callback: F
+) -> ScopedThread<R> from callback {
+    switch try_scoped_spawn(consume callback) {
+    case .ok(let thread): return consume thread
+    case .err(let original):
+        drop(original)
+        builtin.trap("thread creation failed")
+    }
+}
+public func join_scoped<R>(_ thread: ScopedThread<R>) -> R {
+    return builtin.thread_join_scoped<R>(consume thread)
+}

@@ -1,0 +1,111 @@
+import core
+import io
+import system
+import text
+
+// The demonstration program. B starts at 8: A = (15 & 0x0F) + 1 = 16, shifted right to
+// 8, times B gives 64 in B:A, plus 3: A = 67.
+func demo() -> Cpu {
+    var cpu = Cpu(a: 0, b: 8, carry: false, zero: false, pc: 0)
+    var program: [Instruction; 67] = [.inc; 67]
+    program[0] = .adc(15)
+    program[1] = .mask(0x0F)
+    program[2] = .inc
+    program[3] = .lsr
+    program[4] = .mul
+    program[5] = .adc(3)
+    program[6] = .jmp(0x0100)
+    run67(&cpu, program, 7)
+    return cpu
+}
+
+// Trace mode: a linear congruential generator chooses states and programs, so the same
+// seed gives the same trace in every build and in the independent test model.
+func next(_ state: inout u32) -> u32 {
+    state = state &* 1664525 &+ 1013904223
+    return state
+}
+
+func random_cpu(_ state: inout u32) -> Cpu {
+    let bits = next(&state)
+    return Cpu(a: u8(bits & 0xFF), b: u8((bits >> 8) & 0xFF), carry: (bits >> 16) & 1 == 1,
+               zero: false, pc: u16((bits >> 17) & 0xFFFF))
+}
+
+func random_instruction(_ state: inout u32) -> Instruction {
+    let bits = next(&state)
+    let operand = u8((bits >> 8) & 0xFF)
+    switch bits % 6 {
+    case 0: return .adc(operand)
+    case 1: return .mask(operand)
+    case 2: return .lsr
+    case 3: return .mul
+    case 4: return .inc
+    default: return .jmp(u16((bits >> 8) & 0xFFFF))
+    }
+}
+
+func flag(_ value: Bool) -> Int {
+    if value { return 1 }
+    return 0
+}
+
+// Prints `index a b carry zero pc` for programs with lengths cycling through 0...67.
+func trace(_ seed: u32, _ count: u32) -> Result<(), io.Error> {
+    var out = io.stdout()
+    var state = seed
+    var index: u32 = 0
+    while index < count {
+        var cpu = random_cpu(&state)
+        var program: [Instruction; 67] = [.inc; 67]
+        let length = u8(index % 68)
+        var offset: u8 = 0
+        while offset < length {
+            program[Int(offset)] = random_instruction(&state)
+            offset += 1
+        }
+        run67(&cpu, program, length)
+        io.write(&out, "\(index) \(cpu.a) \(cpu.b) \(flag(cpu.carry)) \(flag(cpu.zero)) \(cpu.pc)\n")?
+        index += 1
+    }
+    return out.flush()
+}
+
+func number(_ bytes: ReadSpan<u8>) -> Optional<u32> {
+    switch text.validate(bytes) {
+    case .err(_):
+        return .none
+    case .ok(let value):
+        switch text.parse_integer<u32>(value) {
+        case .err(_):
+            return .none
+        case .ok(let parsed):
+            return .some(parsed)
+        }
+    }
+}
+
+func main() -> Int {
+    let allocator = core.system_allocator()
+    switch system.Environment.arguments(allocator: allocator) {
+    case .err(_):
+        return 2
+    case .ok(let snapshot):
+        let arguments = snapshot.span()
+        if arguments.count == 1 {
+            return Int(demo().a)
+        }
+        if arguments.count != 4 {
+            var err = io.stderr()
+            _ = io.write_literal(&err, "usage: vardar8 [trace SEED COUNT]\n")
+            return 2
+        }
+        let seed = number(arguments[2].span())
+        let count = number(arguments[3].span())
+        guard let seed, let count else { return 2 }
+        switch trace(seed, count) {
+        case .ok(_): return 0
+        case .err(_): return 1
+        }
+    }
+}

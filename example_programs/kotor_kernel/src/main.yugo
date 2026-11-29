@@ -1,0 +1,89 @@
+import arm64
+import bare
+import core
+import mmio
+import raw
+
+// The kotor kernel on QEMU virt (README.md): translation on, the console, the vector table,
+// the GICv3 and the virtual timer, then 67 timer interrupts at 1 kHz. The main loop sleeps in
+// wfi and moves the handler's events into a heap vector, so allocation stays out of the
+// handler. The command line "trap" (-append trap) stops it with a bounds check instead.
+@export("C", name: "kotor_boot")
+unsafe func kotor_boot() -> Never {
+    kotor_mmu_on()
+    kotor_console_init()
+    var line = bare.FixedString<64>.empty()
+    _ = line.append("kotor kernel: el")
+    _ = line.write((arm64.read_system_register(.currentel) >> 2) & 3)
+    _ = line.append(", mmu on\n")
+    kotor_write(line.bytes())
+    arm64.install_exception_vectors()
+    let gic = arm64.Gic3<mmio.Direct>.at(distributor: mmio.VirtAddr(value: 0x0800_0000),
+        redistributor: mmio.VirtAddr(value: 0x080a_0000))
+    gic.initialize()
+    gic.enable_private(arm64.VirtualTimer.interrupt())
+    arm64.gic3_cpu_init()
+    line.clear()
+    _ = line.append("kotor gic: v3, timer interrupt ")
+    _ = line.write(arm64.VirtualTimer.interrupt())
+    _ = line.append("\n")
+    kotor_write(line.bytes())
+    if kotor_trap_requested() {
+        kotor_out_of_bounds()
+    }
+    kotor_period = arm64.VirtualTimer.frequency() / 1000
+    var log = bare.Vector<u64, KotorHeap>.empty()
+    arm64.VirtualTimer.arm(after: kotor_period)
+    arm64.write_system_register(.daif, 0) // QEMU starts with every exception masked
+    while true {
+        // Sleep with interrupts masked: a pending interrupt still wakes wfi, and none is lost
+        // between the test and the sleep.
+        let done = arm64.with_interrupts_masked({ [] safe consuming () -> Bool in
+            unsafe {
+                if kotor_ticks < kotor_tick_goal {
+                    arm64.wait_for_interrupt()
+                }
+                return kotor_ticks >= kotor_tick_goal
+            }
+        })
+        kotor_events.with({ [inout log] safe mutating (events: inout KotorEvents) -> () in
+            while true {
+                switch events.pop_front() {
+                    case .some(let tick): _ = log.pointee.try_push(tick, flags: ())
+                    case .none: return
+                }
+            }
+        })
+        if done {
+            break
+        }
+    }
+    line.clear()
+    _ = line.append("kotor ticks=")
+    _ = line.write(kotor_ticks)
+    _ = line.append(" events=")
+    _ = line.write(log.count())
+    _ = line.append(" last=")
+    _ = line.write(log[log.count() - 1])
+    _ = line.append("\n")
+    kotor_write(line.bytes())
+    arm64.semihosting_exit(67)
+}
+
+// Whether the command line's last word is "trap" (QEMU: the image's path, then -append).
+unsafe func kotor_trap_requested() -> Bool {
+    var text: [u8; 256] = [0; 256]
+    switch arm64.semihosting_command_line(into: &text[0], capacity: 256) {
+        case .none: return false
+        case .some(let length):
+            return length >= 4 && text[length - 4] == 0x74 && text[length - 3] == 0x72 &&
+                text[length - 2] == 0x61 && text[length - 1] == 0x70
+    }
+}
+// A bounds check fails: the index comes from the run, so nothing folds it away.
+unsafe func kotor_out_of_bounds() -> Never {
+    let table: [Int; 4] = [60, 7, 0, 0]
+    let index = Int(truncating: arm64.VirtualTimer.frequency() & 0xff) | 4
+    kotor_period = u64(table[index])
+    arm64.semihosting_exit(0)
+}

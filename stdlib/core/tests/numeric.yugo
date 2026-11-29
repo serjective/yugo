@@ -1,0 +1,67 @@
+import core
+import test
+
+func sirina<T: core.Integer>(_ value: T) -> Int {
+    return T.bit_width
+}
+func raspon<T: core.Integer>(_ value: T) -> (T, T) {
+    return (T.min_value, T.max_value)
+}
+func zbir<T: core.Numeric>(_ a: T, _ b: T) -> T {
+    return a + b
+}
+func nije_broj<T: core.Floating>(_ value: T) -> Bool {
+    return value.is_nan()
+}
+
+@test func integer_statics_describe_every_width() {
+    test.expect_equal(sirina(i8(0)), 8)
+    test.expect_equal(sirina(u16(0)), 16)
+    test.expect_equal(sirina(i32(0)), 32)
+    test.expect_equal(sirina(67), 64)
+    test.expect_equal(sirina(UInt(0)), 64)
+    test.expect_equal(i8.min_value, i8(-128))
+    test.expect_equal(i8.max_value, i8(127))
+    test.expect_equal(u8.min_value, u8(0))
+    test.expect_equal(u8.max_value, u8(255))
+    test.expect_equal(i16.min_value, i16(-32768))
+    test.expect_equal(u32.max_value, u32(4294967295))
+    test.expect_equal(Int.max_value, 9223372036854775807)
+    let najveci_broj: UInt = 18446744073709551615
+    test.expect_equal(UInt.max_value, najveci_broj)
+    let (najmanji, najveci) = raspon(i32(67))
+    test.expect_equal(najmanji, i32(-2147483648))
+    test.expect_equal(najveci, i32(2147483647))
+}
+@test func floating_statics_describe_special_values() {
+    assert(f64.infinity > 1.0e308)
+    assert(-f64.infinity < -1.0e308)
+    assert(f32.infinity > f32(3.0e38))
+    test.expect_true(nije_broj(f64.nan), "nan is not a number")
+    test.expect_true(f32.nan.is_nan(), "f32 nan is not a number")
+    test.expect_false(nije_broj(67.0), "67 is a number")
+    test.expect_false(f64.infinity.is_nan(), "infinity is a number")
+}
+@test func numeric_generics_use_built_in_operators() {
+    test.expect_equal(zbir(60, 7), 67)
+    test.expect_equal(zbir(u8(60), u8(7)), u8(67))
+    test.expect_near(zbir(60.5, 6.5), 67.0, tolerance: 0.0)
+}
+@test func min_and_max_pick_their_operand() {
+    test.expect_equal(core.min(67, 7), 7)
+    test.expect_equal(core.max(67, 7), 67)
+    test.expect_equal(core.min(-67, 7), -67)
+    test.expect_equal(core.max(u8(0), u8(255)), u8(255))
+    test.expect_near(core.max(6.7, 67.0), 67.0, tolerance: 0.0)
+    test.expect_equal(core.min(67, 67), 67)
+}
+@test func clamp_keeps_values_inside_the_bounds() {
+    test.expect_equal(core.clamp(67, lower: 0, upper: 100), 67)
+    test.expect_equal(core.clamp(-5, lower: 0, upper: 100), 0)
+    test.expect_equal(core.clamp(167, lower: 0, upper: 100), 100)
+    test.expect_equal(core.clamp(67, lower: 67, upper: 67), 67)
+    test.expect_near(core.clamp(1.5, lower: 0.0, upper: 1.0), 1.0, tolerance: 0.0)
+}
+@test(traps: "assertion failed") func clamp_rejects_inverted_bounds() {
+    let _ = core.clamp(67, lower: 100, upper: 0)
+}

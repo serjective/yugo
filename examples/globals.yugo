@@ -1,0 +1,16 @@
+import core
+
+public let limit: Int = 67
+let counter: Mutex<Int> = core.mutex<Int>(60)
+var raw_counter: Int = 0
+
+func main() {
+    let held = core.lock_mutex<Int>(counter)
+    held.pointee += 7
+    assert(held.pointee == limit)
+    unsafe {
+        raw_counter += 1
+        assert(raw_counter == 1)
+    }
+    print(held.pointee)
+}

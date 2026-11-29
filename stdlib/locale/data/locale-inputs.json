@@ -1,0 +1,268 @@
+{
+  "cldr": "48",
+  "unicode": "17.0.0",
+  "archives": {
+    "cldr-common-48.zip": "06c7c698d6fd8d67cefac15a0206b0109b00e0ef1636f86f84449fa959561f74",
+    "UCD.zip": "2066d1909b2ea93916ce092da1c0ee4808ea3ef8407c94b4f14f5b7eb263d28e"
+  },
+  "files": {
+    "common_main_root.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/root.xml",
+      "sha256": "c16e0df1d410c8f481fcb9c4dd195709e08ec9f8a6519d2d9905078e32990f17",
+      "bytes": 290595
+    },
+    "common_main_en.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/en.xml",
+      "sha256": "a1d2dfc2fb283be056209f04c5a4b3b89e7fa8a12d7a0bc4e3a1625890d2bd4a",
+      "bytes": 478073
+    },
+    "common_main_en_001.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/en_001.xml",
+      "sha256": "6a5e7b88a8c976ede1c544aac71bc93af56d7478bd55137679f3f024785db77a",
+      "bytes": 71233
+    },
+    "common_main_en_US.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/en_US.xml",
+      "sha256": "e3c97332d035ce5424269b7226b7d85e6cf36333b5caf329c82b9a9c607e13d0",
+      "bytes": 459
+    },
+    "common_main_en_GB.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/en_GB.xml",
+      "sha256": "40a07c2d3eb78f6965695db1d3e98cacf556ea5d9a4a6f5939712959997a1d3a",
+      "bytes": 16927
+    },
+    "common_main_en_GH.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/en_GH.xml",
+      "sha256": "9eb794cb357b72ad67d3cc43eb100ab96076f513ddb6ceb2957cb1fb619a49f1",
+      "bytes": 1121
+    },
+    "common_main_tr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/tr.xml",
+      "sha256": "9a0d6d330f280b5d8f1e464349222bffe11ca220af0ef7c5733cdea4e378d911",
+      "bytes": 281845
+    },
+    "common_main_sr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sr.xml",
+      "sha256": "a328f1be46bc4ccd91cad6d6cbf81ca3055845924984f7f9d72ad1ca5da6f240",
+      "bytes": 536118
+    },
+    "common_main_sr_Cyrl.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sr_Cyrl.xml",
+      "sha256": "a0051594df2123b3c5475a5de0a3b20a015f1eb1291be1281f4b549fae782266",
+      "bytes": 458
+    },
+    "common_main_sr_Latn.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sr_Latn.xml",
+      "sha256": "f3601e05cf9fa8b76d39a2aceed5ec9103410ff4379f9fe6c33c3237781c8ef7",
+      "bytes": 441260
+    },
+    "common_main_ak.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/ak.xml",
+      "sha256": "125054d65d31a6aba04b30dd99366ce33ed825748e91ef4c83135ce9315625f4",
+      "bytes": 168501
+    },
+    "common_main_ak_GH.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/ak_GH.xml",
+      "sha256": "fb8466062b73494f900aace7bf3afd99d66d2c6c10f09646aa3678967faaccbc",
+      "bytes": 459
+    },
+    "common_main_bs.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/bs.xml",
+      "sha256": "3cb022afb69edf7e677c793237945c7dc5cf86e76f40546f20ab78db2299d0cc",
+      "bytes": 397208
+    },
+    "common_main_bs_Latn.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/bs_Latn.xml",
+      "sha256": "d61561d77c1e92b37db165d793f85bfd4f75a0d518a964baa53c79e9a18db1df",
+      "bytes": 458
+    },
+    "common_main_bs_Cyrl.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/bs_Cyrl.xml",
+      "sha256": "2eeb2e9d57ceaefa0d642d0c1f42087a79dcb608d8631981506543b309a6a117",
+      "bytes": 328847
+    },
+    "common_main_hr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/hr.xml",
+      "sha256": "1a84ce2ffedd38ee2b649b418f0f14877957b894daec2fffa81bbe4185a0085a",
+      "bytes": 473922
+    },
+    "common_main_sl.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sl.xml",
+      "sha256": "2110373e5cf414789f0598f123489fcb84dd34b0f61b5232247a92320b1c44dc",
+      "bytes": 555118
+    },
+    "common_main_mk.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/mk.xml",
+      "sha256": "3be5765abcecbafa648c8d4bdf44b205ee847c9658c92270d02da4ae844783ae",
+      "bytes": 379227
+    },
+    "common_main_sr_Cyrl_ME.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sr_Cyrl_ME.xml",
+      "sha256": "35dcf1e98ed02006be55281a81f693a6df6926fe9a1e7420931d679d32511968",
+      "bytes": 7169
+    },
+    "common_main_sr_Latn_ME.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sr_Latn_ME.xml",
+      "sha256": "f1e9d5f578035bf4dff8a28386b421606c210f8ed667234ca3d516c572bc94c0",
+      "bytes": 6650
+    },
+    "common_main_sq.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/sq.xml",
+      "sha256": "8c7cd7c8e7abb5bb3063fada61438132c4339473037fa0e2f174a2a45f8cb716",
+      "bytes": 281459
+    },
+    "common_main_ro.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/main/ro.xml",
+      "sha256": "57bef1e9b40857d59b4b0ae5712a1208f152827031c10a9ad0ecdee9e5f97153",
+      "bytes": 389053
+    },
+    "common_collation_root.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/root.xml",
+      "sha256": "af6784292b2ec2576efcfdc5e1073f272edc1265a2dc5286ba9bd16b2d7a1ed9",
+      "bytes": 52735
+    },
+    "common_collation_tr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/tr.xml",
+      "sha256": "bff7380d10e9bbdce5b2bd2eb6cfcf9653c6d91b747a6f20c7beba77af1429a0",
+      "bytes": 763
+    },
+    "common_collation_sr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/sr.xml",
+      "sha256": "3851f935fdb2c1d8c0a18452e39f7f0c0425a1a9eb617f3e651d4b2e5fa65740",
+      "bytes": 549
+    },
+    "common_collation_sr_Latn.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/sr_Latn.xml",
+      "sha256": "06bbf5127c7f841ee39e1c828d9206c576c91eeeadc925e1910ccec8063aaf73",
+      "bytes": 644
+    },
+    "common_collation_hr.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/hr.xml",
+      "sha256": "5f609b4d377fc3a033f84b65cc935ba2f86f115bcc48de62b3c5cef557d96feb",
+      "bytes": 873
+    },
+    "common_collation_bs.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/bs.xml",
+      "sha256": "8594ba9cdb1b247e99ef754f20a99de96e19e1e29b9d11fdb65821b7251d2f82",
+      "bytes": 619
+    },
+    "common_collation_bs_Cyrl.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/bs_Cyrl.xml",
+      "sha256": "24277b785d9a0601087e554441e329010b1d72c2ff2a758470a5194b03be2111",
+      "bytes": 546
+    },
+    "common_collation_sl.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/sl.xml",
+      "sha256": "d9dd2ee8411b617434746147a2990ac48ff9c3c1b13c660825b15cf4337ba4ec",
+      "bytes": 807
+    },
+    "common_collation_mk.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/mk.xml",
+      "sha256": "b462517f41969654a615cd37be4415e1ef960f47cc49ab7d2015ce7d691d9c78",
+      "bytes": 588
+    },
+    "common_collation_sq.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/sq.xml",
+      "sha256": "b2293c6b1ae52ef1fcfc1513c69fa94dc7f196ff7e8675100d303ca7d2a3d7d0",
+      "bytes": 1338
+    },
+    "common_collation_ro.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/collation/ro.xml",
+      "sha256": "36412a2e38935a9080c5ed6313a778c4574e3634a120ed0b8cbaadb4b859a7b0",
+      "bytes": 692
+    },
+    "common_supplemental_supplementalData.xml.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/supplemental/supplementalData.xml",
+      "sha256": "fb054c9f9a95f0c4da9dd1e5e0ef6dd208b6f9a73f45303011be247277d81bef",
+      "bytes": 399951
+    },
+    "common_uca_allkeys_CLDR.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/allkeys_CLDR.txt",
+      "sha256": "f6f8961f6c51373bdc00b09fb61cc8c07bec4122bc4b8bcb50ff71c4b0901ab5",
+      "bytes": 2304450
+    },
+    "common_uca_FractionalUCA.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/FractionalUCA.txt",
+      "sha256": "591153cea3a1c33d69cf6ebefd3a7cd667bfb86a59ad2b5597b88c666bd6d521",
+      "bytes": 4278284
+    },
+    "common_uca_CollationTest_CLDR_NON_IGNORABLE.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/CollationTest_CLDR_NON_IGNORABLE.txt",
+      "sha256": "a409a9253563c2062cf7df0834b8afe18e4c1d68ee30990ce30fc3723b7a8b43",
+      "bytes": 18395314
+    },
+    "common_uca_CollationTest_CLDR_NON_IGNORABLE_SHORT.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/CollationTest_CLDR_NON_IGNORABLE_SHORT.txt",
+      "sha256": "7063c05ad292803f8d4269abc64e2ce50ab96d0038f799670ed325f9a5e20bb8",
+      "bytes": 2245489
+    },
+    "common_uca_CollationTest_CLDR_SHIFTED.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/CollationTest_CLDR_SHIFTED.txt",
+      "sha256": "6909b49ac8a3e74f7ea8027941f5c16f7ee97a4300e99b72099b881f3128dad5",
+      "bytes": 21715531
+    },
+    "common_uca_CollationTest_CLDR_SHIFTED_SHORT.txt.gz": {
+      "archive": "cldr-common-48.zip",
+      "member": "common/uca/CollationTest_CLDR_SHIFTED_SHORT.txt",
+      "sha256": "51a2f9d9d0ed4a54bb123c72df7211e9f3b83ca15249ad350cd8780f8ccbf7c5",
+      "bytes": 2482352
+    },
+    "SpecialCasing.txt.gz": {
+      "archive": "UCD.zip",
+      "member": "SpecialCasing.txt",
+      "sha256": "efc25faf19de21b92c1194c111c932e03d2a5eaf18194e33f1156e96de4c9588",
+      "bytes": 17049
+    },
+    "PropList.txt.gz": {
+      "archive": "UCD.zip",
+      "member": "PropList.txt",
+      "sha256": "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd",
+      "bytes": 145465
+    },
+    "Scripts.txt.gz": {
+      "archive": "UCD.zip",
+      "member": "Scripts.txt",
+      "sha256": "9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf",
+      "bytes": 192460
+    }
+  }
+}

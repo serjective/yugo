@@ -1,0 +1,62 @@
+import core
+import net
+import system
+import task
+
+async func ankara_lookup(_ resolver: borrowing net.AsyncResolver, _ name: StaticString,
+    family: net.AddressPreference = .ipv4) -> Result<core.Array<net.IpAddress>, net.ResolveError> {
+    return await resolver.lookup_async(core.string_bytes(name), family: family, allocator: core.allocator())
+}
+async func belgrade_dns() -> Result<(), net.ResolveError> uses net.Network, system.Entropy, system.Environment, system.Io {
+    let allocator = core.allocator()
+    let arguments = switch system.Environment.arguments(allocator: allocator) {
+        case .err(let error): return .err(net.ResolveError(kind: .transport, native: .some(error)))
+        case .ok(let arguments): arguments
+    }
+    assert(arguments.count() == 2)
+    let endpoint = switch net.parse_endpoint(arguments[1].span()) {
+        case .err(_): return .err(net.ResolveError(kind: .invalid_config))
+        case .ok(let endpoint): endpoint
+    }
+    let servers = [endpoint]
+    var config = net.dns_config(core.read_span(servers), allocator: allocator)?
+    config.attempt_timeout_nanoseconds = 300000000
+    config.timeout_nanoseconds = 3000000000
+    let resolver = net.async_resolver(config, allocator: allocator)?
+    let ankara = (await ankara_lookup(resolver, "ankara.example", family: .both))?
+    assert(ankara.count() == 2)
+    assert(ankara[0] == .v4(net.Ipv4Address(octets: [192, 0, 2, 67])))
+    assert(ankara[1] == .v6(net.Ipv6Address(octets: [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67])))
+    let cached = (await ankara_lookup(resolver, "ANKARA.EXAMPLE.", family: .both))?
+    assert(cached.count() == 2 && cached[0] == ankara[0] && cached[1] == ankara[1])
+    let alias = (await ankara_lookup(resolver, "alias.example"))?
+    assert(alias.count() == 1 && alias[0] == ankara[0])
+    let truncated = (await ankara_lookup(resolver, "truncated.example"))?
+    assert(truncated.count() == 1 && truncated[0] == ankara[0])
+    let wrong = (await ankara_lookup(resolver, "wrong.example"))?
+    assert(wrong.count() == 1 && wrong[0] == ankara[0])
+    let retried = (await ankara_lookup(resolver, "retry.example"))?
+    assert(retried.count() == 1 && retried[0] == ankara[0])
+    let related = (await ankara_lookup(resolver, "unrelated.example"))?
+    assert(related.count() == 1 && related[0] == ankara[0])
+    for _ in 0..<2 {
+        switch (await ankara_lookup(resolver, "missing.example")) { case .ok(_): assert(false); case .err(let error): assert(error.kind == .name_not_found) }
+    }
+    switch (await ankara_lookup(resolver, "cycle.example")) { case .ok(_): assert(false); case .err(let error): assert(error.kind == .alias_limit) }
+    let zero = (await ankara_lookup(resolver, "zero.example"))?
+    let again = (await ankara_lookup(resolver, "zero.example"))?
+    assert(zero.count() == 1 && again.count() == 1 && zero[0] != again[0])
+    return .ok(())
+}
+func main() -> Int {
+    switch system.reactor(capacity: 67, allocator: core.allocator()) {
+        case .err(let error): print(error); return 1
+        case .ok(let reactor):
+            var result: Result<(), net.ResolveError> = .ok(())
+            provide system.Io = borrow reactor {
+                result = task.block_on(belgrade_dns())
+            }
+            reactor.shutdown()
+            switch result { case .ok(()): print("stdlib-dns-ok"); return 67; case .err(let error): print(error); return 1 }
+    }
+}

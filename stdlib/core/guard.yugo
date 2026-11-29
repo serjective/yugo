@@ -1,0 +1,53 @@
+import builtin
+
+public func try_kutu<T>(_ value: T, allocator: borrowing Allocator) -> Result<Kutu<T>, T> {
+    return builtin.try_kutu<T>(consume value, allocator)
+}
+public func try_mutex<T>(_ value: T, allocator: borrowing Allocator) -> Result<Mutex<T>, T> {
+    return builtin.try_mutex<T>(consume value, allocator)
+}
+public func kutu<T>(_ value: T) -> Kutu<T> {
+    let current = allocator()
+    switch builtin.try_kutu<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("Kutu allocation failed")
+    }
+}
+public func mutex<T>(_ value: T) -> Mutex<T> {
+    let current = allocator()
+    switch builtin.try_mutex<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("Mutex allocation failed")
+    }
+}
+public func try_read_kutu<T>(_ value: borrowing Kutu<T>) -> Optional<KutuReadGuard<T>> from value {
+    return builtin.try_read_kutu<T>(value)
+}
+public func try_write_kutu<T>(_ value: borrowing Kutu<T>) -> Optional<KutuWriteGuard<T>> from value {
+    return builtin.try_write_kutu<T>(value)
+}
+public func read_kutu<T>(_ value: borrowing Kutu<T>) -> KutuReadGuard<T> from value {
+    switch builtin.try_read_kutu<T>(value) {
+    case .some(let held): return consume held
+    case .none: builtin.trap("Kutu read conflicts with a live write guard")
+    }
+}
+public func write_kutu<T>(_ value: borrowing Kutu<T>) -> KutuWriteGuard<T> from value {
+    switch builtin.try_write_kutu<T>(value) {
+    case .some(let held): return consume held
+    case .none: builtin.trap("Kutu write conflicts with a live guard")
+    }
+}
+public func try_lock_mutex<T>(_ value: borrowing Mutex<T>) -> Optional<MutexGuard<T>> from value {
+    return builtin.try_lock_mutex<T>(value)
+}
+public func lock_mutex<T>(_ value: borrowing Mutex<T>) -> MutexGuard<T> from value {
+    switch builtin.lock_mutex<T>(value) {
+    case .some(let held): return consume held
+    case .none: builtin.trap("recursive Mutex lock")
+    }
+}

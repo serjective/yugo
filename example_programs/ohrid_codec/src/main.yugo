@@ -1,0 +1,22 @@
+import core
+import io
+import text
+
+// Encodes the same towns in three formats through one set of `encode` witnesses.
+func main() -> Int {
+    let towns = lake_towns()
+    var binary = BinaryEncoder(bytes: core.buffer<u8>(capacity: 64))
+    binary.encode(towns)
+    var encoded = text_encoder()
+    encoded.encode(towns)
+    switch text.validate(encoded.bytes.span()) {
+        case .ok(let view):
+            io.print_line(view)
+        case .err(_):
+            return 1
+    }
+    print("binary bytes: \(binary.bytes.count())")
+    print("values: \(value_count(towns))")
+    print("fingerprint: \(fingerprint(towns))")
+    return 0
+}

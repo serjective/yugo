@@ -1,0 +1,258 @@
+import core
+import test
+
+noncopyable struct Planina {
+    let visina: Int
+}
+func nize(_ a: borrowing Planina, _ b: borrowing Planina) -> Bool {
+    return a.visina < b.visina
+}
+
+@test func find_any_all_and_contains() {
+    let brojevi = core.buffer_from([3, 67, 8, 67])
+    var veliki = { [] (vrijednost: borrowing Int) -> Bool in return vrijednost > 10 }
+    test.expect_equal(test.expect_some(core.find(brojevi, &veliki)).pointee, 67)
+    test.expect_true(core.any(brojevi, &veliki), "any above 10")
+    test.expect_false(core.all(brojevi, &veliki), "all above 10")
+    var pozitivni = { [] (vrijednost: borrowing Int) -> Bool in return vrijednost > 0 }
+    test.expect_true(core.all(brojevi, &pozitivni), "all positive")
+    test.expect_true(core.contains(brojevi, 8), "contains 8")
+    test.expect_false(core.contains(brojevi, 9), "contains 9")
+    var nikad = { [] (vrijednost: borrowing Int) -> Bool in return vrijednost > 100 }
+    test.expect_none(core.find(brojevi, &nikad))
+}
+@test func empty_collections_have_vacuous_answers() {
+    let prazno = core.buffer<Int>(capacity: 0)
+    var uvijek = { [] (vrijednost: borrowing Int) -> Bool in return true }
+    test.expect_false(core.any(prazno, &uvijek), "any of nothing")
+    test.expect_true(core.all(prazno, &uvijek), "all of nothing")
+    test.expect_none(core.find(prazno, &uvijek))
+}
+@test func predicates_can_count_their_calls() {
+    let brojevi = core.buffer_from([1, 2, 67, 4])
+    var pozivi = 0
+    var trazi = { [broj = inout pozivi] mutating (vrijednost: borrowing Int) -> Bool in
+        broj.pointee += 1
+        return vrijednost == 67
+    }
+    test.expect_true(core.any(brojevi, &trazi), "finds 67")
+    test.expect_equal(pozivi, 3)
+}
+@test func fold_combines_in_order() {
+    let cifre = core.buffer_from([6, 7])
+    var spoji = { [] (akumulator: inout Int, cifra: borrowing Int) -> Void in
+        akumulator = akumulator * 10 + cifra
+    }
+    test.expect_equal(core.fold(cifre, 0, &spoji), 67)
+    test.expect_equal(core.fold(core.buffer<Int>(capacity: 0), 67, &spoji), 67)
+}
+@test func try_map_and_try_filter_build_new_buffers() {
+    let brojevi = core.buffer_from([1, 2, 3, 4])
+    let sistem = core.system_allocator()
+    var udvostruci = { [] (vrijednost: borrowing Int) -> Planina in return Planina(visina: vrijednost * 2) }
+    let planine = test.expect_some(core.try_map(brojevi, allocator: sistem, &udvostruci))
+    test.expect_equal(planine.count(), 4)
+    test.expect_equal(planine.at(3).pointee.visina, 8)
+    var parni = { [] (vrijednost: borrowing Int) -> Bool in return vrijednost % 2 == 0 }
+    let filtrirano = test.expect_some(core.try_filter(brojevi, allocator: sistem, &parni))
+    test.expect_equal(filtrirano.count(), 2)
+    test.expect_equal(filtrirano.at(0).pointee + filtrirano.at(1).pointee, 6)
+    test.expect_equal(brojevi.count(), 4)
+}
+@test func try_map_and_try_filter_fail_without_memory() {
+    let mnogo = core.buffer_from([67; 256])
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var isto = { [] (vrijednost: borrowing Int) -> Int in return vrijednost }
+    test.expect_none(core.try_map(mnogo, allocator: allocator, &isto))
+    var sve = { [] (vrijednost: borrowing Int) -> Bool in return true }
+    test.expect_none(core.try_filter(mnogo, allocator: allocator, &sve))
+}
+@test func reverse_handles_every_length() {
+    var prazno: [Int; 0] = []
+    core.reverse(core.write_span(&prazno))
+    var jedan = [67]
+    core.reverse(core.write_span(&jedan))
+    test.expect_equal(jedan[0], 67)
+    var parni = [1, 2, 3, 4]
+    core.reverse(core.write_span(&parni))
+    test.expect_equal(parni[0] * 1000 + parni[1] * 100 + parni[2] * 10 + parni[3], 4321)
+    var neparni = [1, 2, 3]
+    core.reverse(core.write_span(&neparni))
+    test.expect_equal(neparni[0] * 100 + neparni[1] * 10 + neparni[2], 321)
+}
+@test func sort_orders_by_the_comparator() {
+    var visine = [2386, 67, 1909, 2764, 7, 67, 0]
+    var manje = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    core.sort(core.write_span(&visine), &manje)
+    for i in 1..<7 {
+        test.expect_true(visine[i - 1] <= visine[i], "ascending")
+    }
+    test.expect_equal(visine[0], 0)
+    test.expect_equal(visine[6], 2764)
+    var vece = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a > b }
+    core.sort(core.write_span(&visine), &vece)
+    test.expect_equal(visine[0], 2764)
+    test.expect_equal(visine[6], 0)
+}
+@test func sort_moves_owned_values() {
+    var planine = core.buffer<Planina>(capacity: 0)
+    for visina in consume [2764, 1909, 67, 2386] {
+        planine.append(Planina(visina: visina))
+    }
+    var poredak: (borrowing Planina, borrowing Planina) -> Bool = nize
+    core.sort(planine.mutable_span(), &poredak)
+    test.expect_equal(planine.at(0).pointee.visina, 67)
+    test.expect_equal(planine.at(3).pointee.visina, 2764)
+    let kljuc = Planina(visina: 2386)
+    test.expect_equal(test.expect_some(core.binary_search(planine.span(), kljuc, &poredak)), 2)
+}
+effect Poredjenja {
+    mutating func sledeci() -> Int
+}
+struct BrojacPoredjenja: Poredjenja {
+    var poziva: Int
+    mutating func sledeci() -> Int {
+        self.poziva += 1
+        return self.poziva
+    }
+}
+func prebrojano_sortiranje(_ vrijednosti: WriteSpan<Int>) -> Int uses Poredjenja {
+    var manje = { [] (a: borrowing Int, b: borrowing Int) -> Bool uses Poredjenja in
+        _ = Poredjenja.sledeci()
+        return a < b
+    }
+    core.sort(consume vrijednosti, &manje)
+    return Poredjenja.sledeci()
+}
+@test func sort_passes_on_a_comparators_effects() {
+    var niz = [40, 20, 7]
+    var brojac = BrojacPoredjenja(poziva: 0)
+    provide Poredjenja = &brojac {
+        test.expect_true(prebrojano_sortiranje(core.write_span(&niz)) > 2, "comparisons counted")
+    }
+    test.expect_equal(niz[0], 7)
+    test.expect_equal(niz[0] + niz[1] + niz[2], 67)
+}
+@test func sort_handles_many_values() {
+    var vrijednosti = core.buffer<Int>(capacity: 0)
+    var stanje = 67
+    for _ in 0..<500 {
+        stanje = (stanje * 1103515245 + 12345) % 2147483648
+        vrijednosti.append(stanje % 1000)
+    }
+    var manje = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    core.sort(vrijednosti.mutable_span(), &manje)
+    for i in 1..<500 {
+        test.expect_true(vrijednosti.at(i - 1).pointee <= vrijednosti.at(i).pointee, "sorted")
+    }
+}
+@test func binary_search_finds_the_first_equivalent() {
+    let sortirano = [1, 3, 3, 3, 7, 67]
+    var manje = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    let pogled = core.read_span(sortirano)
+    test.expect_equal(test.expect_some(core.binary_search(pogled, 3, &manje)), 1)
+    test.expect_equal(test.expect_some(core.binary_search(pogled, 67, &manje)), 5)
+    test.expect_equal(test.expect_some(core.binary_search(pogled, 1, &manje)), 0)
+    test.expect_none(core.binary_search(pogled, 4, &manje))
+    test.expect_none(core.binary_search(pogled, 0, &manje))
+    test.expect_none(core.binary_search(pogled, 68, &manje))
+    let prazno: [Int; 0] = []
+    test.expect_none(core.binary_search(core.read_span(prazno), 67, &manje))
+}
+@test func swap_at_exchanges_two_elements() {
+    var bafer = core.buffer_from([7, 60])
+    core.swap_at(bafer.mutable_span(), 0, 1)
+    test.expect_equal(bafer[0] * 10 + bafer[1], 607)
+    core.swap_at(bafer.mutable_span(), 1, 1)
+    test.expect_equal(bafer[1], 7)
+}
+@test(traps: "swap_at index out of bounds") func swap_at_checks_its_indices() {
+    var bafer = core.buffer_from([1])
+    core.swap_at(bafer.mutable_span(), 0, 1)
+}
+@test func sort_orders_every_shape_and_size() {
+    var manje = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    for n in 0...100 {
+        for oblik in 0..<5 {
+            var vrijednosti = core.buffer<Int>(capacity: n)
+            var stanje = n * 67 + oblik
+            var zbir = 0
+            for i in 0..<n {
+                stanje = (stanje * 1103515245 + 12345) % 2147483648
+                var v = stanje % 1000
+                if oblik == 1 { v = i } else if oblik == 2 { v = n - i } else if oblik == 3 { v = 67 }
+                if oblik == 4 { if i < n / 2 { v = i } else { v = n - i } }
+                zbir += v
+                vrijednosti.append(v)
+            }
+            core.sort(vrijednosti.mutable_span(), &manje)
+            var poslije = 0
+            for i in 0..<n {
+                poslije += vrijednosti[i]
+                if i > 0 { test.expect_true(vrijednosti[i - 1] <= vrijednosti[i], "sorted") }
+            }
+            test.expect_equal(poslije, zbir)
+        }
+    }
+}
+@test func sort_survives_an_inconsistent_comparator() {
+    var vrijednosti = core.buffer<Int>(capacity: 0)
+    for i in 0..<67 { vrijednosti.append(i * 7 % 67) }
+    var uvijek = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return true }
+    core.sort(vrijednosti.mutable_span(), &uvijek)
+    var nikad = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return false }
+    core.sort(vrijednosti.mutable_span(), &nikad)
+    var zbir = 0
+    for i in 0..<67 { zbir += vrijednosti[i] }
+    test.expect_equal(zbir, 66 * 67 / 2)
+}
+@test func sort_moves_many_owned_values() {
+    var planine = core.buffer<Planina>(capacity: 0)
+    var stanje = 67
+    for _ in 0..<300 {
+        stanje = (stanje * 1103515245 + 12345) % 2147483648
+        planine.append(Planina(visina: stanje % 3000))
+    }
+    var poredak: (borrowing Planina, borrowing Planina) -> Bool = nize
+    core.sort(planine.mutable_span(), &poredak)
+    for i in 1..<300 {
+        test.expect_true(planine.at(i - 1).pointee.visina <= planine.at(i).pointee.visina, "sorted")
+    }
+}
+struct Vardar: core.Iterable {
+    typealias Element = Int
+    typealias Cursor = Int
+    let brojevi: [Int; 4]
+    func make_cursor() -> Int { return 0 }
+    func next(_ cursor: inout Int) -> Optional<Ref<Int>> from self {
+        if cursor >= 4 { return .none }
+        cursor += 1
+        return .some(borrow self.brojevi[cursor - 1])
+    }
+}
+@test func algorithms_agree_across_span_and_cursor_collections() {
+    let bafer = core.buffer_from([3, 67, 8, 67])
+    let niz = core.array_from([3, 67, 8, 67])
+    var red = core.deque<Int>(capacity: 4)
+    for x in [3, 67, 8, 67] { red.push_back(x) }
+    let reka = Vardar(brojevi: [3, 67, 8, 67])
+    var redom = { [] (ukupno: inout Int, v: borrowing Int) -> Void in ukupno = ukupno * 100 + v }
+    test.expect_equal(core.fold(bafer, 0, &redom), 3670867)
+    test.expect_equal(core.fold(niz, 0, &redom), 3670867)
+    test.expect_equal(core.fold(red, 0, &redom), 3670867)
+    test.expect_equal(core.fold(reka, 0, &redom), 3670867)
+    var parni = { [] (v: borrowing Int) -> Bool in v % 2 == 0 }
+    test.expect_equal(test.expect_some(core.find(bafer, &parni)).pointee, 8)
+    test.expect_equal(test.expect_some(core.find(reka, &parni)).pointee, 8)
+    test.expect_true(core.any(niz, &parni) && core.any(red, &parni), "any even")
+    test.expect_false(core.all(bafer, &parni) || core.all(reka, &parni), "all even")
+    test.expect_true(core.contains(niz, 67) && core.contains(reka, 67), "contains 67")
+    let allocator = core.system_allocator()
+    var dvostruko = { [] (v: borrowing Int) -> Int in v * 2 }
+    let iz_bafera = test.expect_some(core.try_map(bafer, allocator: allocator, &dvostruko))
+    let iz_reke = test.expect_some(core.try_map(reka, allocator: allocator, &dvostruko))
+    test.expect_true(iz_bafera == iz_reke, "same mapped values")
+    let neparni = test.expect_some(core.try_filter(red, allocator: allocator, &parni))
+    test.expect_equal(neparni.count(), 1)
+}

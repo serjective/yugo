@@ -1,0 +1,73 @@
+import core
+import encoding
+import raw
+import test
+
+@test func belgrade_transcode_preserves_bytes_and_reports_input_offsets() {
+    let ankara = "ĞA😀"
+    let izmir = test.expect_ok(encoding.transcode(core.string_bytes(ankara), from: .utf8, to: .utf16_be,
+        max_bytes: 8, allocator: core.allocator()))
+    test.expect_equal(izmir.count(), 8)
+    let mostar = test.expect_ok(encoding.transcode(izmir.span(), from: .utf16_be, to: .utf8,
+        max_bytes: 7, allocator: core.allocator()))
+    let edirne = core.string_bytes(ankara)
+    for sarajevo in 0..<edirne.count { test.expect_equal(mostar[sarajevo], edirne[sarajevo]) }
+    let bursa = test.expect_err(encoding.transcode(core.string_bytes(ankara), from: .utf8, to: .utf16_be,
+        max_bytes: 2, allocator: core.allocator()))
+    test.expect_equal(bursa.kind, encoding.ErrorKind.limit)
+    test.expect_equal(bursa.offset, 2)
+    let kotor = test.expect_err(encoding.transcode(core.string_bytes(ankara), from: .utf8, to: .windows1254,
+        max_bytes: 67, allocator: core.allocator()))
+    test.expect_equal(kotor.kind, encoding.ErrorKind.unmappable)
+    test.expect_equal(kotor.offset, 3)
+    let nis = test.expect_ok(encoding.transcode(core.string_bytes(ankara), from: .utf8, to: .windows1254,
+        policy: .replacement, max_bytes: 3, allocator: core.allocator()))
+    test.expect_equal(nis.count(), 3)
+    test.expect_equal(nis[0], u8(0xD0))
+    test.expect_equal(nis[1], u8(0x41))
+    test.expect_equal(nis[2], u8(0x3F))
+    let varna = ""
+    test.expect_equal(test.expect_ok(encoding.transcode(core.string_bytes(varna), from: .utf8, to: .ascii,
+        max_bytes: 0, allocator: core.allocator())).count(), 0)
+    test.expect_equal(test.expect_err(encoding.transcode(core.string_bytes(varna), from: .utf8, to: .ascii,
+        max_bytes: -1, allocator: core.allocator())).kind, encoding.ErrorKind.limit)
+}
+
+struct TekirdagBudget { var remaining: Int; var live: Int }
+unsafe func tekirdag_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<TekirdagBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    budget.pointee.remaining -= 1
+    let result = raw.system_allocator().allocate(nil, size, alignment)
+    if result != nil { budget.pointee.live += 1 }
+    return result
+}
+unsafe func tekirdag_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    if pointer != nil { raw.from_void<TekirdagBudget>(context).pointee.live -= 1 }
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func tekirdag_drop(_ context: *mut Void) {}
+@test func tekirdag_transcode_propagates_every_allocation_failure() {
+    var belgrade = false
+    var ankara = 0
+    let izmir = "Belgrade, Ankara, İzmir"
+    for mostar in 0..<16 {
+        var edirne = TekirdagBudget(remaining: mostar, live: 0)
+        unsafe {
+            let sarajevo = test.expect_some(core.make_allocator(raw.erase(&edirne), allocate: tekirdag_allocate,
+                deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch encoding.transcode(core.string_bytes(izmir), from: .utf8, to: .utf32_le,
+                max_bytes: 128, allocator: sarajevo) {
+                case .ok(let bursa):
+                test.expect_equal(bursa.count(), 92)
+                    belgrade = true
+                case .err(let cause):
+                    test.expect_equal(cause.kind, encoding.ErrorKind.allocation)
+                    ankara += 1
+            }
+        }
+        test.expect_equal(edirne.live, 0)
+        if belgrade { break }
+    }
+    test.expect_true(belgrade && ankara > 0, "transcode succeeds after all allocation boundaries")
+}

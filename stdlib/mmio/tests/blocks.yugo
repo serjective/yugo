@@ -1,0 +1,31 @@
+import mmio
+import test
+
+@test func a_block_places_its_registers() {
+    let blok = plovdiv()
+    test.expect_equal(blok.base(), mmio.VirtAddr(value: 0x4300_0000))
+    test.expect_equal(blok.size(), UInt(0x100))
+    test.expect_equal(blok.register<u32, mmio.ReadOnly>(0xFC).address(), mmio.VirtAddr(value: 0x4300_00FC))
+    test.expect_equal(blok.register<u8, mmio.ReadOnly>(0xFF).address(), mmio.VirtAddr(value: 0x4300_00FF))
+    let kanal = blok.sub_block(0x40, size: 0x20)
+    test.expect_equal(kanal.base(), mmio.VirtAddr(value: 0x4300_0040))
+    kanal.register<u32, mmio.WriteOnly>(0x1C).write(67)
+    expect_stored(0, 32, 0x4300_005C, 67)
+}
+@test(traps: "mmio.Block register lies outside the block") func a_register_past_the_end_traps() {
+    _ = plovdiv().register<u32, mmio.ReadOnly>(0xFD)
+}
+@test(traps: "mmio.Block register lies outside the block") func a_huge_offset_traps() {
+    _ = plovdiv().register<u8, mmio.ReadOnly>(UInt.max_value)
+}
+@test(traps: "mmio.Block register is not aligned to its size") func a_misaligned_register_traps() {
+    _ = plovdiv().register<u16, mmio.ReadOnly>(0x67)
+}
+@test(traps: "mmio.Block sub-block lies outside the block") func a_sub_block_past_the_end_traps() {
+    _ = plovdiv().sub_block(0xF0, size: 0x67)
+}
+@test(traps: "mmio.Block wraps around the address space") func a_wrapping_block_traps() {
+    unsafe {
+        _ = mmio.Block<mmio.Recorder>.at(mmio.VirtAddr(value: UInt.max_value - 0x65), size: 0x67)
+    }
+}

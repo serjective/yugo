@@ -1,0 +1,83 @@
+import core
+import raw
+import system
+import test
+
+@test func page_size_is_a_power_of_two() {
+    let stranica = system.page_size()
+    test.expect_true(stranica >= 4096, "at least 4 KiB")
+    test.expect_true(core.is_power_of_two(stranica), "a power of two")
+}
+@test func mappings_round_up_to_pages() -> Result<(), system.Error> {
+    var mapa = system.map_anonymous(size: 67, protection: .read_write)?
+    test.expect_equal(mapa.count(), system.page_size())
+    unsafe {
+        let podaci = mapa.data()
+        podaci.pointee = 67
+        test.expect_equal(podaci.pointee, u8(67))
+        mapa.protect(.read)?
+        test.expect_equal(podaci.pointee, u8(67))
+        mapa.unmap()?
+        test.expect_equal(test.expect_err(mapa.unmap()).kind, system.ErrorKind.invalid)
+        test.expect_equal(test.expect_err(mapa.protect(.none)).kind, system.ErrorKind.invalid)
+    }
+    return .ok(())
+}
+@test func mappings_reject_invalid_sizes() {
+    test.expect_equal(test.expect_err(system.map_anonymous(size: 0, protection: .read)).kind,
+        system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(system.map_anonymous(size: -67, protection: .read)).kind,
+        system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(system.map_anonymous(size: Int.max_value, protection: .read)).kind,
+        system.ErrorKind.invalid)
+}
+@test func dropping_a_mapping_unmaps_it() -> Result<(), system.Error> {
+    for _ in 0..<67 {
+        let mapa = system.map_anonymous(size: 65536, protection: .read_write)?
+        drop(mapa)
+    }
+    return .ok(())
+}
+
+@test func ohrid_mapping_alignment_retains_its_complete_allocation() -> Result<(), system.Error> {
+    let page = system.page_size()
+    for alignment in [1, page, page * 4] {
+        var ohrid = system.map_anonymous(size: page + 67, protection: .read_write, alignment: alignment)?
+        test.expect_equal(ohrid.count(), page * 2)
+        test.expect_equal(ohrid.reserved_count(), page * 2 + core.max(alignment, page) - page)
+        unsafe {
+            let address = raw.address(raw.as_const(ohrid.data()))
+            test.expect_equal(address % UInt(alignment), UInt(0))
+            test.expect_equal(ohrid.data()[page], u8(0))
+            ohrid.data()[page] = 67
+            ohrid.protect(.read)?
+            test.expect_equal(ohrid.data()[page], u8(67))
+            ohrid.unmap()?
+        }
+    }
+    for alignment in [-1, 67] {
+        test.expect_equal(test.expect_err(system.map_anonymous(size: 67, protection: .read,
+            alignment: alignment)).kind, system.ErrorKind.invalid)
+    }
+    test.expect_equal(test.expect_err(system.map_anonymous(size: Int.max_value - page,
+        protection: .read, alignment: page * 4)).kind, system.ErrorKind.invalid)
+    return .ok(())
+}
+@test func nis_mapping_ranges_reset_only_the_owned_pages() -> Result<(), system.Error> {
+    let page = system.page_size()
+    var nis = system.map_anonymous(size: page * 3, protection: .read_write, alignment: page * 4)?
+    unsafe {
+        let bytes = nis.data()
+        let original = raw.address(raw.as_const(bytes))
+        bytes[0] = 67; bytes[page] = 67; bytes[page * 2] = 67
+        nis.protect_range(offset: page, size: page, protection: .none)?
+        nis.reset_zeroed(offset: page, size: page, protection: .read)?
+        test.expect_equal(raw.address(raw.as_const(nis.data())), original)
+        test.expect_equal(bytes[0], u8(67)); test.expect_equal(bytes[page], u8(0)); test.expect_equal(bytes[page * 2], u8(67))
+        test.expect_equal(test.expect_err(nis.reset_zeroed(offset: page * 2, size: page * 2)).kind, system.ErrorKind.invalid)
+        test.expect_equal(test.expect_err(nis.protect_range(offset: 1, size: page, protection: .none)).kind, system.ErrorKind.invalid)
+        nis.reset_zeroed(offset: 0, size: page * 3)?
+        for index in [0, 67, page - 1, page, page + 67, page * 2 - 1, page * 2, page * 3 - 1] { test.expect_equal(bytes[index], u8(0)) }
+    }
+    return .ok(())
+}

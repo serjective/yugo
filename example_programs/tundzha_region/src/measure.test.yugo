@@ -1,0 +1,17 @@
+import test
+
+@test func plovdiv_checks_padding_and_failed_allocation() {
+    switch measure(17, 67, 53) {
+    case .ok(let edirne):
+        test.expect_equal(edirne.initial, 16)
+        test.expect_equal(edirne.after_byte, 15)
+        test.expect_equal(edirne.after_word, 0)
+        test.expect_equal(edirne.after_failure, 0)
+        test.expect_equal(edirne.byte, u8(17))
+        test.expect_equal(edirne.word, u64(67))
+        test.expect_equal(edirne.denied, u64(53))
+    case .err(let code):
+        if code == 2 { test.fail("Tundzha lost the exact-fit allocation") }
+        test.fail("Tundzha returned an unexpected allocation outcome")
+    }
+}

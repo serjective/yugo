@@ -1,0 +1,108 @@
+import core
+
+// Fixed-width big-endian bytes: an Int is 8 bytes, a Bool one, a record its field count
+// as one byte. Names are not stored.
+public struct BinaryEncoder: Encoder {
+    public var bytes: core.Buffer<u8>
+    public mutating func put_int(_ value: Int) {
+        let bits = u64(truncating: value)
+        for index in 0..<8 {
+            self.bytes.append(u8(truncating: bits >> u64(56 - 8 * index)))
+        }
+    }
+    public mutating func put_bool(_ value: Bool) {
+        self.bytes.append(if value { 1 } else { 0 })
+    }
+    public mutating func begin(_ name: StaticString, fields: Int) {
+        self.bytes.append(u8(truncating: fields))
+    }
+    public mutating func end() {
+    }
+}
+
+// Readable text: `name(field, field)`, with decimal integers.
+public struct TextEncoder: Encoder {
+    public var bytes: core.Buffer<u8>
+    // Whether the next value needs a separator before it.
+    var separate: Bool
+    public mutating func put_int(_ value: Int) {
+        self.separator()
+        if value < 0 {
+            self.bytes.append(45)
+        }
+        var digits: [u8; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        var count = 0
+        var rest = u64(truncating: value)
+        if value < 0 {
+            rest = 0 &- rest
+        }
+        while count == 0 || rest > 0 {
+            digits[count] = u8(truncating: rest % 10) + 48
+            rest = rest / 10
+            count = count + 1
+        }
+        while count > 0 {
+            count = count - 1
+            self.bytes.append(digits[count])
+        }
+    }
+    public mutating func put_bool(_ value: Bool) {
+        self.separator()
+        self.text(if value { "true" } else { "false" })
+    }
+    public mutating func begin(_ name: StaticString, fields: Int) {
+        self.separator()
+        self.text(name)
+        self.bytes.append(40)
+        self.separate = false
+    }
+    public mutating func end() {
+        self.bytes.append(41)
+        self.separate = true
+    }
+    mutating func separator() {
+        if self.separate {
+            self.bytes.append(44)
+            self.bytes.append(32)
+        }
+        self.separate = true
+    }
+    mutating func text(_ value: StaticString) {
+        for byte in core.string_bytes(value) {
+            self.bytes.append(byte)
+        }
+    }
+}
+
+public func text_encoder() -> TextEncoder {
+    return TextEncoder(bytes: core.buffer<u8>(capacity: 64), separate: false)
+}
+
+// FNV-1a over the binary encoding, without storing it: the same values in the same
+// order give the same fingerprint.
+public struct Fingerprint: Encoder {
+    public var hash: u64
+    public mutating func put_int(_ value: Int) {
+        let bits = u64(truncating: value)
+        for index in 0..<8 {
+            self.mix(u8(truncating: bits >> u64(56 - 8 * index)))
+        }
+    }
+    public mutating func put_bool(_ value: Bool) {
+        self.mix(if value { 1 } else { 0 })
+    }
+    public mutating func begin(_ name: StaticString, fields: Int) {
+        self.mix(u8(truncating: fields))
+    }
+    public mutating func end() {
+    }
+    mutating func mix(_ byte: u8) {
+        self.hash = (self.hash ^ u64(byte)) &* 1099511628211
+    }
+}
+
+public func fingerprint<T: Encodable>(_ value: borrowing T) -> u64 {
+    var encoder = Fingerprint(hash: 14695981039346656037)
+    encoder.encode(value)
+    return encoder.hash
+}

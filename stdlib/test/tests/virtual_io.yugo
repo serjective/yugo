@@ -1,0 +1,36 @@
+import core
+import system
+import test
+
+async func virtual_adim(_ milliseconds: Int, _ value: Int) -> Result<Int, system.Error> uses system.Io {
+    (await system.sleep_async(nanoseconds: milliseconds * 1000000))?
+    return .ok(value)
+}
+async func virtual_yaris() -> Result<Int, system.Error> uses system.Io {
+    let (a, b) = await (virtual_adim(30, 20), virtual_adim(10, 40))
+    let first = a? + b?
+    let late = (await system.timeout_async(nanoseconds: 5000000, virtual_adim(10000, 1)))?
+    switch late { case .some(_): return .ok(0); case .none: {} }
+    return .ok(first + 7)
+}
+@test func virtual_time_moves_to_each_deadline_when_idle() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let io = test.expect_ok(test.virtual_io(clock: clock, allocator: core.allocator()))
+    provide system.Io = borrow io {
+        test.expect_equal(test.expect_ok(test.run_virtual(io, virtual_yaris())), 67)
+    }
+    let now = test.expect_ok(clock.monotonic())
+    test.expect_equal(now.seconds, 0)
+    test.expect_equal(now.nanoseconds, 35000000)
+    io.shutdown()
+}
+@test func a_virtual_reactor_does_not_watch_descriptors() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let io = test.expect_ok(test.virtual_io(clock: clock, allocator: core.allocator()))
+    let reactor = test.expect_ok(io.reactor())
+    unsafe {
+        let refused = test.expect_err(reactor.watch_descriptor(67, readable: true, writable: false, deadline: 67))
+        test.expect_equal(refused.kind, system.ErrorKind.unsupported)
+    }
+    io.shutdown()
+}

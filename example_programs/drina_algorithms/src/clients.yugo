@@ -1,0 +1,136 @@
+import core
+
+// Integer clients. Each algorithm states the comparator laws it needs as preconditions
+// over `less.ensures`; these clients discharge them from the contract of a concrete
+// closure, `result == (a < b)`.
+
+// The first position whose element is not less than target, in a span sorted ascending.
+@verify
+public func ascending_lower_bound(_ values: ReadSpan<Int>, _ target: Int) -> Int
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && i <= j && j < MathInt(values.count) ==> values[i] <= values[j]
+    }
+    ensures 0 <= result && result <= values.count
+    ensures forall (i: MathInt) { 0 <= i && i < MathInt(result) ==> values[i] < target }
+    ensures forall (i: MathInt) {
+        MathInt(result) <= i && i < MathInt(values.count) ==> values[i] >= target
+    }
+{
+    let less = { [] (a: Int, b: Int) -> Bool ensures result == (a < b) in return a < b }
+    return lower_bound_by(values, target, less)
+}
+
+// Whether target occurs in a span sorted ascending.
+@verify
+public func ascending_contains(_ values: ReadSpan<Int>, _ target: Int) -> Bool
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && i <= j && j < MathInt(values.count) ==> values[i] <= values[j]
+    }
+    ensures result == exists (i: MathInt) {
+        0 <= i && i < MathInt(values.count) && values[i] == target
+    }
+{
+    let less = { [] (a: Int, b: Int) -> Bool ensures result == (a < b) in return a < b }
+    return binary_search_by(values, target, less) >= 0
+}
+
+// Sorts ascending in place, keeping every element.
+@verify
+public func sort_ascending(_ values: inout core.Buffer<Int>)
+    modifies values
+    ensures core.contents(values).count == core.contents(old(values)).count
+    ensures forall (k: MathInt) {
+        0 < k && k < core.contents(values).count ==>
+            core.contents(values)[k - 1] <= core.contents(values)[k]
+    }
+    ensures forall (x: Int) {
+        occurrences(core.contents(values), x, core.contents(values).count) ==
+            occurrences(core.contents(old(values)), x, core.contents(old(values)).count)
+    }
+{
+    let less = { [] (a: Int, b: Int) -> Bool ensures result == (a < b) in return a < b }
+    insertion_sort_by(values.mutable_span(), less)
+}
+
+// Merges two spans sorted ascending; none when allocation fails.
+@verify
+public func merge_ascending(
+    _ a: ReadSpan<Int>, _ b: ReadSpan<Int>, _ allocator: borrowing Allocator)
+    -> Optional<core.Buffer<Int>>
+    requires a.count <= 1000000000 && b.count <= 1000000000
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < MathInt(a.count) ==> a[i] <= a[j]
+    }
+    requires forall (i: MathInt, j: MathInt) {
+        0 <= i && j == i + 1 && j < MathInt(b.count) ==> b[i] <= b[j]
+    }
+    ensures core.has_value(result) ==> exists (merged: core.Buffer<Int>) {
+        result == .some(merged) &&
+            core.contents(merged).count == MathInt(a.count) + MathInt(b.count) &&
+            forall (i: MathInt, j: MathInt) {
+                0 <= i && j == i + 1 && j < core.contents(merged).count ==>
+                    core.contents(merged)[i] <= core.contents(merged)[j]
+            }
+    }
+{
+    let less = { [] (x: Int, y: Int) -> Bool ensures result == (x < y) in return x < y }
+    return try_merge_by(a, b, less, allocator)
+}
+
+// Adds value to a min-heap of integers; false, with the heap unchanged, when allocation
+// fails.
+@verify
+public func push_smallest_first(_ heap: inout core.Buffer<Int>, _ value: Int) -> Bool
+    requires forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            core.contents(heap)[p] <= core.contents(heap)[c]
+    }
+    modifies heap
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            core.contents(heap)[p] <= core.contents(heap)[c]
+    }
+    ensures result ==> core.contents(heap).count == core.contents(old(heap)).count + 1
+    ensures !result ==> core.contents(heap) == core.contents(old(heap))
+{
+    let less = { [] (a: Int, b: Int) -> Bool ensures result == (a < b) in return a < b }
+    return heap_try_push(&heap, value, less)
+}
+
+// Removes and returns the root of a min-heap of integers (none when empty).
+@verify
+public func pop_smallest(_ heap: inout core.Buffer<Int>) -> Optional<Int>
+    requires forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            core.contents(heap)[p] <= core.contents(heap)[c]
+    }
+    modifies heap
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            core.contents(heap)[p] <= core.contents(heap)[c]
+    }
+    ensures core.contents(old(heap)).count > 0 ==>
+        result == .some(core.contents(old(heap))[0])
+    ensures core.contents(old(heap)).count == 0 ==> result == .none
+{
+    let less = { [] (a: Int, b: Int) -> Bool ensures result == (a < b) in return a < b }
+    return heap_pop_min(&heap, less)
+}
+
+// Adds 67 to every element. The closure counts its calls in a var capture; its contract
+// reads only the fixed step.
+@verify
+public func shift_by_67(_ values: inout [Int; 4])
+    requires forall (i: MathInt) { 0 <= i && i < 4 ==> 0 <= values[i] && values[i] < 1000 }
+    modifies values
+    ensures forall (i: MathInt) { 0 <= i && i < 4 ==> values[i] == old(values[i]) + 67 }
+{
+    var shift = { [step = 67, var calls = 0] mutating (x: Int) -> Int
+        requires step == 67 && 0 <= x && x < 1000
+        ensures result == x + step
+    in
+        calls = calls &+ 1
+        return x + step
+    }
+    map_in_place(core.write_span<Int, 4>(&values), &shift)
+}

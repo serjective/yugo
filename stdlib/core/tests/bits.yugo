@@ -1,0 +1,52 @@
+import core
+import test
+
+@test func counts_ones_and_zeros() {
+    test.expect_equal(core.count_ones(u8(0b1011_0110)), 5)
+    test.expect_equal(core.count_ones(-1), 64)
+    test.expect_equal(core.count_ones(i8(-128)), 1)
+    test.expect_equal(core.count_ones(0), 0)
+    test.expect_equal(core.leading_zeros(u8(1)), 7)
+    test.expect_equal(core.leading_zeros(u32(0)), 32)
+    test.expect_equal(core.leading_zeros(-67), 0)
+    test.expect_equal(core.leading_zeros(67), 57)
+    test.expect_equal(core.trailing_zeros(u16(0x8000)), 15)
+    test.expect_equal(core.trailing_zeros(i16(0)), 16)
+    test.expect_equal(core.trailing_zeros(68), 2)
+}
+@test func swaps_bytes() {
+    test.expect_equal(core.byte_swap(u32(0x0102_0304)), u32(0x0403_0201))
+    test.expect_equal(core.byte_swap(u16(0xBEEF)), u16(0xEFBE))
+    test.expect_equal(core.byte_swap(u8(67)), u8(67))
+    test.expect_equal(core.byte_swap(core.byte_swap(-67)), -67)
+    test.expect_equal(core.byte_swap(i16(1)), i16(256))
+}
+@test func rotates_modulo_the_width() {
+    test.expect_equal(core.rotate_left(u8(0b1000_0001), by: 1), u8(0b0000_0011))
+    test.expect_equal(core.rotate_right(u8(0b1000_0001), by: 1), u8(0b1100_0000))
+    test.expect_equal(core.rotate_left(u8(67), by: 8), u8(67))
+    test.expect_equal(core.rotate_left(u8(67), by: 9), core.rotate_left(u8(67), by: 1))
+    test.expect_equal(core.rotate_left(u32(67), by: -3), core.rotate_right(u32(67), by: 3))
+    let najvisi: UInt = 0x8000_0000_0000_0000
+    test.expect_equal(core.rotate_right(UInt(1), by: 1), najvisi)
+    test.expect_equal(core.rotate_left(i8(-128), by: 1), i8(1))
+}
+@test func recognizes_powers_of_two() {
+    test.expect_true(core.is_power_of_two(64), "64")
+    test.expect_true(core.is_power_of_two(u8(128)), "u8 128")
+    test.expect_true(core.is_power_of_two(1), "1")
+    test.expect_false(core.is_power_of_two(67), "67")
+    test.expect_false(core.is_power_of_two(0), "0")
+    test.expect_false(core.is_power_of_two(i8(-128)), "the negative minimum")
+    test.expect_false(core.is_power_of_two(Int.min_value), "Int's minimum")
+}
+@test func bit_operations_run_at_compile_time() {
+    const jedinice = core.count_ones(u16(0xFFFF))
+    const okrenuto = core.byte_swap(u32(0x0000_0043))
+    const vodeci = core.leading_zeros(u8(67))
+    let niz: [Int; core.trailing_zeros(8)] = [6, 7, 67]
+    test.expect_equal(jedinice, 16)
+    test.expect_equal(okrenuto, u32(0x4300_0000))
+    test.expect_equal(vodeci, 1)
+    test.expect_equal(niz[2], 67)
+}

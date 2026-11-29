@@ -1,0 +1,50 @@
+import core
+import test
+
+@test func sarajevo_optional_transforms() {
+    let beograd: Int? = .some(60)
+    let prazno: Int? = .none
+    test.expect_true(core.is_some(beograd) && core.is_none(prazno), "borrowed status")
+    test.expect_equal(core.map(beograd) { [] broj in broj + 7 }, .some(67))
+    test.expect_none(core.map(prazno) { [] broj in broj + 7 })
+    test.expect_equal(core.flat_map(beograd) { [] broj in
+        if broj == 0 { return .none }
+        return .some(broj + 7)
+    }, .some(67))
+    test.expect_equal(core.filter(beograd) { [] broj in broj == 60 }, beograd)
+    test.expect_none(core.filter(beograd) { [] broj in broj == 7 })
+    test.expect_equal(core.ok_or(beograd, false), .ok(60))
+    test.expect_equal(core.ok_or(prazno, true), .err(true))
+    var ankara = 0
+    test.expect_equal(core.ok_or_else(beograd) { [inout ankara] in
+        ankara.pointee += 1
+        return 7
+    }, .ok(60))
+    test.expect_equal(ankara, 0)
+    test.expect_equal(core.ok_or_else(prazno) { [inout ankara] in
+        ankara.pointee += 1
+        return 7
+    }, .err(7))
+    test.expect_equal(ankara, 1)
+}
+
+@test func mostar_result_transforms() {
+    let dobro: Result<Int, Bool> = .ok(60)
+    let lose: Result<Int, Bool> = .err(true)
+    test.expect_true(core.is_ok(dobro) && core.is_err(lose), "borrowed status")
+    test.expect_equal(core.map_ok(dobro) { [] broj in broj + 7 }, .ok(67))
+    test.expect_equal(core.map_ok(lose) { [] broj in broj + 7 }, .err(true))
+    test.expect_equal(core.and_then(dobro) { [] broj in
+        if broj == 0 { return .err(false) }
+        return .ok(broj + 7)
+    }, .ok(67))
+    test.expect_equal(core.and_then(lose) { [] broj in .ok(broj + 7) }, .err(true))
+    test.expect_equal(core.map_error(lose) { [] greska in !greska }, .err(false))
+    test.expect_equal(core.map_error(dobro) { [] greska in !greska }, .ok(60))
+    test.expect_equal(core.or_else(lose) { [] greska in return if greska { .err(7) } else { .err(0) } }, .err(7))
+    test.expect_equal(core.or_else(dobro) { [] greska in return if greska { .err(7) } else { .err(0) } }, .ok(60))
+    test.expect_equal(core.ok(dobro), .some(60))
+    test.expect_none(core.ok(lose))
+    test.expect_equal(core.err(lose), .some(true))
+    test.expect_none(core.err(dobro))
+}

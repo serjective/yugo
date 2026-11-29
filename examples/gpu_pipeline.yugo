@@ -1,0 +1,50 @@
+// A batch of dependent kernels runs on the GPU while the CPU keeps working, then is awaited.
+// The closure captures the buffers it uses: they stay borrowed until the submission is waited
+// on. Run natively, or with `yugoc --interpret` in the GPU simulator; both print the same.
+import gpu
+import task
+
+@kernel
+func edirne_scale(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    if Int(i.value) < y.count() { y.write(i, x[Int(i.value)] * 2.0) }
+}
+@kernel
+func bursa_shift(_ t: gpu.ThreadInfo, _ y: ReadSpan<f32>, _ z: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    if Int(i.value) < z.count() { z.write(i, y[Int(i.value)] + 67.0) }
+}
+
+async func pipeline(_ device: gpu.Device) -> Result<Int, gpu.Error> {
+    let count = 1000
+    var xs = device.buffer<f32>(count: count)?
+    var ys = device.buffer<f32>(count: count)?
+    var zs = device.buffer<f32>(count: count)?
+    let w = xs.write()
+    for i in 0..<count { w[i] = f32(i % 67) * 0.5 }
+    let pending = device.submit { [x = borrow xs, y = inout ys, z = inout zs, n = count] batch in
+        batch.run(edirne_scale, grid: (n, 1, 1), group: (256, 1, 1), (x.pointee.read(), y.pointee.write()))
+        batch.run(bursa_shift, grid: (n, 1, 1), group: (256, 1, 1), (y.pointee.read(), z.pointee.write()))
+    }
+    // CPU work meanwhile; xs is only read by the batch, so the CPU may read it too.
+    var cpu: f32 = 0.0
+    for i in 0..<count { cpu = cpu + xs.read()[i] }
+    (await gpu.finished(consume pending))?
+    var gpu_total: f32 = 0.0
+    for i in 0..<count { gpu_total = gpu_total + zs.read()[i] }
+    print(cpu)
+    print(gpu_total)
+    print(zs.read()[999])
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch gpu.Device.system() {
+    case .ok(let device):
+        switch task.block_on(pipeline(device)) {
+        case .ok(let code): return code
+        case .err(_): return 1
+        }
+    case .err(_): return 1
+    }
+}

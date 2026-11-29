@@ -1,0 +1,28 @@
+import core
+import io
+import test
+
+@test func standard_output_accepts_writes() -> Result<(), io.Error> {
+    var izlaz = io.stdout()
+    io.write_literal(&izlaz, "Skopje\n")?
+    io.write(&izlaz, "Ohrid \(67)\n")?
+    izlaz.flush()?
+    io.print_line("Bitola")
+    io.print_line("Prilep \(core.hex(255))")
+    return .ok(())
+}
+@test func standard_error_accepts_writes() -> Result<(), io.Error> {
+    var greske = io.stderr()
+    io.write_literal(&greske, "Kumanovo\n")?
+    greske.flush()?
+    io.eprint_line("Tetovo \(67)")
+    return .ok(())
+}
+@test func standard_input_is_at_its_end() -> Result<(), io.Error> {
+    var ulaz = io.stdin()
+    var odrediste = [u8(0); 8]
+    test.expect_equal(ulaz.read(core.write_span(&odrediste))?, 0)
+    var prazno: [u8; 0] = []
+    test.expect_equal(ulaz.read(core.write_span(&prazno))?, 0)
+    return .ok(())
+}

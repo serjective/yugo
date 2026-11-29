@@ -1,0 +1,23 @@
+[package]
+name = "maritsa"
+version = "0.1.0"
+kind = "library"
+yugo = "0.1"
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["maritsa.fill_right"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+    { theorem = "Proofs:Maritsa.fill_refines", goal = "Goals:Maritsa.FillRefines", digest = "c2440e8a49909ba20972d6c6212e8d4f229fc1d247313238fc6827ff1b09901b" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+    { theorem = "Proofs:fill_refines", goal = "Goals:fill_refines_goal", digest = "1c054aa76ba753f10454b629d5b4701305f1cced71b1f934d9b7a5b1d373328b" },
+]

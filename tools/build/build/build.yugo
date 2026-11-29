@@ -1,0 +1,1273 @@
+import core
+import io
+import text
+import system
+import builtin
+
+func string(_ value: StaticString) -> text.String {
+    switch text.string(value) { case .ok(let result): return result; case .err(_): builtin.trap("build string allocation failed") }
+}
+func mutable() -> text.MutableString {
+    switch text.mutable_string(capacity: 256) { case .ok(let result): return consume result; case .err(_): builtin.trap("build allocation failed") }
+}
+func freeze(_ value: text.MutableString) -> text.String {
+    switch text.share(consume value) { case .ok(let result): return result; case .err(_): builtin.trap("build allocation failed") }
+}
+func put(_ output: inout text.MutableString, _ value: borrowing text.String) {
+    switch output.append(value.view()) { case .ok(_): (); case .err(_): builtin.trap("build allocation failed") }
+}
+func literal(_ output: inout text.MutableString, _ value: StaticString) {
+    switch output.append_literal(value) { case .ok(_): (); case .err(_): builtin.trap("build allocation failed") }
+}
+public func text_of<F: ?Owned & core.Format>(_ value: borrowing F) -> text.String {
+    var builder = mutable()
+    let sink = MutRef<any core.Sink>(inout builder)
+    switch value.format(&sink.pointee) {
+    case .ok(_): ()
+    case .err(_): builtin.trap("build text could not be formatted")
+    }
+    return freeze(consume builder)
+}
+func concat(_ a: borrowing text.String, _ b: borrowing text.String) -> text.String {
+    var out = mutable()
+    put(&out, a)
+    put(&out, b)
+    return freeze(consume out)
+}
+func concat3(_ a: borrowing text.String, _ b: borrowing text.String, _ c: borrowing text.String) -> text.String {
+    var out = mutable()
+    put(&out, a)
+    put(&out, b)
+    put(&out, c)
+    return freeze(consume out)
+}
+func same(_ a: borrowing text.String, _ b: StaticString) -> Bool { return a.equals(string(b)) }
+func quote(_ value: borrowing text.String) -> text.String {
+    var bytes = core.buffer<u8>(capacity: value.byte_count() + 2)
+    bytes.append(34)
+    let source = text.bytes(value.view())
+    let digits: [u8; 16] = [48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102]
+    for i in 0..<source.count {
+        let byte = source[i]
+        if byte == 34 || byte == 92 {
+            bytes.append(92)
+            bytes.append(byte)
+        } else if byte < 32 {
+            bytes.append(92); bytes.append(117); bytes.append(48); bytes.append(48)
+            bytes.append(digits[Int(byte / 16)]); bytes.append(digits[Int(byte % 16)])
+        } else { bytes.append(byte) }
+    }
+    bytes.append(34)
+    switch text.from_utf8(bytes.span(), allocator: core.allocator()) {
+    case .ok(let result): return freeze(consume result)
+    case .err(_): builtin.trap("build string is not UTF-8")
+    }
+}
+func number(_ value: Int) -> text.String {
+    switch text.format(value, allocator: core.allocator()) {
+    case .ok(let result): return result
+    case .err(_): builtin.trap("build allocation failed")
+    }
+}
+func boolean_text(_ value: Bool) -> text.String { return string(if value { "true" } else { "false" }) }
+func array(_ values: ReadSpan<text.String>) -> text.String {
+    var out = mutable()
+    literal(&out, "[")
+    for i in 0..<values.count {
+        if i != 0 { literal(&out, ",") }
+        put(&out, values[i])
+    }
+    literal(&out, "]")
+    return freeze(consume out)
+}
+
+// A scalar (the last one written wins), one item of a list (items join in order) or one
+// member of an object (environment, template values). Values are JSON text.
+let scalar_form: Int = 0
+let list_form: Int = 1
+let member_form: Int = 2
+struct Entry { let key: text.String; let value: text.String; let form: Int; let member: text.String }
+public struct Properties {
+    private let entries_: core.Array<Entry>
+}
+func no_properties() -> Properties { return Properties(entries_: core.freeze(core.buffer<Entry>(capacity: 0))) }
+func entries_of(_ properties: borrowing Properties) -> core.Array<Entry> { return properties.entries_ }
+func extended(_ properties: borrowing Properties, _ entry: Entry) -> Properties {
+    let entries = properties.entries_
+    var copy = core.buffer<Entry>(capacity: entries.count() + 1)
+    for i in 0..<entries.count() { copy.append(entries[i]) }
+    copy.append(entry)
+    return Properties(entries_: core.freeze(consume copy))
+}
+func joined(_ first: borrowing Properties, _ second: borrowing Properties) -> Properties {
+    let a = first.entries_
+    let b = second.entries_
+    var copy = core.buffer<Entry>(capacity: a.count() + b.count())
+    for i in 0..<a.count() { copy.append(a[i]) }
+    for i in 0..<b.count() { copy.append(b[i]) }
+    return Properties(entries_: core.freeze(consume copy))
+}
+func filtered(_ properties: borrowing Properties, _ keep: ReadSpan<StaticString>) -> Properties {
+    let entries = properties.entries_
+    var copy = core.buffer<Entry>(capacity: entries.count())
+    for i in 0..<entries.count() {
+        for k in 0..<keep.count {
+            if same(entries[i].key, keep[k]) { copy.append(entries[i]); break }
+        }
+    }
+    return Properties(entries_: core.freeze(consume copy))
+}
+func with_scalar(_ p: borrowing Properties, _ key: StaticString, _ json: text.String) -> Properties {
+    return extended(p, Entry(key: string(key), value: json, form: scalar_form, member: string("")))
+}
+func with_item(_ p: borrowing Properties, _ key: StaticString, _ json: text.String) -> Properties {
+    return extended(p, Entry(key: string(key), value: json, form: list_form, member: string("")))
+}
+func with_member(_ p: borrowing Properties, _ key: StaticString, _ member: text.String, _ json: text.String) -> Properties {
+    return extended(p, Entry(key: string(key), value: json, form: member_form, member: member))
+}
+func with_text(_ p: borrowing Properties, _ key: StaticString, _ value: text.String) -> Properties {
+    return with_scalar(p, key, quote(value))
+}
+func with_text_item(_ p: borrowing Properties, _ key: StaticString, _ value: text.String) -> Properties {
+    return with_item(p, key, quote(value))
+}
+func has(_ p: borrowing Properties, _ key: StaticString) -> Bool {
+    let entries = p.entries_
+    for i in 0..<entries.count() { if same(entries[i].key, key) { return true } }
+    return false
+}
+func scalar(_ p: borrowing Properties, _ key: StaticString) -> text.String {
+    let entries = p.entries_
+    var found = string("")
+    for i in 0..<entries.count() { if same(entries[i].key, key) && entries[i].form == scalar_form { found = entries[i].value } }
+    return found
+}
+func items(_ p: borrowing Properties, _ key: StaticString) -> core.Buffer<text.String> {
+    let entries = p.entries_
+    var found = core.buffer<text.String>(capacity: 4)
+    for i in 0..<entries.count() { if same(entries[i].key, key) && entries[i].form == list_form { found.append(entries[i].value) } }
+    return consume found
+}
+func unquoted(_ json: borrowing text.String) -> text.String {
+    let bytes = text.bytes(json.view())
+    if bytes.count < 2 { return string("") }
+    var out = core.buffer<u8>(capacity: bytes.count)
+    var i = 1
+    while i < bytes.count - 1 {
+        if bytes[i] == 92 && i + 1 < bytes.count - 1 {
+            if bytes[i + 1] == 117 && i + 5 < bytes.count {
+                let high = hex_value(bytes[i + 4])
+                let low = hex_value(bytes[i + 5])
+                out.append(u8(high * 16 + low))
+                i += 6
+                continue
+            }
+            out.append(bytes[i + 1])
+            i += 2
+            continue
+        }
+        out.append(bytes[i])
+        i += 1
+    }
+    switch text.from_utf8(out.span(), allocator: core.allocator()) {
+    case .ok(let result): return freeze(consume result)
+    case .err(_): builtin.trap("build string is not UTF-8")
+    }
+}
+func hex_value(_ byte: u8) -> Int {
+    if byte >= 48 && byte <= 57 { return Int(byte) - 48 }
+    return Int(byte) - 87
+}
+// Keys beginning with '!' are internal and must not appear in the emitted object.
+func object(_ p: borrowing Properties, _ head: borrowing text.String) -> text.String {
+    let entries = p.entries_
+    var keys = core.buffer<text.String>(capacity: 16)
+    if has(p, "kind") { keys.append(string("kind")) }
+    if has(p, "name") { keys.append(string("name")) }
+    for i in 0..<entries.count() {
+        let key = entries[i].key
+        if text.bytes(key.view()).count > 0 && text.bytes(key.view())[0] == 33 { continue }
+        var seen = false
+        for k in 0..<keys.count() { if keys[k].equals(key) { seen = true; break } }
+        if !seen { keys.append(key) }
+    }
+    var out = mutable()
+    literal(&out, "{")
+    put(&out, head)
+    for k in 0..<keys.count() {
+        let key = keys[k]
+        var form = scalar_form
+        var last = string("")
+        var listed = core.buffer<text.String>(capacity: 4)
+        var members = core.buffer<text.String>(capacity: 4)
+        for i in 0..<entries.count() {
+            if !entries[i].key.equals(key) { continue }
+            form = entries[i].form
+            if form == scalar_form { last = entries[i].value }
+            else if form == list_form { listed.append(entries[i].value) }
+            else { members.append(concat3(quote(entries[i].member), string(":"), entries[i].value)) }
+        }
+        if text.bytes(head.view()).count > 0 || k > 0 { literal(&out, ",") }
+        put(&out, quote(key))
+        literal(&out, ":")
+        if form == scalar_form { put(&out, last) }
+        else if form == list_form { put(&out, array(listed.span())) }
+        else {
+            literal(&out, "{")
+            for m in 0..<members.count() { if m > 0 { literal(&out, ",") }; put(&out, members[m]) }
+            literal(&out, "}")
+        }
+    }
+    literal(&out, "}")
+    return freeze(consume out)
+}
+
+public struct Target: core.Format {
+    private let name_: text.String
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return sink.put(text.bytes(concat3(string("{artifact:"), self.name_, string("}")).view()))
+    }
+    public func name() -> text.String { return self.name_ }
+    public func output(_ index: Int) -> Path {
+        assert(index >= 0)
+        return Path(text_: concat3(concat3(string("{artifact:"), self.name_, string(":")), number(index), string("}")))
+    }
+    public func directory() -> Path { return Path(text_: concat3(string("{artifact:"), self.name_, string(":dir}"))) }
+    public func published() -> Path { return Path(text_: concat3(string("{published:"), self.name_, string("}"))) }
+}
+public struct Path: core.Format {
+    private let text_: text.String
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return sink.put(text.bytes(self.text_.view()))
+    }
+}
+public struct Toolchain: core.Format {
+    private let name_: text.String
+    public let available: Bool
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return sink.put(text.bytes(concat3(string("{toolchain:"), self.name_, string("}")).view()))
+    }
+    public func digest() -> Path { return Path(text_: concat3(string("{toolchain-digest:"), self.name_, string("}"))) }
+}
+
+public protocol Spec: Copyable {
+    func properties() -> Properties
+    func with(_ properties: Properties) -> Self
+    func arg<F: ?Owned & core.Format>(_ value: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "arguments", text_of(value))) }
+    func args<F: core.Format, const N: Int>(_ values: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.arg(values[i]) }
+        return result
+    }
+    func arg_pair<A: ?Owned & core.Format, B: ?Owned & core.Format>(_ first: borrowing A, _ second: borrowing B) -> Self {
+        return self.arg(first).arg(second)
+    }
+    func all_args(_ values: borrowing core.Buffer<text.String>) -> Self {
+        var result = self
+        for i in 0..<values.count() { result = result.arg(values[i]) }
+        return result
+    }
+    func depends_on(_ target: borrowing Target) -> Self { return self.with(with_text_item(self.properties(), "dependencies", target.name())) }
+    func depends_on_all<const N: Int>(_ targets: [Target; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.depends_on(targets[i]) }
+        return result
+    }
+    func env<N: ?Owned & core.Format, V: ?Owned & core.Format>(_ name: borrowing N, _ value: borrowing V) -> Self {
+        return self.with(with_member(self.properties(), "environment", text_of(name), quote(text_of(value))))
+    }
+    func working_directory<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text(self.properties(), "directory", text_of(path))) }
+    func timeout(seconds: Int) -> Self { return self.with(with_scalar(self.properties(), "timeout-ms", number(seconds * 1000))) }
+    func set_manual(_ on: Bool) -> Self { return self.with(with_scalar(self.properties(), "default", boolean_text(!on))) }
+    func description<F: ?Owned & core.Format>(_ text: borrowing F) -> Self { return self.with(with_text(self.properties(), "description", text_of(text))) }
+    func setting<V: ?Owned & core.Format>(_ key: StaticString, _ value: borrowing V) -> Self { return self.with(with_text(self.properties(), key, text_of(value))) }
+    func setting_bool(_ key: StaticString, _ value: Bool) -> Self { return self.with(with_scalar(self.properties(), key, boolean_text(value))) }
+    func setting_int(_ key: StaticString, _ value: Int) -> Self { return self.with(with_scalar(self.properties(), key, number(value))) }
+    func setting_item<V: ?Owned & core.Format>(_ key: StaticString, _ value: borrowing V) -> Self { return self.with(with_text_item(self.properties(), key, text_of(value))) }
+}
+public protocol Action: Spec {
+    func input<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "inputs", text_of(path))) }
+    func inputs<F: core.Format, const N: Int>(_ paths: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.input(paths[i]) }
+        return result
+    }
+    func output<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "outputs", text_of(path))) }
+    func outputs<F: core.Format, const N: Int>(_ paths: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.output(paths[i]) }
+        return result
+    }
+    func output_arg<F: ?Owned & core.Format>(_ path: borrowing F) -> Self {
+        let name = text_of(path)
+        return self.output(name).arg(concat(string("{out}/"), name))
+    }
+    func input_arg<F: ?Owned & core.Format>(_ path: borrowing F) -> Self {
+        let name = text_of(path)
+        return self.input(name).arg(name)
+    }
+    func input_args<F: core.Format, const N: Int>(_ paths: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.input_arg(paths[i]) }
+        return result
+    }
+    func all_inputs(_ paths: borrowing core.Buffer<text.String>) -> Self {
+        var result = self
+        for i in 0..<paths.count() { result = result.input(paths[i]) }
+        return result
+    }
+    func all_sources(_ paths: borrowing core.Buffer<text.String>) -> Self {
+        var result = self
+        for i in 0..<paths.count() { result = result.source(paths[i]) }
+        return result
+    }
+    func source<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "sources", text_of(path))) }
+    func sources<F: core.Format, const N: Int>(_ paths: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.source(paths[i]) }
+        return result
+    }
+    func pool(_ name: StaticString) -> Self { return self.with(with_text(self.properties(), "pool", string(name))) }
+    func uncached() -> Self { return self.with(with_scalar(self.properties(), "cache", boolean_text(false))) }
+    func console() -> Self { return self.with(with_scalar(self.properties(), "console", boolean_text(true))) }
+}
+public protocol Compiled: Spec {
+    func flag<F: ?Owned & core.Format>(_ value: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "flags", text_of(value))) }
+    func flags<F: core.Format, const N: Int>(_ values: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.flag(values[i]) }
+        return result
+    }
+    func all_flags(_ values: borrowing core.Buffer<text.String>) -> Self {
+        var result = self
+        for i in 0..<values.count() { result = result.flag(values[i]) }
+        return result
+    }
+    func link(_ library: borrowing Target) -> Self { return self.with(with_text_item(self.properties(), "uses", library.name())) }
+    func links<const N: Int>(_ libraries: [Target; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.link(libraries[i]) }
+        return result
+    }
+    func link_file<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "links", text_of(path))) }
+    func frameworks<F: core.Format, const N: Int>(_ names: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "frameworks", text_of(names[i]))) }
+        return result
+    }
+    func system_libraries<F: core.Format, const N: Int>(_ names: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "libraries", text_of(names[i]))) }
+        return result
+    }
+    func compiler<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text(self.properties(), "compiler", text_of(path))) }
+    func optimization(_ level: Int) -> Self { return self.with(with_text(self.properties(), "optimization", number(level))) }
+    func target<F: ?Owned & core.Format>(_ triple: borrowing F) -> Self { return self.with(with_text(self.properties(), "target", text_of(triple))) }
+    func deployment_target<F: ?Owned & core.Format>(_ version: borrowing F) -> Self { return self.with(with_text(self.properties(), "deployment-target", text_of(version))) }
+}
+public protocol YugoModules: Spec {
+    func module_root<F: ?Owned & core.Format>(_ directory: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "modules", text_of(directory))) }
+    func module_roots<F: core.Format, const N: Int>(_ directories: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.module_root(directories[i]) }
+        return result
+    }
+    func bindings(_ generated: borrowing Target) -> Self { return self.module_root(generated.directory()) }
+}
+public protocol Signed: Spec {
+    func sign<F: ?Owned & core.Format>(entitlements: borrowing F) -> Self { return self.with(with_text(self.properties(), "entitlements", text_of(entitlements))) }
+}
+public protocol Product: Action {
+    func publish() -> Self { return self.with(with_text(self.properties(), "!publish", string(""))) }
+    func publish_as<F: ?Owned & core.Format>(_ destination: borrowing F) -> Self { return self.with(with_text(self.properties(), "!publish", text_of(destination))) }
+    func install<F: ?Owned & core.Format>(to: borrowing F) -> Self { return self.with(with_text(self.properties(), "!install", text_of(to))) }
+}
+public protocol NativeSettings: Spec {
+    func language(_ name: StaticString) -> Self { return self.with(with_text(self.properties(), "language", string(name))) }
+    func standard(_ name: StaticString) -> Self { return self.with(with_text(self.properties(), "standard", string(name))) }
+    func include<F: ?Owned & core.Format>(_ directory: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "includes", text_of(directory))) }
+    func includes<F: core.Format, const N: Int>(_ directories: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.include(directories[i]) }
+        return result
+    }
+    func define<F: ?Owned & core.Format>(_ definition: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "defines", text_of(definition))) }
+    func defines<F: core.Format, const N: Int>(_ definitions: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.define(definitions[i]) }
+        return result
+    }
+    func rpaths<F: core.Format, const N: Int>(_ paths: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "rpaths", text_of(paths[i]))) }
+        return result
+    }
+    func exports<F: ?Owned & core.Format>(_ symbols_file: borrowing F) -> Self { return self.with(with_text(self.properties(), "exports", text_of(symbols_file))) }
+    func install_name<F: ?Owned & core.Format>(_ name: borrowing F) -> Self { return self.with(with_text(self.properties(), "install-name", text_of(name))) }
+    func sysroot<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text(self.properties(), "sysroot", text_of(path))) }
+    func linker<F: ?Owned & core.Format>(_ tool: borrowing F) -> Self {
+        return self.with(with_text(with_text(self.properties(), "link-driver", string("linker")), "tool", text_of(tool)))
+    }
+    func entry<F: ?Owned & core.Format>(_ symbol: borrowing F) -> Self { return self.with(with_text(self.properties(), "entry", text_of(symbol))) }
+    func linker_script<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text(self.properties(), "linker-script", text_of(path))) }
+    func link_flag<F: ?Owned & core.Format>(_ value: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "link-flags", text_of(value))) }
+    func link_flags<F: core.Format, const N: Int>(_ values: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.link_flag(values[i]) }
+        return result
+    }
+    func debug_info(_ enabled: Bool) -> Self { return self.with(with_scalar(self.properties(), "debug-info", boolean_text(enabled))) }
+    func interface_includes<F: core.Format, const N: Int>(_ directories: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "interface-includes", text_of(directories[i]))) }
+        return result
+    }
+    func interface_frameworks<F: core.Format, const N: Int>(_ names: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "interface-frameworks", text_of(names[i]))) }
+        return result
+    }
+    func interface_libraries<F: core.Format, const N: Int>(_ names: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "interface-libraries", text_of(names[i]))) }
+        return result
+    }
+    func interface_flags<F: core.Format, const N: Int>(_ values: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties(), "interface-flags", text_of(values[i]))) }
+        return result
+    }
+    func runtime<F: ?Owned & core.Format>(_ path: borrowing F) -> Self { return self.with(with_text(self.properties(), "runtime", text_of(path))) }
+}
+public protocol Suite: Spec {
+    func expect_exit(_ status: Int) -> Self { return self.with(with_scalar(self.properties(), "expected-exit", number(status))) }
+    func expect_failure() -> Self { return self.with(with_scalar(self.properties(), "expect-failure", boolean_text(true))) }
+    func skip_exit(_ status: Int) -> Self { return self.with(with_scalar(self.properties(), "skip-exit", number(status))) }
+    func set_serial(_ on: Bool) -> Self { return self.with(with_scalar(self.properties(), "serial", boolean_text(on))) }
+    func skip<R: ?Owned & core.Format>(_ reason: borrowing R) -> Self { return self.skip_unless(false, reason) }
+    func resource(_ name: StaticString) -> Self { return self.with(with_text_item(self.properties(), "resources", string(name))) }
+    func label<F: ?Owned & core.Format>(_ name: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "labels", text_of(name))) }
+    func labels<F: core.Format, const N: Int>(_ names: [F; N]) -> Self {
+        var result = self
+        for i in 0..<N { result = result.label(names[i]) }
+        return result
+    }
+    func all_labels(_ names: borrowing core.Buffer<text.String>) -> Self {
+        var result = self
+        for i in 0..<names.count() { result = result.label(names[i]) }
+        return result
+    }
+    func skip_unless<R: ?Owned & core.Format>(_ condition: Bool, _ reason: borrowing R) -> Self {
+        if condition { return self }
+        return self.with(with_text(with_scalar(with_scalar(self.properties(), "enabled", boolean_text(false)), "required", boolean_text(false)), "unavailable", text_of(reason)))
+    }
+    func require<R: ?Owned & core.Format>(_ condition: Bool, _ reason: borrowing R) -> Self {
+        if condition { return self }
+        return self.with(with_text(with_scalar(self.properties(), "enabled", boolean_text(false)), "unavailable", text_of(reason)))
+    }
+}
+
+@must_use
+public struct Program: Product, Compiled, YugoModules, Signed {
+    private let properties_: Properties
+    public func properties() -> Properties { return self.properties_ }
+    public func with(_ properties: Properties) -> Program { return Program(properties_: properties) }
+    public func runtime<F: ?Owned & core.Format>(_ path: borrowing F) -> Program { return self.with(with_text(self.properties_, "runtime", text_of(path))) }
+    public func manual(_ on: Bool = true) -> Program { return self.set_manual(on) }
+    public func module_name(_ name: StaticString) -> Program { return self.with(with_text(self.properties_, "module", string(name))) }
+}
+@must_use
+public struct Native: Product, Compiled, NativeSettings, Signed {
+    private let properties_: Properties
+    public func properties() -> Properties { return self.properties_ }
+    public func with(_ properties: Properties) -> Native { return Native(properties_: properties) }
+    public func tool<F: ?Owned & core.Format>(_ path: borrowing F) -> Native { return self.with(with_text(self.properties_, "tool", text_of(path))) }
+    public func manual(_ on: Bool = true) -> Native { return self.set_manual(on) }
+}
+@must_use
+public struct Step: Product {
+    private let properties_: Properties
+    public func properties() -> Properties { return self.properties_ }
+    public func with(_ properties: Properties) -> Step { return Step(properties_: properties) }
+    public func tool<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text(self.properties_, "tool", text_of(path))) }
+    public func manual(_ on: Bool = true) -> Step { return self.set_manual(on) }
+    public func module_name<F: ?Owned & core.Format>(_ name: borrowing F) -> Step { return self.with(with_text(self.properties_, "!module", text_of(name))) }
+    public func includes<F: core.Format, const N: Int>(_ directories: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.include(directories[i]) }
+        return result
+    }
+    public func file<S: ?Owned & core.Format, D: ?Owned & core.Format>(_ from: borrowing S, to: borrowing D) -> Step {
+        return self.source(from).output(to)
+    }
+    public func define<N: ?Owned & core.Format, V: ?Owned & core.Format>(_ name: borrowing N, _ value: borrowing V) -> Step {
+        return self.with(with_member(self.properties_, "values", text_of(name), quote(text_of(value))))
+    }
+    public func values_from<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "value-files", text_of(path))) }
+    public func minimum<F: ?Owned & core.Format>(_ version: borrowing F) -> Step { return self.with(with_text(self.properties_, "minimum-version", text_of(version))) }
+    public func search_path<F: ?Owned & core.Format>(_ directory: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "search-paths", text_of(directory))) }
+    public func search_paths<F: core.Format, const N: Int>(_ directories: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.search_path(directories[i]) }
+        return result
+    }
+    public func variables<F: core.Format, const N: Int>(_ names: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties_, "variables", text_of(names[i]))) }
+        return result
+    }
+    public func configure_arg<F: ?Owned & core.Format>(_ value: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "flags", text_of(value))) }
+    public func configure_args<F: core.Format, const N: Int>(_ values: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.configure_arg(values[i]) }
+        return result
+    }
+    public func jobs(_ count: Int) -> Step { return self.with(with_scalar(self.properties_, "jobs", number(count))) }
+    public func touch<F: core.Format, const N: Int>(_ paths: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties_, "touch", text_of(paths[i]))) }
+        return result
+    }
+    public func allow<F: core.Format, const N: Int>(_ rules: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties_, "allow", text_of(rules[i]))) }
+        return result
+    }
+    public func allow_file<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "allow-files", text_of(path))) }
+    public func include<F: ?Owned & core.Format>(_ directory: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "includes", text_of(directory))) }
+    public func define_macro<F: ?Owned & core.Format>(_ definition: borrowing F) -> Step { return self.with(with_text_item(self.properties_, "defines", text_of(definition))) }
+    public func standard(_ name: StaticString) -> Step { return self.with(with_text(self.properties_, "standard", string(name))) }
+    public func clang<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text(self.properties_, "clang", text_of(path))) }
+    public func sysroot<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text(self.properties_, "sysroot", text_of(path))) }
+    public func deployment_target<F: ?Owned & core.Format>(_ version: borrowing F) -> Step { return self.with(with_text(self.properties_, "deployment-target", text_of(version))) }
+    public func target<F: ?Owned & core.Format>(_ triple: borrowing F) -> Step { return self.with(with_text(self.properties_, "target", text_of(triple))) }
+    public func link(_ library: borrowing Target) -> Step { return self.with(with_text_item(self.properties_, "uses", library.name())) }
+    public func version<F: ?Owned & core.Format>(_ value: borrowing F) -> Step { return self.with(with_text(self.properties_, "version", text_of(value))) }
+    public func include_directory<F: ?Owned & core.Format>(_ path: borrowing F) -> Step { return self.with(with_text(self.properties_, "include-directory", text_of(path))) }
+    public func interface_libraries<F: core.Format, const N: Int>(_ names: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties_, "interface-libraries", text_of(names[i]))) }
+        return result
+    }
+    public func interface_frameworks<F: core.Format, const N: Int>(_ names: [F; N]) -> Step {
+        var result = self
+        for i in 0..<N { result = result.with(with_text_item(result.properties_, "interface-frameworks", text_of(names[i]))) }
+        return result
+    }
+}
+@must_use
+public struct Test: Suite {
+    private let properties_: Properties
+    public func properties() -> Properties { return self.properties_ }
+    public func with(_ properties: Properties) -> Test { return Test(properties_: properties) }
+    public func runner<F: core.Format, const N: Int>(_ words: [F; N]) -> Test {
+        var result = self
+        for i in 0..<N { result = result.runner_word(words[i]) }
+        return result
+    }
+    public func runner_word<F: ?Owned & core.Format>(_ word: borrowing F) -> Test { return self.with(with_text_item(self.properties_, "runner", text_of(word))) }
+    public func all_runner(_ words: borrowing core.Buffer<text.String>) -> Test {
+        var result = self
+        for i in 0..<words.count() { result = result.runner_word(words[i]) }
+        return result
+    }
+    public func manual(_ on: Bool = true) -> Test { return self.set_manual(on) }
+    public func serial(_ on: Bool = true) -> Test { return self.set_serial(on) }
+}
+@must_use
+public struct UnitTests: Suite, Compiled, YugoModules, Signed {
+    private let properties_: Properties
+    public func properties() -> Properties { return self.properties_ }
+    public func with(_ properties: Properties) -> UnitTests { return UnitTests(properties_: properties) }
+    public func interpret() -> UnitTests { return self.with(with_scalar(self.properties_, "!interpret", boolean_text(true))) }
+    public func runtime<F: ?Owned & core.Format>(_ path: borrowing F) -> UnitTests { return self.with(with_text(self.properties_, "runtime", text_of(path))) }
+    public func manual(_ on: Bool = true) -> UnitTests { return self.set_manual(on) }
+    public func serial(_ on: Bool = true) -> UnitTests { return self.set_serial(on) }
+}
+
+func spec_named(_ kind: StaticString, _ name: text.String) -> Properties {
+    return with_text(with_text(no_properties(), "kind", string(kind)), "name", name)
+}
+func spec_kind(_ kind: StaticString) -> Properties { return with_text(no_properties(), "kind", string(kind)) }
+
+public func program<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Program {
+    return Program(properties_: spec_named("yugo-executable", text_of(name))).source(source)
+}
+public func yugo_object<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Program {
+    return Program(properties_: spec_named("yugo-object", text_of(name))).source(source)
+}
+public func metallib<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Program {
+    return Program(properties_: spec_named("metallib", text_of(name))).source(source)
+}
+public func native_program<N: ?Owned & core.Format>(_ name: borrowing N) -> Native {
+    return Native(properties_: spec_named("native-executable", text_of(name)))
+}
+public func native_object<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Native {
+    return Native(properties_: spec_named("native-object", text_of(name))).source(source)
+}
+public func native_library<N: ?Owned & core.Format>(_ name: borrowing N) -> Native {
+    return Native(properties_: spec_named("native-library", text_of(name)))
+}
+public func shared_library<N: ?Owned & core.Format>(_ name: borrowing N) -> Native {
+    return Native(properties_: spec_named("shared-library", text_of(name)))
+}
+public func archive<N: ?Owned & core.Format>(_ name: borrowing N) -> Native {
+    return Native(properties_: spec_named("archive", text_of(name)))
+}
+public func command<N: ?Owned & core.Format, T: ?Owned & core.Format>(_ name: borrowing N, _ tool: borrowing T) -> Step {
+    return Step(properties_: spec_named("command", text_of(name))).arg(tool)
+}
+public func copy<N: ?Owned & core.Format>(_ name: borrowing N) -> Step { return Step(properties_: spec_named("copy", text_of(name))) }
+public func write<N: ?Owned & core.Format, P: ?Owned & core.Format, T: ?Owned & core.Format>(_ name: borrowing N, _ path: borrowing P, _ text: borrowing T) -> Step {
+    return Step(properties_: with_text(spec_named("write", text_of(name)), "text", text_of(text))).output(path)
+}
+public func template<N: ?Owned & core.Format, S: ?Owned & core.Format, O: ?Owned & core.Format>(_ name: borrowing N, from: borrowing S, to: borrowing O) -> Step {
+    return Step(properties_: spec_named("template", text_of(name))).source(from).output(to)
+}
+public func group<N: ?Owned & core.Format>(_ name: borrowing N) -> Step { return Step(properties_: spec_named("group", text_of(name))) }
+public func bindings<N: ?Owned & core.Format, H: ?Owned & core.Format>(_ module: borrowing N, header: borrowing H) -> Step {
+    return Step(properties_: spec_named("bindgen", text_of(module))).source(header)
+}
+public func pkg_config<N: ?Owned & core.Format, P: ?Owned & core.Format>(_ name: borrowing N, package: borrowing P) -> Step {
+    return Step(properties_: with_text(spec_named("pkg-config", text_of(name)), "package", text_of(package)))
+}
+public func cmake<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Step {
+    return Step(properties_: spec_named("cmake", text_of(name))).source(source)
+}
+public func autotools<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> Step {
+    return Step(properties_: spec_named("autotools", text_of(name))).source(source)
+}
+public func export_library<N: ?Owned & core.Format, P: ?Owned & core.Format, L: ?Owned & core.Format>(_ name: borrowing N, package: borrowing P, library: borrowing L) -> Step {
+    return Step(properties_: with_text(with_text(spec_named("export-library", text_of(name)), "package", text_of(package)), "library", text_of(library)))
+}
+public func test<N: ?Owned & core.Format, C: ?Owned & core.Format>(_ name: borrowing N, _ command: borrowing C) -> Test {
+    return Test(properties_: with_text(no_properties(), "name", text_of(name))).arg(command)
+}
+public func unit_tests<N: ?Owned & core.Format, S: ?Owned & core.Format>(_ name: borrowing N, _ source: borrowing S) -> UnitTests {
+    return UnitTests(properties_: with_text(with_text(no_properties(), "name", text_of(name)), "!source", text_of(source)))
+}
+public func program_defaults() -> Program { return Program(properties_: no_properties()) }
+public func native_defaults() -> Native { return Native(properties_: no_properties()) }
+public func test_defaults() -> Test { return Test(properties_: no_properties()) }
+public func command_defaults() -> Step { return Step(properties_: no_properties()) }
+@must_use
+public struct Files {
+    private let directory_: text.String
+    private let only_: core.Array<text.String>
+    private let except_: core.Array<text.String>
+    public func only<F: core.Format, const N: Int>(_ patterns: [F; N]) -> Files {
+        return Files(directory_: self.directory_, only_: appended_texts(self.only_, consume patterns), except_: self.except_)
+    }
+    public func except<F: core.Format, const N: Int>(_ patterns: [F; N]) -> Files {
+        return Files(directory_: self.directory_, only_: self.only_, except_: appended_texts(self.except_, consume patterns))
+    }
+}
+func appended_texts<F: core.Format, const N: Int>(_ existing: borrowing core.Array<text.String>, _ more: [F; N]) -> core.Array<text.String> {
+    var copy = core.buffer<text.String>(capacity: existing.count() + N)
+    for i in 0..<existing.count() { copy.append(existing[i]) }
+    for i in 0..<N { copy.append(quote(text_of(more[i]))) }
+    return core.freeze(consume copy)
+}
+public func files<F: ?Owned & core.Format>(_ directory: borrowing F) -> Files {
+    return Files(directory_: text_of(directory), only_: core.freeze(core.buffer<text.String>(capacity: 0)),
+                 except_: core.freeze(core.buffer<text.String>(capacity: 0)))
+}
+
+struct Record {
+    var properties: core.Buffer<Entry>
+    mutating func set(_ key: StaticString, _ value: text.String) { self.set_text(string(key), value) }
+    mutating func set_text(_ name: text.String, _ value: text.String) {
+        for i in 0..<self.properties.count() {
+            if self.properties[i].key.equals(name) {
+                self.properties[i] = Entry(key: name, value: value, form: scalar_form, member: string(""))
+                return
+            }
+        }
+        self.properties.append(Entry(key: name, value: value, form: scalar_form, member: string("")))
+    }
+    func json() -> text.String {
+        var out = mutable()
+        literal(&out, "{")
+        for i in 0..<self.properties.count() {
+            if i != 0 { literal(&out, ",") }
+            put(&out, quote(self.properties[i].key))
+            literal(&out, ":")
+            put(&out, self.properties[i].value)
+        }
+        literal(&out, "}")
+        return freeze(consume out)
+    }
+}
+func record() -> Record { return Record(properties: core.buffer<Entry>(capacity: 8)) }
+
+public struct Builder {
+    private var actions_: core.Buffer<text.String>
+    private var tests_: core.Buffer<text.String>
+    private var install_: core.Buffer<text.String>
+    private var publish_: core.Buffer<text.String>
+    private var options_: core.Buffer<text.String>
+    private var lists_: core.Buffer<text.String>
+    private var discovered_: core.Buffer<text.String>
+    private var errors_: core.Buffer<text.String>
+    private var pools_: Record
+    private var program_defaults_: Properties
+    private var native_defaults_: Properties
+    private var test_defaults_: Properties
+    private var command_defaults_: Properties
+    private let arguments_: core.Buffer<text.String>
+    private let path_: text.String
+    private let root_: system.Directory
+
+    public mutating func add<S: Action>(_ spec: borrowing S) -> Target {
+        let own = spec.properties()
+        let kind = unquoted(scalar(own, "kind"))
+        var p = own
+        if same(kind, "yugo-executable") || same(kind, "yugo-object") || same(kind, "metallib") {
+            p = joined(self.program_defaults_, own)
+        } else if same(kind, "native-executable") || same(kind, "native-object") || same(kind, "native-library") ||
+                  same(kind, "shared-library") {
+            p = joined(self.native_defaults_, own)
+        } else if same(kind, "command") {
+            p = joined(self.command_defaults_, own)
+        }
+        let name = unquoted(scalar(p, "name"))
+        if !has(p, "outputs") { p = self.default_outputs(p, kind, name) }
+        else if same(kind, "pkg-config") && has(p, "variables") && items(p, "outputs").count() == 3 {
+            p = with_text_item(p, "outputs", string("variables.txt"))
+        }
+        let target = Target(name_: name)
+        if has(p, "!publish") {
+            var destination = unquoted(scalar(p, "!publish"))
+            if destination.byte_count() == 0 { destination = name }
+            var entry = record()
+            entry.set("source", quote(text_of(target))); entry.set("destination", quote(destination))
+            self.publish_.append(entry.json())
+        }
+        if has(p, "!install") {
+            var entry = record()
+            entry.set("source", quote(text_of(target))); entry.set("destination", quote(unquoted(scalar(p, "!install"))))
+            if same(kind, "yugo-executable") || same(kind, "native-executable") { entry.set("mode", number(493)) }
+            self.install_.append(entry.json())
+        }
+        self.actions_.append(object(p, string("")))
+        return target
+    }
+    func default_outputs(_ p: borrowing Properties, _ kind: borrowing text.String, _ name: borrowing text.String) -> Properties {
+        if same(kind, "yugo-executable") || same(kind, "native-executable") { return with_text_item(p, "outputs", name) }
+        if same(kind, "yugo-object") || same(kind, "native-object") { return with_text_item(p, "outputs", concat(name, string(".o"))) }
+        if same(kind, "metallib") { return with_text_item(p, "outputs", concat(name, string(".metallib"))) }
+        if same(kind, "native-library") || same(kind, "archive") { return with_text_item(p, "outputs", concat3(string("lib"), name, string(".a"))) }
+        if same(kind, "shared-library") {
+            let suffix = if self.is_apple() { string(".dylib") } else { string(".so") }
+            return with_text_item(p, "outputs", concat3(string("lib"), name, suffix))
+        }
+        if same(kind, "bindgen") {
+            let module = if has(p, "!module") { unquoted(scalar(p, "!module")) } else { name }
+            return with_text_item(with_text_item(with_text_item(p, "outputs", concat3(string("bindings/"), module, string(".yugo"))),
+                                                 "outputs", string("helpers.c")),
+                                  "outputs", string("metadata.json"))
+        }
+        if same(kind, "pkg-config") {
+            var result = with_text_item(with_text_item(with_text_item(p, "outputs", string("cflags.rsp")), "outputs", string("links.rsp")),
+                                         "outputs", string("identity.json"))
+            if has(p, "variables") { result = with_text_item(result, "outputs", string("variables.txt")) }
+            return result
+        }
+        if same(kind, "export-library") {
+            let package = unquoted(scalar(p, "package"))
+            return with_text_item(with_text_item(p, "outputs", concat3(concat3(string("lib/cmake/"), package, string("/")), package, string("Config.cmake"))),
+                                  "outputs", concat3(string("lib/pkgconfig/"), package, string(".pc")))
+        }
+        return p
+    }
+    func is_apple() -> Bool {
+        let triple = text.bytes(self.parameter("target").view())
+        let needle = text.bytes(text.literal("apple"))
+        if triple.count < needle.count { return false }
+        for start in 0...(triple.count - needle.count) {
+            var found = true
+            for j in 0..<needle.count { if triple[start + j] != needle[j] { found = false; break } }
+            if found { return true }
+        }
+        return false
+    }
+    public mutating func add_test<S: Suite>(_ spec: borrowing S) {
+        if spec_group(spec) == 0 {
+            self.add_unit_tests(spec.properties())
+        } else {
+            self.tests_.append(object(joined(self.test_defaults_, spec.properties()), string("")))
+        }
+    }
+    mutating func add_unit_tests(_ own: borrowing Properties) {
+        let compile = ["compiler", "modules", "flags", "links", "uses", "frameworks", "libraries", "optimization", "target", "runtime"]
+        let suite = ["timeout-ms", "labels", "environment", "directory", "serial", "resources", "skip-exit"]
+        let p = joined(joined(filtered(self.program_defaults_, compile[0..<10]), filtered(self.test_defaults_, suite[0..<7])), own)
+        var argv = core.buffer<text.String>(capacity: 16)
+        let compiler = if has(p, "compiler") { unquoted(scalar(p, "compiler")) } else { string("{yugoc}") }
+        argv.append(quote(compiler)); argv.append(quote(string("__build-compile")))
+        argv.append(quote(string("{root}/yugo.toml"))); argv.append(quote(string("--test")))
+        if has(p, "!interpret") { argv.append(quote(string("--interpret"))) }
+        if has(p, "entitlements") {
+            argv.append(quote(string("--test-entitlements"))); argv.append(scalar(p, "entitlements"))
+        }
+        argv.append(quote(string("--profile={profile}")))
+        if has(p, "target") { argv.append(quote(concat(string("--target="), unquoted(scalar(p, "target"))))) }
+        else { argv.append(quote(string("--target={target}"))) }
+        if has(p, "optimization") { argv.append(quote(concat(string("-O"), unquoted(scalar(p, "optimization"))))) }
+        if has(p, "runtime") { argv.append(quote(string("--runtime"))); argv.append(scalar(p, "runtime")) }
+        let roots = items(p, "modules")
+        for i in 0..<roots.count() { argv.append(quote(string("-I"))); argv.append(roots[i]) }
+        let flags = items(p, "flags")
+        for i in 0..<flags.count() { argv.append(flags[i]) }
+        let linked = items(p, "links")
+        for i in 0..<linked.count() { argv.append(quote(string("--link-object"))); argv.append(linked[i]) }
+        let used = items(p, "uses")
+        for i in 0..<used.count() {
+            argv.append(quote(string("--link-object")))
+            argv.append(quote(concat3(string("{artifact:"), unquoted(used[i]), string("}"))))
+        }
+        let frameworks = items(p, "frameworks")
+        for i in 0..<frameworks.count() {
+            argv.append(quote(string("--link-object"))); argv.append(quote(string("-framework")))
+            argv.append(quote(string("--link-object"))); argv.append(frameworks[i])
+        }
+        let libraries = items(p, "libraries")
+        for i in 0..<libraries.count() {
+            argv.append(quote(string("--link-object"))); argv.append(quote(concat(string("-l"), unquoted(libraries[i]))))
+        }
+        argv.append(scalar(p, "!source"))
+        let extra = items(p, "arguments")
+        for i in 0..<extra.count() { argv.append(extra[i]) }
+        let keep = ["name", "dependencies", "environment", "directory", "timeout-ms", "default", "description",
+                    "expected-exit", "expect-failure", "skip-exit", "serial", "resources", "labels", "enabled",
+                    "required", "unavailable"]
+        var head = mutable()
+        literal(&head, "\"arguments\":"); put(&head, array(argv.span()))
+        self.tests_.append(object(filtered(p, keep[0..<16]), freeze(consume head)))
+    }
+    public mutating func defaults<S: Spec>(_ spec: borrowing S) {
+        let p = spec.properties()
+        let group = spec_group(spec)
+        if group == 0 { self.program_defaults_ = joined(self.program_defaults_, p) }
+        else if group == 1 { self.native_defaults_ = joined(self.native_defaults_, p) }
+        else if group == 2 { self.test_defaults_ = joined(self.test_defaults_, p) }
+        else { self.command_defaults_ = joined(self.command_defaults_, p) }
+    }
+    public mutating func discover_tests<P: ?Owned & core.Format>(_ lister: borrowing Target, output: Int, prefix: borrowing P, defaults: borrowing Test) {
+        var entry = record()
+        entry.set("lister", quote(lister.name())); entry.set("output", number(output))
+        entry.set("prefix", quote(text_of(prefix)))
+        entry.set("defaults", object(joined(self.test_defaults_, defaults.properties()), string("")))
+        self.discovered_.append(entry.json())
+    }
+    public mutating func pool(_ name: StaticString, capacity: Int) { self.pools_.set(name, number(capacity)) }
+    public mutating func publish<S: ?Owned & core.Format, D: ?Owned & core.Format>(_ source: borrowing S, at destination: borrowing D) {
+        var entry = record()
+        entry.set("source", quote(text_of(source))); entry.set("destination", quote(text_of(destination)))
+        self.publish_.append(entry.json())
+    }
+    public mutating func install_program<S: ?Owned & core.Format, D: ?Owned & core.Format>(_ source: borrowing S, to: borrowing D) {
+        var entry = record()
+        entry.set("source", quote(text_of(source))); entry.set("destination", quote(text_of(to)))
+        entry.set("mode", number(493))
+        self.install_.append(entry.json())
+    }
+    public mutating func install<S: ?Owned & core.Format, D: ?Owned & core.Format>(_ source: borrowing S, to: borrowing D) {
+        var entry = record()
+        entry.set("source", quote(text_of(source))); entry.set("destination", quote(text_of(to)))
+        self.install_.append(entry.json())
+    }
+    // Installs a directory's files that match `only` (all without it) and no `except` pattern
+    // (CMake's FILES_MATCHING PATTERN ... EXCLUDE): a pattern without '/' matches a file name.
+    public mutating func install_files<D: ?Owned & core.Format>(_ selection: borrowing Files, to: borrowing D) {
+        var entry = record()
+        entry.set("source", quote(selection.directory_)); entry.set("destination", quote(text_of(to)))
+        let only = selection.only_
+        var included = core.buffer<text.String>(capacity: only.count())
+        for i in 0..<only.count() { included.append(only[i]) }
+        let except = selection.except_
+        var excluded = core.buffer<text.String>(capacity: except.count())
+        for i in 0..<except.count() { excluded.append(except[i]) }
+        entry.set("include", array(included.span())); entry.set("exclude", array(excluded.span()))
+        self.install_.append(entry.json())
+    }
+    public mutating func error<M: ?Owned & core.Format>(_ message: borrowing M) { self.errors_.append(quote(text_of(message))) }
+
+    public mutating func string_option<D: ?Owned & core.Format>(_ name: StaticString, default_value: borrowing D) -> text.String {
+        self.options_.append(quote(string(name)))
+        let value = self.parameter(name)
+        if value.byte_count() == 0 { return text_of(default_value) }
+        return value
+    }
+    public mutating func optional_option(_ name: StaticString) -> Optional<text.String> {
+        self.options_.append(quote(string(name)))
+        let value = self.parameter(name)
+        if value.byte_count() == 0 { return .none }
+        return .some(value)
+    }
+    public mutating func bool_option(_ name: StaticString, default_value: Bool) -> Bool {
+        self.options_.append(quote(string(name)))
+        let value = self.parameter(name)
+        if value.byte_count() == 0 { return default_value }
+        if same(value, "true") { return true }
+        if same(value, "false") { return false }
+        self.error(concat3(concat3(string("build option '"), string(name), string("' must be true or false, not '")), value, string("'")))
+        return default_value
+    }
+    public mutating func choice_option<const N: Int>(_ name: StaticString, default_value: StaticString, choices: [StaticString; N]) -> text.String {
+        let value = self.string_option(name, default_value: default_value)
+        for i in 0..<N { if same(value, choices[i]) { return value } }
+        var listed = mutable()
+        for i in 0..<N { if i > 0 { literal(&listed, ", ") }; literal(&listed, choices[i]) }
+        self.error(concat3(concat3(string("build option '"), string(name), string("' is one of ")), freeze(consume listed),
+                           concat3(string(", not '"), value, string("'"))))
+        return string(default_value)
+    }
+    public mutating func list_option(_ name: StaticString) -> core.Buffer<text.String> {
+        self.options_.append(quote(string(name)))
+        self.lists_.append(quote(string(name)))
+        return self.parameter_values(text.bytes(text.literal(name)))
+    }
+    public func parameter(_ name: StaticString) -> text.String {
+        let values = self.parameter_values(text.bytes(text.literal(name)))
+        if values.count() == 0 { return string("") }
+        return values[values.count() - 1]
+    }
+    public func profile() -> text.String { return self.parameter("profile") }
+    public func is_release() -> Bool { return same(self.parameter("profile"), "release") }
+    public func target_triple() -> text.String { return self.parameter("target") }
+    func parameter_values(_ key: ReadSpan<u8>) -> core.Buffer<text.String> {
+        var values = core.buffer<text.String>(capacity: 1)
+        for i in 0..<self.arguments_.count() {
+            let bytes = text.bytes(self.arguments_[i].view())
+            if bytes.count < key.count + 1 || bytes[key.count] != 61 { continue }
+            var matches = true
+            for j in 0..<key.count { if bytes[j] != key[j] { matches = false; break } }
+            if matches {
+                switch text.from_utf8(bytes[(key.count + 1)..<bytes.count], allocator: core.allocator()) {
+                case .ok(let value): values.append(freeze(consume value))
+                case .err(_): ()
+                }
+            }
+        }
+        return consume values
+    }
+    public func toolchain<N: ?Owned & core.Format>(_ name: borrowing N) -> Toolchain {
+        let alias = text_of(name)
+        let key = concat(string("toolchain:"), alias)
+        return Toolchain(name_: alias, available: self.parameter_values(text.bytes(key.view())).count() > 0)
+    }
+    public func root() -> Path { return Path(text_: string("{root}")) }
+    public func build_directory() -> Path { return Path(text_: string("{build}")) }
+    public func publish_directory() -> Path { return Path(text_: string("{publish}")) }
+    public func source_tree<N: ?Owned & core.Format>(_ name: borrowing N) -> Path {
+        return Path(text_: concat3(string("{source:"), text_of(name), string("}")))
+    }
+
+    // Root-relative paths matching `pattern`, sorted by bytes: `*` matches within a segment,
+    // `?` one byte, a `**` segment any number of directories; hidden entries match only a
+    // segment that starts with '.'. At most 100,000 paths.
+    public mutating func glob<P: ?Owned & core.Format>(_ pattern: borrowing P) -> core.Buffer<text.String> {
+        return self.glob_below(self.parameter("root"), text_of(pattern), false)
+    }
+    public mutating func glob_in<B: ?Owned & core.Format, P: ?Owned & core.Format>(_ base: borrowing B, _ pattern: borrowing P) -> core.Buffer<text.String> {
+        return self.glob_below(text_of(base), text_of(pattern), true)
+    }
+    mutating func glob_below(_ base: text.String, _ text_pattern: text.String, _ absolute: Bool) -> core.Buffer<text.String> {
+        var found = core.buffer<text.String>(capacity: 16)
+        let bytes = text.bytes(text_pattern.view())
+        if bytes.count == 0 || bytes[0] == 47 {
+            self.error(concat3(string("build glob pattern '"), text_pattern, string("' must be relative")))
+            return consume found
+        }
+        var bounds = core.buffer<Int>(capacity: 8)
+        var start = 0
+        for i in 0...bytes.count {
+            if i == bytes.count || bytes[i] == 47 {
+                let segment = bytes[start..<i]
+                if segment.count == 0 || (segment.count == 2 && segment[0] == 46 && segment[1] == 46) {
+                    self.error(concat3(string("build glob pattern '"), text_pattern, string("' has an empty or '..' segment")))
+                    return consume found
+                }
+                bounds.append(start); bounds.append(i)
+                start = i + 1
+            }
+        }
+        switch self.root_.directory(text.bytes(base.view()), allocator: core.allocator()) {
+        case .ok(let directory):
+            let prefix = if absolute { base } else { string("") }
+            switch glob_walk(directory, prefix, bytes, bounds.span(), 0, 0, &found) {
+            case .ok(_): ()
+            case .err(_): self.error(concat3(string("build glob '"), text_pattern, string("' could not read a directory")))
+            }
+        case .err(_): self.error(concat3(string("build glob: cannot open '"), base, string("'")))
+        }
+        var before = byte_less
+        core.sort(found.mutable_span(), &before)
+        return consume found
+    }
+    func input_reader(_ path: text.String) -> Result<io.BufferedReader<io.File>, io.Error> {
+        let bytes = text.bytes(path.view())
+        var start = 0
+        for i in 0...bytes.count {
+            if i == bytes.count || bytes[i] == b'/' {
+                let component = bytes[start..<i]
+                if component.count == 0 || core.bytes_equal(component, core.string_bytes("..")) {
+                    return .err(io.Error(kind: .invalid_path, native_code: 0, transferred: 0, offset: i))
+                }
+                start = i + 1
+            } else if bytes[i] == 0 {
+                return .err(io.Error(kind: .invalid_path, native_code: 0, transferred: 0, offset: i))
+            }
+        }
+        let allocator = core.allocator()
+        // Open nonblocking so a FIFO replacement cannot stall planning. Inspect the opened
+        // file to ensure that we only read regular files.
+        let options = system.OpenOptions(nonblocking: true)
+        switch self.root_.open(bytes, options: options, allocator: allocator) {
+        case .err(let error):
+            return .err(io.Error(kind: .os, native_code: error.native_code, transferred: 0, offset: 0))
+        case .ok(let file):
+            switch file.metadata() {
+            case .err(let error):
+                return .err(io.Error(kind: .os, native_code: error.native_code, transferred: 0, offset: 0))
+            case .ok(let metadata):
+                if metadata.kind != .regular {
+                    return .err(io.Error(kind: .invalid_path, native_code: 0, transferred: 0, offset: 0))
+                }
+                return io.buffered_reader(io.from_system(consume file), capacity: 4096,
+                                          allocator: allocator)
+            }
+        }
+    }
+    public func read_file<P: ?Owned & core.Format>(_ path: borrowing P, max_bytes: Int)
+        -> Result<core.Buffer<u8>, io.Error> {
+        var reader = self.input_reader(text_of(path))?
+        return reader.read_all(max_bytes: max_bytes, allocator: core.allocator())
+    }
+    public func read_text<P: ?Owned & core.Format>(_ path: borrowing P, max_bytes: Int)
+        -> Result<text.String, io.Error> {
+        var reader = self.input_reader(text_of(path))?
+        return reader.read_text(max_bytes: max_bytes, allocator: core.allocator())
+    }
+    public func exists<P: ?Owned & core.Format>(_ path: borrowing P) -> Bool {
+        let name = text_of(path)
+        switch self.root_.info(text.bytes(name.view()), follow_links: true, allocator: core.allocator()) {
+        case .ok(_): return true
+        case .err(_): return false
+        }
+    }
+    public func find_program<N: ?Owned & core.Format>(_ name: borrowing N) -> Optional<text.String> {
+        return self.search_program(text_of(name), core.buffer<text.String>(capacity: 0))
+    }
+    public func find_program_in<N: ?Owned & core.Format, F: core.Format, const C: Int>(_ name: borrowing N, hints: [F; C]) -> Optional<text.String> {
+        var directories = core.buffer<text.String>(capacity: C)
+        for i in 0..<C { directories.append(text_of(hints[i])) }
+        return self.search_program(text_of(name), consume directories)
+    }
+    public mutating func require_program<N: ?Owned & core.Format>(_ name: borrowing N) -> text.String {
+        let program = text_of(name)
+        switch self.search_program(program, core.buffer<text.String>(capacity: 0)) {
+        case .some(let found): return found
+        case .none:
+            self.error(concat3(string("the build needs '"), program, string("', which is not in PATH")))
+            return program
+        }
+    }
+    func search_program(_ program: text.String, _ hints: core.Buffer<text.String>) -> Optional<text.String> {
+        var candidates = consume hints
+        let path = text.bytes(self.path_.view())
+        var start = 0
+        for j in 0...path.count {
+            if j == path.count || path[j] == 58 {
+                if j > start {
+                    switch text.from_utf8(path[start..<j], allocator: core.allocator()) {
+                    case .ok(let part): candidates.append(freeze(consume part))
+                    case .err(_): ()
+                    }
+                }
+                start = j + 1
+            }
+        }
+        for i in 0..<candidates.count() {
+            let candidate = join_path(candidates[i], text.bytes(program.view()))
+            let bytes = text.bytes(candidate.view())
+            if bytes.count == 0 || bytes[0] != 47 { continue }
+            switch self.root_.info(bytes, follow_links: true, allocator: core.allocator()) {
+            case .ok(let info):
+                if info.kind == .regular && info.permissions % 512 / 64 % 2 == 1 { return .some(candidate) }
+            case .err(_): ()
+            }
+        }
+        return .none
+    }
+
+    public func finish() -> Int {
+        let document = self.document()
+        let path = self.parameter("plan-output")
+        if path.byte_count() == 0 { return 1 }
+        let options = system.OpenOptions(access: .write, creation: .create, truncate: true)
+        switch self.root_.open(text.bytes(path.view()), options: options, allocator: core.allocator()) {
+        case .err(_): return 1
+        case .ok(var file):
+            let bytes = text.bytes(document.view())
+            var offset = 0
+            while offset < bytes.count {
+                switch file.write(bytes[offset..<bytes.count]) {
+                case .err(_): return 1
+                case .ok(let count):
+                    if count <= 0 { return 1 }
+                    offset += count
+                }
+            }
+            switch file.close() { case .ok(_): return 0; case .err(_): return 1 }
+        }
+    }
+    func document() -> text.String {
+        var root = record()
+        root.set("version", number(1)); root.set("actions", array(self.actions_.span()))
+        root.set("tests", array(self.tests_.span())); root.set("install", array(self.install_.span()))
+        root.set("publish", array(self.publish_.span()))
+        root.set("options", array(self.options_.span()))
+        root.set("list-options", array(self.lists_.span()))
+        root.set("discovered", array(self.discovered_.span()))
+        root.set("errors", array(self.errors_.span()))
+        root.set("pools", self.pools_.json())
+        return root.json()
+    }
+    func error_count() -> Int { return self.errors_.count() }
+}
+// Which defaults a spec type fills: 0 programs (and unit tests, which compile like one),
+// 1 native, 2 tests, 3 commands (the other steps).
+func spec_group<S: Spec>(_ probe: borrowing S) -> Int {
+    const if #conforms(S, NativeSettings) { return 1 }
+    const if #conforms(S, YugoModules) { return 0 }
+    const if #conforms(S, Suite) { return 2 }
+    return 3
+}
+
+public func builder() -> Builder uses system.Environment, system.Files {
+    var arguments = core.buffer<text.String>(capacity: 16)
+    var path = string("")
+    switch system.Environment.arguments(allocator: core.allocator()) {
+    case .err(_): ()
+    case .ok(let args):
+        for i in 1..<args.count() {
+            switch text.from_utf8(args[i].span(), allocator: core.allocator()) {
+            case .ok(let value): arguments.append(freeze(consume value))
+            case .err(_): ()
+            }
+        }
+    }
+    switch system.Environment.variables(allocator: core.allocator()) {
+    case .err(_): ()
+    case .ok(let variables):
+        for i in 0..<variables.count() {
+            let entry = variables[i].span()
+            if entry.count >= 5 && entry[0] == 80 && entry[1] == 65 && entry[2] == 84 && entry[3] == 72 && entry[4] == 61 {
+                switch text.from_utf8(entry[5..<entry.count], allocator: core.allocator()) {
+                case .ok(let value): path = freeze(consume value)
+                case .err(_): ()
+                }
+            }
+        }
+    }
+    var root_path = string("")
+    for i in 0..<arguments.count() {
+        let bytes = text.bytes(arguments[i].view())
+        if bytes.count > 5 && bytes[0] == 114 && bytes[1] == 111 && bytes[2] == 111 && bytes[3] == 116 && bytes[4] == 61 {
+            switch text.from_utf8(bytes[5..<bytes.count], allocator: core.allocator()) {
+            case .ok(let value): root_path = freeze(consume value)
+            case .err(_): ()
+            }
+        }
+    }
+    let root = switch system.Files.directory(text.bytes(root_path.view()), allocator: core.allocator()) {
+        case .ok(let directory): consume directory
+        case .err(_): builtin.trap("build: the project root cannot be opened")
+    }
+    return builder_with(consume arguments, path: path, root: consume root)
+}
+func builder_with(_ arguments: core.Buffer<text.String>, path: text.String, root: system.Directory) -> Builder {
+    return Builder(actions_: core.buffer<text.String>(capacity: 16), tests_: core.buffer<text.String>(capacity: 16),
+        install_: core.buffer<text.String>(capacity: 8), publish_: core.buffer<text.String>(capacity: 8),
+        options_: core.buffer<text.String>(capacity: 8), lists_: core.buffer<text.String>(capacity: 2),
+        discovered_: core.buffer<text.String>(capacity: 0), errors_: core.buffer<text.String>(capacity: 0),
+        pools_: record(), program_defaults_: no_properties(), native_defaults_: no_properties(),
+        test_defaults_: no_properties(), command_defaults_: no_properties(), arguments_: consume arguments,
+        path_: path, root_: consume root)
+}
+
+func byte_less(_ a: borrowing text.String, _ b: borrowing text.String) -> Bool {
+    let x = text.bytes(a.view())
+    let y = text.bytes(b.view())
+    let n = if x.count < y.count { x.count } else { y.count }
+    for i in 0..<n { if x[i] != y[i] { return x[i] < y[i] } }
+    return x.count < y.count
+}
+func segment_matches(_ pattern: ReadSpan<u8>, _ name: ReadSpan<u8>) -> Bool {
+    var p = 0
+    var n = 0
+    var star = -1
+    var resume = 0
+    while n < name.count {
+        if p < pattern.count && (pattern[p] == 63 || pattern[p] == name[n]) {
+            p += 1; n += 1
+        } else if p < pattern.count && pattern[p] == 42 {
+            star = p; resume = n; p += 1
+        } else if star >= 0 {
+            p = star + 1; resume += 1; n = resume
+        } else {
+            return false
+        }
+    }
+    while p < pattern.count && pattern[p] == 42 { p += 1 }
+    return p == pattern.count
+}
+func join_path(_ prefix: borrowing text.String, _ name: ReadSpan<u8>) -> text.String {
+    var out = mutable()
+    put(&out, prefix)
+    if prefix.byte_count() > 0 { literal(&out, "/") }
+    switch text.from_utf8(name, allocator: core.allocator()) {
+    case .ok(let decoded): put(&out, freeze(consume decoded))
+    case .err(_): builtin.trap("build.glob found a file name that is not UTF-8")
+    }
+    return freeze(consume out)
+}
+// Matches pattern segment `i` onward inside `directory`, whose path is `prefix`. Segment i
+// is pattern[bounds[2i]..<bounds[2i+1]].
+func glob_walk(_ directory: borrowing system.Directory, _ prefix: borrowing text.String,
+        _ pattern: ReadSpan<u8>, _ bounds: ReadSpan<Int>, _ i: Int, _ depth: Int,
+        _ found: inout core.Buffer<text.String>) -> Result<(), system.Error> {
+    if depth > 64 { builtin.trap("build.glob descended more than 64 directories") }
+    let allocator = core.allocator()
+    let segment = pattern[bounds[2 * i]..<bounds[2 * i + 1]]
+    let any_depth = segment.count == 2 && segment[0] == 42 && segment[1] == 42
+    let last = 2 * (i + 1) == bounds.count
+    if any_depth && !last {
+        glob_walk(directory, prefix, pattern, bounds, i + 1, depth + 1, &found)?
+    }
+    var entries = directory.entries()?
+    while true {
+        guard let entry = entries.next(allocator: allocator)? else { break }
+        let name = entry.name.span()
+        if name.count == 0 || (name.count == 1 && name[0] == 46) || (name.count == 2 && name[0] == 46 && name[1] == 46) { continue }
+        if name[0] == 46 && (segment.count == 0 || segment[0] != 46) { continue }
+        if !any_depth && !segment_matches(segment, name) { continue }
+        var kind = entry.kind
+        if kind == .other || kind == .symbolic_link {
+            kind = directory.info(name, follow_links: true, allocator: allocator)?.kind
+        }
+        let path = join_path(prefix, name)
+        if kind == .directory && (any_depth || !last) {
+            let child = directory.directory(name, allocator: allocator)?
+            glob_walk(child, path, pattern, bounds, if any_depth { i } else { i + 1 }, depth + 1, &found)?
+        } else if last && (kind != .directory || !any_depth) {
+            if found.count() >= 100000 { builtin.trap("build.glob matched more than 100000 paths") }
+            found.append(path)
+        }
+    }
+    entries.close()?
+    return .ok(())
+}

@@ -1,0 +1,64 @@
+import core
+import target
+
+@no_trap @no_alloc
+public func to_big<T: core.Integer>(_ value: T) -> T {
+    const if target.little_endian {
+        return core.byte_swap(value)
+    } else {
+        return value
+    }
+}
+@no_trap @no_alloc
+public func from_big<T: core.Integer>(_ value: T) -> T {
+    return to_big(value)
+}
+@no_trap @no_alloc
+public func to_little<T: core.Integer>(_ value: T) -> T {
+    const if target.little_endian {
+        return value
+    } else {
+        return core.byte_swap(value)
+    }
+}
+@no_trap @no_alloc
+public func from_little<T: core.Integer>(_ value: T) -> T {
+    return to_little(value)
+}
+
+@repr(transparent) public struct Be16: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u16
+    @no_trap @no_alloc public static func new(_ value: u16) -> Be16 { return Be16(stored_: to_big(value)) }
+    @no_trap @no_alloc public func get() -> u16 { return from_big(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}
+@repr(transparent) public struct Be32: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u32
+    @no_trap @no_alloc public static func new(_ value: u32) -> Be32 { return Be32(stored_: to_big(value)) }
+    @no_trap @no_alloc public func get() -> u32 { return from_big(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}
+@repr(transparent) public struct Be64: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u64
+    @no_trap @no_alloc public static func new(_ value: u64) -> Be64 { return Be64(stored_: to_big(value)) }
+    @no_trap @no_alloc public func get() -> u64 { return from_big(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}
+@repr(transparent) public struct Le16: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u16
+    @no_trap @no_alloc public static func new(_ value: u16) -> Le16 { return Le16(stored_: to_little(value)) }
+    @no_trap @no_alloc public func get() -> u16 { return from_little(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}
+@repr(transparent) public struct Le32: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u32
+    @no_trap @no_alloc public static func new(_ value: u32) -> Le32 { return Le32(stored_: to_little(value)) }
+    @no_trap @no_alloc public func get() -> u32 { return from_little(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}
+@repr(transparent) public struct Le64: core.Equatable, core.Format, AnyBitsValid {
+    private var stored_: u64
+    @no_trap @no_alloc public static func new(_ value: u64) -> Le64 { return Le64(stored_: to_little(value)) }
+    @no_trap @no_alloc public func get() -> u64 { return from_little(self.stored_) }
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return self.get().format(&sink) }
+}

@@ -1,0 +1,62 @@
+import core
+import raw
+import test
+
+struct Knjigovodstvo {
+    var zivi: Int
+    var ukupno: Int
+    var unisteno: Int
+    var budzet: Int
+}
+unsafe func dodijeli(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let stanje = raw.from_void<Knjigovodstvo>(context)
+    if stanje.pointee.budzet == 0 {
+        return nil
+    }
+    let pokazivac = raw.system_allocator().allocate(nil, size, alignment)
+    if pokazivac != nil {
+        stanje.pointee.budzet -= 1
+        stanje.pointee.zivi += 1
+        stanje.pointee.ukupno += 1
+    }
+    return pokazivac
+}
+unsafe func oslobodi(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<Knjigovodstvo>(context).pointee.zivi -= 1
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func unisti(_ context: *mut Void) {
+    raw.from_void<Knjigovodstvo>(context).pointee.unisteno += 1
+}
+
+@test func make_allocator_routes_allocations_through_the_callbacks() {
+    var knjige = Knjigovodstvo(zivi: 0, ukupno: 0, unisteno: 0, budzet: 67)
+    unsafe {
+        let kontekst = raw.erase<Knjigovodstvo>(&knjige)
+        let allocator = test.expect_some(core.make_allocator(kontekst, allocate: dodijeli,
+            deallocate: oslobodi, destroy: unisti))
+        var bafer = test.expect_some(core.try_buffer<Int>(capacity: 4, allocator: allocator))
+        bafer.append(67)
+        let vlasnik = test.expect_ok(core.try_unique(bafer.at(0).pointee, allocator: allocator))
+        // A buffer and an owner: how many blocks each needs is an implementation detail.
+        test.expect_true(raw.from_void<Knjigovodstvo>(kontekst).pointee.zivi >= 2, "two allocations")
+        drop(vlasnik)
+        drop(bafer)
+        test.expect_equal(raw.from_void<Knjigovodstvo>(kontekst).pointee.zivi, 0)
+        drop(allocator)
+    }
+    test.expect_true(knjige.ukupno >= 2, "every allocation went through the callbacks")
+    test.expect_equal(knjige.unisteno, 1)
+}
+@test func failed_callbacks_make_fallible_allocation_fail() {
+    var knjige = Knjigovodstvo(zivi: 0, ukupno: 0, unisteno: 0, budzet: 0)
+    unsafe {
+        let kontekst = raw.erase<Knjigovodstvo>(&knjige)
+        let allocator = test.expect_some(core.make_allocator(kontekst, allocate: dodijeli,
+            deallocate: oslobodi, destroy: unisti))
+        test.expect_equal(test.expect_err(core.try_shared(67, allocator: allocator)), 67)
+        test.expect_none(core.try_buffer<Int>(capacity: 1, allocator: allocator))
+    }
+    test.expect_equal(knjige.ukupno, 0)
+    test.expect_equal(knjige.unisteno, 1)
+}

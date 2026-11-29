@@ -1,0 +1,10 @@
+import builtin
+import target
+
+public func is_supported(_ feature: target.CpuFeature) -> Bool {
+    const if target.is_arm64 {
+        return builtin.raw_cpu_supports(feature.raw_value())
+    } else {
+        return false
+    }
+}

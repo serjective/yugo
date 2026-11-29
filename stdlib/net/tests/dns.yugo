@@ -1,0 +1,160 @@
+import core
+import net
+import test
+
+func ankara_word(_ bytes: inout core.Buffer<u8>, _ value: Int) { bytes.append(u8(value / 256)); bytes.append(u8(value % 256)) }
+func belgrade_packet(_ name: StaticString, kind: net.DnsQuestionType = .a) -> core.Buffer<u8> {
+    let ankara = core.allocator()
+    let question = test.expect_ok(net.dns_name(core.string_bytes(name), allocator: ankara))
+    let query = test.expect_ok(net.dns_query(question, kind: kind, id: 67, allocator: ankara))
+    var bytes = core.buffer<u8>(capacity: 512)
+    for byte in query.span() { bytes.append(byte) }
+    bytes.at_mut(2).pointee = 129
+    bytes.at_mut(3).pointee = 128
+    return consume bytes
+}
+func edirne_header(_ bytes: inout core.Buffer<u8>, owner: Int, kind: Int, size: Int, ttl: Int = 67) {
+    ankara_word(&bytes, 49152 + owner); ankara_word(&bytes, kind); ankara_word(&bytes, 1)
+    ankara_word(&bytes, ttl / 65536); ankara_word(&bytes, ttl % 65536); ankara_word(&bytes, size)
+}
+func mostar_parse(_ bytes: ReadSpan<u8>, name: StaticString = "ankara.example", kind: net.DnsQuestionType = .a) -> Result<net.DnsReply, net.ResolveError> {
+    let allocator = core.allocator()
+    let question = test.expect_ok(net.dns_name(core.string_bytes(name), allocator: allocator))
+    return net.parse_dns_reply(bytes, name: question, kind: kind, id: 67, allocator: allocator)
+}
+@test func belgrade_dns_names_are_ascii_canonical_and_bounded() {
+    let allocator = core.allocator()
+    let name = test.expect_ok(net.dns_name(core.string_bytes("Ankara.Example."), allocator: allocator))
+    let text = test.expect_some(name.text(allocator: allocator))
+    let expected = core.string_bytes("ankara.example")
+    test.expect_equal(text.count(), expected.count)
+    for i in 0..<expected.count { test.expect_equal(text[i], expected[i]) }
+    let bad: [StaticString; 10] = ["", ".", "ankara..example", "ankara.example..", "-ankara", "ankara-", "ankara/example", "ankara example", "ankara_67", "İzmir.example"]
+    for value in bad { _ = test.expect_err(net.dns_name(core.string_bytes(value), allocator: allocator)) }
+    let long: [u8; 64] = [97; 64]
+    test.expect_equal(test.expect_err(net.dns_name(core.read_span(long), allocator: allocator)).kind, net.ResolveErrorKind.invalid_name)
+    let query = test.expect_ok(net.dns_query(name, kind: .aaaa, id: 67, allocator: allocator))
+    test.expect_equal(query[0], 0); test.expect_equal(query[1], 67)
+    test.expect_equal(query[2], 1); test.expect_equal(query[3], 0)
+    test.expect_equal(query[query.count() - 3], 28)
+    test.expect_equal(query[query.count() - 1], 1)
+}
+@test func sarajevo_dns_compressed_a_and_every_truncated_prefix() {
+    var packet = belgrade_packet("ankara.example")
+    packet.at_mut(7).pointee = 1
+    edirne_header(&packet, owner: 12, kind: 1, size: 4)
+    for byte in [u8(192), 0, 2, 67] { packet.append(byte) }
+    let reply = test.expect_ok(mostar_parse(packet.span()))
+    test.expect_equal(reply.records.count(), 1)
+    test.expect_equal(reply.records[0].ttl_seconds, 67)
+    switch reply.records[0].data {
+        case .address(let address): switch address { case .v4(let address): test.expect_equal(address.octets[3], 67); case .v6(_): test.fail("expected v4") }
+        case .alias(_): test.fail("expected address")
+    }
+    let bytes = packet.span()
+    for length in 0..<bytes.count { _ = test.expect_err(mostar_parse(bytes[0..<length])) }
+}
+@test func izmir_dns_cname_and_aaaa_records_preserve_owner_and_ttl() {
+    var packet = belgrade_packet("ankara.example", kind: .aaaa)
+    packet.at_mut(7).pointee = 2
+    edirne_header(&packet, owner: 12, kind: 5, size: 8)
+    let alias_offset = packet.count()
+    packet.append(5)
+    for byte in core.string_bytes("izmir") { packet.append(byte) }
+    ankara_word(&packet, 49152 + 19)
+    edirne_header(&packet, owner: alias_offset, kind: 28, size: 16, ttl: 30)
+    for _ in 0..<15 { packet.append(0) }
+    packet.append(67)
+    let reply = test.expect_ok(mostar_parse(packet.span(), kind: .aaaa))
+    test.expect_equal(reply.records.count(), 2)
+    test.expect_equal(reply.records[1].ttl_seconds, 30)
+    let expected = test.expect_ok(net.dns_name(core.string_bytes("izmir.example"), allocator: core.allocator()))
+    test.expect_true(reply.records[1].name.equals(expected), "compressed owner points into CNAME data")
+    switch reply.records[0].data {
+        case .alias(let name): test.expect_true(name.equals(expected), "CNAME target")
+        case .address(_): test.fail("expected CNAME")
+    }
+    switch reply.records[1].data {
+        case .address(let address): switch address { case .v6(let address): test.expect_equal(address.octets[15], 67); case .v4(_): test.fail("expected v6") }
+        case .alias(_): test.fail("expected address")
+    }
+}
+@test func plovdiv_dns_rejects_cycles_bad_lengths_and_mismatched_questions() {
+    var packet = belgrade_packet("ankara.example")
+    packet.at_mut(7).pointee = 1
+    let record = packet.count()
+    edirne_header(&packet, owner: record, kind: 1, size: 4)
+    for byte in [u8(192), 0, 2, 67] { packet.append(byte) }
+    test.expect_equal(test.expect_err(mostar_parse(packet.span())).kind, net.ResolveErrorKind.malformed_response)
+    packet.at_mut(record + 1).pointee = 12
+    packet.at_mut(record + 11).pointee = 3
+    _ = test.expect_err(mostar_parse(packet.span()))
+    packet.at_mut(record + 11).pointee = 4
+    packet.at_mut(1).pointee = 68
+    test.expect_equal(test.expect_err(mostar_parse(packet.span())).kind, net.ResolveErrorKind.response_mismatch)
+    packet.at_mut(1).pointee = 67
+    packet.at_mut(13).pointee = 98
+    test.expect_equal(test.expect_err(mostar_parse(packet.span())).kind, net.ResolveErrorKind.response_mismatch)
+    packet.at_mut(13).pointee = 97
+    packet.append(0)
+    _ = test.expect_err(mostar_parse(packet.span()))
+}
+@test func kotor_dns_truncation_and_negative_soa_ttl_are_explicit() {
+    var truncated = belgrade_packet("ankara.example")
+    truncated.at_mut(2).pointee = 131
+    truncated.at_mut(7).pointee = 1
+    let incomplete = test.expect_ok(mostar_parse(truncated.span()))
+    test.expect_true(incomplete.truncated, "TC permits transport fallback before parsing incomplete records")
+    var packet = belgrade_packet("ankara.example")
+    packet.at_mut(3).pointee = 131
+    packet.at_mut(9).pointee = 1
+    edirne_header(&packet, owner: 19, kind: 6, size: 24)
+    ankara_word(&packet, 49152 + 12); ankara_word(&packet, 49152 + 12)
+    for value in [1, 2, 3, 4, 30] { ankara_word(&packet, 0); ankara_word(&packet, value) }
+    let reply = test.expect_ok(mostar_parse(packet.span()))
+    test.expect_true(reply.name_error, "NXDOMAIN")
+    test.expect_equal(test.expect_some(reply.negative_ttl_seconds), 30)
+    packet.at_mut(3).pointee = 130
+    test.expect_equal(test.expect_err(mostar_parse(packet.span())).kind, net.ResolveErrorKind.server_failure)
+}
+
+@test func nis_dns_maximum_name_and_record_budgets_are_enforced() {
+    var bytes = core.buffer<u8>(capacity: 255)
+    for label in 0..<4 {
+        if label != 0 { bytes.append(46) }
+        var size = 63
+        if label == 3 { size = 61 }
+        for _ in 0..<size { bytes.append(97) }
+    }
+    let allocator = core.allocator()
+    let maximum = test.expect_ok(net.dns_name(bytes.span(), allocator: allocator))
+    test.expect_equal(maximum.wire().count, 255)
+    bytes.append(46)
+    _ = test.expect_ok(net.dns_name(bytes.span(), allocator: allocator))
+    bytes.append(97)
+    _ = test.expect_err(net.dns_name(bytes.span(), allocator: allocator))
+    var packet = belgrade_packet("ankara.example")
+    packet.at_mut(7).pointee = 129
+    test.expect_equal(test.expect_err(mostar_parse(packet.span())).kind, net.ResolveErrorKind.malformed_response)
+    packet.at_mut(7).pointee = 0; packet.at_mut(8).pointee = 2; packet.at_mut(9).pointee = 1
+    _ = test.expect_err(mostar_parse(packet.span()))
+    packet.at_mut(2).pointee = 131
+    test.expect_true(test.expect_ok(mostar_parse(packet.span())).truncated, "TC still validates the question before ignoring missing records")
+}
+@test func varna_dns_high_ttl_bit_is_zero_and_unrelated_soa_is_not_cache_authority() {
+    var packet = belgrade_packet("ankara.example")
+    packet.at_mut(7).pointee = 1
+    edirne_header(&packet, owner: 12, kind: 1, size: 4, ttl: 2147483648)
+    for byte in [u8(192), 0, 2, 67] { packet.append(byte) }
+    test.expect_equal(test.expect_ok(mostar_parse(packet.span())).records[0].ttl_seconds, 0)
+    var negative = belgrade_packet("ankara.example")
+    negative.at_mut(3).pointee = 131; negative.at_mut(9).pointee = 1
+    negative.append(5)
+    for byte in core.string_bytes("izmir") { negative.append(byte) }
+    negative.append(0)
+    for value in [6, 1, 0, 67, 24, 49164, 49164] { ankara_word(&negative, value) }
+    for value in [1, 67, 67, 67, 30] { ankara_word(&negative, 0); ankara_word(&negative, value) }
+    let result = test.expect_ok(mostar_parse(negative.span()))
+    test.expect_true(result.name_error, "negative response retained")
+    switch result.negative_ttl_seconds { case .none: {}; case .some(_): test.fail("unrelated zone must not authorize caching") }
+}

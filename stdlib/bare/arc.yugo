@@ -1,0 +1,54 @@
+import builtin
+import sync
+
+struct ArcInner<T> {
+    var count: sync.Atomic<UInt>
+    var value: T
+}
+
+// Send and Sync both require T: Send & Sync: any owner's thread may destroy the payload.
+public struct Arc<T, A: Heap> {
+    private var inner_: *mut ArcInner<T>
+    public safe static func try_new(_ value: T, flags: A.Flags) -> Result<Arc<T, A>, AllocError> {
+        switch allocate_array<ArcInner<T>, A>(1, flags: flags) {
+            case .none:
+                return .err(AllocError())
+            case .some(let pointer):
+                unsafe {
+                    builtin.raw_initialize<ArcInner<T>>(
+                        pointer, ArcInner<T>(count: sync.atomic(UInt(1)), value: consume value))
+                }
+                return .ok(Arc<T, A>(inner_: pointer))
+        }
+    }
+    @no_alloc public safe func clone() -> Arc<T, A> {
+        unsafe {
+            let previous = self.inner_.pointee.count.fetch_add(1, ordering: .relaxed)
+            if previous > 9223372036854775807 {
+                builtin.trap("bare.Arc owner count overflow")
+            }
+        }
+        return Arc<T, A>(inner_: self.inner_)
+    }
+    @no_alloc public safe func get() -> Ref<T> from self {
+        unsafe {
+            return builtin.raw_anchored_ref<T, Arc<T, A>>(
+                builtin.raw_as_const<T>(&self.inner_.pointee.value), self)
+        }
+    }
+    @no_alloc public safe func count() -> Int {
+        unsafe { return Int(self.inner_.pointee.count.load(ordering: .relaxed)) }
+    }
+    deinit {
+        unsafe {
+            if self.inner_.pointee.count.fetch_subtract(1, ordering: .releasing) == 1 {
+                // Every other owner's accesses happen before the value goes.
+                sync.fence(.acquiring)
+                builtin.raw_destroy<ArcInner<T>>(self.inner_)
+                deallocate_array<ArcInner<T>, A>(self.inner_, 1)
+            }
+        }
+    }
+}
+unsafe extension Arc: Send where T: Send & Sync {}
+unsafe extension Arc: Sync where T: Send & Sync {}

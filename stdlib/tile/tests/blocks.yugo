@@ -1,0 +1,56 @@
+import gpu
+import test
+import tile
+
+const two_sides = 2 * tile.side
+@kernel
+func bitola_product(_ t: gpu.ThreadInfo, _ a: ReadSpan<f16>, _ b: ReadSpan<f16>,
+    _ c: tile.BlockWrite<f32, 1, 2, 1, 1>, _ m: Int, _ n: Int, _ k: Int,
+    _ panel_a: tile.GroupTile<f16, tile.side, tile.side, tile.side>,
+    _ panel_b: tile.GroupTile<f16, tile.side, two_sides, two_sides>) {
+    let (row, column) = c.block_origin(t.group_index)
+    let (_, tj) = c.tile_position(t.subgroup_index)
+    var ta = consume panel_a
+    var tb = consume panel_b
+    var acc = tile.Fragment<f32, tile.Accumulator>.filled(0.0)
+    var kb = 0
+    while kb < k {
+        ta.copy(from: a, rows: m, columns: k, row: row, column: kb, local: t.local_index)
+        tb.copy(from: b, rows: k, columns: n, row: kb, column: column, local: t.local_index)
+        let (ra, rb) = gpu.barrier_pair(consume ta, consume tb)
+        tile.mma_fragment(ra.load<tile.Left>(row: 0, column: 0),
+            rb.load<tile.Right>(row: 0, column: tj * tile.side), &acc)
+        let (wa, wb) = gpu.barrier_pair(consume ra, consume rb)
+        ta = consume wa
+        tb = consume wb
+        kb += tile.side
+    }
+    c.store(acc, i: 0, j: 0, local: t.local_index, group: t.group_index)
+}
+
+@test func blocks_cover_odd_products() {
+    let device = test.expect_ok(gpu.Device.system())
+    let m = 11
+    let n = 19
+    let k = 13
+    var a = test.expect_ok(device.buffer<f16>(count: m * k))
+    var b = test.expect_ok(device.buffer<f16>(count: k * n))
+    var c = test.expect_ok(device.buffer<f32>(count: m * n))
+    let wa = a.write()
+    for i in 0..<m * k { wa[i] = f16(i % 4) - 1.0 }
+    let wb = b.write()
+    for i in 0..<k * n { wb[i] = f16((i * 3) % 5) }
+    let rows = (m + tile.side - 1) / tile.side
+    let columns = (n + 2 * tile.side - 1) / (2 * tile.side)
+    test.expect_ok(device.run(bitola_product, grid: (rows * columns * 64, 1, 1), group: (64, 1, 1),
+        (a.read(), b.read(), tile.MatrixWrite<f32>.of(c.write(), columns: n),
+            m, n, k)))
+    let r = c.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            var e: f32 = 0.0
+            for p in 0..<k { e = e + f32((i * k + p) % 4 - 1) * f32(((p * n + j) * 3) % 5) }
+            test.expect_true(r[i * n + j] == e, "the product")
+        }
+    }
+}

@@ -1,0 +1,88 @@
+// Multisets of sequence prefixes, for the permutation proofs of sort and heap.
+
+// How many of s[0 ..< n] equal x. Opaque: algorithms use the lemmas below, so their
+// queries carry no recursive definition; the lemmas reveal it.
+@opaque
+public spec func occurrences<T>(_ s: Seq<T>, _ x: T, _ n: MathInt) -> MathInt
+    decreases n
+{
+    if n <= 0 || n > s.count { return 0 }
+    if s[n - 1] == x { return occurrences(s, x, n - 1) + 1 }
+    return occurrences(s, x, n - 1)
+}
+
+// 1 when a equals x, else 0.
+public spec func indicator<T>(_ a: T, _ x: T) -> MathInt {
+    if a == x { return 1 }
+    return 0
+}
+
+public proof func occurrences_zero<T>(_ values: Seq<T>)
+    ensures forall (x: T) { trigger(occurrences(values, x, 0)) == 0 }
+{
+    reveal(occurrences)
+}
+
+// One more element adds its own indicator.
+public proof func occurrences_step<T>(_ s: Seq<T>, _ n: MathInt)
+    requires 0 <= n && n < s.count
+    ensures forall (x: T) {
+        trigger(occurrences(s, x, n + 1)) == occurrences(s, x, n) + indicator(s[n], x)
+    }
+{
+    reveal(occurrences)
+}
+
+// Sequences that agree on a prefix count it the same. The lemmas instantiate their
+// element equalities from reads of the newer sequence (s here, t below).
+public proof func same_prefix<T>(_ s: Seq<T>, _ t: Seq<T>, _ n: MathInt)
+    requires 0 <= n && n <= s.count && n <= t.count
+    requires forall (i: MathInt) { 0 <= i && i < n ==> trigger(s[i]) == t[i] }
+    ensures forall (x: T) { trigger(occurrences(s, x, n)) == occurrences(t, x, n) }
+    decreases n
+{
+    reveal(occurrences)
+    if n > 0 {
+        assert(s[n - 1] == t[n - 1])
+        same_prefix(s, t, n - 1)
+    }
+}
+
+// Changing position i trades one occurrence of s[i] for one of t[i].
+public proof func update_one<T>(_ s: Seq<T>, _ t: Seq<T>, _ i: MathInt, _ n: MathInt)
+    requires 0 <= i && i < n && n <= s.count && n <= t.count
+    requires forall (k: MathInt) { 0 <= k && k < n && k != i ==> s[k] == trigger(t[k]) }
+    ensures forall (x: T) {
+        trigger(occurrences(t, x, n)) + indicator(s[i], x) ==
+            occurrences(s, x, n) + indicator(t[i], x)
+    }
+    decreases n
+{
+    reveal(occurrences)
+    if n > i + 1 {
+        assert(s[n - 1] == t[n - 1])
+        update_one(s, t, i, n - 1)
+        return
+    }
+    same_prefix(s, t, i)
+}
+
+// Exchanging positions i < j keeps every count.
+public proof func swap_any<T>(_ s: Seq<T>, _ t: Seq<T>, _ i: MathInt, _ j: MathInt, _ n: MathInt)
+    requires 0 <= i && i < j && j < n && n <= s.count && n <= t.count
+    requires forall (k: MathInt) {
+        0 <= k && k < n && k != i && k != j ==> s[k] == trigger(t[k])
+    }
+    requires t[i] == s[j] && t[j] == s[i]
+    ensures forall (x: T) { trigger(occurrences(t, x, n)) == occurrences(s, x, n) }
+    decreases n
+{
+    reveal(occurrences)
+    if n > j + 1 {
+        assert(s[n - 1] == t[n - 1])
+        swap_any(s, t, i, j, n - 1)
+        return
+    }
+    // On the prefix before j the sequences differ only at i.
+    update_one(s, t, i, j)
+}

@@ -1,0 +1,182 @@
+import core
+import test
+import text
+
+func nis_reject(_ source: StaticString, _ code: Code, _ start: Int, _ end: Int) {
+    let nis = test.expect_err(parse(core.string_bytes(source), limits: Limits(),
+        allocator: core.system_allocator()))
+    test.expect_equal(nis.code, code)
+    test.expect_equal(nis.range, Range(start: start, end: end))
+}
+
+@test func sarajevo_grammar_and_exact_diagnostics() {
+    nis_reject("", .expected_value, 0, 0)
+    nis_reject(" \t\r\n", .expected_value, 4, 4)
+    nis_reject("null true", .trailing_input, 5, 6)
+    nis_reject("tru", .expected_value, 3, 3)
+    nis_reject("[1,]", .expected_value, 3, 4)
+    nis_reject("{\"a\":1,}", .expected_key, 7, 8)
+    nis_reject("{a:1}", .expected_key, 1, 2)
+    nis_reject("{\"a\" 1}", .expected_colon, 5, 6)
+    nis_reject("[1 2]", .expected_separator, 3, 4)
+    nis_reject("[}", .expected_value, 1, 2)
+    nis_reject("01", .invalid_number, 1, 2)
+    nis_reject("-", .invalid_number, 1, 1)
+    nis_reject("1.", .invalid_number, 2, 2)
+    nis_reject("1e+", .invalid_number, 3, 3)
+    nis_reject("1.e2", .invalid_number, 2, 3)
+    nis_reject("+1", .expected_value, 0, 1)
+    nis_reject("NaN", .expected_value, 0, 1)
+    nis_reject("Infinity", .expected_value, 0, 1)
+    nis_reject("/*hi*/null", .expected_value, 0, 1)
+    nis_reject("\u{b}null", .expected_value, 0, 1)
+    nis_reject("\"a\n\"", .control_character, 2, 3)
+    nis_reject("\"\\x\"", .invalid_escape, 1, 3)
+    nis_reject("\"\\u12xz\"", .invalid_escape, 5, 6)
+    nis_reject("\"\\u12", .invalid_escape, 5, 5)
+    nis_reject("\"\\uDC00\"", .invalid_surrogate, 1, 7)
+    nis_reject("\"\\uD800\"", .invalid_surrogate, 1, 7)
+    nis_reject("\"\\uD800\\u0041\"", .invalid_surrogate, 1, 13)
+    nis_reject("\u{feff}null", .bom, 0, 3)
+}
+
+@test func edirne_opening_ranges_and_byte_locations() {
+    let edirne = test.expect_err(parse(core.string_bytes("[\n  {\"x\":67"), limits: Limits(),
+        allocator: core.system_allocator()))
+    test.expect_equal(edirne.range, Range(start: 11, end: 11))
+    test.expect_equal(test.expect_some(edirne.related), Range(start: 4, end: 5))
+    let izmir = test.expect_err(parse(core.string_bytes("\"İzmir"), limits: Limits(),
+        allocator: core.system_allocator()))
+    test.expect_equal(izmir.code, Code.unterminated_string)
+    test.expect_equal(izmir.range, Range(start: 7, end: 7))
+    test.expect_equal(test.expect_some(izmir.related), Range(start: 0, end: 1))
+    let bursa = core.string_bytes("İ\r\nş\rx\ny")
+    test.expect_equal(location(bursa, 2), Location(line: 1, column: 3))
+    test.expect_equal(location(bursa, 6), Location(line: 2, column: 3))
+    test.expect_equal(location(bursa, 7), Location(line: 3, column: 1))
+    test.expect_equal(location(bursa, 100), Location(line: 4, column: 2))
+    test.expect_equal(location(bursa, -1), Location(line: 1, column: 1))
+    test.expect_equal(code_name(edirne.code), "JSON1005")
+    test.expect_true(core.string_bytes(message(edirne)).count > 0, "diagnostic message")
+}
+
+@test func istanbul_rejects_invalid_utf8_everywhere() {
+    let istanbul: [u8; 4] = [b'"', 0xC0, 0xAF, b'"']
+    let sofia = test.expect_err(parse(core.read_span(istanbul), limits: Limits(),
+        allocator: core.system_allocator()))
+    test.expect_equal(sofia.code, Code.invalid_utf8)
+    test.expect_equal(sofia.range, Range(start: 1, end: 2))
+    let ankara: [u8; 5] = [b'"', 0xED, 0xA0, 0x80, b'"']
+    test.expect_equal(test.expect_err(parse(core.read_span(ankara), limits: Limits(),
+        allocator: core.system_allocator())).code, Code.invalid_utf8)
+    let varna: [u8; 3] = [b'"', 0xF0, 0x9F]
+    test.expect_equal(test.expect_err(parse(core.read_span(varna), limits: Limits(),
+        allocator: core.system_allocator())).code, Code.invalid_utf8)
+    let nis: [u8; 5] = [b'n', b'u', b'l', b'l', 0xFF]
+    test.expect_equal(test.expect_err(parse(core.read_span(nis), limits: Limits(),
+        allocator: core.system_allocator())).code, Code.invalid_utf8)
+}
+
+func bursa_limit(_ source: StaticString, _ limits: Limits, _ code: Code) {
+    test.expect_equal(test.expect_err(parse(core.string_bytes(source), limits: limits,
+        allocator: core.system_allocator())).code, code)
+}
+
+@test func kotor_limits_at_and_over_boundaries() {
+    let kotor = core.system_allocator()
+    test.expect_ok(parse(core.string_bytes("null"), limits: Limits(input_bytes: 4, text_bytes: 0,
+        nodes: 1, depth: 0), allocator: kotor))
+    bursa_limit("null", Limits(input_bytes: 3), .input_limit)
+    bursa_limit("null", Limits(nodes: 0), .node_limit)
+    test.expect_ok(parse(core.string_bytes("[[]]"), limits: Limits(nodes: 2, depth: 2),
+        allocator: kotor))
+    bursa_limit("[[]]", Limits(depth: 1), .depth_limit)
+    bursa_limit("[]", Limits(depth: 0), .depth_limit)
+    bursa_limit("[1]", Limits(nodes: 1), .node_limit)
+    test.expect_ok(parse(core.string_bytes("{\"a\":\"İ\"}"), limits: Limits(text_bytes: 3),
+        allocator: kotor))
+    bursa_limit("{\"a\":\"İ\"}", Limits(text_bytes: 2), .text_limit)
+    bursa_limit("\"\\uD83D\\uDE00\"", Limits(text_bytes: 3), .text_limit)
+    bursa_limit("1234", Limits(text_bytes: 3), .text_limit)
+    bursa_limit("null", Limits(input_bytes: -1), .invalid_limits)
+    bursa_limit("null", Limits(text_bytes: -1), .invalid_limits)
+    bursa_limit("null", Limits(nodes: -1), .invalid_limits)
+    bursa_limit("null", Limits(depth: -1), .invalid_limits)
+}
+
+@test func bosphorus_bounded_allocator_failure_and_cleanup() {
+    // Vary capacity across metadata, node-buffer, text-buffer and parser-stack growth.
+    var belgrade = 0
+    var sofia = 0
+    for capacity in [0, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384] {
+        let bosphorus = core.arena(capacity: capacity)
+        let allocator = core.arena_allocator(bosphorus)
+        {
+            let parsed = parse(core.string_bytes("[{\"İzmir\":[1,2,3,4,5]},true,null,\"Bursa\"]"),
+                limits: Limits(), allocator: allocator)
+            switch consume parsed {
+                case .ok(let document):
+                    test.expect_equal(document.node_count(), 11)
+                    sofia += 1
+                case .err(let problem):
+                    test.expect_equal(problem.code, Code.allocation)
+                    belgrade += 1
+            }
+        }
+        test.expect_true(core.reset_arena(bosphorus), "all parser allocations released")
+    }
+    test.expect_true(belgrade > 0 && sofia > 0, "both failure and success exercised")
+}
+
+@test func plovdiv_all_number_forms_and_rounding() {
+    let plovdiv = sarajevo_parse("[0,-0,67,-67,1.5,1e2,1E+2,1e-2,1e-9999,9007199254740993]")
+    var varna = test.expect_ok(plovdiv.root().elements())
+    var nis = 0
+    while let bursa = varna.next() {
+        test.expect_equal(bursa.kind(), Kind.number)
+        test.expect_ok(bursa.as_f64())
+        nis += 1
+    }
+    test.expect_equal(nis, 10)
+    test.expect_true(test.expect_ok(test.expect_ok(plovdiv.root().element(8)).as_f64()) == 0.0,
+        "underflow rounds to zero")
+    test.expect_true(test.expect_ok(test.expect_ok(plovdiv.root().element(9)).as_f64()) ==
+            9007199254740992.0, "binary64 rounding")
+    let izmir = sarajevo_parse("18446744073709551616")
+    test.expect_equal(test.expect_err(izmir.root().as_u64()).code, Code.number_range)
+    let ankara = sarajevo_parse("-9223372036854775809")
+    test.expect_equal(test.expect_err(ankara.root().as_i64()).code, Code.number_range)
+}
+
+@test func belgrade_retained_array_views_and_adapter_chains() {
+    let belgrade = sarajevo_parse("[60,7]")
+    var ankara = test.expect_ok(belgrade.root().elements())
+    let prvi = test.expect_some(ankara.next())
+    let drugi = test.expect_some(ankara.next())
+    var skopje = consume ankara
+    test.expect_none(skopje.next())
+    drop(skopje)
+    test.expect_equal(test.expect_ok(prvi.as_i64()) + test.expect_ok(drugi.as_i64()), 67)
+
+    var sarajevo = core.enumerate(core.zip(test.expect_ok(belgrade.root().elements()),
+        test.expect_ok(belgrade.root().elements())))
+    let levo = test.expect_some(sarajevo.next())
+    let desno = test.expect_some(sarajevo.next())
+    drop(sarajevo)
+    test.expect_equal(levo.0, 0)
+    test.expect_equal(desno.0, 1)
+    test.expect_equal(test.expect_ok(levo.1.0.as_i64()) + test.expect_ok(desno.1.1.as_i64()), 67)
+}
+
+@test func istanbul_retained_member_keys_and_values() {
+    let istanbul = sarajevo_parse("{\"Bursa\":60,\"Niš\":7}")
+    var ankara = test.expect_ok(istanbul.root().members())
+    let prvi = test.expect_some(ankara.next())
+    let kljuc = prvi.key()
+    let vrednost = prvi.value()
+    let drugi = test.expect_some(ankara.next())
+    drop(ankara)
+    test.expect_true(text.equal(kljuc, text.literal("Bursa")), "first retained key")
+    test.expect_true(text.equal(drugi.key(), text.literal("Niš")), "second retained key")
+    test.expect_equal(test.expect_ok(vrednost.as_i64()) + test.expect_ok(drugi.value().as_i64()), 67)
+}

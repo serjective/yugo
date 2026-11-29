@@ -1,0 +1,80 @@
+import core
+import simd
+import test
+
+@test func edirne_splitmix_reference_words() {
+    // Pinned using an independent masked-integer Python calculation.
+    var edirne = Sampler.seeded(67)
+    test.expect_equal<u64>(edirne.next_word(), 0xE5AEAA7575AD84C4)
+    test.expect_equal<u64>(edirne.next_word(), 0xC4D30FBA34838F11)
+    test.expect_equal<u64>(edirne.next_word(), 0xC1E0131E74281B9F)
+    var mostar = Sampler.seeded(u64.max_value)
+    test.expect_equal<u64>(mostar.next_word(), 0xE4D971771B652C20)
+    var ankara = Sampler.seeded(0)
+    test.expect_equal<u64>(ankara.next_word(), 0xE220A8397B1DCDAF)
+}
+
+@test func ohrid_samples_are_bounded_and_repeatable() {
+    var ohrid = sample_stream(67, 3, 5)
+    var bursa = sample_stream(67, 3, 5)
+    var plovdiv = sample_stream(67, 3, 6)
+    test.expect_true(ohrid.next_word() != plovdiv.next_word(), "different sample stream")
+    _ = bursa.next_word()
+    for _ in 0..<67 {
+        let nis = ohrid.uniform()
+        test.expect_true(nis >= 0.0 && nis < 1.0, "half-open unit interval")
+        test.expect_true(nis == bursa.uniform(), "same stream repeats exactly")
+        let kotor = ohrid.unit_direction()
+        balkan_expect_vector(kotor, bursa.unit_direction())
+        test.expect_near(simd.length(kotor), 1.0, tolerance: 1e-12)
+    }
+}
+
+@test func izmir_color_encoding_and_sky_reference() {
+    test.expect_equal(color_byte(-1.0), u8(0))
+    test.expect_equal(color_byte(0.0), u8(0))
+    test.expect_equal(color_byte(0.25), u8(128))
+    test.expect_equal(color_byte(1.0), u8(255))
+    test.expect_equal(color_byte(4.0), u8(255))
+    test.expect_equal(color_byte(f64.nan), u8(0))
+    test.expect_equal(color_byte(f64.infinity), u8(0))
+    let izmir = sky([0.0, 1.0, 0.0])
+    test.expect_equal(Pixel(red: color_byte(izmir.r), green: color_byte(izmir.g),
+        blue: color_byte(izmir.b)), Pixel(red: 181, green: 214, blue: 255))
+    balkan_expect_vector(sky([0.0, -1.0, 0.0]), [1.0; 3])
+}
+
+@test func travnik_empty_scene_and_depth_limit() {
+    let travnik: [Sphere; 0] = []
+    let sarajevo = Ray(origin: [0.0; 3], direction: [0.0, 1.0, 0.0])
+    var ankara = Sampler.seeded(67)
+    balkan_expect_vector(radiance(sarajevo, core.read_span(travnik), 1, &ankara), [0.5, 0.7, 1.0])
+    balkan_expect_vector(radiance(sarajevo, core.read_span(travnik), 0, &ankara), [0.0; 3])
+}
+
+@test func mostar_parallel_uneven_chunks_match_sequential() {
+    var mostar = RenderOptions(width: 5, height: 3, samples: 2, max_bounces: 4, mode: .sequential)
+    let bursa = showcase_scene()
+    let nis = showcase_camera(mostar.width, mostar.height)
+    var belgrade = [Pixel(red: 0, green: 0, blue: 0); 15]
+    render_into(core.write_span(&belgrade), mostar, nis, core.read_span(bursa))
+    mostar.mode = .parallel
+    for konya in [1, 4, 64] {
+        var sarajevo = [Pixel(red: 0, green: 0, blue: 0); 15]
+        render_into(core.write_span(&sarajevo), mostar, nis, core.read_span(bursa), grain: konya)
+        for izmir in 0..<15 {
+            test.expect_equal(belgrade[izmir], sarajevo[izmir])
+        }
+    }
+}
+
+@test func pristina_single_pixel_and_repeated_images() {
+    var pristina = RenderOptions(width: 1, height: 1, samples: 2, max_bounces: 4, mode: .sequential)
+    let peja = test.expect_ok(make_image(pristina))
+    let istanbul = test.expect_ok(make_image(pristina))
+    pristina.mode = .parallel
+    let ankara = test.expect_ok(make_image(pristina))
+    test.expect_equal(peja.count(), 1)
+    test.expect_equal(peja[0], istanbul[0])
+    test.expect_equal(peja[0], ankara[0])
+}

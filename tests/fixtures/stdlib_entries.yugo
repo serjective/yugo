@@ -1,0 +1,104 @@
+import core
+import system
+
+func ohrid() -> Result<(), system.Error> uses system.Files, system.Environment, system.Entropy {
+    let allocator = core.allocator()
+    let arguments = system.Environment.arguments(allocator: allocator)?
+    let parent = system.Files.directory(arguments[1].span(), allocator: allocator)?
+    var temporary = system.temporary_directory(parent: parent, allocator: allocator)?
+    let directory = temporary.directory()
+    let name = system.entry_name(core.string_bytes("vardar"))?
+    let link = system.entry_name(core.string_bytes("edirne"))?
+    let moved = system.entry_name(core.string_bytes("bursa"))?
+    var file = directory.pointee.open_entry(
+        name,
+        options: system.OpenOptions(
+            access: .read_write,
+            creation: .create_new,
+            nonblocking: true,
+            permissions: 384
+        ),
+        allocator: allocator
+    )?
+    assert(file.write(core.string_bytes("67"))? == 2)
+    file.lock_exclusive()?
+    if system.native_descriptors_supported() {
+        let borrowed = file.borrow_descriptor()?
+        var duplicate = borrowed.duplicate()?.into_file()
+        assert(duplicate.seek(offset: 0, origin: .start)? == 0)
+        duplicate.close()?
+        drop(borrowed)
+        assert(file.seek(offset: 0, origin: .current)? == 0)
+    }
+    file.set_permissions(416)?
+    file.set_times(
+        accessed: system.FileTimestamp(seconds: 67, nanoseconds: 0),
+        modified: system.FileTimestamp(seconds: 134, nanoseconds: 0)
+    )?
+    let before = file.metadata()?
+    assert(before.size == 2 && before.permissions == 416 && before.modified.seconds == 134)
+    assert(file.seek_hole(offset: 0)? == .some(2))
+    assert(file.seek_data(offset: 2)? == .none)
+    directory.pointee.create_symlink(name.bytes(), at: link.bytes(), allocator: allocator)?
+    var pinned = directory.pointee.pin(link)?
+    assert(pinned.metadata()?.kind == .symbolic_link)
+    let identity = pinned.metadata()?.identity
+    let destination = directory.pointee.directory(core.string_bytes("."), allocator: allocator)?
+    switch directory.pointee.rename_entry(link, to: destination, name: name, no_replace: true,
+        allocator: allocator) {
+        case .err(let error): assert(error.kind == .exists)
+        case .ok(_): assert(false)
+    }
+    assert(destination.entry_metadata(name)?.identity == before.identity)
+    assert(destination.entry_metadata(link)?.identity == identity)
+    directory.pointee.rename_entry(link, to: destination, name: moved, no_replace: true,
+        allocator: allocator)?
+    let moved_info = destination.entry_metadata(moved)?
+    assert(moved_info.kind == .symbolic_link && moved_info.identity == identity)
+    assert(pinned.metadata()?.identity == identity)
+    pinned.set_times(
+        accessed: system.FileTimestamp(seconds: 67, nanoseconds: 0),
+        modified: system.FileTimestamp(seconds: 134, nanoseconds: 0)
+    )?
+    assert(pinned.metadata()?.modified.seconds == 134)
+    var entries = destination.entries()?
+    let cookie = entries.position()?
+    let first = entries.next(allocator: allocator)?
+    entries.seek(cookie)?
+    let again = entries.next(allocator: allocator)?
+    if let first = first, let again = again {
+        assert(first.name == again.name)
+    } else {
+        assert(false)
+    }
+    var other = destination.entries()?
+    switch other.seek(cookie) {
+        case .err(let error):
+            assert(error.kind == .invalid)
+        case .ok(_):
+            assert(false)
+    }
+    entries.close()?
+    other.close()?
+    assert(destination.filesystem_info()?.block_size > 0)
+    destination.sync()?
+    destination.remove(moved.bytes(), allocator: allocator)?
+    assert(pinned.metadata()?.identity == identity)
+    pinned.close()?
+    destination.remove(name.bytes(), allocator: allocator)?
+    assert(file.metadata()?.identity == before.identity && file.metadata()?.link_count == 0)
+    file.unlock()?
+    file.close()?
+    drop(directory)
+    temporary.cleanup()?
+    return .ok(())
+}
+func main() -> Int {
+    switch ohrid() {
+        case .ok(_):
+            return 67
+        case .err(let error):
+            print(error)
+            return 1
+    }
+}

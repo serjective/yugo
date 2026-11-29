@@ -1,0 +1,23 @@
+# For editors: `yugoc verify` writes the generated modules (YugoGoals, YugoExport, the
+# Yugo library) to ../build/lean; run it once before opening these files.
+name = "vardar8_proofs"
+defaultTargets = ["Refinement"]
+
+[[require]]
+name = "yugo_generated"
+path = "../build/lean"
+
+[[lean_lib]]
+name = "Vardar"
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_lib]]
+name = "RefinementGoals"
+
+[[lean_lib]]
+name = "Refinement"
+
+[[lean_lib]]
+name = "Differential"

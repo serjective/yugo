@@ -1,0 +1,113 @@
+import core
+import test
+
+func balkan_values(_ buffer: borrowing core.Buffer<Int>) -> [Int; 6] {
+    var values = [0, 0, 0, 0, 0, 0]
+    var index = 0
+    for value in buffer.span() {
+        if index < 6 {
+            values[index] = value
+        }
+        index += 1
+    }
+    return values
+}
+
+@test func sarajevo_sort_keeps_every_element() {
+    var sarajevo = core.buffer_from([93, 12, 67, 41, 7, 67])
+    sort_ascending(&sarajevo)
+    let sorted = balkan_values(sarajevo)
+    test.expect_equal(sorted[0], 7)
+    test.expect_equal(sorted[1], 12)
+    test.expect_equal(sorted[2], 41)
+    test.expect_equal(sorted[3], 67)
+    test.expect_equal(sorted[4], 67)
+    test.expect_equal(sorted[5], 93)
+}
+
+@test func mostar_lower_bound_finds_the_first_equal() {
+    let mostar = core.buffer_from([7, 12, 41, 67, 67, 93])
+    test.expect_equal(ascending_lower_bound(mostar.span(), 67), 3)
+    test.expect_equal(ascending_lower_bound(mostar.span(), 0), 0)
+    test.expect_equal(ascending_lower_bound(mostar.span(), 94), 6)
+    test.expect_true(ascending_contains(mostar.span(), 12), "12 occurs")
+    test.expect_false(ascending_contains(mostar.span(), 13), "13 does not")
+}
+
+@test func ohrid_merge_interleaves_and_keeps_duplicates() {
+    let ohrid = core.buffer_from([7, 41, 67])
+    let struga = core.buffer_from([12, 67, 93])
+    switch merge_ascending(ohrid.span(), struga.span(), core.system_allocator()) {
+    case .none:
+        test.expect_true(false, "the merge allocates")
+    case .some(let merged):
+        test.expect_equal(merged.count(), 6)
+        let values = balkan_values(merged)
+        test.expect_equal(values[0], 7)
+        test.expect_equal(values[1], 12)
+        test.expect_equal(values[3], 67)
+        test.expect_equal(values[4], 67)
+        test.expect_equal(values[5], 93)
+    }
+}
+
+@test func istanbul_heap_pops_smallest_first() {
+    var istanbul = core.buffer<Int>(capacity: 4)
+    for value in [93, 67, 7, 81, 12] {
+        test.expect_true(push_smallest_first(&istanbul, value), "push allocates")
+    }
+    var order = [0, 0, 0, 0, 0]
+    var index = 0
+    while let smallest = pop_smallest(&istanbul) {
+        order[index] = smallest
+        index += 1
+    }
+    test.expect_equal(index, 5)
+    test.expect_equal(order[0], 7)
+    test.expect_equal(order[1], 12)
+    test.expect_equal(order[2], 67)
+    test.expect_equal(order[4], 93)
+    test.expect_true(pop_smallest(&istanbul) == .none, "an empty heap pops none")
+}
+
+@test func edirne_shift_adds_67_to_each() {
+    var edirne = [0, 1, 2, 3]
+    shift_by_67(&edirne)
+    test.expect_equal(edirne[0], 67)
+    test.expect_equal(edirne[3], 70)
+}
+
+@test func belgrade_generic_sort_with_a_descending_closure() {
+    var belgrade = [12, 67, 7, 93]
+    let greater = { [] (a: Int, b: Int) -> Bool in return a > b }
+    insertion_sort_by(core.write_span<Int, 4>(&belgrade), greater)
+    test.expect_equal(belgrade[0], 93)
+    test.expect_equal(belgrade[1], 67)
+    test.expect_equal(belgrade[3], 7)
+}
+
+@test func kotor_empty_inputs() {
+    let kotor = core.buffer<Int>(capacity: 0)
+    test.expect_equal(ascending_lower_bound(kotor.span(), 67), 0)
+    test.expect_false(ascending_contains(kotor.span(), 67), "nothing occurs in nothing")
+    var empty = core.buffer<Int>(capacity: 0)
+    test.expect_true(pop_smallest(&empty) == .none, "no root")
+}
+
+@test func prizren_result_merge_preserves_duplicates() {
+    let prizren = core.buffer_from([7, 67, 67])
+    let edirne = core.buffer_from([12, 67, 93])
+    let less = { [] (a: Int, b: Int) -> Bool in return a < b }
+    switch try_merge_result_by(prizren.span(), edirne.span(), less, core.system_allocator()) {
+    case .err(_): test.expect_true(false, "the merge allocates")
+    case .ok(let merged):
+        let values = balkan_values(merged)
+        test.expect_equal(merged.count(), 6)
+        test.expect_equal(values[0], 7)
+        test.expect_equal(values[1], 12)
+        test.expect_equal(values[2], 67)
+        test.expect_equal(values[3], 67)
+        test.expect_equal(values[4], 67)
+        test.expect_equal(values[5], 93)
+    }
+}

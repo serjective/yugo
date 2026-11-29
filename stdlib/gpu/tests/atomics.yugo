@@ -1,0 +1,58 @@
+import core
+import gpu
+import test
+
+@kernel
+func kayseri_histogram(_ t: gpu.ThreadInfo, _ values: ReadSpan<u32>, _ buckets: gpu.AtomicSpan<u32>) {
+    let i = Int(t.global_index.value)
+    guard i < values.count else { return }
+    let _ = buckets.fetch_add(Int(values[i] % 8), 1)
+}
+@kernel
+func sinop_first(_ t: gpu.ThreadInfo, _ winner: gpu.AtomicSpan<i32>) {
+    switch winner.compare_exchange(0, expected: -1, desired: i32(t.global_index.value)) {
+    case .ok(_): let _ = winner.fetch_add(1, 1)
+    case .err(_): return
+    }
+}
+@kernel
+func ordu_reverse(_ t: gpu.ThreadInfo, _ y: gpu.UnsafeGridWrite<i32>) {
+    let i = Int(t.global_index.value)
+    unsafe { y.write(y.count() - 1 - i, i32(i) * 67) }
+}
+
+@test func atomic_histograms_count_every_value() {
+    let device = test.expect_ok(gpu.Device.system())
+    var values = test.expect_ok(device.buffer<u32>(count: 1000))
+    var buckets = test.expect_ok(device.buffer<u32>(count: 8))
+    let w = values.write()
+    for i in 0..<1000 { w[i] = u32(i * 67) }
+    test.expect_ok(device.run(kayseri_histogram, grid: (1000, 1, 1), group: (128, 1, 1),
+        (values.read(), buckets.write())))
+    var expected: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..<1000 { expected[(i * 67) % 8] += 1 }
+    let b = buckets.read()
+    var total: u32 = 0
+    for k in 0..<8 {
+        test.expect_equal(b[k], expected[k])
+        total += b[k]
+    }
+    test.expect_equal(total, 1000)
+}
+@test func compare_exchange_has_one_winner() {
+    let device = test.expect_ok(gpu.Device.system())
+    var winner = test.expect_ok(device.buffer<i32>(count: 2))
+    let w = winner.write()
+    w[0] = -1
+    test.expect_ok(device.run(sinop_first, grid: (256, 1, 1), group: (64, 1, 1), winner.write()))
+    let r = winner.read()
+    test.expect_true(r[0] >= 0 && r[0] < 256, "the winner is a thread")
+    test.expect_equal(r[1], 1)
+}
+@test func unsafe_grid_writes_reach_any_index() {
+    let device = test.expect_ok(gpu.Device.system())
+    var ys = test.expect_ok(device.buffer<i32>(count: 67))
+    test.expect_ok(device.run(ordu_reverse, grid: (67, 1, 1), group: (32, 1, 1), ys.write()))
+    let r = ys.read()
+    for i in 0..<67 { test.expect_equal(r[66 - i], i32(i) * 67) }
+}

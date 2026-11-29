@@ -1,0 +1,207 @@
+import core
+import test
+
+noncopyable struct Kamen {
+    let tezina: Int
+}
+
+@test func buffer_appends_and_indexes() {
+    var bafer = core.buffer<Int>(capacity: 2)
+    test.expect_equal(bafer.count(), 0)
+    test.expect_true(bafer.capacity() >= 2, "the requested capacity")
+    bafer.append(60)
+    bafer.append(7)
+    bafer.append(67)
+    test.expect_equal(bafer.count(), 3)
+    test.expect_equal(bafer.at(0).pointee + bafer.at(1).pointee, bafer.at(2).pointee)
+    test.expect_equal(bafer.span().count, 3)
+}
+@test func buffer_mutates_through_views() {
+    var bafer = core.buffer_from([1, 2, 3])
+    bafer.at_mut(0).pointee = 60
+    let pisanje = bafer.mutable_span()
+    pisanje[1] = 7
+    test.expect_equal(bafer.at(0).pointee + bafer.at(1).pointee, 67)
+}
+@test func buffer_pops_from_the_end() {
+    var bafer = core.buffer_from([6, 7])
+    test.expect_equal(test.expect_some(bafer.pop()), 7)
+    test.expect_equal(test.expect_some(bafer.pop()), 6)
+    test.expect_none(bafer.pop())
+    test.expect_equal(bafer.count(), 0)
+}
+@test func buffer_holds_move_only_values() {
+    var kamenje = core.buffer<Kamen>(capacity: 0)
+    kamenje.append(Kamen(tezina: 60))
+    kamenje.append(Kamen(tezina: 7))
+    test.expect_equal(kamenje.at(0).pointee.tezina + kamenje.at(1).pointee.tezina, 67)
+    let zadnji = test.expect_some(kamenje.pop())
+    test.expect_equal(zadnji.tezina, 7)
+}
+@test func buffer_reserves_without_shrinking() {
+    var bafer = core.buffer<Int>(capacity: 0)
+    test.expect_true(bafer.try_reserve(capacity: 67), "reserve 67")
+    test.expect_true(bafer.capacity() >= 67, "capacity after reserve")
+    let prije = bafer.capacity()
+    test.expect_true(bafer.try_reserve(capacity: 1), "a smaller reserve")
+    test.expect_equal(bafer.capacity(), prije)
+}
+@test func buffer_try_append_returns_the_value_without_memory() {
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<[Int; 16]>(capacity: 0, allocator: allocator))
+    var dodano = 0
+    var pun = false
+    while !pun && dodano < 100 {
+        switch bafer.try_append([dodano; 16]) {
+        case .ok(_):
+            dodano += 1
+        case .err(let vraceno):
+            test.expect_equal(vraceno[15], dodano)
+            pun = true
+        }
+    }
+    test.expect_true(dodano < 100, "the arena runs out")
+    test.expect_equal(bafer.count(), dodano)
+    test.expect_false(bafer.try_reserve(capacity: 1000), "reserving beyond the arena")
+    test.expect_none(core.try_buffer<[Int; 16]>(capacity: 1000, allocator: allocator))
+}
+@test func buffer_reports_its_allocator() {
+    let arena = core.arena(capacity: 4096)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<Int>(capacity: 4, allocator: allocator))
+    bafer.append(67)
+    let isti = bafer.allocator()
+    var drugi = test.expect_some(core.try_buffer<Int>(capacity: 1, allocator: isti))
+    drugi.append(1)
+    drop(bafer)
+    drop(drugi)
+    test.expect_true(core.reset_arena(arena), "both buffers were released")
+}
+@test func array_is_a_frozen_buffer() {
+    var bafer = core.buffer<Int>(capacity: 0)
+    bafer.append(60)
+    bafer.append(7)
+    let niz = core.freeze(consume bafer)
+    test.expect_equal(niz.count(), 2)
+    test.expect_equal(niz.at(0).pointee + niz.at(1).pointee, 67)
+    test.expect_equal(niz.span()[1], 7)
+    let kopija = niz
+    test.expect_equal(kopija.at(1).pointee, 7)
+}
+@test func array_from_and_copy_to_buffer() {
+    let niz = core.array_from([6, 7])
+    var bafer = core.copy_to_buffer(niz)
+    bafer.append(67)
+    test.expect_equal(bafer.count(), 3)
+    test.expect_equal(niz.count(), 2)
+    let sistem = core.system_allocator()
+    let drugi = test.expect_some(core.try_copy_to_buffer(niz, allocator: sistem))
+    test.expect_equal(drugi.at(1).pointee, 7)
+    let tijesno = core.arena(capacity: 16)
+    test.expect_none(core.try_copy_to_buffer(core.array_from([67; 64]), allocator: core.arena_allocator(tijesno)))
+}
+@test func try_freeze_succeeds_with_memory() {
+    let bafer = core.buffer_from([67])
+    let niz = test.expect_ok(core.try_freeze(consume bafer))
+    test.expect_equal(niz.at(0).pointee, 67)
+}
+@test(traps: "out of bounds") func buffer_indexing_is_checked() {
+    let bafer = core.buffer_from([1, 2])
+    let i = 2
+    print(bafer.at(i).pointee)
+}
+@test func subscripts_read_and_write_buffers() {
+    var bafer = core.buffer_from([1, 2, 3])
+    bafer[0] = 60
+    bafer[1] += 5
+    bafer[2] = bafer[0] + bafer[1]
+    test.expect_equal(bafer[2], 67)
+    test.expect_equal(bafer[bafer.count() - 1], 67)
+    let i = u8(1)
+    test.expect_equal(bafer[i], 7)
+    let pogled = borrow bafer[0]
+    test.expect_equal(pogled.pointee, 60)
+}
+@test func subscripts_read_arrays() {
+    let niz = core.array_from([60, 7])
+    test.expect_equal(niz[0] + niz[1], 67)
+}
+@test func contiguous_collections_slice() {
+    let niz = core.array_from([1, 60, 7, 2])
+    let sredina = niz[1..<3]
+    test.expect_equal(sredina[0] + sredina[1], 67)
+    var bafer = core.buffer_from([0, 0, 0])
+    let pisanje = inout bafer[1...]
+    pisanje[0] = 60
+    pisanje[1] = 7
+    test.expect_equal(bafer[1] + bafer[2], 67)
+    test.expect_equal(bafer[..<1].count, 1)
+}
+@test(traps: "out of bounds") func buffer_subscripts_are_checked() {
+    var bafer = core.buffer_from([1, 2])
+    let i = 2
+    bafer[i] = 67
+}
+@test func buffers_compare_hash_and_print() {
+    test.expect_equal(core.buffer_from([6, 7]), core.buffer_from([6, 7]))
+    test.expect_not_equal(core.buffer_from([6, 7]), core.buffer_from([6]))
+    test.expect_equal(core.array_from([6, 7]), core.array_from([6, 7]))
+    var skup = core.hash_set<core.Buffer<Int>>(capacity: 0)
+    let _ = skup.insert(core.buffer_from([1, 2]))
+    test.expect_true(skup.contains(core.buffer_from([1, 2])), "buffers key sets")
+    test.expect_equal(tekst(core.buffer_from([6, 7])), doslovno("[6, 7]"))
+    test.expect_equal(tekst(core.array_from([6, 7])), doslovno("[6, 7]"))
+}
+@test func equal_collections_hash_equally() {
+    let seed = core.HashSeed(low: 67, high: 7)
+    var prvi = core.hasher(seed)
+    core.buffer_from([6, 7]).hash_into(&prvi)
+    var drugi = core.hasher(seed)
+    core.array_from([6, 7]).hash_into(&drugi)
+    test.expect_equal(prvi.finish(), drugi.finish())
+}
+@test func buffer_truncates_and_clears_keeping_capacity() {
+    var bafer = core.buffer_from([6, 7, 60, 67])
+    let kapacitet = bafer.capacity()
+    bafer.truncate(count: 67)
+    test.expect_equal(bafer.count(), 4)
+    bafer.truncate(count: 2)
+    test.expect_equal(bafer.count(), 2)
+    test.expect_equal(bafer.at(0).pointee * 10 + bafer.at(1).pointee, 67)
+    bafer.clear()
+    test.expect_equal(bafer.count(), 0)
+    test.expect_equal(bafer.capacity(), kapacitet)
+    bafer.append(67)
+    test.expect_equal(bafer.at(0).pointee, 67)
+}
+@test func buffer_truncate_destroys_move_only_values() {
+    var kamenje = core.buffer<Kamen>(capacity: 3)
+    kamenje.append(Kamen(tezina: 60))
+    kamenje.append(Kamen(tezina: 7))
+    kamenje.append(Kamen(tezina: 67))
+    kamenje.truncate(count: 1)
+    test.expect_equal(kamenje.count(), 1)
+    test.expect_equal(kamenje.at(0).pointee.tezina, 60)
+    kamenje.clear()
+    test.expect_none(kamenje.pop())
+}
+@test(traps: "negative buffer count") func buffer_truncate_rejects_negative_counts() {
+    var bafer = core.buffer_from([67])
+    bafer.truncate(count: -1)
+}
+@test func buffer_repeating_holds_copies() {
+    let nule = core.buffer_repeating(u8(0), count: 67)
+    test.expect_equal(nule.count(), 67)
+    test.expect_equal(nule.capacity(), 67)
+    var zbir = 0
+    for bajt in nule.span() { zbir += Int(bajt) }
+    test.expect_equal(zbir, 0)
+    let sedmice = core.buffer_repeating(67, count: 2)
+    test.expect_equal(sedmice.at(0).pointee + sedmice.at(1).pointee, 134)
+    test.expect_equal(core.buffer_repeating(67, count: 0).count(), 0)
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    test.expect_none(core.try_buffer_repeating(67, count: -1, allocator: allocator))
+    test.expect_none(core.try_buffer_repeating(67, count: 1000, allocator: allocator))
+}

@@ -1,0 +1,73 @@
+import core
+import sync
+import system
+
+// Capability effects. Functions name the services they need with `uses`;
+// callers decide who provides them. Here a lease service reads the clock and draws a token
+// from entropy, and records an audit line through an effect of its own. main provides a
+// clock it controls, so the output is the same on every run; entropy comes from the OS
+// handler that main receives by default.
+
+// An effect of our own: where audit records go.
+effect Audit {
+    mutating func record(_ seconds: Int)
+}
+struct CountingAudit: Audit {
+    var records: Int
+    var last_seconds: Int
+    mutating func record(_ seconds: Int) {
+        self.records += 1
+        self.last_seconds = seconds
+    }
+}
+
+// A clock stopped at one second, which this example moves by providing another.
+struct StoppedClock: system.Clock {
+    let seconds: Int
+    func monotonic() -> Result<system.Time, system.Error> {
+        return .ok(system.Time(seconds: self.seconds, nanoseconds: 0))
+    }
+    func wall() -> Result<system.Time, system.Error> { return self.monotonic() }
+    func sleep(seconds: Int, nanoseconds: Int) -> Result<(), system.Error> { return .ok(()) }
+    func share() -> sync.Shared<any system.Clock & Send & Sync> {
+        return sync.Shared<any system.Clock & Send & Sync>(sync.shared(StoppedClock(seconds: self.seconds)))
+    }
+}
+
+struct Lease {
+    let token: UInt
+    let granted: Int
+}
+func now() -> Int uses system.Clock {
+    switch system.Clock.monotonic() {
+    case .ok(let time): return time.seconds
+    case .err(_): return 0
+    }
+}
+func grant() -> Lease uses system.Clock, system.Entropy, Audit {
+    var bytes: [u8; 8] = [0; 8]
+    _ = system.Entropy.fill(core.write_span(&bytes))
+    var token: UInt = 0
+    for i in 0..<8 { token = (token << 8) | UInt(bytes[i]) }
+    let lease = Lease(token: token, granted: now())
+    Audit.record(lease.granted)
+    return lease
+}
+func expired(_ lease: borrowing Lease, ttl: Int) -> Bool uses system.Clock {
+    return now() - lease.granted >= ttl
+}
+
+func main() -> Int {
+    var audit = CountingAudit(records: 0, last_seconds: 0)
+    var answer = 0
+    provide system.Clock = StoppedClock(seconds: 60), Audit = &audit {
+        let lease = grant()
+        print(expired(lease, ttl: 7)) // false
+        provide system.Clock = StoppedClock(seconds: 67) {
+            print(expired(lease, ttl: 7)) // true
+            answer = now()
+        }
+    }
+    print(audit.records) // 1
+    return answer
+}

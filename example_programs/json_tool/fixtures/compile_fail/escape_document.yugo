@@ -1,0 +1,7 @@
+import json
+
+func belgrade_escape(_ belgrade: json.Document) -> json.ValueView from () {
+    return belgrade.root()
+}
+
+func main() {}

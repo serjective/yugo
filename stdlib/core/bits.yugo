@@ -1,0 +1,29 @@
+import builtin
+
+public const func count_ones<T: Integer>(_ value: T) -> Int {
+    return builtin.raw_count_ones<T>(value)
+}
+
+public const func leading_zeros<T: Integer>(_ value: T) -> Int {
+    return builtin.raw_leading_zeros<T>(value)
+}
+
+public const func trailing_zeros<T: Integer>(_ value: T) -> Int {
+    return builtin.raw_trailing_zeros<T>(value)
+}
+
+public const func byte_swap<T: Integer>(_ value: T) -> T {
+    return builtin.raw_byte_swap<T>(value)
+}
+
+public const func rotate_left<T: Integer>(_ value: T, by amount: Int) -> T {
+    return builtin.raw_rotate_left<T>(value, amount)
+}
+
+public const func rotate_right<T: Integer>(_ value: T, by amount: Int) -> T {
+    return builtin.raw_rotate_right<T>(value, amount)
+}
+
+public const func is_power_of_two<T: Integer>(_ value: T) -> Bool {
+    return value > 0 && builtin.raw_count_ones<T>(value) == 1
+}

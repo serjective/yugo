@@ -1,0 +1,232 @@
+import core
+import text
+import system
+import test
+import builtin
+
+// The directory name keeps these tests out of the modules a build script can import.
+
+func lines(_ values: [StaticString; 4]) -> core.Buffer<text.String> {
+    var result = core.buffer<text.String>(capacity: 4)
+    for i in 0..<4 {
+        if text.bytes(text.literal(values[i])).count > 0 { result.append(string(values[i])) }
+    }
+    return consume result
+}
+func has_text(_ haystack: borrowing text.String, _ needle: StaticString) -> Bool {
+    switch text.find(haystack.view(), text.literal(needle), from: 0, allocator: core.allocator()) {
+    case .ok(let found): return switch found { case .some(_): true; case .none: false }
+    case .err(_): return false
+    }
+}
+func scratch() -> system.Directory uses system.Files {
+    let path = test.scratch_path("")
+    switch system.Files.directory(text.bytes(path.view()), allocator: core.allocator()) {
+    case .ok(let directory): return consume directory
+    case .err(_): builtin.trap("the scratch directory cannot be opened")
+    }
+}
+func ohrid_builder(_ arguments: [StaticString; 4]) -> Builder uses system.Files {
+    return builder_with(lines(arguments), path: string("/no/such/bin:/bin"), root: scratch())
+}
+
+@test func ohrid_text_quotes_and_unquotes() {
+    let lake = string("ohrid \"67\" \\ \u{1}")
+    test.expect_equal(quote(lake), string("\"ohrid \\\"67\\\" \\\\ \\u0001\""))
+    test.expect_equal(unquoted(quote(lake)), lake)
+}
+
+@test func prespa_specs_serialize_in_the_order_keys_are_first_set() {
+    let spec = program("prespa", "main.yugo").flag("-g").optimization(1).flag("-O")
+        .optimization(2)
+        .env("VARDAR", "67")
+        .manual()
+    test.expect_equal(object(spec.properties(), string("")), string(
+        "{\"kind\":\"yugo-executable\",\"name\":\"prespa\",\"sources\":[\"main.yugo\"],\"flags\":[\"-g\",\"-O\"],\"optimization\":\"2\",\"environment\":{\"VARDAR\":\"67\"},\"default\":false}"))
+}
+
+@test func skopje_defaults_come_before_a_spec_and_outputs_follow_the_kind() {
+    var b = ohrid_builder(["target=x86_64-linux-gnu", "profile=release", "", ""])
+    b.defaults(program_defaults().flags(["-Werror"]).optimization(0))
+    b.defaults(native_defaults().define("BALKAN=1"))
+    let skopje = b.add(program("skopje", "main.yugo").flag("-g").optimization(2))
+    let _ = b.add(shared_library("vardar").source("vardar.c"))
+    let _ = b.add(pkg_config("struga", package: "struga").variables(["libdir"]))
+    let _ = b.add(bindings("ankara", header: "ankara.h"))
+    let document = b.document()
+    test.expect_true(has_text(document,
+        "{\"kind\":\"yugo-executable\",\"name\":\"skopje\",\"flags\":[\"-Werror\",\"-g\"],\"optimization\":\"2\",\"sources\":[\"main.yugo\"],\"outputs\":[\"skopje\"]}"),
+        "program defaults")
+    test.expect_true(has_text(document,
+        "{\"kind\":\"shared-library\",\"name\":\"vardar\",\"defines\":[\"BALKAN=1\"],\"sources\":[\"vardar.c\"],\"outputs\":[\"libvardar.so\"]}"),
+        "native defaults and a Linux suffix")
+    test.expect_true(has_text(document,
+        "\"outputs\":[\"cflags.rsp\",\"links.rsp\",\"identity.json\",\"variables.txt\"]"),
+        "pkg-config variables")
+    test.expect_true(has_text(document,
+        "\"outputs\":[\"bindings/ankara.yugo\",\"helpers.c\",\"metadata.json\"]"), "bindings")
+    test.expect_equal(text_of(skopje), string("{artifact:skopje}"))
+    test.expect_equal(text_of(skopje.output(1)), string("{artifact:skopje:1}"))
+    test.expect_equal(text_of(skopje.directory()), string("{artifact:skopje:dir}"))
+    test.expect_equal(text_of(skopje.published()), string("{published:skopje}"))
+    test.expect_true(b.is_release(), "the release profile")
+}
+
+@test func bitola_options_take_the_last_value_and_report_bad_ones() {
+    var b = ohrid_builder(["lake=ohrid", "lake=prespa", "strict=yes", "runner=qemu"])
+    test.expect_equal(b.string_option("lake", default_value: "dojran"), string("prespa"))
+    test.expect_equal(b.string_option("river", default_value: "vardar"), string("vardar"))
+    test.expect_false(b.bool_option("strict", default_value: false), "a bad value keeps the default")
+    test.expect_equal(b.error_count(), 1)
+    test.expect_equal(b.choice_option("lake", default_value: "ohrid", choices: ["ohrid", "dojran"]),
+        string("ohrid"))
+    test.expect_equal(b.error_count(), 2)
+    let runner = b.list_option("runner")
+    test.expect_equal(runner.count(), 1)
+    test.expect_equal(runner[0], string("qemu"))
+    test.expect_true(has_text(b.document(), "\"errors\":[\"build option 'strict' must be true or false, not 'yes'\""),
+        "errors reach the graph")
+}
+
+@test func izmir_unit_tests_become_runner_command_lines() {
+    var b = ohrid_builder(["", "", "", ""])
+    b.defaults(test_defaults().timeout(seconds: 30).label("turkish"))
+    b.add_test(unit_tests("izmir", "izmir.test.yugo").interpret().module_roots(["src"])
+        .frameworks(["Metal"])
+        .expect_exit(67))
+    test.expect_true(has_text(b.document(),
+        "{\"arguments\":[\"{yugoc}\",\"__build-compile\",\"{root}/yugo.toml\",\"--test\",\"--interpret\",\"--profile={profile}\",\"--target={target}\",\"-I\",\"src\",\"--link-object\",\"-framework\",\"--link-object\",\"Metal\",\"izmir.test.yugo\"],\"name\":\"izmir\",\"timeout-ms\":30000,\"labels\":[\"turkish\"],\"expected-exit\":67}"),
+        "the suite")
+}
+
+@test func mostar_suites_skip_or_fail_with_a_reason() {
+    let skipped = test("mostar", "true").skip_unless(false, "no bridge")
+    test.expect_equal(object(skipped.properties(), string("")), string(
+        "{\"name\":\"mostar\",\"arguments\":[\"true\"],\"enabled\":false,\"required\":false,\"unavailable\":\"no bridge\"}"))
+    let kept = test("mostar", "true").skip_unless(true, "no bridge").require(true, "no bridge")
+    test.expect_equal(object(kept.properties(), string("")),
+        string("{\"name\":\"mostar\",\"arguments\":[\"true\"]}"))
+}
+
+@test func kotor_segments_match_like_shell_patterns() {
+    test.expect_true(segment_matches(text.bytes(text.literal("*.yugo")), text.bytes(text.literal("kotor.yugo"))), "star")
+    test.expect_true(segment_matches(text.bytes(text.literal("?.c")), text.bytes(text.literal("a.c"))), "question")
+    test.expect_true(segment_matches(text.bytes(text.literal("a*b*c")), text.bytes(text.literal("abxbc"))), "backtracking")
+    test.expect_false(segment_matches(text.bytes(text.literal("a*b*c")), text.bytes(text.literal("abxbd"))), "no match")
+}
+
+@test func sarajevo_globs_walk_below_the_root() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let root = scratch()
+    root.create_directory(text.bytes(text.literal("shaders")), allocator: allocator)?
+    root.create_directory(text.bytes(text.literal("shaders/deep")), allocator: allocator)?
+    root.create_directory(text.bytes(text.literal("shaders/.hidden")), allocator: allocator)?
+    let names: [StaticString; 3] = ["shaders/a.shader_test", "shaders/deep/b.shader_test",
+        "shaders/.hidden/c.shader_test"]
+    for i in 0..<3 {
+        let options = system.OpenOptions(access: .write, creation: .create, truncate: true)
+        var file = root.open(text.bytes(text.literal(names[i])), options: options, allocator: allocator)?
+        file.close()?
+    }
+    let base = test.scratch_path("")
+    var arguments = core.buffer<text.String>(capacity: 1)
+    arguments.append(concat(string("root="), base))
+    var b = builder_with(consume arguments, path: string(""), root: consume root)
+    let found = b.glob("shaders/**/*.shader_test")
+    test.expect_equal(found.count(), 2)
+    test.expect_equal(found[0], string("shaders/a.shader_test"))
+    test.expect_equal(found[1], string("shaders/deep/b.shader_test"))
+    test.expect_true(b.exists("shaders/deep"), "a directory exists")
+    test.expect_false(b.exists("shaders/none"), "a missing file")
+    let _ = b.glob("/etc/*")
+    let _ = b.glob("shaders/../x")
+    test.expect_equal(b.error_count(), 2)
+    return .ok(())
+}
+
+@test func edirne_programs_are_found_on_the_path() {
+    let b = ohrid_builder(["", "", "", ""])
+    switch b.find_program("sh") {
+    case .some(let sh): test.expect_equal(sh, string("/bin/sh"))
+    case .none: test.fail("sh is in /bin")
+    }
+    switch b.find_program("no-such-tool-67") {
+    case .some(_): test.fail("no such tool")
+    case .none: ()
+    }
+}
+
+@test func vardar_command_defaults_apply_to_commands_and_can_be_undone() {
+    var b = ohrid_builder(["", "", "", ""])
+    b.defaults(command_defaults().console().uncached().manual())
+    b.defaults(native_defaults().deployment_target("14.0"))
+    b.defaults(test_defaults().serial())
+    let _ = b.add(command("ohrid", "/bin/true"))
+    let _ = b.add(command("prespa", "/bin/true").manual(false))
+    let skopje = b.add(native_object("skopje", "skopje.c"))
+    let _ = b.add(archive("skopje_archive").source(skopje))
+    b.add_test(test("struga", "true").serial(false))
+    let document = b.document()
+    test.expect_true(has_text(document,
+        "{\"kind\":\"command\",\"name\":\"ohrid\",\"console\":true,\"cache\":false,\"default\":false,\"arguments\":[\"/bin/true\"]}"),
+        "command defaults")
+    test.expect_true(has_text(document, "\"name\":\"prespa\",\"console\":true,\"cache\":false,\"default\":true"),
+        "manual(false) undoes the default")
+    test.expect_true(has_text(document,
+        "{\"kind\":\"archive\",\"name\":\"skopje_archive\",\"sources\":[\"{artifact:skopje}\"],\"outputs\":[\"libskopje_archive.a\"]}"),
+        "archives take no native defaults")
+    test.expect_true(has_text(document, "{\"name\":\"struga\",\"serial\":false,\"arguments\":[\"true\"]}"),
+        "serial(false) undoes the default")
+}
+
+@test func ankara_computed_lists_and_pairs_extend_specs() {
+    var found = core.buffer<text.String>(capacity: 2)
+    found.append(string("src/a.c"))
+    found.append(string("src/b.m"))
+    var b = ohrid_builder(["", "", "", ""])
+    let library = b.add(native_library("ankara").all_sources(found).all_flags(found))
+    let generated = b.add(bindings("ankara_bindings", header: "ankara.h").module_name("ankara").includes(["include"]))
+    b.add_test(test("ankara_run", "python3")
+        .arg_pair("--library", library)
+        .all_args(found)
+        .all_labels(found)
+        .runner_word("qemu")
+        .all_runner(found)
+        .skip("no bridge"))
+    let _ = b.add(command("ankara_check", "python3").input_args(["check.py"]).all_inputs(found))
+    b.add_test(unit_tests("ankara_units", "ankara.test.yugo").runtime("{runtime}").bindings(generated))
+    let document = b.document()
+    test.expect_true(has_text(document, "\"sources\":[\"src/a.c\",\"src/b.m\"],\"flags\":[\"src/a.c\",\"src/b.m\"]"),
+        "computed sources and flags")
+    test.expect_true(has_text(document,
+        "\"outputs\":[\"bindings/ankara.yugo\",\"helpers.c\",\"metadata.json\"]"), "the bindings module name")
+    test.expect_true(has_text(document,
+        "{\"name\":\"ankara_run\",\"arguments\":[\"python3\",\"--library\",\"{artifact:ankara}\",\"src/a.c\",\"src/b.m\"],\"labels\":[\"src/a.c\",\"src/b.m\"],\"runner\":[\"qemu\",\"src/a.c\",\"src/b.m\"],\"enabled\":false,\"required\":false,\"unavailable\":\"no bridge\"}"),
+        "the suite")
+    test.expect_true(has_text(document,
+        "{\"kind\":\"command\",\"name\":\"ankara_check\",\"arguments\":[\"python3\",\"check.py\"],\"inputs\":[\"check.py\",\"src/a.c\",\"src/b.m\"]}"),
+        "input arguments")
+    test.expect_true(has_text(document,
+        "\"--target={target}\",\"--runtime\",\"{runtime}\",\"-I\",\"{artifact:ankara_bindings:dir}\",\"ankara.test.yugo\"]"),
+        "unit tests link the runtime")
+}
+
+@test func nis_options_may_be_unset_and_programs_required() {
+    var b = ohrid_builder(["lake=ohrid", "", "", ""])
+    switch b.optional_option("lake") {
+    case .some(let lake): test.expect_equal(lake, string("ohrid"))
+    case .none: test.fail("lake is set")
+    }
+    switch b.optional_option("river") {
+    case .some(_): test.fail("river is unset")
+    case .none: ()
+    }
+    test.expect_equal(b.string_option("output", default_value: b.publish_directory()), string("{publish}"))
+    test.expect_equal(text_of(b.root()), string("{root}"))
+    test.expect_equal(text_of(b.build_directory()), string("{build}"))
+    test.expect_equal(b.require_program("sh"), string("/bin/sh"))
+    test.expect_equal(b.error_count(), 0)
+    test.expect_equal(b.require_program("no-such-tool-67"), string("no-such-tool-67"))
+    test.expect_true(has_text(b.document(), "\"errors\":[\"the build needs 'no-such-tool-67', which is not in PATH\"]"),
+        "a missing required program")
+}

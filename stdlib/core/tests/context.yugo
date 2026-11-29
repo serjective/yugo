@@ -1,0 +1,154 @@
+import core
+import sync
+import task
+import test
+
+struct Kayit: core.ConsoleWriter {
+    let output: sync.Atomic<Int>
+    let errors: sync.Atomic<Int>
+    func write(_ stream: core.ConsoleStream, _ bytes: ReadSpan<u8>) {
+        switch stream {
+        case .output: _ = self.output.fetch_add(bytes.count, ordering: .relaxed)
+        case .error: _ = self.errors.fetch_add(bytes.count, ordering: .relaxed)
+        }
+    }
+}
+func kayit() -> sync.Shared<Kayit> {
+    return sync.shared(Kayit(output: sync.atomic(0), errors: sync.atomic(0)))
+}
+struct Defter: core.Logger {
+    let least: core.LogLevel
+    let written: sync.Atomic<Int>
+    func enabled(_ level: core.LogLevel) -> Bool { return level >= self.least }
+    func write(_ level: core.LogLevel, _ text: ReadSpan<u8>) {
+        _ = self.written.fetch_add(text.count, ordering: .relaxed)
+    }
+}
+// Formatting this would show up in the count: a disabled level must not format it.
+struct Pahali: core.Format {
+    let formatted: sync.Shared<sync.Atomic<Int>>
+    func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        _ = self.formatted.pointee.fetch_add(1, ordering: .relaxed)
+        return sink.put(core.string_bytes("pahali"))
+    }
+}
+
+func breaks_out_of_arena(_ arena: borrowing Arena) -> Int {
+    var kept = 0
+    for i in 0..<10 {
+        provide core.Alloc = core.arena_allocator(arena) {
+            let owner = sync.shared(i)
+            if i == 2 { break }
+            kept += owner.pointee
+        }
+    }
+    return kept
+}
+func returns_from_arena(_ arena: borrowing Arena) -> Int {
+    provide core.Alloc = core.arena_allocator(arena) {
+        let owner = sync.shared(66)
+        return owner.pointee
+    }
+}
+@test func the_allocator_is_restored_on_break_and_return() {
+    let arena = core.arena(capacity: 4096)
+    test.expect_equal(breaks_out_of_arena(arena) + returns_from_arena(arena), 67)
+    test.expect_true(core.reset_arena(arena), "the arena holds nothing")
+    let outside = sync.shared(67)
+    test.expect_true(core.reset_arena(arena), "the system allocator made it")
+    test.expect_equal(outside.pointee, 67)
+}
+@test func owners_keep_their_allocator_after_the_block() {
+    let arena = core.arena(capacity: 4096)
+    var escaped: Optional<sync.Shared<Int>> = .none
+    provide core.Alloc = core.arena_allocator(arena) {
+        escaped = .some(sync.shared(67))
+    }
+    test.expect_false(core.reset_arena(arena), "the owner is still live in the arena")
+    test.expect_equal(test.expect_some(escaped).pointee, 67)
+    escaped = .none
+    test.expect_true(core.reset_arena(arena), "the owner was released")
+}
+@test func inner_provides_shadow_outer_ones() {
+    let disari = kayit()
+    let iceri = kayit()
+    provide core.Console = core.console(Kayit(output: sync.atomic(0), errors: sync.atomic(0))) {
+        provide core.Console = sync.Shared<any core.ConsoleWriter & Send & Sync>(disari) {
+            print(6)
+            provide core.Console = sync.Shared<any core.ConsoleWriter & Send & Sync>(iceri) {
+                print(67)
+            }
+            print(7)
+        }
+    }
+    test.expect_equal(disari.pointee.output.load(ordering: .relaxed), 4)
+    test.expect_equal(iceri.pointee.output.load(ordering: .relaxed), 3)
+}
+@test func disabled_levels_are_never_formatted() {
+    let defter = sync.shared(Defter(least: .warning, written: sync.atomic(0)))
+    let formatted = sync.shared(sync.atomic(0))
+    provide core.Log = sync.Shared<any core.Logger & Send & Sync>(defter) {
+        core.log(.debug, Pahali(formatted: formatted))
+        core.log(.info, Pahali(formatted: formatted))
+        core.log(.error, Pahali(formatted: formatted))
+    }
+    test.expect_equal(formatted.pointee.load(ordering: .relaxed), 1)
+    test.expect_equal(defter.pointee.written.load(ordering: .relaxed), 6)
+}
+@test func the_default_log_writes_warnings_to_the_error_stream() {
+    let capture = kayit()
+    provide core.Console = sync.Shared<any core.ConsoleWriter & Send & Sync>(capture) {
+        core.log(.info, "skopje")
+        core.log(.warning, "skopje")
+        core.log(.error, "ohrid")
+    }
+    test.expect_equal(capture.pointee.errors.load(ordering: .relaxed), 16 + 13)
+    test.expect_equal(capture.pointee.output.load(ordering: .relaxed), 0)
+}
+
+func izmir(_ n: Int) -> Int {
+    print(n)
+    return n
+}
+@test func threads_start_with_the_spawners_handlers() {
+    let capture = kayit()
+    provide core.Console = sync.Shared<any core.ConsoleWriter & Send & Sync>(capture) {
+        let a = core.spawn(izmir, 60)
+        let b = test.expect_ok(core.try_spawn(izmir, 7))
+        let c = core.spawn_closure({ [] consuming () -> Int in print(1); return 1 })
+        let total = core.join(consume a) + core.join(consume b) + core.join(consume c)
+        let base = 0
+        let d = core.scoped_spawn({ [v = borrow base] consuming () -> Int in
+            print(v.pointee)
+            return 0 })
+        _ = core.join_scoped(consume d)
+        test.expect_equal(total, 68)
+    }
+    test.expect_equal(capture.pointee.output.load(ordering: .relaxed), 3 + 2 + 2 + 2)
+    let e = core.spawn_closure({ [] consuming () -> Bool in return core.console_installed() })
+    test.expect_false(core.join(consume e), "the console stayed with its block")
+}
+
+async func antalya(_ n: Int) -> Int {
+    await task.yield_now()
+    print(n)
+    return n
+}
+async func installed() -> Bool {
+    await task.yield_now()
+    return core.console_installed()
+}
+@test func tasks_run_with_the_spawners_handlers() {
+    let capture = kayit()
+    let bazen = task.executor(threads: 2)
+    var local = task.local_executor()
+    provide core.Console = sync.Shared<any core.ConsoleWriter & Send & Sync>(capture) {
+        let handle = bazen.spawn(antalya(60))
+        test.expect_equal(test.expect_some(task.block_on(consume handle)), 60)
+        local.spawn(antalya(7))
+    }
+    local.run()
+    let outside = bazen.spawn(installed())
+    test.expect_false(test.expect_some(task.block_on(consume outside)), "spawned without a console")
+    test.expect_equal(capture.pointee.output.load(ordering: .relaxed), 3 + 2)
+}

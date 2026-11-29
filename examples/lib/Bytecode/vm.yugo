@@ -1,0 +1,114 @@
+import core
+
+func push(_ stack: inout core.Buffer<Int>, _ value: Int, _ range: Range)
+    -> Result<(), Diagnostic> {
+    if stack.count() == 4096 { return .err(failure(2005, range)) }
+    switch stack.try_append(value) {
+    case .err(_): return .err(failure(1105, range))
+    case .ok(_): return .ok(())
+    }
+}
+func pop(_ stack: inout core.Buffer<Int>, _ range: Range) -> Result<Int, Diagnostic> {
+    switch stack.pop() {
+    case .none: return .err(failure(2004, range))
+    case .some(let value): return .ok(value)
+    }
+}
+func checked_value(_ value: Optional<Int>, _ range: Range) -> Result<Int, Diagnostic> {
+    switch value {
+    case .none: return .err(failure(2001, range))
+    case .some(let number): return .ok(number)
+    }
+}
+func truth(_ value: Bool) -> Int {
+    if value { return 1 }
+    return 0
+}
+func division(_ left: Int, _ right: Int, _ remainder: Bool, _ range: Range)
+    -> Result<Int, Diagnostic> {
+    if right == 0 { return .err(failure(2002, range)) }
+    if left == -9223372036854775808 && right == -1 { return .err(failure(2001, range)) }
+    if remainder { return .ok(left % right) }
+    return .ok(left / right)
+}
+func binary(_ op: Opcode, _ left: Int, _ right: Int, _ range: Range) -> Result<Int, Diagnostic> {
+    switch op {
+    case .add: return checked_value(core.checked_add(left, right), range)
+    case .subtract: return checked_value(core.checked_subtract(left, right), range)
+    case .multiply: return checked_value(core.checked_multiply(left, right), range)
+    case .divide: return division(left, right, false, range)
+    case .remainder: return division(left, right, true, range)
+    case .equal: return .ok(truth(left == right))
+    case .not_equal: return .ok(truth(left != right))
+    case .less: return .ok(truth(left < right))
+    case .less_equal: return .ok(truth(left <= right))
+    case .greater: return .ok(truth(left > right))
+    case .greater_equal: return .ok(truth(left >= right))
+    default: return .err(failure(2004, range))
+    }
+}
+
+// The VM has no unchecked indexing, arithmetic, or unbounded execution, even for
+// malformed instructions supplied by tests inside this module.
+public func run(_ program: borrowing Program, fuel: Int, allocator: borrowing Allocator)
+    -> Result<Int, Diagnostic> {
+    let nowhere = Range(start: 0, end: 0)
+    let code = program.code.span()
+    let constants = program.constants.span()
+    if code.count == 0 || code.count > 65536 || program.local_count < 0 ||
+        program.local_count > 256 { return .err(failure(2004, nowhere)) }
+    var stack = new_buffer<Int>(16, allocator)?
+    var locals = new_buffer<Int>(program.local_count, allocator)?
+    var initialized = new_buffer<Bool>(program.local_count, allocator)?
+    for _ in 0..<program.local_count {
+        // These exact capacities were successfully allocated above.
+        locals.append(0)
+        initialized.append(false)
+    }
+    var pc = 0
+    var remaining = fuel
+    while pc >= 0 && pc < code.count {
+        let instruction = code[pc]
+        let range = instruction.range
+        if remaining <= 0 { return .err(failure(2003, range)) }
+        remaining -= 1
+        pc += 1
+        switch instruction.op {
+        case .constant(let index):
+            if index < 0 || index >= constants.count { return .err(failure(2004, range)) }
+            push(&stack, constants[index], range)?
+        case .load(let slot):
+            if slot < 0 || slot >= locals.count() { return .err(failure(2004, range)) }
+            if !initialized.at(slot).pointee { return .err(failure(2004, range)) }
+            push(&stack, locals.at(slot).pointee, range)?
+        case .store(let slot):
+            if slot < 0 || slot >= locals.count() { return .err(failure(2004, range)) }
+            let value = pop(&stack, range)?
+            locals.at_mut(slot).pointee = value
+            initialized.at_mut(slot).pointee = true
+        case .jump(let target):
+            if target < 0 || target >= code.count { return .err(failure(2004, range)) }
+            pc = target
+        case .jump_false(let target):
+            if target < 0 || target >= code.count { return .err(failure(2004, range)) }
+            let value = pop(&stack, range)?
+            if value == 0 { pc = target }
+        case .negate:
+            let operand = pop(&stack, range)?
+            let value = checked_value(core.checked_negate(operand), range)?
+            push(&stack, value, range)?
+        case .logical_not:
+            let operand = pop(&stack, range)?
+            push(&stack, truth(operand == 0), range)?
+        case .result:
+            if stack.count() != 1 { return .err(failure(2004, range)) }
+            return pop(&stack, range)
+        default:
+            let right = pop(&stack, range)?
+            let left = pop(&stack, range)?
+            let value = binary(instruction.op, left, right, range)?
+            push(&stack, value, range)?
+        }
+    }
+    return .err(failure(2004, nowhere))
+}

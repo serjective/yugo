@@ -1,0 +1,134 @@
+import core
+import test
+
+@test func string_bytes_views_the_utf8_encoding() {
+    let grad: StaticString = "Niš"
+    let bajtovi = core.string_bytes(grad)
+    test.expect_equal(bajtovi.count, 4)
+    test.expect_equal(bajtovi[0], u8(78))
+    test.expect_equal(bajtovi[2], u8(0xC5))
+    test.expect_equal(bajtovi[3], u8(0xA1))
+    let prazno: StaticString = ""
+    test.expect_equal(core.string_bytes(prazno).count, 0)
+}
+@test func static_bytes_views_binary_literals() {
+    let podaci = b"A\x00\xFF\x43"
+    let bajtovi = core.static_bytes(podaci)
+    test.expect_equal(bajtovi.count, 4)
+    test.expect_equal(bajtovi[1], u8(0))
+    test.expect_equal(bajtovi[2], u8(255))
+    test.expect_equal(bajtovi[3], u8(67))
+}
+@test func slice_read_checks_its_bounds() {
+    let grad: StaticString = "Istanbul"
+    let bajtovi = core.string_bytes(grad)
+    let sredina = test.expect_some(core.slice_read<u8>(bajtovi, start: 2, count: 3))
+    test.expect_equal(sredina.count, 3)
+    test.expect_equal(sredina[0], u8(116))
+    test.expect_equal(test.expect_some(core.slice_read<u8>(bajtovi, start: 8, count: 0)).count, 0)
+    test.expect_none(core.slice_read<u8>(bajtovi, start: 9, count: 0))
+    test.expect_none(core.slice_read<u8>(bajtovi, start: 6, count: 3))
+    test.expect_none(core.slice_read<u8>(bajtovi, start: -1, count: 1))
+    test.expect_none(core.slice_read<u8>(bajtovi, start: 0, count: -1))
+    test.expect_none(core.slice_read<u8>(bajtovi, start: 1, count: Int.max_value))
+}
+@test func try_append_span_grows_the_buffer() {
+    var bafer = core.buffer<u8>(capacity: 0)
+    let prvi: StaticString = "Novi "
+    let drugi: StaticString = "Pazar"
+    test.expect_true(core.try_append_span<u8>(&bafer, core.string_bytes(prvi)), "first append")
+    test.expect_true(core.try_append_span<u8>(&bafer, core.string_bytes(drugi)), "second append")
+    test.expect_equal(bafer.count(), 10)
+    test.expect_equal(bafer.at(5).pointee, u8(80))
+    test.expect_true(bafer.capacity() >= 10, "capacity covers the count")
+}
+@test func try_append_span_fails_without_memory() {
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<u8>(capacity: 0, allocator: allocator))
+    let veliki = [u8(67); 1024]
+    test.expect_false(core.try_append_span<u8>(&bafer, core.read_span(veliki)), "1024 bytes in 256")
+    test.expect_equal(bafer.count(), 0)
+}
+@test func try_resize_buffer_grows_and_shrinks() {
+    var bafer = core.buffer_from([1, 2, 3])
+    test.expect_true(core.try_resize_buffer<Int>(&bafer, count: 5, fill: 67), "grow")
+    test.expect_equal(bafer.count(), 5)
+    test.expect_equal(bafer.at(4).pointee, 67)
+    test.expect_equal(bafer.at(2).pointee, 3)
+    test.expect_true(core.try_resize_buffer<Int>(&bafer, count: 1, fill: 0), "shrink")
+    test.expect_equal(bafer.count(), 1)
+    test.expect_equal(bafer.at(0).pointee, 1)
+    test.expect_false(core.try_resize_buffer<Int>(&bafer, count: -1, fill: 0), "negative")
+    test.expect_equal(bafer.count(), 1)
+}
+@test func try_append_bytes_grows_and_keeps_the_order() {
+    var bafer = core.buffer<u8>(capacity: 0)
+    let bajtovi = [u8(6), 7, 6, 7]
+    for _ in 0..<17 {
+        test.expect_true(core.try_append_bytes(&bafer, core.read_span(bajtovi)), "append")
+    }
+    test.expect_equal(bafer.count(), 68)
+    var zbir = 0
+    for i in 0..<bafer.count() { zbir = zbir * 3 % 1000003 + Int(bafer[i]) }
+    var ocekivano = 0
+    for i in 0..<68 { ocekivano = ocekivano * 3 % 1000003 + Int(bajtovi[i % 4]) }
+    test.expect_equal(zbir, ocekivano)
+    let prazno: StaticString = ""
+    test.expect_true(core.try_append_bytes(&bafer, core.string_bytes(prazno)), "empty")
+    test.expect_equal(bafer.count(), 68)
+}
+@test func try_append_bytes_fails_without_memory() {
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<u8>(capacity: 4, allocator: allocator))
+    let mali = [u8(6), 7, 6, 7]
+    test.expect_true(core.try_append_bytes(&bafer, core.read_span(mali)), "fits")
+    let veliki = [u8(67); 1024]
+    test.expect_false(core.try_append_bytes(&bafer, core.read_span(veliki)), "1024 bytes in 256")
+    test.expect_equal(bafer.count(), 4)
+    test.expect_equal(bafer[3], u8(7))
+}
+@test func try_resize_buffer_fills_bytes_across_chunks() {
+    for kraj in [0, 1, 255, 256, 257, 600] {
+        var bafer = core.buffer<u8>(capacity: 0)
+        let pocetak: StaticString = "Ohrid"
+        test.expect_true(core.try_append_span<u8>(&bafer, core.string_bytes(pocetak)), "prefix")
+        test.expect_true(core.try_resize_buffer<u8>(&bafer, count: kraj + 5, fill: 67), "grow")
+        test.expect_equal(bafer.count(), kraj + 5)
+        test.expect_equal(bafer[0], u8(79))
+        test.expect_equal(bafer[4], u8(100))
+        var sedamdeset = 0
+        for i in 5..<bafer.count() {
+            if bafer[i] == 67 { sedamdeset += 1 }
+        }
+        test.expect_equal(sedamdeset, kraj)
+    }
+    var bafer = core.buffer_repeating(u8(6), count: 300)
+    test.expect_true(core.try_resize_buffer<u8>(&bafer, count: 2, fill: 0), "shrink")
+    test.expect_equal(bafer.count(), 2)
+    test.expect_equal(bafer[1], u8(6))
+}
+@test func try_resize_buffer_of_bytes_fails_without_memory() {
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<u8>(capacity: 4, allocator: allocator))
+    test.expect_true(core.try_resize_buffer<u8>(&bafer, count: 3, fill: 67), "fits")
+    test.expect_false(core.try_resize_buffer<u8>(&bafer, count: 1024, fill: 7), "1024 bytes in 256")
+    test.expect_equal(bafer.count(), 3)
+    test.expect_equal(bafer[2], u8(67))
+}
+@test func try_append_span_of_bytes_appends_long_spans() {
+    var bafer = core.buffer<u8>(capacity: 3)
+    let tuzla = core.buffer_repeating(u8(67), count: 1000)
+    test.expect_true(core.try_append_span<u8>(&bafer, tuzla.span()), "first")
+    test.expect_true(core.try_append_span<u8>(&bafer, tuzla.span()), "second")
+    test.expect_equal(bafer.count(), 2000)
+    test.expect_true(bafer.capacity() >= 2000, "capacity covers the count")
+    test.expect_equal(bafer[1999], u8(67))
+    let niz = core.array_from([u8(1), 2, 3])
+    let kopija = core.copy_to_buffer(niz)
+    test.expect_equal(kopija.count(), 3)
+    test.expect_equal(kopija.capacity(), 3)
+    test.expect_equal(Int(kopija[0]) + Int(kopija[1]) + Int(kopija[2]), 6)
+}

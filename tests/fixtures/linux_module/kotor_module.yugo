@@ -1,0 +1,130 @@
+unsafe module
+import arm64
+import bare
+import core
+import raw
+import sync
+
+@extern("C", name: "__this_module") let kotor_this_module: u8
+
+@repr("C")
+struct KotorOps {
+    let value: (i64) -> i64
+    let owner: *u8
+    let count: i64
+}
+
+@export("C", name: "kotor_module_value")
+safe func kotor_module_value(_ index: i64) -> i64 {
+    let table: [i64; 4] = [60, 7, 0, 0]
+    return table[0] + table[index]
+}
+
+@export("C", name: "kotor_ops")
+static let kotor_ops: KotorOps = KotorOps(value: kotor_module_value, owner: &kotor_this_module,
+                                          count: 67)
+
+@used @section(".modinfo")
+static let kotor_info: [u8; 9] = [107, 111, 116, 111, 114, 61, 54, 55, 0]
+
+@section(".init.text") @export("C", name: "kotor_init_count")
+safe func kotor_init_count() -> i64 {
+    unsafe { return kotor_ops.count }
+}
+
+immovable struct KotorLink {
+    var next: *mut KotorLink
+}
+struct KotorItem {
+    var value: i64
+    var link: KotorLink
+}
+static var kotor_item: KotorItem = KotorItem(value: 60, link: KotorLink(next: &kotor_item.link))
+static var kotor_register: u32 = 0
+
+@export("C", name: "kotor_mmio_value")
+safe func kotor_mmio_value() -> i64 {
+    unsafe {
+        raw.volatile_store<u32>(&kotor_register, 7)
+        arm64.dmb(.ish)
+        sync.compiler_fence(.sequentially_consistent)
+        let item = raw.container_of<KotorItem, _>(kotor_item.link.next, "link")
+        return item.pointee.value + i64(raw.volatile_load<u32>(raw.as_const(&kotor_register)))
+    }
+}
+
+@repr(u8) enum KotorMode { case read = 1, write = 2, append }
+@repr(transparent) struct KotorIrq { var line: u32 }
+@repr("C", packed) struct KotorHeader { var mode: KotorMode; var length: u32; var flags: u16 }
+
+@export("C", name: "kotor_header")
+static let kotor_header: KotorHeader = KotorHeader(mode: .append, length: 67, flags: 9)
+
+@export("C", name: "kotor_irq_next")
+safe func kotor_irq_next(_ irq: KotorIrq, _ mode: KotorMode) -> KotorIrq {
+    return KotorIrq(line: irq.line + u32(mode.raw_value()))
+}
+
+@repr(transparent) struct Gfp { var bits: u32 }
+@extern("C", name: "kotor_kmalloc") func kotor_kmalloc(_ size: UInt, _ alignment: UInt, _ flags: Gfp) -> *mut u8
+@extern("C", name: "kotor_kfree") func kotor_kfree(_ pointer: *mut u8)
+@extern("C", name: "kotor_gfp_kernel") func kotor_gfp_kernel() -> Gfp
+struct Kmalloc: bare.Heap {
+    typealias Flags = Gfp
+    safe static func allocate(size: UInt, alignment: UInt, flags: Gfp) -> *mut u8 {
+        unsafe { return kotor_kmalloc(size, alignment, flags) }
+    }
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {
+        kotor_kfree(pointer)
+    }
+}
+
+immovable struct KotorState {
+    var lines: i64
+    var pending: bare.RingBuffer<i64, 8>
+}
+struct KotorStateError {
+    let code: i64
+}
+safe func kotor_state(_ slot: out KotorState, _ lines: i64) -> Result<(), KotorStateError> {
+    slot.pending = bare.RingBuffer<i64, 8>.empty()
+    if lines < 0 {
+        return .err(KotorStateError(code: lines))
+    }
+    slot.lines = lines
+    return .ok(())
+}
+@export("C", name: "kotor_bare_text")
+safe func kotor_bare_text(_ buffer: *mut u8, _ capacity: i64) -> i64 {
+    unsafe {
+        let flags = kotor_gfp_kernel()
+        var numbers = bare.Vector<i64, Kmalloc>.empty()
+        for i in 0..<67 {
+            if case .err(_) = numbers.try_push(i64(i), flags: flags) {
+                return -1
+            }
+        }
+        let count = i64(numbers.count())
+        switch bare.PinnedBox<KotorState, Kmalloc>.try_init(flags: flags,
+            { [count] safe consuming (slot: out KotorState) -> Result<(), KotorStateError> in
+                return kotor_state(out slot, count) }) {
+            case .ok(var state):
+                state.get_mut().pointee.lines += 1
+                if state.get().pointee.lines != 68 {
+                    return -2
+                }
+            case .err(_): return -3
+        }
+        var text = bare.FixedString<32>.empty()
+        _ = text.write(numbers.count())
+        _ = text.append(" ")
+        _ = text.write(core.hex(numbers[66] + 1))
+        let bytes = text.bytes()
+        var index = 0
+        while index < bytes.count && i64(index) < capacity {
+            buffer[index] = bytes[index]
+            index += 1
+        }
+        return i64(numbers.count())
+    }
+}

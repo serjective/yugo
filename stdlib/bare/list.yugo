@@ -1,0 +1,376 @@
+import builtin
+import raw
+
+// End links point to themselves rather than the list so the list may move.
+// Unlinked pointers are both nil; linked elements must remain immovable.
+public immovable struct Link: ZeroValid, LinkField {
+    var next_: *mut Link
+    var prev_: *mut Link
+    @no_trap @no_alloc public safe static func unlinked() -> Link {
+        return Link(next_: nil, prev_: nil)
+    }
+    @no_trap @no_alloc public safe func is_linked() -> Bool {
+        return self.prev_ != nil
+    }
+    // A list never keeps a pointer to a destroyed element.
+    deinit {
+        if self.prev_ != nil {
+            builtin.trap("bare.Link destroyed while linked")
+        }
+    }
+}
+// A Link's pointers are read and written only by the lists, under their synchronization:
+// they do not keep an element from being Send or Sync.
+unsafe extension Link: Send {}
+unsafe extension Link: Sync {}
+public protocol Linked: ?Movable, Reflectable {}
+protocol LinkField: ?Movable {}
+
+safe const func link_count<T: ?Movable & Linked>() -> Int {
+    var count = 0
+    const for i in 0..<#field_count(T) {
+        const if #conforms(#field_type(T, i), LinkField) {
+            count += 1
+        }
+    }
+    return count
+}
+safe func link_offset<T: ?Movable & Linked>() -> Int {
+    const if link_count<T>() != 1 {
+        #error("a bare.List element has exactly one bare.Link field")
+    }
+    var offset = 0
+    const for i in 0..<#field_count(T) {
+        const if #conforms(#field_type(T, i), LinkField) {
+            offset = #field_offset(T, i)
+        }
+    }
+    return offset
+}
+unsafe func link_of<T: ?Movable & Linked>(_ element: *mut T) -> *mut Link {
+    return raw.cast<u8, Link>(raw.byte_offset(raw.cast<T, u8>(element), by: link_offset<T>()))
+}
+unsafe func element_of<T: ?Movable & Linked>(_ link: *mut Link) -> *mut T {
+    return raw.cast<u8, T>(raw.byte_offset(raw.cast<Link, u8>(link), by: -link_offset<T>()))
+}
+
+// Linked elements must stay alive and unmoved, with no exclusive access while
+// list readers use them. The list owns links, not elements.
+public struct List<T: ?Movable & Linked> {
+    private var first_: *mut Link
+    private var last_: *mut Link
+    private var count_: Int
+    @no_alloc public safe static func empty() -> List<T> {
+        _ = link_offset<T>()
+        return List<T>(first_: nil, last_: nil, count_: 0)
+    }
+    @no_alloc public safe func count() -> Int {
+        return self.count_
+    }
+    @no_alloc public safe func is_empty() -> Bool {
+        return self.count_ == 0
+    }
+    @no_alloc public safe func front() -> Optional<*mut T> {
+        unsafe {
+            return if self.first_ == nil { .none } else { .some(element_of<T>(self.first_)) }
+        }
+    }
+    @no_alloc public safe func back() -> Optional<*mut T> {
+        unsafe {
+            return if self.last_ == nil { .none } else { .some(element_of<T>(self.last_)) }
+        }
+    }
+    @no_alloc public unsafe mutating func push_front(_ element: *mut T) {
+        let link = unlinked_link<T>(element)
+        link.pointee.prev_ = link
+        if self.first_ == nil {
+            link.pointee.next_ = link
+            self.last_ = link
+        } else {
+            link.pointee.next_ = self.first_
+            self.first_.pointee.prev_ = link
+        }
+        self.first_ = link
+        self.count_ += 1
+    }
+    @no_alloc public unsafe mutating func push_back(_ element: *mut T) {
+        let link = unlinked_link<T>(element)
+        link.pointee.next_ = link
+        if self.last_ == nil {
+            link.pointee.prev_ = link
+            self.first_ = link
+        } else {
+            link.pointee.prev_ = self.last_
+            self.last_.pointee.next_ = link
+        }
+        self.last_ = link
+        self.count_ += 1
+    }
+    @no_alloc public unsafe mutating func insert_after(_ member: *mut T, _ element: *mut T) {
+        let at = linked_link<T>(member)
+        let link = unlinked_link<T>(element)
+        link.pointee.prev_ = at
+        if at.pointee.next_ == at {
+            link.pointee.next_ = link
+            self.last_ = link
+        } else {
+            link.pointee.next_ = at.pointee.next_
+            at.pointee.next_.pointee.prev_ = link
+        }
+        at.pointee.next_ = link
+        self.count_ += 1
+    }
+    @no_alloc public unsafe mutating func insert_before(_ member: *mut T, _ element: *mut T) {
+        let at = linked_link<T>(member)
+        let link = unlinked_link<T>(element)
+        link.pointee.next_ = at
+        if at.pointee.prev_ == at {
+            link.pointee.prev_ = link
+            self.first_ = link
+        } else {
+            link.pointee.prev_ = at.pointee.prev_
+            at.pointee.prev_.pointee.next_ = link
+        }
+        at.pointee.prev_ = link
+        self.count_ += 1
+    }
+    @no_alloc public unsafe mutating func remove(_ element: *mut T) {
+        self.unlink(linked_link<T>(element))
+    }
+    @no_alloc public safe mutating func pop_front() -> Optional<*mut T> {
+        if self.first_ == nil {
+            return .none
+        }
+        unsafe {
+            let link = self.first_
+            self.unlink(link)
+            return .some(element_of<T>(link))
+        }
+    }
+    @no_alloc public safe mutating func pop_back() -> Optional<*mut T> {
+        if self.last_ == nil {
+            return .none
+        }
+        unsafe {
+            let link = self.last_
+            self.unlink(link)
+            return .some(element_of<T>(link))
+        }
+    }
+    public safe func for_each<effect E, F: ?Owned & CallMut<(*mut T) -> () uses E>>(_ body: F) uses E {
+        var visit = consume body
+        unsafe {
+            var link = self.first_
+            while link != nil {
+                let next: *mut Link = if link.pointee.next_ == link { nil } else { link.pointee.next_ }
+                visit(element_of<T>(link))
+                link = next
+            }
+        }
+    }
+    @no_alloc public safe mutating func append(_ other: inout List<T>) {
+        if other.first_ == nil {
+            return
+        }
+        unsafe {
+            if self.last_ == nil {
+                self.first_ = other.first_
+            } else {
+                self.last_.pointee.next_ = other.first_
+                other.first_.pointee.prev_ = self.last_
+            }
+        }
+        self.last_ = other.last_
+        self.count_ += other.count_
+        other.first_ = nil
+        other.last_ = nil
+        other.count_ = 0
+    }
+    @no_alloc public safe mutating func take() -> List<T> {
+        let first = self.first_
+        let last = self.last_
+        let count = self.count_
+        self.first_ = nil
+        self.last_ = nil
+        self.count_ = 0
+        return List<T>(first_: first, last_: last, count_: count)
+    }
+    unsafe mutating func unlink(_ link: *mut Link) {
+        let first = link.pointee.prev_ == link
+        let last = link.pointee.next_ == link
+        if first && last {
+            self.first_ = nil
+            self.last_ = nil
+        } else if first {
+            self.first_ = link.pointee.next_
+            self.first_.pointee.prev_ = self.first_
+        } else if last {
+            self.last_ = link.pointee.prev_
+            self.last_.pointee.next_ = self.last_
+        } else {
+            link.pointee.prev_.pointee.next_ = link.pointee.next_
+            link.pointee.next_.pointee.prev_ = link.pointee.prev_
+        }
+        link.pointee.next_ = nil
+        link.pointee.prev_ = nil
+        self.count_ -= 1
+    }
+    deinit {
+        unsafe {
+            var link = self.first_
+            while link != nil {
+                let next: *mut Link = if link.pointee.next_ == link { nil } else { link.pointee.next_ }
+                link.pointee.next_ = nil
+                link.pointee.prev_ = nil
+                link = next
+            }
+        }
+    }
+}
+unsafe extension List: Send where T: Send {}
+
+unsafe func unlinked_link<T: ?Movable & Linked>(_ element: *mut T) -> *mut Link {
+    let link = link_of<T>(element)
+    if link.pointee.prev_ != nil {
+        builtin.trap("bare.Link is already linked")
+    }
+    return link
+}
+unsafe func linked_link<T: ?Movable & Linked>(_ element: *mut T) -> *mut Link {
+    let link = link_of<T>(element)
+    if link.pointee.prev_ == nil {
+        builtin.trap("bare.Link is not linked")
+    }
+    return link
+}
+
+public struct OwnedList<T: ?Movable & Linked, A: Heap> {
+    private var list_: List<T>
+    @no_alloc public safe static func empty() -> OwnedList<T, A> {
+        return OwnedList<T, A>(list_: List<T>.empty())
+    }
+    @no_alloc public safe func count() -> Int {
+        return self.list_.count()
+    }
+    @no_alloc public safe func is_empty() -> Bool {
+        return self.list_.is_empty()
+    }
+    @no_alloc public safe mutating func push_front(_ element: PinnedBox<T, A>) {
+        unsafe { self.list_.push_front((consume element).into_raw()) }
+    }
+    @no_alloc public safe mutating func push_back(_ element: PinnedBox<T, A>) {
+        unsafe { self.list_.push_back((consume element).into_raw()) }
+    }
+    @no_alloc public safe mutating func pop_front() -> Optional<PinnedBox<T, A>> {
+        switch self.list_.pop_front() {
+            case .none: return .none
+            case .some(let element): unsafe { return .some(PinnedBox<T, A>.from_raw(element)) }
+        }
+    }
+    @no_alloc public safe mutating func pop_back() -> Optional<PinnedBox<T, A>> {
+        switch self.list_.pop_back() {
+            case .none: return .none
+            case .some(let element): unsafe { return .some(PinnedBox<T, A>.from_raw(element)) }
+        }
+    }
+    @no_alloc public safe func front() -> Optional<Ref<T>> from self {
+        switch self.list_.front() {
+            case .none: return .none
+            case .some(let element):
+                unsafe {
+                    return .some(builtin.raw_anchored_ref<T, OwnedList<T, A>>(
+                        builtin.raw_as_const<T>(element), self))
+                }
+        }
+    }
+    @no_alloc public safe func back() -> Optional<Ref<T>> from self {
+        switch self.list_.back() {
+            case .none: return .none
+            case .some(let element):
+                unsafe {
+                    return .some(builtin.raw_anchored_ref<T, OwnedList<T, A>>(
+                        builtin.raw_as_const<T>(element), self))
+                }
+        }
+    }
+    public safe func for_each<effect E, F: ?Owned & CallMut<(borrowing T) -> () uses E>>(_ body: F) uses E {
+        var visit = consume body
+        unsafe {
+            var link = self.list_.first_link()
+            while link != nil {
+                let next = next_link(link)
+                visit(element_of<T>(link).pointee)
+                link = next
+            }
+        }
+    }
+    public safe mutating func for_each_mut<effect E, F: ?Owned & CallMut<(inout T) -> () uses E>>(_ body: F) uses E {
+        var visit = consume body
+        unsafe {
+            var link = self.list_.first_link()
+            while link != nil {
+                let next = next_link(link)
+                visit(&element_of<T>(link).pointee)
+                link = next
+            }
+        }
+    }
+    public safe mutating func remove_first<F: ?Owned & CallMut<(borrowing T) -> Bool>>(
+        _ matches: F) -> Optional<PinnedBox<T, A>> {
+        var test = consume matches
+        unsafe {
+            var link = self.list_.first_link()
+            while link != nil {
+                let element = element_of<T>(link)
+                if test(element.pointee) {
+                    self.list_.remove(element)
+                    return .some(PinnedBox<T, A>.from_raw(element))
+                }
+                link = next_link(link)
+            }
+        }
+        return .none
+    }
+    public safe mutating func retain<F: ?Owned & CallMut<(borrowing T) -> Bool>>(_ keep: F) {
+        var test = consume keep
+        unsafe {
+            var link = self.list_.first_link()
+            while link != nil {
+                let next = next_link(link)
+                let element = element_of<T>(link)
+                if !test(element.pointee) {
+                    self.list_.remove(element)
+                    let removed = PinnedBox<T, A>.from_raw(element)
+                    drop(removed)
+                }
+                link = next
+            }
+        }
+    }
+    @no_alloc public safe mutating func append(_ other: inout OwnedList<T, A>) {
+        self.list_.append(&other.list_)
+    }
+    deinit {
+        while true {
+            switch self.list_.pop_front() {
+                case .none: return
+                case .some(let element):
+                    unsafe {
+                        let removed = PinnedBox<T, A>.from_raw(element)
+                        drop(removed)
+                    }
+            }
+        }
+    }
+}
+unsafe extension OwnedList: Send where T: Send {}
+unsafe extension OwnedList: Sync where T: Sync {}
+
+extension List {
+    unsafe func first_link() -> *mut Link {
+        return self.first_
+    }
+}
+unsafe func next_link(_ link: *mut Link) -> *mut Link {
+    return if link.pointee.next_ == link { nil } else { link.pointee.next_ }
+}

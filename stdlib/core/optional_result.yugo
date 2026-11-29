@@ -1,0 +1,103 @@
+import builtin
+
+public func map<T: ?Owned, U: ?Owned, C: ?Owned & CallOnce<(value: T) -> U from value>>(_ value: T?, _ transform: C) -> U? from value {
+    switch consume value {
+    case .some(let wrapped): return .some((consume transform)(consume wrapped))
+    case .none: return .none
+    }
+}
+
+public func flat_map<T: ?Owned, U: ?Owned, C: ?Owned & CallOnce<(value: T) -> U? from value>>(_ value: T?, _ transform: C) -> U? from value {
+    switch consume value {
+    case .some(let wrapped): return (consume transform)(consume wrapped)
+    case .none: return .none
+    }
+}
+
+public func filter<T: ?Owned, C: ?Owned & CallOnce<(borrowing T) -> Bool>>(_ value: T?, _ predicate: C) -> T? from value {
+    switch consume value {
+    case .some(let wrapped):
+        if (consume predicate)(wrapped) { return .some(consume wrapped) }
+        return .none
+    case .none: return .none
+    }
+}
+
+public func ok_or<T: ?Owned, E: ?Owned>(_ value: T?, _ error: E) -> Result<T, E> from (value, error) {
+    switch consume value {
+    case .some(let wrapped): return .ok(consume wrapped)
+    case .none: return .err(consume error)
+    }
+}
+
+// The factory runs only for none. It cannot return a view into consumed captures.
+public func ok_or_else<T: ?Owned, E: ?Owned, C: ?Owned & CallOnce<() -> E from ()>>(_ value: T?, _ make_error: C) -> Result<T, E> from value {
+    switch consume value {
+    case .some(let wrapped): return .ok(consume wrapped)
+    case .none: return .err((consume make_error)())
+    }
+}
+
+public func is_some<T: ?Owned & ?Movable>(_ value: borrowing T?) -> Bool {
+    switch borrow value {
+    case .some(_): return true
+    case .none: return false
+    }
+}
+
+public func is_none<T: ?Owned & ?Movable>(_ value: borrowing T?) -> Bool {
+    return !is_some(value)
+}
+
+public func map_ok<T: ?Owned, E: ?Owned, U: ?Owned, C: ?Owned & CallOnce<(value: T) -> U from value>>(_ result: Result<T, E>, _ transform: C) -> Result<U, E> from result {
+    switch consume result {
+    case .ok(let value): return .ok((consume transform)(consume value))
+    case .err(let error): return .err(consume error)
+    }
+}
+
+public func and_then<T: ?Owned, E: ?Owned, U: ?Owned, C: ?Owned & CallOnce<(value: T) -> Result<U, E> from value>>(_ result: Result<T, E>, _ transform: C) -> Result<U, E> from result {
+    switch consume result {
+    case .ok(let value): return (consume transform)(consume value)
+    case .err(let error): return .err(consume error)
+    }
+}
+
+public func map_error<T: ?Owned, E: ?Owned, F: ?Owned, C: ?Owned & CallOnce<(error: E) -> F from error>>(_ result: Result<T, E>, _ transform: C) -> Result<T, F> from result {
+    switch consume result {
+    case .ok(let value): return .ok(consume value)
+    case .err(let error): return .err((consume transform)(consume error))
+    }
+}
+
+public func or_else<T: ?Owned, E: ?Owned, F: ?Owned, C: ?Owned & CallOnce<(error: E) -> Result<T, F> from error>>(_ result: Result<T, E>, _ recover: C) -> Result<T, F> from result {
+    switch consume result {
+    case .ok(let value): return .ok(consume value)
+    case .err(let error): return (consume recover)(consume error)
+    }
+}
+
+public func ok<T: ?Owned, E: ?Owned>(_ result: Result<T, E>) -> T? from result {
+    switch consume result {
+    case .ok(let value): return .some(consume value)
+    case .err(_): return .none
+    }
+}
+
+public func err<T: ?Owned, E: ?Owned>(_ result: Result<T, E>) -> E? from result {
+    switch consume result {
+    case .ok(_): return .none
+    case .err(let error): return .some(consume error)
+    }
+}
+
+public func is_ok<T: ?Owned & ?Movable, E: ?Owned & ?Movable>(_ result: borrowing Result<T, E>) -> Bool {
+    switch borrow result {
+    case .ok(_): return true
+    case .err(_): return false
+    }
+}
+
+public func is_err<T: ?Owned & ?Movable, E: ?Owned & ?Movable>(_ result: borrowing Result<T, E>) -> Bool {
+    return !is_ok(result)
+}

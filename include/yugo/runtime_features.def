@@ -1,0 +1,32 @@
+YUGO_RUNTIME_FEATURE(Owners, "reference-counted owners (Shared, Unique, Weak, Kutu)",
+                     "keep the value inline, or put it in a bare.Box or bare.Arc on a "
+                     "bare.Heap the environment supplies")
+YUGO_RUNTIME_FEATURE(Allocation, "the system allocator and core.Allocator handles",
+                     "allocate through a bare.Heap the environment supplies, as bare.Box and "
+                     "bare.Vector do")
+YUGO_RUNTIME_FEATURE(Collections, "growable collections (Buffer, Array, Deque, HashMap, strings)",
+                     "use bare.FixedVector or bare.FixedString, or bare.Vector on a bare.Heap "
+                     "the environment supplies")
+YUGO_RUNTIME_FEATURE(Context, "contextual effects (core.Alloc, core.Log, core.Console)",
+                     "pass the allocator or the output explicitly")
+YUGO_RUNTIME_FEATURE(Console, "standard output (print, io and core.Console)",
+                     "format into a bare.FixedString and write it through a function the "
+                     "environment supplies, declared with @extern(\"C\")")
+YUGO_RUNTIME_FEATURE(Threads, "threads, blocking locks and waiting",
+                     "use bare.SpinLock, bare.SpinOnce or sync atomics, with the environment's "
+                     "own scheduling")
+YUGO_RUNTIME_FEATURE(Clock, "the monotonic clock",
+                     "read the environment's timer through an @extern(\"C\") function")
+YUGO_RUNTIME_FEATURE(Entropy, "operating-system entropy (randomly seeded hashing)",
+                     "use the seeded constructors with an explicit seed")
+YUGO_RUNTIME_FEATURE(SystemServices, "operating-system services (the system module)",
+                     "call the environment's services through @extern(\"C\") functions")
+YUGO_RUNTIME_FEATURE(ProgramEntry, "a program entry point (main, @test)",
+                     "export the functions the environment calls with @export(\"C\"), and test "
+                     "this code in a process build")
+YUGO_RUNTIME_FEATURE(Tracing, "function tracing (@trace)",
+                     "remove @trace from code built for this environment")
+YUGO_RUNTIME_FEATURE(Gpu, "the GPU runtime", "dispatch GPU work only from process builds")
+YUGO_RUNTIME_FEATURE(CpuQuery, "runtime CPU feature queries (arm64.is_supported)",
+                     "check the build's features with target.cpu_has_*, or read the CPU's "
+                     "identification registers")

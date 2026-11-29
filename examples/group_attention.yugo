@@ -1,0 +1,204 @@
+// Attention as group programs, as flash attention computes it:
+// O = softmax(Q K^T / sqrt(d)) V for `heads` heads of `size` queries and keys and head dimension
+// `headDim`, with f16 inputs and outputs, optionally causal. Q, K and V hold the heads one after
+// another. Each group takes one block of `queries` rows of one head's queries, keeps it, and
+// folds blocks of `keys` keys into an online softmax: S = Q K^T, then P = 2^(S - m) row by row,
+// then `out += P @ V`. The program names no threads, layouts, group memory or barriers: the
+// compiler splits each block's rows over the group's four subgroups, keeps Q in registers,
+// stages K and V through group memory together, and writes the per-thread code
+// examples/gpu_attention.yugo writes by hand, in the same order, so both print the same bits.
+// Group programs are not generic, so the fast-exp variant is a second program.
+//
+// Prints a hash of O's bits and the largest error against an f64 attention on the CPU for the
+// precise program, whether that is within its bound, and whether the fast-exp program stays
+// within its bound of the precise one, causal and not. Run natively, or in the GPU simulator
+// with `yugoc --interpret --steps 50000000 examples/group_attention.yugo`; the precise program
+// prints the same bits either way.
+import core
+import gpu
+import math
+import tile
+
+const heads = 2
+const size = 32
+const head_dim = 32
+// Block sizes measured on an M2 Pro: one fragment row of queries per subgroup;
+// 4 fragments of keys suit head dimension 64, 2 are faster at 128.
+const queries = 4 * tile.side // Query rows per group.
+const keys = 4 * tile.side // Keys per block.
+
+@kernel(.group)
+func izmir_precise(_ g: gpu.GroupInfo, _ q: tile.Matrix<f16>, _ k: tile.Matrix<f16>,
+    _ v: tile.Matrix<f16>, _ o: tile.MatrixWrite<f16>, _ heads: Int, _ length: Int,
+    _ scale: f32, _ causal: Bool) {
+    let negative = core.f32_from_bits(0xff800000)
+    // Group g: head g / groupsPerHead, its query block g % groupsPerHead (rows from `first`).
+    let groups_per_head = (length + queries - 1) / queries
+    let gi = Int(g.group_index.value)
+    let head = gi / groups_per_head
+    let first = (gi - head * groups_per_head) * queries
+    let base = head * length
+    let qs = q.block<queries, head_dim>(base + first, 0)
+    var m = tile.Block<f32, queries, 1>.filled(negative)
+    var l = tile.Block<f32, queries, 1>.zeros()
+    var out = tile.Block<f32, queries, head_dim>.zeros()
+    // Causal queries never see keys past the group's last query.
+    var end = length
+    if causal && first + queries < length { end = first + queries }
+    var kb = 0
+    while kb < end {
+        // S = Q K^T in the exp2 domain; rows and columns past the head's own are masked.
+        var s = (qs @ k.block<keys, head_dim>(base + kb, 0).transposed()) * scale
+        s = s.mask_outside(rows: length, columns: length, row: first, column: kb, negative)
+        if causal { s = s.mask_causal(query: first, key: kb, negative) }
+        // The online softmax (tile.OnlineSoftmax.update's steps): rows still at -inf subtract
+        // 0 instead, so P and the factor are 0, not NaN.
+        let m_new = m.maximum(s.row_max())
+        let safe = m_new.replacing(negative, with: 0.0)
+        let p = s.subtract_rows(safe).exp2<tile.PreciseExp>()
+        let factor = (m - safe).exp2<tile.PreciseExp>()
+        l = l * factor + p.row_sum()
+        m = m_new
+        out = out.multiply_rows(factor)
+        out += p.convert<f16>() @ v.block<keys, head_dim>(base + kb, 0)
+        kb += keys
+    }
+    // A row whose sum is 0 stays 0.
+    o.store(out.divide_rows(l.replacing(0.0, with: 1.0)))
+}
+
+@kernel(.group)
+func izmir_fast(_ g: gpu.GroupInfo, _ q: tile.Matrix<f16>, _ k: tile.Matrix<f16>,
+    _ v: tile.Matrix<f16>, _ o: tile.MatrixWrite<f16>, _ heads: Int, _ length: Int,
+    _ scale: f32, _ causal: Bool) {
+    let negative = core.f32_from_bits(0xff800000)
+    // Group g: head g / groupsPerHead, its query block g % groupsPerHead (rows from `first`).
+    let groups_per_head = (length + queries - 1) / queries
+    let gi = Int(g.group_index.value)
+    let head = gi / groups_per_head
+    let first = (gi - head * groups_per_head) * queries
+    let base = head * length
+    let qs = q.block<queries, head_dim>(base + first, 0)
+    var m = tile.Block<f32, queries, 1>.filled(negative)
+    var l = tile.Block<f32, queries, 1>.zeros()
+    var out = tile.Block<f32, queries, head_dim>.zeros()
+    // Causal queries never see keys past the group's last query.
+    var end = length
+    if causal && first + queries < length { end = first + queries }
+    var kb = 0
+    while kb < end {
+        // S = Q K^T in the exp2 domain; rows and columns past the head's own are masked.
+        var s = (qs @ k.block<keys, head_dim>(base + kb, 0).transposed()) * scale
+        s = s.mask_outside(rows: length, columns: length, row: first, column: kb, negative)
+        if causal { s = s.mask_causal(query: first, key: kb, negative) }
+        // The online softmax (tile.OnlineSoftmax.update's steps): rows still at -inf subtract
+        // 0 instead, so P and the factor are 0, not NaN.
+        let m_new = m.maximum(s.row_max())
+        let safe = m_new.replacing(negative, with: 0.0)
+        let p = s.subtract_rows(safe).exp2<tile.FastExp>()
+        let factor = (m - safe).exp2<tile.FastExp>()
+        l = l * factor + p.row_sum()
+        m = m_new
+        out = out.multiply_rows(factor)
+        out += p.convert<f16>() @ v.block<keys, head_dim>(base + kb, 0)
+        kb += keys
+    }
+    // A row whose sum is 0 stays 0.
+    o.store(out.divide_rows(l.replacing(0.0, with: 1.0)))
+}
+
+func input(_ i: Int, _ salt: Int) -> f16 { return f16(f32((i * 37 + salt) % 101) / 50.0 - 1.0) }
+// Row i of head h of the attention, computed in f64 on the CPU.
+func reference(_ q: ReadSpan<f16>, _ k: ReadSpan<f16>, _ v: ReadSpan<f16>, _ h: Int, _ i: Int,
+    _ causal: Bool) -> [f64; head_dim] {
+    let keys_seen = if causal { i + 1 } else { size }
+    let qi = (h * size + i) * head_dim
+    var scores: [f64; size] = [0.0; size]
+    var highest: f64 = -1000000.0
+    for key in 0..<keys_seen {
+        var s: f64 = 0.0
+        let kk = (h * size + key) * head_dim
+        for d in 0..<head_dim { s = s + f64(q[qi + d]) * f64(k[kk + d]) }
+        scores[key] = s / core.sqrt(f64(head_dim))
+        if scores[key] > highest { highest = scores[key] }
+    }
+    var total: f64 = 0.0
+    var row: [f64; head_dim] = [0.0; head_dim]
+    for key in 0..<keys_seen {
+        let p = math.exp(scores[key] - highest)
+        total = total + p
+        for j in 0..<head_dim { row[j] = row[j] + p * f64(v[(h * size + key) * head_dim + j]) }
+    }
+    for j in 0..<head_dim { row[j] = row[j] / total }
+    return row
+}
+// Query rows per head in O: padded to whole query blocks.
+const padded = (size + queries - 1) / queries * queries
+func run(_ device: gpu.Device, _ q: ReadSpan<f16>, _ k: ReadSpan<f16>, _ v: ReadSpan<f16>,
+    _ out: WriteSpan<f16>, _ causal: Bool, _ fast: Bool) -> Result<(), gpu.Error> {
+    let groups = heads * (padded / queries)
+    let scale = f32(1.4426950408889634 / core.sqrt(f64(head_dim)))
+    let arguments = (tile.Matrix<f16>.of(q, columns: head_dim),
+        tile.Matrix<f16>.of(k, columns: head_dim),
+        tile.Matrix<f16>.of(v, columns: head_dim),
+        tile.MatrixWrite<f16>.of(consume out, columns: head_dim), heads, size, scale,
+        causal)
+    if fast {
+        return device.run_groups(izmir_fast, groups: (groups, 1, 1), consume arguments)
+    }
+    return device.run_groups(izmir_precise, groups: (groups, 1, 1), consume arguments)
+}
+
+func istanbul() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let n = heads * size * head_dim
+    var q = device.buffer<f16>(count: n)?
+    var k = device.buffer<f16>(count: n)?
+    var v = device.buffer<f16>(count: n)?
+    var precise = device.buffer<f16>(count: heads * padded * head_dim)?
+    var fast = device.buffer<f16>(count: heads * padded * head_dim)?
+    let wq = q.write()
+    let wk = k.write()
+    let wv = v.write()
+    for i in 0..<n {
+        wq[i] = input(i, 11)
+        wk[i] = input(i, 29)
+        wv[i] = input(i, 53)
+    }
+    for pass in 0..<2 {
+        let causal = pass == 1
+        run(device, q.read(), k.read(), v.read(), precise.write(), causal, false)?
+        run(device, q.read(), k.read(), v.read(), fast.write(), causal, true)?
+        let r = precise.read()
+        let f = fast.read()
+        var hash: u64 = 0
+        var worst: f64 = 0.0
+        var apart: f64 = 0.0
+        for row in 0..<heads * size {
+            let h = row / size
+            let i = row - h * size
+            let expected = reference(q.read(), k.read(), v.read(), h, i, causal)
+            for j in 0..<head_dim {
+                let x = (h * padded + i) * head_dim + j
+                hash = (hash * 31 + u64(core.bit_pattern_f16(r[x]))) % 1000000007
+                let error = core.abs(f64(r[x]) - expected[j])
+                if error > worst { worst = error }
+                let difference = core.abs(f64(f[x]) - f64(r[x]))
+                if difference > apart { apart = difference }
+            }
+        }
+        print(hash)
+        print(worst)
+        // P rounds to f16 before multiplying V, values are at most 1: a few f16 steps.
+        print(worst < 0.004)
+        print(apart < 0.004)
+    }
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch istanbul() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

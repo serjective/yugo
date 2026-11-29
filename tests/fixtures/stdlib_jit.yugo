@@ -1,0 +1,76 @@
+import core
+import raw
+import system
+import system.jit
+import target
+
+func ohrid_code() -> Result<jit.Code, system.Error> {
+    let arena = jit.arena(capacity: system.page_size() * 4)?
+    var code = arena.allocate(size: 8)?
+    unsafe {
+        guard case .err(let error) = code.entry() else {
+            return .err(system.Error(kind: .invalid, native_code: 0))
+        }
+        assert(error.kind == .invalid)
+    }
+    const if target.is_arm64 {
+        let bytes: [u8; 8] = [0x60, 0x08, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]
+        code.write(core.read_span(bytes))?
+    } else {
+        let bytes: [u8; 6] = [0xb8, 67, 0, 0, 0, 0xc3]
+        code.write(core.read_span(bytes))?
+    }
+    code.publish()?
+    return .ok(consume code)
+}
+func ohrid() -> Result<(), system.Error> {
+    if !jit.supported() {
+        guard case .err(let error) = jit.arena(capacity: system.page_size() * 4) else {
+            return .err(system.Error(kind: .invalid, native_code: 0))
+        }
+        assert(error.kind == .unsupported)
+        return .ok(())
+    }
+    var code = ohrid_code()?
+    unsafe {
+        let address = code.entry()?
+        let run = raw.read_copy<unsafe () -> Int>(
+            raw.cast_const<*Void, unsafe () -> Int>(&address)
+        )
+        assert(run() == 67)
+        let invalid: [u8; 1] = [0]
+        guard case .err(let error) = code.write(core.read_span(invalid)) else {
+            return .err(system.Error(kind: .invalid, native_code: 0))
+        }
+        assert(error.kind == .invalid)
+        const if target.is_arm64 {
+            let patch: [u8; 4] = [0xc0, 0x10, 0x80, 0x52]
+            code.patch(core.read_span(patch))?
+        } else {
+            let patch: [u8; 1] = [134]
+            code.patch(core.read_span(patch), offset: 1)?
+        }
+        jit.synchronize()
+        assert(run() == 134)
+    }
+    drop(code)
+    let arena = jit.arena(capacity: system.page_size() * 4)?
+    let all = arena.allocate(size: arena.capacity())?
+    guard case .err(let exhausted) = arena.allocate(size: 67) else {
+        return .err(system.Error(kind: .invalid, native_code: 0))
+    }
+    assert(exhausted.kind == .allocation)
+    drop(all)
+    let reused = arena.allocate(size: 67)?
+    assert(reused.count() == 67)
+    return .ok(())
+}
+func main() -> Int {
+    switch ohrid() {
+        case .ok(_):
+            return 67
+        case .err(let error):
+            print(error.native_code)
+            return 1
+    }
+}

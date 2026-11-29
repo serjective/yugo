@@ -1,0 +1,102 @@
+import builtin
+
+// before(a,b) means a has higher priority. It must remain a strict weak ordering
+// while the queue contains elements. Equal-priority elements have no stable order.
+public struct PriorityQueue<T, F: Call<(borrowing T, borrowing T) -> Bool>>: Iterable, ConsumingIterable {
+    public typealias Element = T
+    public typealias Cursor = Int
+    public typealias OwnedIterator = PriorityQueueIterator<T, F>
+    public static func into_iter(_ value: Self) -> PriorityQueueIterator<T, F> {
+        return PriorityQueueIterator<T, F>(queue_: consume value)
+    }
+    private var values_: Buffer<T>
+    private let before_: F
+    public func count() -> Int { return self.values_.count() }
+    public func capacity() -> Int { return self.values_.capacity() }
+    public func allocator() -> Allocator { return self.values_.allocator() }
+    public mutating func try_reserve(capacity: Int) -> Bool { return self.values_.try_reserve(capacity: capacity) }
+    public mutating func reserve(capacity: Int) {
+        if !self.try_reserve(capacity: capacity) { builtin.trap("priority queue growth failed") }
+    }
+    public func peek() -> Optional<Ref<T>> from self {
+        if self.count() == 0 { return .none }
+        return .some(self.values_.at(0))
+    }
+    public mutating func try_push(_ value: T) -> Result<(), T> {
+        switch self.values_.try_append(consume value) {
+        case .err(let original): return .err(consume original)
+        case .ok(_):
+            var index = self.values_.count() - 1
+            let view = self.values_.mutable_span()
+            if index == 0 || !self.before_(view[index], view[(index - 1) / 2]) { return .ok(()) }
+            unsafe {
+                let held = builtin.raw_take<T>(&view[index])
+                while index > 0 {
+                    let parent = (index - 1) / 2
+                    if !self.before_(held, view[parent]) { break }
+                    let moved = builtin.raw_take<T>(&view[parent])
+                    builtin.raw_initialize<T>(&view[index], consume moved)
+                    index = parent
+                }
+                builtin.raw_initialize<T>(&view[index], consume held)
+            }
+            return .ok(())
+        }
+    }
+    public mutating func push(_ value: T) {
+        switch self.try_push(consume value) {
+        case .ok(_): return
+        case .err(let original): drop(original); builtin.trap("priority queue insertion failed")
+        }
+    }
+    public mutating func pop() -> Optional<T> {
+        switch self.values_.pop() {
+        case .none: return .none
+        case .some(let last):
+            if self.values_.count() == 0 { return .some(consume last) }
+            let result = replace(&self.values_.at_mut(0).pointee, consume last)
+            let view = self.values_.mutable_span()
+            var index = 0
+            unsafe {
+                let held = builtin.raw_take<T>(&view[0])
+                while index < view.count / 2 {
+                    var child = index * 2 + 1
+                    if child + 1 < view.count && self.before_(view[child + 1], view[child]) { child += 1 }
+                    if !self.before_(view[child], held) { break }
+                    let moved = builtin.raw_take<T>(&view[child])
+                    builtin.raw_initialize<T>(&view[index], consume moved)
+                    index = child
+                }
+                builtin.raw_initialize<T>(&view[index], consume held)
+            }
+            return .some(consume result)
+        }
+    }
+    public mutating func clear() { self.values_.clear() }
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.values_.count() { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.values_.at(index))
+    }
+}
+public func try_priority_queue<T, F: Call<(borrowing T, borrowing T) -> Bool>>(capacity: Int, allocator: borrowing Allocator, before: F) -> Result<PriorityQueue<T, F>, F> {
+    switch try_buffer<T>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(consume before)
+    case .some(let values): return .ok(PriorityQueue<T, F>(values_: consume values, before_: consume before))
+    }
+}
+public func priority_queue<T, F: Call<(borrowing T, borrowing T) -> Bool>>(capacity: Int, before: F) -> PriorityQueue<T, F> {
+    let current = allocator()
+    switch try_priority_queue<T, F>(capacity: capacity, allocator: current, before: consume before) {
+    case .err(let original): drop(original); builtin.trap("priority queue allocation failed")
+    case .ok(let result): return consume result
+    }
+}
+
+public struct PriorityQueueIterator<T, F: Call<(borrowing T, borrowing T) -> Bool>>: Iterator {
+    public typealias Element = T
+    private var queue_: PriorityQueue<T, F>
+    public mutating func next() -> Optional<T> { return self.queue_.pop() }
+}

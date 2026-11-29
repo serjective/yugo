@@ -1,0 +1,16 @@
+public attribute Limit(_ value: Int)
+public protocol Metric: ConstValue {
+    static const func limit() -> Int
+    const func number() -> Int
+}
+public const func read<T: Metric & Reflectable>(_ value: borrowing T) -> Int
+where const T.limit() > 0 {
+    const for field in #fields(T) {
+        const if #has_attribute(field, Limit) {
+            const if #attribute(field, Limit).value > T.limit() {
+                #error("field exceeds the declared limit", at: field)
+            }
+        }
+    }
+    return value.number()
+}

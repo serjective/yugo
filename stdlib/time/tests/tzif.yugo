@@ -1,0 +1,52 @@
+import core
+import time
+import test
+
+func belgrade_tzif() -> StaticBytes { return b"\x54\x5A\x69\x66\x33\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x54\x5A\x69\x66\x33\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x09\x00\x00\x00\x00\x69\xC8\x79\x90\x00\x00\x00\x00\x6A\xDD\x54\x90\x01\x00\x00\x00\x0E\x10\x00\x00\x00\x00\x1C\x20\x01\x04\x43\x45\x54\x00\x43\x45\x53\x54\x00\x0A\x43\x45\x54\x2D\x31\x43\x45\x53\x54\x2C\x4D\x33\x2E\x35\x2E\x30\x2C\x4D\x31\x30\x2E\x35\x2E\x30\x2F\x33\x0A" }
+func izmir_full_width_tzif() -> StaticBytes { return b"\x54\x5A\x69\x66\x33\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x54\x5A\x69\x66\x33\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x01\x00\x00\x00\x04\x80\x00\x00\x00\x00\x00\x00\x00\x7F\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00\x00\x00\x00\x00\x00\x00\x00\x55\x54\x43\x00\x0A\x0A" }
+func ankara_v1_tzif() -> StaticBytes { return b"\x54\x5A\x69\x66\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x43\x00\x00\x4C\x4D\x54\x00" }
+func sarajevo_instant(_ value: StaticString) -> time.Timestamp {
+    return test.expect_ok(time.parse_rfc3339(core.string_bytes(value))).timestamp()
+}
+@test func belgrade_tzif_uses_history_and_matching_future_rules() {
+    let belgrade = belgrade_tzif()
+    let ankara = test.expect_ok(time.time_zone_tzif(core.static_bytes(belgrade), allocator: core.allocator()))
+    let izmir = test.expect_ok(ankara.info(sarajevo_instant("2026-03-29T00:59:59Z")))
+    test.expect_equal(izmir.offset.seconds(), 3600)
+    test.expect_false(izmir.daylight, "before the transition")
+    let mostar = test.expect_ok(ankara.info(sarajevo_instant("2026-03-29T01:00:00Z")))
+    test.expect_equal(mostar.offset.seconds(), 7200)
+    test.expect_true(mostar.daylight, "transition instant uses the new type")
+    test.expect_equal(test.expect_some(mostar.abbreviation).count, 4)
+    test.expect_equal(test.expect_ok(ankara.info(sarajevo_instant("2067-07-01T00:00:00Z"))).offset.seconds(), 7200)
+    test.expect_equal(test.expect_ok(ankara.info(sarajevo_instant("2067-12-01T00:00:00Z"))).offset.seconds(), 3600)
+    let edirne = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-25T02:30:00Z"))).local
+    switch test.expect_ok(ankara.resolve(edirne)) {
+        case .ambiguous(let bursa, let nis):
+            test.expect_equal(test.expect_ok(nis.since(bursa)).seconds(), 3600)
+        case _: test.fail("TZif fold has two possible instants")
+    }
+}
+@test func izmir_tzif_handles_signed_full_width_and_legacy_fixed_types() {
+    let belgrade = izmir_full_width_tzif()
+    let ankara = test.expect_ok(time.time_zone_tzif(core.static_bytes(belgrade), allocator: core.allocator()))
+    test.expect_equal(test.expect_ok(ankara.info(sarajevo_instant("1969-12-31T23:59:59Z"))).offset.seconds(), 0)
+    let mostar = ankara_v1_tzif()
+    let edirne = test.expect_ok(time.time_zone_tzif(core.static_bytes(mostar), allocator: core.allocator()))
+    test.expect_equal(test.expect_ok(edirne.info(sarajevo_instant("2067-01-01T00:00:00Z"))).offset.seconds(), 67)
+}
+@test func sarajevo_tzif_rejects_every_truncated_prefix_and_malformed_shape() {
+    let belgrade = belgrade_tzif()
+    let ankara = core.static_bytes(belgrade)
+    for izmir in 0..<ankara.count {
+        let mostar = test.expect_some(core.slice_read(ankara, start: 0, count: izmir))
+        _ = test.expect_err(time.time_zone_tzif(mostar, allocator: core.allocator()))
+    }
+    let edirne: [(Int, u8); 12] = [(0, 0), (4, 49), (5, 1), (79, 1), (83, 255), (90, 0), (111, 255), (117, 2), (118, 255), (116, 17), (133, 88), (134, 0)]
+    for izmir in edirne {
+        var mostar = core.buffer<u8>(capacity: ankara.count)
+        for byte in ankara { mostar.append(byte) }
+        mostar.at_mut(izmir.0).pointee = izmir.1
+        _ = test.expect_err(time.time_zone_tzif(mostar.span(), allocator: core.allocator()))
+    }
+}

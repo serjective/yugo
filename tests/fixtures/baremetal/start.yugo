@@ -1,0 +1,11 @@
+@naked @section(".text.boot") @export("C", name: "_start")
+unsafe func kotor_start() -> Never {
+    asm("""
+        adrp x9, kotor_stack_top
+        add x9, x9, :lo12:kotor_stack_top
+        mov sp, x9
+        mov x0, #0
+        bl {main}
+        b {exit}
+        """, main: sym kotor_main, exit: sym kotor_exit)
+}

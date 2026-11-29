@@ -1,0 +1,126 @@
+import core
+import text
+
+import system
+import sync
+
+func native_error(_ value: system.Error) -> Error {
+    switch value.kind {
+        case .allocation: return error(.allocation)
+        default: return Error(kind: .os, native_code: value.native_code, transferred: 0, offset: 0)
+    }
+}
+func write_descriptor(_ fd: Int, _ source: ReadSpan<u8>) -> Result<Int, Error> {
+    if fd < 0 { return .err(error(.closed)) }
+    if source.count == 0 { return .ok(0) }
+    unsafe {
+        switch system.write(fd, source) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+}
+public struct File: Reader, Writer {
+    private var file_: system.File
+    private var closed_: Bool
+    public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        if destination.count == 0 { return .ok(0) }
+        switch self.file_.read(consume destination) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+    public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        if source.count == 0 { return .ok(0) }
+        switch self.file_.write(source) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+    public mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        switch self.file_.read_at(consume destination, offset: offset) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+    public mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        switch self.file_.write_at(source, offset: offset) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+    public mutating func resize(size: Int) -> Result<(), Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        switch self.file_.resize(size: size) {
+            case .ok(_): return .ok(())
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+    public mutating func flush() -> Result<(), Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        return .ok(())
+    }
+    public mutating func close() -> Result<(), Error> {
+        if self.closed_ { return .err(error(.closed)) }
+        self.closed_ = true
+        switch self.file_.close() {
+            case .ok(_): return .ok(())
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+}
+public enum OpenMode { case read; case create_new; case truncate; case append }
+public func open(_ path: text.View, mode: OpenMode, allocator: borrowing Allocator) -> Result<File, Error> uses system.Files {
+    let bytes = text.bytes(path)
+    if bytes.count == 9223372036854775807 { return .err(error(.invalid_path)) }
+    for i in 0..<bytes.count { if bytes[i] == 0 { return .err(error(.invalid_path)) } }
+    var selected: system.OpenMode = .read
+    switch mode { case .read: selected = .read; case .create_new: selected = .create_new; case .truncate: selected = .truncate; case .append: selected = .append }
+    switch system.Files.open(bytes, mode: selected, allocator: allocator) {
+        case .ok(let opened): return .ok(File(file_: consume opened, closed_: false))
+        case .err(let value): return .err(native_error(value))
+    }
+}
+public func open_with(_ path: text.View, options: system.OpenOptions, allocator: borrowing Allocator)
+    -> Result<File, Error> uses system.Files {
+    let bytes = text.bytes(path)
+    for byte in bytes { if byte == 0 { return .err(error(.invalid_path)) } }
+    switch system.Files.open_with(bytes, options: options, allocator: allocator) {
+        case .ok(let opened): return .ok(from_system(consume opened))
+        case .err(let value): return .err(native_error(value))
+    }
+}
+public func from_system(_ file: system.File) -> File {
+    return File(file_: consume file, closed_: false)
+}
+
+public struct Stdin: Reader {
+    private let source_: sync.Shared<any system.Input & Send & Sync>
+    public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        if destination.count == 0 { return .ok(0) }
+        switch self.source_.pointee.read(consume destination) {
+            case .ok(let count): return .ok(count)
+            case .err(let value): return .err(native_error(value))
+        }
+    }
+}
+public struct Output: Writer {
+    private let descriptor_: Int
+    public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
+        if core.console_installed() {
+            var stream: core.ConsoleStream = .output
+            if self.descriptor_ == 2 { stream = .error }
+            core.console_write(stream, source)
+            return .ok(source.count)
+        }
+        return write_descriptor(self.descriptor_, source)
+    }
+    public mutating func flush() -> Result<(), Error> { return .ok(()) }
+}
+public func stdin() -> Stdin uses system.Input { return Stdin(source_: system.Input.share()) }
+public func stdout() -> Output { return Output(descriptor_: 1) }
+public func stderr() -> Output { return Output(descriptor_: 2) }

@@ -1,0 +1,42 @@
+import arm64
+import mmio
+import test
+
+func plovdiv_gic() -> arm64.Gic3<mmio.Recorder> {
+    unsafe {
+        return arm64.Gic3<mmio.Recorder>.at(distributor: mmio.VirtAddr(value: 0x0800_0000),
+            redistributor: mmio.VirtAddr(value: 0x080a_0000))
+    }
+}
+func expect_transfer(_ index: Int, _ expected: mmio.Transfer) {
+    test.expect_equal(mmio.Recorder.transfer(index), expected)
+}
+
+@test func gic3_initializes_then_waits_for_the_hardware() {
+    mmio.Recorder.respond(0x8000_0012)
+    mmio.Recorder.respond(0x12)
+    mmio.Recorder.respond(0x6)
+    mmio.Recorder.respond(0x4)
+    mmio.Recorder.respond(0)
+    unsafe { plovdiv_gic().initialize() }
+    test.expect_equal(mmio.Recorder.count(), 7)
+    expect_transfer(0, mmio.Transfer.store(32, at: 0x0800_0000, value: 0x12))
+    expect_transfer(1, mmio.Transfer.load(32, at: 0x0800_0000, value: 0x8000_0012))
+    expect_transfer(2, mmio.Transfer.load(32, at: 0x0800_0000, value: 0x12))
+    expect_transfer(3, mmio.Transfer.load(32, at: 0x080a_0014, value: 0x6))
+    expect_transfer(4, mmio.Transfer.store(32, at: 0x080a_0014, value: 0x4))
+    expect_transfer(5, mmio.Transfer.load(32, at: 0x080a_0014, value: 0x4))
+    expect_transfer(6, mmio.Transfer.load(32, at: 0x080a_0014, value: 0))
+}
+@test func gic3_enables_a_private_interrupt_in_group_1() {
+    mmio.Recorder.respond(0x1)
+    unsafe {
+        plovdiv_gic().enable_private(27)
+        plovdiv_gic().disable_private(27)
+    }
+    test.expect_equal(mmio.Recorder.count(), 4)
+    expect_transfer(0, mmio.Transfer.load(32, at: 0x080b_0080, value: 0x1))
+    expect_transfer(1, mmio.Transfer.store(32, at: 0x080b_0080, value: 0x0800_0001))
+    expect_transfer(2, mmio.Transfer.store(32, at: 0x080b_0100, value: 0x0800_0000))
+    expect_transfer(3, mmio.Transfer.store(32, at: 0x080b_0180, value: 0x0800_0000))
+}

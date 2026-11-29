@@ -1,0 +1,86 @@
+import core
+import test
+import text
+
+func trazi(_ stog: StaticString, _ igla: StaticString, _ od: Int) -> Result<text.ByteRange?, text.Error> {
+    return text.find(text.literal(stog), text.literal(igla), from: od, allocator: core.system_allocator())
+}
+
+@test func find_returns_the_first_match() {
+    let opseg = test.expect_some(test.expect_ok(trazi("Beograd, Novi Sad, Novi Pazar", "Novi", 0)))
+    test.expect_equal(opseg, text.ByteRange(start: 9, end: 13))
+    let sljedeci = test.expect_some(test.expect_ok(trazi("Beograd, Novi Sad, Novi Pazar", "Novi", 10)))
+    test.expect_equal(sljedeci, text.ByteRange(start: 19, end: 23))
+    test.expect_none(test.expect_ok(trazi("Beograd", "Zagreb", 0)))
+}
+@test func find_handles_repeated_prefixes() {
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("aaaaaaab", "aaab", 0))),
+        text.ByteRange(start: 4, end: 8))
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("abababac", "ababac", 0))),
+        text.ByteRange(start: 2, end: 8))
+}
+@test func empty_needles_match_at_the_start() {
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("Ohrid", "", 2))), text.ByteRange(start: 2, end: 2))
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("", "", 0))), text.ByteRange(start: 0, end: 0))
+}
+@test func needles_longer_than_the_rest_do_not_match() {
+    test.expect_none(test.expect_ok(trazi("Ohrid", "rida", 2)))
+    test.expect_none(test.expect_ok(trazi("Ohrid", "Ohrid", 1)))
+}
+@test func find_starts_only_at_scalar_boundaries() {
+    test.expect_equal(test.expect_err(trazi("Šid", "d", 1)), text.Error(kind: .bounds, offset: 1))
+    test.expect_equal(test.expect_err(trazi("Šid", "d", 9)).kind, text.ErrorKind.bounds)
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("Šid", "d", 2))), text.ByteRange(start: 3, end: 4))
+}
+@test func find_allocates_only_for_its_fallback() {
+    let arena = core.arena(capacity: 16)
+    let malo = text.find(text.literal("Kotor"), text.literal("tor"), from: 0,
+        allocator: core.arena_allocator(arena))
+    test.expect_equal(test.expect_some(test.expect_ok(malo)), text.ByteRange(start: 2, end: 5))
+    let ponavljanje = text.find(text.literal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"),
+        text.literal("aab"), from: 0, allocator: core.arena_allocator(arena))
+    test.expect_equal(test.expect_err(ponavljanje).kind, text.ErrorKind.allocation)
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "aab", 0))),
+        text.ByteRange(start: 37, end: 40))
+}
+@test func one_byte_needles_find_every_position() {
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("Istanbul", "b", 0))), text.ByteRange(start: 5, end: 6))
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("Istanbul", "l", 7))), text.ByteRange(start: 7, end: 8))
+    test.expect_none(test.expect_ok(trazi("Istanbul", "I", 1)))
+}
+@test func find_agrees_with_a_direct_search() {
+    let slova = core.string_bytes("ab")
+    var stog = core.buffer<u8>(capacity: 8)
+    var igla = core.buffer<u8>(capacity: 8)
+    for duzina in 0...6 {
+        for oblik in 0..<(1 << duzina) {
+            stog.clear()
+            for i in 0..<duzina { stog.append(slova[(oblik >> i) & 1]) }
+            for igla_duzina in 1...4 {
+                for igla_oblik in 0..<(1 << igla_duzina) {
+                    igla.clear()
+                    for i in 0..<igla_duzina { igla.append(slova[(igla_oblik >> i) & 1]) }
+                    let h = test.expect_ok(text.validate(stog.span()))
+                    let n = test.expect_ok(text.validate(igla.span()))
+                    for od in 0...duzina {
+                        var ocekivano: Int? = nil
+                        var p = od
+                        while ocekivano == nil && p + igla_duzina <= duzina {
+                            if core.bytes_equal(core.slice_read<u8>(stog.span(), start: p, count: igla_duzina) ?? core.panic("slice"), igla.span()) {
+                                ocekivano = .some(p)
+                            }
+                            p += 1
+                        }
+                        let nadjeno = test.expect_ok(text.find(h, n, from: od, allocator: core.system_allocator()))
+                        switch ocekivano {
+                        case .some(let pocetak):
+                            test.expect_equal(test.expect_some(nadjeno), text.ByteRange(start: pocetak, end: pocetak + igla_duzina))
+                        case .none:
+                            test.expect_none(nadjeno)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

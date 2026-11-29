@@ -1,0 +1,73 @@
+import arm64
+import raw
+import target
+import test
+
+@test func the_frame_has_the_vector_table_layout() {
+    const if target.is_arm64 {
+        test.expect_equal(raw.size_of<arm64.ExceptionFrame>(), 304)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("sp"), 248)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("elr"), 256)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("spsr"), 264)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("esr"), 272)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("far"), 280)
+        test.expect_equal(raw.offset_of<arm64.ExceptionFrame>("slot"), 288)
+        test.expect_equal(raw.alignment_of<arm64.ExceptionFrame>(), 8)
+    }
+}
+@test func slots_decode_to_kind_and_origin() {
+    const if target.is_arm64 {
+        var cerceve = raw.zero_value<arm64.ExceptionFrame>()
+        test.expect_equal(cerceve.kind(), arm64.ExceptionKind.synchronous)
+        test.expect_equal(cerceve.origin(), arm64.ExceptionOrigin.current_sp0)
+        cerceve.slot = 5
+        test.expect_equal(cerceve.kind(), arm64.ExceptionKind.irq)
+        test.expect_equal(cerceve.origin(), arm64.ExceptionOrigin.current_spx)
+        cerceve.slot = 10
+        test.expect_equal(cerceve.kind(), arm64.ExceptionKind.fiq)
+        test.expect_equal(cerceve.origin(), arm64.ExceptionOrigin.lower_aarch64)
+        cerceve.slot = 15
+        test.expect_equal(cerceve.kind(), arm64.ExceptionKind.serror)
+        test.expect_equal(cerceve.origin(), arm64.ExceptionOrigin.lower_aarch32)
+    }
+}
+@test func syndromes_decode_their_class_and_number() {
+    const if target.is_arm64 {
+        var cerceve = raw.zero_value<arm64.ExceptionFrame>()
+        cerceve.esr = (0x15 << 26) | (1 << 25) | 0x43
+        test.expect_equal(cerceve.exception_class(), arm64.ExceptionClass.supervisor_call)
+        test.expect_equal(cerceve.immediate(), u16(0x43))
+        test.expect_equal(cerceve.syndrome(), u32(0x43))
+        cerceve.esr = (0x3C << 26) | (1 << 25) | 0x67
+        test.expect_equal(cerceve.exception_class(), arm64.ExceptionClass.breakpoint)
+        test.expect_equal(cerceve.immediate(), u16(0x67))
+        cerceve.esr = (0x25 << 26) | (1 << 25) | (1 << 6) | 0x07
+        test.expect_equal(cerceve.exception_class(), arm64.ExceptionClass.data_abort)
+        test.expect_true(cerceve.is_write(), "WnR")
+        test.expect_equal(cerceve.fault_status(), u8(0x07))
+        cerceve.esr = (0x24 << 26) | 0x21
+        test.expect_equal(cerceve.exception_class(), arm64.ExceptionClass.data_abort_lower)
+        test.expect_false(cerceve.is_write(), "a read")
+        test.expect_equal(cerceve.fault_status(), u8(0x21))
+        // Bits above the class (ESR_EL1.ISS2) do not change it.
+        cerceve.esr = (u64(0x67) << 32) | (0x21 << 26)
+        test.expect_equal(cerceve.exception_class(), arm64.ExceptionClass.instruction_abort)
+    }
+}
+@test func every_named_class_decodes_and_others_keep_their_number() {
+    const if target.is_arm64 {
+        let named: [(u64, arm64.ExceptionClass); 19] = [
+            (0x00, .unknown), (0x01, .trapped_wait), (0x07, .fp_access), (0x0D, .branch_target),
+            (0x0E, .illegal_state), (0x15, .supervisor_call), (0x16, .hypervisor_call),
+            (0x17, .secure_monitor_call), (0x18, .system_instruction),
+            (0x1C, .pointer_authentication), (0x20, .instruction_abort_lower),
+            (0x21, .instruction_abort), (0x22, .pc_alignment), (0x24, .data_abort_lower),
+            (0x25, .data_abort), (0x26, .sp_alignment), (0x2C, .fp_exception), (0x2F, .serror),
+            (0x3C, .breakpoint)]
+        for (code, class_of_code) in named {
+            test.expect_equal(arm64.ExceptionClass.of(code << 26), class_of_code)
+        }
+        test.expect_equal(arm64.ExceptionClass.of(0x31 << 26), arm64.ExceptionClass.other(0x31))
+        test.expect_equal(arm64.ExceptionClass.of(u64(0x3F) << 26), arm64.ExceptionClass.other(0x3F))
+    }
+}

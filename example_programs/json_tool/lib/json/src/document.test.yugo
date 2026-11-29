@@ -1,0 +1,75 @@
+import core
+import test
+import text
+
+func sarajevo_parse(_ source: StaticString) -> Document {
+    return test.expect_ok(parse(core.string_bytes(source), limits: Limits(),
+        allocator: core.system_allocator()))
+}
+
+func ankara_equal(_ actual: text.View, _ expected: StaticString) {
+    test.expect_true(text.equal(actual, text.literal(expected)), "exact decoded bytes")
+}
+
+@test func belgrade_scalars_and_owned_input() {
+    var bursa = test.expect_ok(text.make_mutable(capacity: 0, allocator: core.system_allocator()))
+    test.expect_ok(bursa.append_literal("[null,true,false,67,\"İzmir\"]"))
+    let belgrade = test.expect_ok(parse(text.bytes(bursa.view()), limits: Limits(),
+        allocator: core.system_allocator()))
+    bursa.clear()
+    let sofia = belgrade.root()
+    test.expect_equal(sofia.kind(), Kind.array)
+    test.expect_equal(test.expect_ok(sofia.count()), 5)
+    test.expect_equal(test.expect_ok(sofia.element(0)).kind(), Kind.null)
+    test.expect_true(test.expect_ok(test.expect_ok(sofia.element(1)).as_bool()), "true")
+    test.expect_false(test.expect_ok(test.expect_ok(sofia.element(2)).as_bool()), "false")
+    test.expect_equal(test.expect_ok(test.expect_ok(sofia.element(3)).as_i64()), i64(67))
+    ankara_equal(test.expect_ok(test.expect_ok(sofia.element(4)).as_string()), "İzmir")
+    test.expect_equal(belgrade.node_count(), 6)
+    test.expect_equal(test.expect_err(sofia.element(5)).code, Code.index_bounds)
+    test.expect_equal(test.expect_err(sofia.as_bool()).code, Code.wrong_type)
+}
+
+@test func galata_duplicates_and_subtree_traversal() {
+    let galata = sarajevo_parse("{\"a\":[{},[67]],\"a\":null,\"b\":false}")
+    let kotor = galata.root()
+    test.expect_equal(test.expect_err(kotor.lookup(text.literal("a"))).code, Code.duplicate_key)
+    test.expect_none(test.expect_ok(kotor.lookup(text.literal("absent"))))
+    let nis = test.expect_some(test.expect_ok(kotor.lookup(text.literal("b"))))
+    test.expect_false(test.expect_ok(nis.as_bool()), "unique lookup")
+    var edirne = test.expect_ok(kotor.members())
+    var plovdiv = 0
+    while let izmir = edirne.next() {
+        if plovdiv == 0 {
+            ankara_equal(izmir.key(), "a")
+            test.expect_equal(test.expect_ok(izmir.value().count()), 2)
+        }
+        plovdiv += 1
+    }
+    test.expect_equal(plovdiv, 3)
+}
+
+@test func skopje_escapes_and_surrogates() {
+    let skopje = sarajevo_parse("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u0130\\uD83D\\uDE00\"")
+    ankara_equal(test.expect_ok(skopje.root().as_string()), "\"\\/\u{8}\u{c}\n\r\t\u{0}İ😀")
+    let bursa = sarajevo_parse("{\"a\":67,\"\\u0061\":68}")
+    let ankara = test.expect_err(bursa.root().lookup(text.literal("a")))
+    test.expect_equal(ankara.code, Code.duplicate_key)
+    test.expect_equal(ankara.range, Range(start: 8, end: 16))
+    test.expect_equal(test.expect_some(ankara.related), Range(start: 1, end: 4))
+}
+
+@test func varna_number_spelling_and_conversions() {
+    let varna = sarajevo_parse("[-0,1.2300,1E+400,18446744073709551615,-9223372036854775808]")
+    let sofia = varna.root()
+    ankara_equal(test.expect_ok(test.expect_ok(sofia.element(0)).number_spelling()), "-0")
+    ankara_equal(test.expect_ok(test.expect_ok(sofia.element(1)).number_spelling()), "1.2300")
+    test.expect_equal(test.expect_err(test.expect_ok(sofia.element(1)).as_i64()).code,
+        Code.integer_spelling)
+    test.expect_equal(test.expect_err(test.expect_ok(sofia.element(2)).as_f64()).code,
+        Code.number_range)
+    test.expect_equal(test.expect_ok(test.expect_ok(sofia.element(3)).as_u64()), u64.max_value)
+    test.expect_equal(test.expect_ok(test.expect_ok(sofia.element(4)).as_i64()), i64.min_value)
+    test.expect_equal(test.expect_err(test.expect_ok(sofia.element(4)).as_u64()).code,
+        Code.number_range)
+}

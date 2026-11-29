@@ -1,0 +1,159 @@
+import core
+import sync
+import test
+
+@test func lock_runs_bodies_exclusively() {
+    let brojac = sync.lock(60)
+    let rezultat = brojac.with({ [] consuming (n: inout Int) -> Int in
+        n += 7
+        return n
+    })
+    test.expect_equal(rezultat, 67)
+    let radnik = core.scoped_spawn({ [b = borrow brojac] consuming () -> Int in
+        for _ in 0..<100 {
+            b.pointee.with({ [] consuming (n: inout Int) -> () in
+                n += 1
+                return ()
+            })
+        }
+        return 0
+    })
+    for _ in 0..<100 {
+        brojac.with({ [] consuming (n: inout Int) -> () in
+            n -= 1
+            return ()
+        })
+    }
+    let _ = core.join_scoped(consume radnik)
+    switch brojac.try_with({ [] consuming (n: inout Int) -> Int in return n }) {
+    case .ok(let vrijednost):
+        test.expect_equal(vrijednost, 67)
+    case .err(let tijelo):
+        drop(tijelo)
+        test.fail("an uncontended try_with")
+    }
+    var vlastiti = sync.lock(1)
+    vlastiti.value_mut().pointee = 67
+    test.expect_equal(vlastiti.with({ [] consuming (n: inout Int) -> Int in return n }), 67)
+}
+@test func rw_lock_shares_reads_and_excludes_writes() {
+    var mapa = sync.rw_lock(60)
+    let procitano = mapa.read({ [] consuming (n: borrowing Int) -> Int in return n })
+    test.expect_equal(procitano, 60)
+    mapa.write({ [] consuming (n: inout Int) -> () in
+        n += 7
+        return ()
+    })
+    let citac = core.scoped_spawn({ [m = borrow mapa] consuming () -> Int in
+        return m.pointee.read({ [] consuming (n: borrowing Int) -> Int in return n })
+    })
+    test.expect_equal(core.join_scoped(consume citac), 67)
+    mapa.value_mut().pointee = 7
+    test.expect_equal(mapa.read({ [] consuming (n: borrowing Int) -> Int in return n }), 7)
+}
+@test func condvar_waits_for_a_predicate() {
+    let stanje = core.mutex(0)
+    let spremno = sync.condvar()
+    let proizvodjac = core.scoped_spawn({ [m = borrow stanje, c = borrow spremno] consuming () -> Int in
+        for _ in 0..<5 {
+            let drzi = core.lock_mutex(m.pointee)
+            drzi.pointee += 1
+            drop(drzi)
+            c.pointee.notify_one()
+            c.pointee.notify_all()
+        }
+        return 0
+    })
+    var manje = { [] mutating (vrijednost: borrowing Int) -> Bool in return vrijednost < 5 }
+    let drzi = core.lock_mutex(stanje)
+    let gotovo = spremno.wait_while(consume drzi, stanje, &manje)
+    test.expect_equal(gotovo.pointee, 5)
+    drop(gotovo)
+    let _ = core.join_scoped(consume proizvodjac)
+}
+@test func condvar_timeouts_return_the_guard() {
+    let stanje = core.mutex(67)
+    let signal = sync.condvar()
+    let drzi = core.lock_mutex(stanje)
+    let (natrag, isteklo) = signal.wait_timeout(consume drzi, stanje, nanoseconds: 1000)
+    test.expect_true(isteklo, "nobody notified")
+    test.expect_equal(natrag.pointee, 67)
+}
+@test func once_runs_its_body_once() {
+    let jednom = sync.once()
+    test.expect_false(jednom.is_completed(), "not yet")
+    var pozivi = 0
+    test.expect_true(jednom.call({ [p = inout pozivi] consuming () -> () in
+        p.pointee += 1
+        return ()
+    }), "the first call runs")
+    test.expect_false(jednom.call({ [p = inout pozivi] consuming () -> () in
+        p.pointee += 1
+        return ()
+    }), "the second call does not")
+    test.expect_true(jednom.is_completed(), "completed")
+    test.expect_equal(pozivi, 1)
+}
+@test func once_cell_keeps_the_first_value() {
+    let celija = sync.once_cell<Int>()
+    test.expect_none(celija.get())
+    test.expect_equal(celija.get_or_init({ [] consuming () -> Int in return 67 }).pointee, 67)
+    test.expect_equal(test.expect_err(celija.set(7)), 7)
+    test.expect_equal(test.expect_some(celija.get()).pointee, 67)
+    let druga = sync.once_cell<Int>()
+    let _ = test.expect_ok(druga.set(60))
+    test.expect_equal(druga.get_or_init({ [] consuming () -> Int in return 0 }).pointee, 60)
+}
+@test func parker_tokens_are_remembered() {
+    let parker = sync.parker()
+    test.expect_false(parker.park_timeout(nanoseconds: 1000), "no token yet")
+    parker.unpark()
+    test.expect_true(parker.park_timeout(nanoseconds: 1000), "the token")
+    parker.unpark()
+    parker.park()
+    let budilac = core.scoped_spawn({ [p = borrow parker] consuming () -> Int in
+        p.pointee.unpark()
+        return 0
+    })
+    parker.park()
+    let _ = core.join_scoped(consume budilac)
+}
+@test func wait_groups_wait_for_every_worker() {
+    let grupa = sync.wait_group()
+    let brojac = sync.atomic(0)
+    grupa.add(u32(3))
+    // Scoped handles hold loans, so they are named rather than stored in a container.
+    let prvi = core.scoped_spawn({ [g = borrow grupa, b = borrow brojac] consuming () -> Int in
+        let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+        g.pointee.done()
+        return 0
+    })
+    let drugi = core.scoped_spawn({ [g = borrow grupa, b = borrow brojac] consuming () -> Int in
+        let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+        g.pointee.done()
+        return 0
+    })
+    let treci = core.scoped_spawn({ [g = borrow grupa, b = borrow brojac] consuming () -> Int in
+        let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+        g.pointee.done()
+        return 0
+    })
+    grupa.wait()
+    test.expect_equal(brojac.load(ordering: .relaxed), 3)
+    let _ = core.join_scoped(consume prvi) + core.join_scoped(consume drugi) + core.join_scoped(consume treci)
+}
+@test func barriers_release_together_and_pick_one_leader() {
+    let prepreka = sync.barrier(count: u32(2))
+    let drugi = core.scoped_spawn({ [p = borrow prepreka] consuming () -> Int in
+        if p.pointee.arrive() {
+            return 1
+        }
+        return 0
+    })
+    var vodje = 0
+    if prepreka.arrive() {
+        vodje += 1
+    }
+    vodje += core.join_scoped(consume drugi)
+    test.expect_equal(vodje, 1)
+}

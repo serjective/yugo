@@ -1,0 +1,116 @@
+import core
+
+public enum ErrorKind: core.Equatable, core.Format {
+    case out_of_range; case overflow; case invalid_syntax; case unsupported_leap_second
+    case unknown_offset; case precision_loss; case allocation
+    case invalid_zone; case invalid_tzif; case unsupported_tzif
+}
+public struct Error: core.Equatable, core.Format {
+    public let kind: ErrorKind
+    public let offset: Int
+}
+func error(_ kind: ErrorKind, _ offset: Int = 0) -> Error {
+    return Error(kind: kind, offset: offset)
+}
+func floor_div(_ value: Int, _ divisor: Int) -> Int {
+    let quotient = value / divisor
+    if value % divisor < 0 { return quotient - 1 }
+    return quotient
+}
+// Nanoseconds always lie in 0..<1e9, including negative fractional values.
+// Combining the carry with an overflowing seconds sum can restore exactly one
+// boundary value. Do not reject that representable result prematurely.
+func sum_seconds(_ first: Int, _ second: Int, _ carry: Int) -> Result<Int, Error> {
+    if let sum = core.checked_add(first, second) {
+        if let result = core.checked_add(sum, carry) { return .ok(result) }
+    } else if first < 0 && second < 0 && carry == 1 && (first &+ second) == Int.max_value {
+        return .ok(Int.min_value)
+    }
+    return .err(error(.overflow))
+}
+func difference_seconds(_ first: Int, _ second: Int, _ borrow_second: Int) -> Result<Int, Error> {
+    if let difference = core.checked_subtract(first, second) {
+        if let result = core.checked_subtract(difference, borrow_second) { return .ok(result) }
+    } else if first >= 0 && second < 0 && borrow_second == 1 && (first &- second) == Int.min_value {
+        return .ok(Int.max_value)
+    }
+    return .err(error(.overflow))
+}
+func normalized(_ seconds: Int, _ nanoseconds: Int) -> Result<(Int, Int), Error> {
+    let extra = floor_div(nanoseconds, 1000000000)
+    var fraction = nanoseconds % 1000000000
+    if fraction < 0 { fraction += 1000000000 }
+    guard case .some(let whole) = core.checked_add(seconds, extra) else { return .err(error(.overflow)) }
+    return .ok((whole, fraction))
+}
+
+public struct Duration: core.Equatable, core.Comparable, core.Format {
+    private let seconds_: Int
+    private let nanoseconds_: Int
+    public func seconds() -> Int { return self.seconds_ }
+    public func nanoseconds() -> Int { return self.nanoseconds_ }
+    public func is_negative() -> Bool { return self.seconds_ < 0 }
+    public func is_zero() -> Bool { return self.seconds_ == 0 && self.nanoseconds_ == 0 }
+    public func add(_ other: Duration) -> Result<Duration, Error> {
+        let fraction = self.nanoseconds_ + other.nanoseconds_
+        let whole = sum_seconds(self.seconds_, other.seconds_, fraction / 1000000000)?
+        return .ok(Duration(seconds_: whole, nanoseconds_: fraction % 1000000000))
+    }
+    public func subtract(_ other: Duration) -> Result<Duration, Error> {
+        var fraction = self.nanoseconds_ - other.nanoseconds_
+        var borrow_second = 0
+        if fraction < 0 { fraction += 1000000000; borrow_second = 1 }
+        let whole = difference_seconds(self.seconds_, other.seconds_, borrow_second)?
+        return .ok(Duration(seconds_: whole, nanoseconds_: fraction))
+    }
+    public func negated() -> Result<Duration, Error> {
+        return Duration(seconds_: 0, nanoseconds_: 0).subtract(self)
+    }
+    public func total_nanoseconds() -> Result<Int, Error> {
+        if self.seconds_ < 0 {
+            guard case .some(let whole) = core.checked_multiply(self.seconds_ + 1, 1000000000) else { return .err(error(.overflow)) }
+            guard case .some(let result) = core.checked_subtract(whole, 1000000000 - self.nanoseconds_) else { return .err(error(.overflow)) }
+            return .ok(result)
+        }
+        guard case .some(let whole) = core.checked_multiply(self.seconds_, 1000000000) else { return .err(error(.overflow)) }
+        guard case .some(let result) = core.checked_add(whole, self.nanoseconds_) else { return .err(error(.overflow)) }
+        return .ok(result)
+    }
+}
+public func duration(seconds: Int = 0, nanoseconds: Int = 0) -> Result<Duration, Error> {
+    let (whole, fraction) = normalized(seconds, nanoseconds)?
+    return .ok(Duration(seconds_: whole, nanoseconds_: fraction))
+}
+
+public struct Timestamp: core.Equatable, core.Comparable, core.Format {
+    private let seconds_: Int
+    private let nanoseconds_: Int
+    public func seconds() -> Int { return self.seconds_ }
+    public func nanoseconds() -> Int { return self.nanoseconds_ }
+    public func add(_ amount: Duration) -> Result<Timestamp, Error> {
+        let fraction = self.nanoseconds_ + amount.nanoseconds()
+        let whole = sum_seconds(self.seconds_, amount.seconds(), fraction / 1000000000)?
+        return .ok(Timestamp(seconds_: whole, nanoseconds_: fraction % 1000000000))
+    }
+    public func subtract(_ amount: Duration) -> Result<Timestamp, Error> {
+        var fraction = self.nanoseconds_ - amount.nanoseconds()
+        var borrow_second = 0
+        if fraction < 0 { fraction += 1000000000; borrow_second = 1 }
+        let whole = difference_seconds(self.seconds_, amount.seconds(), borrow_second)?
+        return .ok(Timestamp(seconds_: whole, nanoseconds_: fraction))
+    }
+    public func since(_ earlier: Timestamp) -> Result<Duration, Error> {
+        var fraction = self.nanoseconds_ - earlier.nanoseconds_
+        var borrow_second = 0
+        if fraction < 0 { fraction += 1000000000; borrow_second = 1 }
+        let whole = difference_seconds(self.seconds_, earlier.seconds_, borrow_second)?
+        return duration(seconds: whole, nanoseconds: fraction)
+    }
+}
+public func timestamp(seconds: Int, nanoseconds: Int = 0) -> Result<Timestamp, Error> {
+    let (whole, fraction) = normalized(seconds, nanoseconds)?
+    return .ok(Timestamp(seconds_: whole, nanoseconds_: fraction))
+}
+func civil_timestamp(_ seconds: Int, _ nanoseconds: Int) -> Timestamp {
+    return Timestamp(seconds_: seconds, nanoseconds_: nanoseconds)
+}

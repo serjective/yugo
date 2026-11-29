@@ -1,0 +1,252 @@
+import core
+import raw
+import system
+import task
+import test
+import sync
+
+@test func samsun_async_capture_drains_partial_pipes_and_releases_owners() {
+    let allocator = core.allocator()
+    let command = test.expect_ok(system.command("/samsun", arguments: [], allocator: allocator))
+    var script = test.child_script(command: command, stdout: core.string_bytes("sarajevo"), stderr: core.string_bytes("burek"), status: system.ExitStatus(kind: .exited, code: 67))
+    script.wait_for_input_close = true
+    script.io_chunk = 1
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [script]
+    let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+    let watches: [test.ReactorStep; 0] = []
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: allocator))
+    provide system.Process = process, system.Io = borrow service.reactor {
+        let output = test.expect_ok(task.block_on(command.output_async(input: core.string_bytes("67"), allocator: allocator)))
+        test.expect_equal(output.status.code, 67)
+        test.expect_equal(output.stdout.count(), 8)
+        test.expect_equal(output.stderr.count(), 5)
+    }
+    let record = test.expect_some(process.record(0))
+    test.expect_equal(record.input.count(), 2)
+    test.expect_true(record.released && !record.terminated, "completed capture releases the child")
+    test.expect_equal(service.reactor.pending(), 0)
+    service.reactor.shutdown()
+}
+@test func samsun_async_capture_budget_failure_cancels_siblings_and_terminates() {
+    let allocator = core.allocator()
+    let command = test.expect_ok(system.command("/samsun", arguments: [], allocator: allocator))
+    var script = test.child_script(command: command, stdout: core.string_bytes("sarajevo"), stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    script.duration_nanoseconds = 1000000000
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [script]
+    let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+    let watches: [test.ReactorStep; 0] = []
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: allocator))
+    provide system.Process = process, system.Io = borrow service.reactor {
+        let error = test.expect_err(task.block_on(command.output_async(input: core.string_bytes(""), max_bytes: 7, allocator: allocator)))
+        test.expect_equal(error.kind, system.ErrorKind.resource_exhausted)
+    }
+    let record = test.expect_some(process.record(0))
+    test.expect_true(record.released && record.terminated, "overflow cancels siblings and terminates the child")
+    test.expect_equal(test.expect_ok(service.reactor.now()), 0)
+    test.expect_equal(service.reactor.pending(), 0)
+    service.reactor.shutdown()
+}
+struct SamsunWake: core.Wake { func wake() {} }
+@test func samsun_dropping_async_capture_removes_watches_and_terminates() {
+    let allocator = core.allocator()
+    let command = test.expect_ok(system.command("/samsun", arguments: [], allocator: allocator))
+    var script = test.child_script(command: command, stdout: core.string_bytes(""), stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    script.duration_nanoseconds = 1000000000
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let scripts = [script]
+    let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+    let watches = [test.ReactorStep(descriptor: 65537, requested: 1, events: 0), test.ReactorStep(descriptor: 65538, requested: 1, events: 0)]
+    let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: allocator))
+    provide system.Process = process, system.Io = borrow service.reactor {
+        var pending = command.output_async(input: core.string_bytes(""), allocator: allocator)
+        let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(SamsunWake()))))
+        unsafe { switch pending.poll(context) { case .pending: {}; case .ready(_): test.fail("both outputs remain open") } }
+        test.expect_equal(service.reactor.pending(), 2)
+        drop(pending)
+    }
+    let record = test.expect_some(process.record(0))
+    test.expect_true(record.released && record.terminated, "dropping capture terminates and releases the child")
+    test.expect_equal(service.reactor.pending(), 0)
+    test.expect_equal(service.remaining(), 0)
+    service.reactor.shutdown()
+}
+struct SamsunBudget { var remaining: Int; var live: Int }
+unsafe func samsun_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<SamsunBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    let memory = raw.system_allocator().allocate(nil, size, alignment)
+    if memory != nil { budget.pointee.remaining -= 1; budget.pointee.live += 1 }
+    return memory
+}
+unsafe func samsun_free(_ context: *mut Void, _ memory: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<SamsunBudget>(context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, memory, size, alignment)
+}
+unsafe func samsun_destroy(_ context: *mut Void) {}
+@test func samsun_async_capture_propagates_allocation_failures() {
+    var complete = false
+    var failures = 0
+    for limit in 0..<67 {
+        let command = test.expect_ok(system.command("/samsun", arguments: [], allocator: core.allocator()))
+        let script = test.child_script(command: command, stdout: core.string_bytes("sarajevo"), stderr: core.string_bytes("burek"), status: system.ExitStatus(kind: .exited, code: 67))
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let scripts = [script]
+        let process = test.expect_ok(test.scripted_process(core.read_span(scripts), clock: clock))
+        let watches: [test.ReactorStep; 0] = []
+        let service = test.expect_ok(test.scripted_reactor(core.read_span(watches), clock: clock, allocator: core.allocator()))
+        var budget = SamsunBudget(remaining: limit, live: 0)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: samsun_allocate, deallocate: samsun_free, destroy: samsun_destroy))
+            provide system.Process = process, system.Io = borrow service.reactor {
+                switch task.block_on(command.output_async(input: core.string_bytes(""), allocator: allocator)) {
+                    case .err(let error): test.expect_equal(error.kind, system.ErrorKind.allocation); failures += 1
+                    case .ok(let output): test.expect_equal(output.stdout.count(), 8); test.expect_equal(output.stderr.count(), 5); complete = true
+                }
+            }
+        }
+        service.reactor.shutdown()
+        switch process.record(0) { case .none: {}; case .some(let record): test.expect_true(record.released, "failure releases a spawned child") }
+        // The script intentionally retains the child's input buffer for record().
+        // Release that record owner before auditing the supplied allocator.
+        drop(process)
+        test.expect_equal(budget.live, 0)
+        if complete { break }
+    }
+    test.expect_true(complete && failures >= 6, "each capture allocation rejected once")
+}
+
+@test func belgrade_scripted_capture_records_short_input_and_owned_output() {
+    let ankara = core.allocator()
+    let izmir = test.expect_ok(system.command("/belgrade", arguments: ["literal;*"], allocator: ankara))
+    var mostar = test.child_script(command: izmir, stdout: core.string_bytes("sarajevo"),
+        stderr: core.string_bytes("burek"), status: system.ExitStatus(kind: .exited, code: 67))
+    mostar.wait_for_input_close = true
+    mostar.io_chunk = 1
+    mostar.duration_nanoseconds = 1000
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    provide system.Process = kotor {
+        provide system.Clock = edirne {
+            let pristina = test.expect_ok(izmir.output(input: core.string_bytes("67"), allocator: ankara))
+            test.expect_equal(pristina.status.code, 67)
+            test.expect_equal(pristina.stdout.count(), 8)
+            test.expect_equal(pristina.stderr.count(), 5)
+        }
+    }
+    test.expect_equal(kotor.remaining(), 0)
+    let plovdiv = test.expect_some(kotor.record(0))
+    test.expect_equal(plovdiv.input.count(), 2)
+    test.expect_equal(plovdiv.input[0], 54)
+    test.expect_true(plovdiv.released, "child owner released")
+    test.expect_false(plovdiv.terminated, "normal child exit")
+    test.expect_equal(test.expect_some(plovdiv.status).code, 67)
+}
+
+@test func edirne_scripted_deadline_terminates_and_releases_without_sleeping() {
+    let ankara = core.allocator()
+    let izmir = test.expect_ok(system.command("/belgrade", arguments: [], allocator: ankara))
+    var mostar = test.child_script(command: izmir, stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 0))
+    mostar.duration_nanoseconds = 1000000000
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    provide system.Process = kotor {
+        provide system.Clock = edirne {
+            let plovdiv = test.expect_err(izmir.output(input: core.string_bytes(""),
+                timeout_nanoseconds: 67, allocator: ankara))
+            test.expect_equal(plovdiv.kind, system.ErrorKind.timed_out)
+        }
+    }
+    let plovdiv = test.expect_some(kotor.record(0))
+    test.expect_true(plovdiv.terminated, "deadline forced termination")
+    test.expect_true(plovdiv.released, "deadline released owner")
+    test.expect_equal(test.expect_some(plovdiv.status).kind, system.ExitKind.signaled)
+    test.expect_equal(test.expect_ok(edirne.monotonic()).nanoseconds, 67)
+}
+
+@test func mostar_scripted_extracted_pipes_outlive_child_and_close_input() {
+    let ankara = core.allocator()
+    var izmir = test.expect_ok(system.command("/belgrade", arguments: [], allocator: ankara))
+    izmir.stdin = .pipe
+    izmir.stdout = .pipe
+    var mostar = test.child_script(command: izmir, stdout: core.string_bytes("67"),
+        stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    mostar.wait_for_input_close = true
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    provide system.Process = kotor {
+        var pristina = test.expect_ok(izmir.spawn(allocator: ankara))
+        var plovdiv = test.expect_ok(pristina.take_stdin())
+        var skopje = test.expect_ok(pristina.take_stdout())
+        test.expect_equal(test.expect_err(pristina.take_stdout()).kind, system.ErrorKind.bad_descriptor)
+        test.expect_none(test.expect_ok(pristina.try_wait()))
+        test.expect_equal(test.expect_ok(plovdiv.write(core.string_bytes("burek"))), 5)
+        test.expect_ok(plovdiv.close())
+        test.expect_equal(test.expect_ok(pristina.wait()).code, 67)
+        drop(pristina)
+        var travnik: [u8; 2] = [0; 2]
+        test.expect_equal(test.expect_ok(skopje.read(core.write_span(&travnik))), 2)
+        test.expect_equal(travnik[1], 55)
+        test.expect_ok(skopje.close())
+    }
+    test.expect_equal(test.expect_some(kotor.record(0)).input.count(), 5)
+}
+
+@test func ankara_scripted_mismatch_does_not_consume_expected_command() {
+    let ankara = core.allocator()
+    let izmir = test.expect_ok(system.command("/belgrade", arguments: [], allocator: ankara))
+    let mostar = test.child_script(command: izmir, stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    let sarajevo = test.expect_ok(system.command("/izmir", arguments: [], allocator: ankara))
+    provide system.Process = kotor {
+        test.expect_equal(test.expect_err(sarajevo.spawn(allocator: ankara)).kind, system.ErrorKind.invalid)
+        test.expect_equal(kotor.remaining(), 1)
+        var pristina = test.expect_ok(izmir.spawn(allocator: ankara))
+        test.expect_equal(test.expect_ok(pristina.wait()).code, 67)
+    }
+}
+
+@test func trabzon_scripted_termination_waits_with_stdin_still_open() {
+    let ankara = core.allocator()
+    var izmir = test.expect_ok(system.command("/belgrade", arguments: [], allocator: ankara))
+    izmir.stdin = .pipe
+    var mostar = test.child_script(command: izmir, stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    mostar.wait_for_input_close = true
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    provide system.Process = kotor {
+        var sarajevo = test.expect_ok(izmir.spawn(allocator: ankara))
+        test.expect_ok(sarajevo.terminate())
+        let plovdiv = test.expect_ok(sarajevo.wait())
+        test.expect_equal(plovdiv.kind, system.ExitKind.signaled)
+        test.expect_equal(plovdiv.code, 15)
+        test.expect_equal(test.expect_ok(sarajevo.wait()), plovdiv)
+    }
+}
+
+@test func pristina_scripted_spawn_error_consumes_only_its_expectation() {
+    let ankara = core.allocator()
+    let izmir = test.expect_ok(system.command("/belgrade", arguments: [], allocator: ankara))
+    var mostar = test.child_script(command: izmir, stdout: core.string_bytes(""),
+        stderr: core.string_bytes(""), status: system.ExitStatus(kind: .exited, code: 67))
+    mostar.spawn_error = .some(system.Error(kind: .permission, native_code: 0))
+    let edirne = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let nis = [mostar]
+    let kotor = test.expect_ok(test.scripted_process(core.read_span(nis), clock: edirne))
+    provide system.Process = kotor {
+        test.expect_equal(test.expect_err(izmir.spawn(allocator: ankara)).kind, system.ErrorKind.permission)
+        test.expect_equal(kotor.remaining(), 0)
+        test.expect_none(kotor.record(0))
+        test.expect_equal(test.expect_err(izmir.spawn(allocator: ankara)).kind, system.ErrorKind.not_found)
+    }
+}

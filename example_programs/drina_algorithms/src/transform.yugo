@@ -1,0 +1,29 @@
+// Applies `transform` to each element in place. A CallMut transform may keep state
+// between calls; its contract reads only what calls leave unchanged.
+@verify
+public func map_in_place<T: BitwiseCopyable, F: CallMut<(T) -> T>>(
+    _ values: WriteSpan<T>, _ transform: inout F)
+    requires forall (i: MathInt) {
+        0 <= i && i < MathInt(values.count) ==> transform.requires(values[i])
+    }
+    modifies values, transform
+    ensures forall (i: MathInt) {
+        0 <= i && i < MathInt(values.count) ==> transform.ensures(old(values[i]), values[i])
+    }
+{
+    ghost let before = snapshot(values)
+    var index = 0
+    while index < values.count
+        invariant 0 <= index && index <= values.count
+        invariant forall (i: MathInt) {
+            0 <= i && i < MathInt(index) ==> transform.ensures(before[i], values[i])
+        }
+        invariant forall (i: MathInt) {
+            MathInt(index) <= i && i < MathInt(values.count) ==> values[i] == before[i]
+        }
+        decreases MathInt(values.count) - MathInt(index)
+    {
+        values[index] = transform(values[index])
+        index += 1
+    }
+}

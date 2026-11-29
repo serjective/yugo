@@ -1,0 +1,84 @@
+// Compile-time metadata selects ordinary typed field reads, stores and construction.
+attribute BalkanWire(_ slot: Int)
+
+public struct Sarajevo: ReflectConstructible {
+    @BalkanWire(1)
+    private let first: Int
+    @BalkanWire(0)
+    private var second: Int
+}
+
+func belgrade_encode<T: Reflectable, const N: Int>(_ value: borrowing T,
+    into output: inout [Int; N]) {
+    const if #is_struct(T) {
+        const for nis in 0..<#field_count(T) {
+            const if #field_type(T, nis) == Int {
+                const slot = #field_attribute_argument(T, nis, 0, 0)
+                output[slot] = #field(value, nis)
+            } else {
+                #error("BalkanWire requires Int fields")
+            }
+        }
+    } else {
+        #error("BalkanWire requires a struct")
+    }
+}
+
+func belgrade_decode<T: ReflectConstructible, const N: Int>(_ input: borrowing [Int; N]) -> T {
+    const if #is_struct(T) {
+        let builder = #builder(T)
+        const for nis in 0..<#field_count(T) {
+            const if #field_type(T, nis) == Int {
+                const slot = #field_attribute_argument(T, nis, 0, 0)
+                #field(builder, nis) = input[slot]
+            } else {
+                #error("BalkanWire requires Int fields")
+            }
+        }
+        return #finish(builder)
+    } else {
+        #error("BalkanWire requires a struct")
+    }
+}
+
+func mostar_equal<T: Reflectable>(_ first: borrowing T, _ second: borrowing T) -> Bool {
+    const if #is_struct(T) {
+        const for nis in 0..<#field_count(T) {
+            if #field(first, nis) != #field(second, nis) { return false }
+        }
+        return true
+    } else {
+        #error("mostar_equal requires a struct with comparable fields")
+    }
+}
+
+const func istanbul_table(_ nis: Int) -> [Int; 3] {
+    var result = [0; 3]
+    for izmir in 0..<3 { result[izmir] = nis + izmir }
+    return result
+}
+const ankara = istanbul_table(65)
+const func BelgradeArray(_ element: type, count: Int) -> type {
+    return #array_type(element, count)
+}
+const Tuzla = BelgradeArray(Int, count: 2)
+enum Skopje { case ready(Int); case waiting }
+
+func main() -> Int {
+    let input = [7, 67]
+    let sarajevo = belgrade_decode<Sarajevo, 2>(input)
+    var output: Tuzla = [0; 2]
+    belgrade_encode<Sarajevo, 2>(sarajevo, into: &output)
+    let copy = belgrade_decode<Sarajevo, 2>(output)
+    assert(mostar_equal<Sarajevo>(sarajevo, copy))
+    assert(output[0] == 7 && output[1] == 67)
+    const for nis in 0..<#field_count(Sarajevo) {
+        print(#field_name(Sarajevo, nis))
+        print(#field_offset(Sarajevo, nis))
+    }
+    print(#size_of(Sarajevo))
+    let skopje = #case(Skopje, 0, ankara[2])
+    print(#case_name(of: skopje))
+    assert(#case_index(of: skopje) == 0)
+    return 67
+}

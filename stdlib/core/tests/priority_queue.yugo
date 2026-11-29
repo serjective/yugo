@@ -1,0 +1,98 @@
+import core
+import test
+
+struct Zadatak {
+    let prioritet: Int
+    let ime: StaticString
+}
+func manji(_ a: borrowing Int, _ b: borrowing Int) -> Bool {
+    return a < b
+}
+
+@test func min_heap_pops_in_ascending_order() {
+    let before = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    var red = core.priority_queue(capacity: 0, before: before)
+    for broj in consume [67, 7, 60, 1, 99, 7] {
+        red.push(broj)
+    }
+    test.expect_equal(red.count(), 6)
+    test.expect_equal(test.expect_some(red.peek()).pointee, 1)
+    var prethodni = Int.min_value
+    while let sljedeci = red.pop() {
+        test.expect_true(prethodni <= sljedeci, "ascending order")
+        prethodni = sljedeci
+    }
+    test.expect_equal(prethodni, 99)
+    test.expect_none(red.peek())
+    test.expect_none(red.pop())
+}
+@test func max_heap_and_struct_elements() {
+    let before = { [] (a: borrowing Zadatak, b: borrowing Zadatak) -> Bool in
+        return a.prioritet > b.prioritet
+    }
+    var red = core.priority_queue(capacity: 4, before: before)
+    red.push(Zadatak(prioritet: 7, ime: "Sarajevo"))
+    red.push(Zadatak(prioritet: 67, ime: "Beograd"))
+    red.push(Zadatak(prioritet: 60, ime: "Skopje"))
+    test.expect_equal(test.expect_some(red.pop()).ime, "Beograd")
+    test.expect_equal(test.expect_some(red.pop()).ime, "Skopje")
+    test.expect_equal(test.expect_some(red.pop()).ime, "Sarajevo")
+}
+@test func thin_function_comparators() {
+    let before: (borrowing Int, borrowing Int) -> Bool = manji
+    var red = core.priority_queue(capacity: 0, before: before)
+    red.push(67)
+    red.push(6)
+    test.expect_equal(test.expect_some(red.pop()), 6)
+}
+@test func priority_queue_clears_reserves_and_iterates() {
+    let before = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    var red = core.priority_queue(capacity: 0, before: before)
+    red.reserve(capacity: 67)
+    test.expect_true(red.capacity() >= 67, "reserved capacity")
+    test.expect_true(red.try_reserve(capacity: 68), "try_reserve")
+    for broj in consume [60, 7] {
+        red.push(broj)
+    }
+    var zbir = 0
+    for vrijednost in borrow red {
+        zbir += vrijednost.pointee
+    }
+    test.expect_equal(zbir, 67)
+    red.clear()
+    test.expect_equal(red.count(), 0)
+    red.push(3)
+    red.push(1)
+    red.push(2)
+    var poredak = 0
+    for vrijednost in consume red {
+        poredak = poredak * 10 + vrijednost
+    }
+    test.expect_equal(poredak, 123)
+}
+@test func fallible_queue_operations_keep_their_inputs() {
+    let before = { [] (a: borrowing [Int; 8], b: borrowing [Int; 8]) -> Bool in return a[0] < b[0] }
+    let arena = core.arena(capacity: 512)
+    let allocator = core.arena_allocator(arena)
+    var red = test.expect_ok(core.try_priority_queue(capacity: 0, allocator: allocator, before: before))
+    var dodano = 0
+    var pun = false
+    while !pun && dodano < 100 {
+        switch red.try_push([dodano; 8]) {
+        case .ok(_):
+            dodano += 1
+        case .err(let vraceno):
+            test.expect_equal(vraceno[0], dodano)
+            pun = true
+        }
+    }
+    test.expect_true(pun, "the arena runs out")
+    test.expect_equal(red.count(), dodano)
+    test.expect_equal(test.expect_some(red.peek()).pointee[0], 0)
+    test.expect_false(red.try_reserve(capacity: 1000), "reserving beyond the arena")
+    let comparator = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a < b }
+    let _ = test.expect_err(core.try_priority_queue<Int, _>(capacity: 1000, allocator: allocator,
+        before: comparator))
+    let isti = red.allocator()
+    test.expect_none(core.try_buffer<[Int; 8]>(capacity: 1000, allocator: isti))
+}

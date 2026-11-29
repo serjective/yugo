@@ -1,0 +1,67 @@
+import core
+import test
+
+struct Kuca {
+    var sprat: Int
+}
+noncopyable struct Brava {
+    let kljuc: Int
+}
+
+@test func unique_owners_are_mutable() {
+    var kuca = core.unique(Kuca(sprat: 60))
+    kuca.pointee.sprat += 7
+    test.expect_equal(kuca.pointee.sprat, 67)
+    let brava = core.unique(Brava(kljuc: 67))
+    test.expect_equal(brava.pointee.kljuc, 67)
+}
+@test func shared_owners_share_one_payload() {
+    let prvi = core.shared(Kuca(sprat: 67))
+    let drugi = prvi
+    test.expect_equal(drugi.pointee.sprat, 67)
+    test.expect_equal(prvi.pointee.sprat, drugi.pointee.sprat)
+}
+@test func weak_references_upgrade_while_a_strong_owner_lives() {
+    let jaki = core.shared(Kuca(sprat: 67))
+    let slabi = core.downgrade(jaki)
+    let opet = test.expect_some(core.upgrade(slabi))
+    test.expect_equal(opet.pointee.sprat, 67)
+    drop(opet)
+    drop(jaki)
+    test.expect_none(core.upgrade(slabi))
+}
+@test func share_unique_keeps_the_payload() {
+    let jedini = core.unique(Kuca(sprat: 67))
+    let dijeljen = test.expect_ok(core.share_unique(consume jedini))
+    test.expect_equal(dijeljen.pointee.sprat, 67)
+}
+@test func take_unique_needs_the_only_strong_owner() {
+    let dijeljen = core.shared(Kuca(sprat: 67))
+    let kopija = dijeljen
+    let vracen = test.expect_err(core.take_unique(consume dijeljen))
+    drop(kopija)
+    var jedini = test.expect_ok(core.take_unique(consume vracen))
+    jedini.pointee.sprat = 68
+    test.expect_equal(jedini.pointee.sprat, 68)
+}
+@test func take_unique_expires_weak_references() {
+    let dijeljen = core.shared(Kuca(sprat: 67))
+    let slabi = core.downgrade(dijeljen)
+    let jedini = test.expect_ok(core.take_unique(consume dijeljen))
+    test.expect_none(core.upgrade(slabi))
+    test.expect_equal(jedini.pointee.sprat, 67)
+}
+@test func fallible_allocation_returns_the_input() {
+    let arena = core.arena(capacity: 64)
+    let allocator = core.arena_allocator(arena)
+    let veliko = [67; 64]
+    let vraceno = test.expect_err(core.try_unique(veliko, allocator: allocator))
+    test.expect_equal(vraceno[63], 67)
+    let isto = test.expect_err(core.try_shared(veliko, allocator: allocator))
+    test.expect_equal(isto[0], 67)
+    let sistem = core.system_allocator()
+    let uspjeh = test.expect_ok(core.try_unique(Brava(kljuc: 67), allocator: sistem))
+    test.expect_equal(uspjeh.pointee.kljuc, 67)
+    let dijeljen = test.expect_ok(core.try_shared(Kuca(sprat: 67), allocator: sistem))
+    test.expect_equal(dijeljen.pointee.sprat, 67)
+}

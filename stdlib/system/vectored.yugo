@@ -1,0 +1,246 @@
+import core
+import raw
+
+public const max_io_slices: Int = 16
+// Same layout as the runtime iovec. Raw snapshots never retain their backing storage.
+@repr("C") public struct IoVector {
+    public let base: *Void
+    public let count: Int
+}
+
+public scoped struct IoSlices {
+    private var slots_: [Optional<ReadSpan<u8>>; 16]
+    private var count_: Int
+    private var total_: Int
+    private var consumed_: Int
+    public static func new() -> IoSlices from () {
+        return IoSlices(
+            slots_: [
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none
+            ],
+            count_: 0,
+            total_: 0,
+            consumed_: 0
+        )
+    }
+    public func count() -> Int {
+        return self.count_
+    }
+    public func remaining() -> Int {
+        return self.total_ - self.consumed_
+    }
+    public mutating func push(_ bytes: ReadSpan<u8>) -> Result<(), Error> {
+        if self.count_ == max_io_slices || bytes.count > 16777080 - self.total_ {
+            return .err(invalid())
+        }
+        self.total_ += bytes.count
+        self.slots_[self.count_] = .some(bytes)
+        self.count_ += 1
+        return .ok(())
+    }
+    public mutating func advance(_ count: Int) -> Result<(), Error> {
+        if count < 0 || count > self.remaining() {
+            return .err(invalid())
+        }
+        self.consumed_ += count
+        return .ok(())
+    }
+    // The pointers are valid only while this collection and its borrowed storage live.
+    public unsafe func native_vectors() -> [IoVector; 16] {
+        var result: [IoVector; 16] = [IoVector(base: nil, count: 0); 16]
+        var skip = self.consumed_
+        for index in 0..<self.count_ {
+            guard case .some(let view) = borrow self.slots_[index] else {
+                continue
+            }
+            let start = core.min(skip, view.pointee.count)
+            skip -= start
+            let count = view.pointee.count - start
+            if count != 0 {
+                result[index] = IoVector(
+                    base: raw.cast_const<u8, Void>(&view.pointee[start]),
+                    count: count
+                )
+            }
+        }
+        return result
+    }
+    public func segment(_ index: Int) -> Result<ReadSpan<u8>, Error> from self {
+        if index < 0 || index >= self.count_ {
+            return .err(invalid())
+        }
+        var skip = self.consumed_
+        for i in 0..<index {
+            guard case .some(let view) = borrow self.slots_[i] else {
+                continue
+            }
+            skip -= core.min(skip, view.pointee.count)
+        }
+        guard case .some(let view) = borrow self.slots_[index] else {
+            return .err(invalid())
+        }
+        let start = core.min(skip, view.pointee.count)
+        return .ok(view.pointee[start..<view.pointee.count])
+    }
+}
+
+public noncopyable scoped struct IoSlicesMut {
+    private var slots_: [Optional<WriteSpan<u8>>; 16]
+    private var count_: Int
+    private var total_: Int
+    private var consumed_: Int
+    public static func new() -> IoSlicesMut from () {
+        return IoSlicesMut(
+            slots_: [
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none,
+                .none
+            ],
+            count_: 0,
+            total_: 0,
+            consumed_: 0
+        )
+    }
+    public func count() -> Int {
+        return self.count_
+    }
+    public func remaining() -> Int {
+        return self.total_ - self.consumed_
+    }
+    public mutating func push(_ bytes: WriteSpan<u8>) -> Result<(), Error> {
+        if self.count_ == max_io_slices || bytes.count > 16777080 - self.total_ {
+            return .err(invalid())
+        }
+        self.total_ += bytes.count
+        self.slots_[self.count_] = .some(consume bytes)
+        self.count_ += 1
+        return .ok(())
+    }
+    public mutating func advance(_ count: Int) -> Result<(), Error> {
+        if count < 0 || count > self.remaining() {
+            return .err(invalid())
+        }
+        self.consumed_ += count
+        return .ok(())
+    }
+    // The pointers are valid only while this collection and its borrowed storage live.
+    public unsafe func native_vectors() -> [IoVector; 16] {
+        var result: [IoVector; 16] = [IoVector(base: nil, count: 0); 16]
+        var skip = self.consumed_
+        for index in 0..<self.count_ {
+            guard case .some(let view) = borrow self.slots_[index] else {
+                continue
+            }
+            let start = core.min(skip, view.pointee.count)
+            skip -= start
+            let count = view.pointee.count - start
+            if count != 0 {
+                result[index] = IoVector(
+                    base: raw.cast_const<u8,
+                        Void>(raw.as_const(&view.pointee[start])),
+                    count: count
+                )
+            }
+        }
+        return result
+    }
+    public func copy_from(_ bytes: ReadSpan<u8>) -> Result<(), Error> {
+        if bytes.count > self.remaining() {
+            return .err(invalid())
+        }
+        var skip = self.consumed_
+        var offset = 0
+        for index in 0..<self.count_ {
+            guard case .some(let view) = borrow self.slots_[index] else {
+                continue
+            }
+            let start = core.min(skip, view.pointee.count)
+            skip -= start
+            let take = core.min(bytes.count - offset, view.pointee.count - start)
+            for i in 0..<take {
+                view.pointee[start + i] = bytes[offset + i]
+            }
+            offset += take
+        }
+        return .ok(())
+    }
+    public mutating func segment(_ index: Int) -> Result<WriteSpan<u8>, Error> from self {
+        if index < 0 || index >= self.count_ {
+            return .err(invalid())
+        }
+        var skip = self.consumed_
+        for i in 0..<index {
+            guard case .some(let view) = borrow self.slots_[i] else {
+                continue
+            }
+            skip -= core.min(skip, view.pointee.count)
+        }
+        guard case .some(let view) = inout self.slots_[index] else {
+            return .err(invalid())
+        }
+        let start = core.min(skip, view.pointee.count)
+        return .ok(inout view.pointee[start..<view.pointee.count])
+    }
+}
+
+@extern("C") unsafe func _yugo_sys_file_vector(
+    _ descriptor: Int,
+    _ writing: i32,
+    _ offset: Int,
+    _ vectors: *IoVector,
+    _ count: Int
+) -> Int
+func native_read_vectored(_ descriptor: Int, _ buffers: borrowing IoSlicesMut, _ offset: Int)
+    -> Result<Int, Error> {
+    unsafe {
+        let vectors = buffers.native_vectors()
+        let count = amount(
+            _yugo_sys_file_vector(descriptor, 0, offset, &vectors[0], buffers.count())
+        )?
+        if count > buffers.remaining() {
+            return .err(invalid())
+        }
+        return .ok(count)
+    }
+}
+func native_write_vectored(_ descriptor: Int, _ buffers: borrowing IoSlices, _ offset: Int)
+    -> Result<Int, Error> {
+    unsafe {
+        let vectors = buffers.native_vectors()
+        let count = amount(
+            _yugo_sys_file_vector(descriptor, 1, offset, &vectors[0], buffers.count())
+        )?
+        if count > buffers.remaining() {
+            return .err(invalid())
+        }
+        return .ok(count)
+    }
+}

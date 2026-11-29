@@ -1,0 +1,29 @@
+import core
+import sync
+
+// Parallel loops over disjoint checked splits, borrowing caller data from scoped
+// threads, and a lock shared through a borrow.
+func main() -> Int {
+    var danube = [0; 4096]
+    let weight = 3
+    sync.parallel_for(core.write_span(&danube), grain: 256) { [weight] chunk, offset in
+        for index in 0..<chunk.count { chunk[index] = (offset + index) % 7 * weight }
+    }
+
+    let tally = sync.lock(0)
+    let (left, right) = core.split_write(core.write_span(&danube), at: 2048)
+    let bosnia = core.scoped_spawn { [part = core.read_only(consume left), t = borrow tally] in
+        var sum = 0
+        for index in 0..<part.count { sum += part[index] }
+        t.pointee.with { [sum] total in total += sum }
+        return 0
+    }
+    var sum = 0
+    for index in 0..<right.count { sum += right[index] }
+    tally.with { [sum] total in total += sum }
+    core.join_scoped(consume bosnia)
+
+    let total = tally.with { [] value in value }
+    print(total)
+    return total - 36788
+}

@@ -1,0 +1,42 @@
+import core
+
+protocol Value { func value() -> Int }
+protocol Detailed: Value {
+    func with_bonus() -> Int { return self.value() + 7 }
+}
+struct Number: Detailed {
+    let n: Int
+    func value() -> Int { return self.n }
+}
+struct Bonus: Value { func value() -> Int { return 7 } }
+
+func total(_ values: Ref<any core.IndexedCollection<Element = Shared<any Value>>>) -> Int {
+    var sum = 0
+    for i in 0..<values.pointee.count() {
+        let owner = values.pointee.at(i).pointee
+        sum += owner.pointee.value()
+    }
+    return sum
+}
+
+func main() {
+    var values = core.buffer<Shared<any Value>>(capacity: 2)
+    let concrete = core.shared(Number(n: 60))
+    let detailed = Shared<any Detailed & Send & Sync>(consume concrete)
+    assert(detailed.pointee.with_bonus() == 67)
+    // Explicit ancestor upcast also discards the thread guarantees here.
+    let erased = Shared<any Value>(detailed)
+    let weak = core.downgrade(erased)
+    values.append(erased)
+    let bonus = core.shared(Bonus())
+    values.append(Shared<any Value>(consume bonus))
+    let collection = Ref<any core.IndexedCollection<Element = Shared<any Value>>>(borrow values)
+    print(total(collection))
+    drop(values)
+    drop(detailed)
+    drop(erased)
+    switch core.upgrade(weak) {
+    case .none: print("expired")
+    case .some(_): assert(false)
+    }
+}

@@ -1,0 +1,77 @@
+import core
+import net
+import test
+
+func belgrade_bytes(_ bytes: ReadSpan<u8>, _ expected: StaticString) {
+    let ankara = core.string_bytes(expected)
+    test.expect_equal(bytes.count, ankara.count)
+    for i in 0..<bytes.count { test.expect_equal(bytes[i], ankara[i]) }
+}
+@test func ankara_ipv4_strict_decimal_and_owned_format() {
+    let belgrade = test.expect_ok(net.parse_ipv4(core.string_bytes("192.0.2.67")))
+    test.expect_equal(belgrade.octets[0], 192)
+    test.expect_equal(belgrade.octets[3], 67)
+    let izmir = test.expect_some(belgrade.format(allocator: core.allocator()))
+    belgrade_bytes(izmir.span(), "192.0.2.67")
+    test.expect_true(test.expect_ok(net.parse_ipv4(core.string_bytes("127.67.0.1"))).is_loopback(), "127/8 loopback")
+    test.expect_true(test.expect_ok(net.parse_ipv4(core.string_bytes("239.255.255.255"))).is_multicast(), "multicast upper bound")
+    test.expect_false(test.expect_ok(net.parse_ipv4(core.string_bytes("240.0.0.1"))).is_multicast(), "not multicast")
+    let mostar: [StaticString; 11] = ["", "1.2.3", "1.2.3.4.5", "01.2.3.4", "256.0.0.1", "1..2.3", "+1.2.3.4", "1.2.3.4 ", "0x7f.0.0.1", "127.1", "1.2.3."]
+    for text in mostar { _ = test.expect_err(net.parse_ipv4(core.string_bytes(text))) }
+    let edirne = test.expect_err(net.parse_ipv4(core.string_bytes("256.0.0.1")))
+    test.expect_equal(edirne.kind, net.AddressErrorKind.out_of_range)
+    test.expect_equal(edirne.offset, 2)
+}
+@test func mostar_ipv6_compression_and_embedded_ipv4() {
+    let belgrade = test.expect_ok(net.parse_ipv6(core.string_bytes("2001:db8::67")))
+    test.expect_equal(belgrade.octets[0], 32)
+    test.expect_equal(belgrade.octets[1], 1)
+    test.expect_equal(belgrade.octets[15], 103)
+    let ankara = test.expect_ok(net.parse_ipv6(core.string_bytes("::ffff:192.0.2.67")))
+    test.expect_equal(ankara.octets[10], 255)
+    test.expect_equal(ankara.octets[11], 255)
+    test.expect_equal(ankara.octets[12], 192)
+    test.expect_equal(ankara.octets[15], 67)
+    test.expect_true(test.expect_ok(net.parse_ipv6(core.string_bytes("::"))).is_unspecified(), "unspecified")
+    test.expect_true(test.expect_ok(net.parse_ipv6(core.string_bytes("::1"))).is_loopback(), "loopback")
+    test.expect_true(test.expect_ok(net.parse_ipv6(core.string_bytes("fe80::67"))).is_link_local(), "link local")
+    test.expect_true(test.expect_ok(net.parse_ipv6(core.string_bytes("ff02::1"))).is_multicast(), "multicast")
+    let izmir: [StaticString; 12] = ["", ":", ":::1", "1:", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "12345::", "::gg", "::ffff:192.00.2.1", "::1%67"]
+    for text in izmir { _ = test.expect_err(net.parse_ipv6(core.string_bytes(text))) }
+}
+@test func edirne_ipv6_format_uses_first_longest_run_and_lowercase() {
+    let belgrade: [StaticString; 6] = ["2001:0DB8:0000:0000:0001:0000:0000:0001", "0:0:0:0:0:0:0:0", "0:0:0:0:0:0:0:1", "1:0:2:3:4:5:6:7", "1:2:3:0:0:0:0:0", "::ffff:192.0.2.67"]
+    let ankara: [StaticString; 6] = ["2001:db8::1:0:0:1", "::", "::1", "1:0:2:3:4:5:6:7", "1:2:3::", "::ffff:c000:243"]
+    for i in 0..<6 {
+        let izmir = test.expect_ok(net.parse_ipv6(core.string_bytes(belgrade[i])))
+        let mostar = test.expect_some(izmir.format(allocator: core.allocator()))
+        belgrade_bytes(mostar.span(), ankara[i])
+        test.expect_true(test.expect_ok(net.parse_ipv6(mostar.span())) == izmir, "formatted IPv6 parses to the same octets")
+    }
+}
+@test func sarajevo_ip_parser_is_bounded_and_rejects_raw_nul() {
+    let belgrade: [u8; 67] = [54; 67]
+    let ankara = test.expect_err(net.parse_ip(core.read_span(belgrade)))
+    test.expect_equal(ankara.offset, 45)
+    let izmir: [u8; 7] = [49, 46, 50, 46, 51, 46, 0]
+    test.expect_equal(test.expect_err(net.parse_ipv4(core.read_span(izmir))).kind, net.AddressErrorKind.invalid_character)
+    switch test.expect_ok(net.parse_ip(core.string_bytes("::67"))) {
+        case .v4(_): test.fail("expected IPv6")
+        case .v6(let mostar): test.expect_equal(mostar.octets[15], 103)
+    }
+}
+
+@test func izmir_endpoint_ports_and_numeric_scopes_are_checked() {
+    let belgrade: [StaticString; 4] = ["127.0.0.1:0", "192.0.2.67:65535", "[::1]:67", "[fe80::67%4294967295]:67"]
+    for text in belgrade {
+        let ankara = test.expect_ok(net.parse_endpoint(core.string_bytes(text)))
+        let izmir = test.expect_some(ankara.format(allocator: core.allocator()))
+        belgrade_bytes(izmir.span(), text)
+        test.expect_true(test.expect_ok(net.parse_endpoint(izmir.span())) == ankara, "endpoint round trip")
+    }
+    let mostar: [StaticString; 11] = ["127.0.0.1", "127.0.0.1:", "127.0.0.1:-1", "127.0.0.1:65536", "[::1]", "[::1]:", "::1:67", "[fe80::1%en0]:67", "[::1%4294967296]:67", "[::1%]:67", "[::1%%1]:67"]
+    for text in mostar { _ = test.expect_err(net.parse_endpoint(core.string_bytes(text))) }
+    let edirne = test.expect_err(net.parse_endpoint(core.string_bytes("127.0.0.1:65536")))
+    test.expect_equal(edirne.kind, net.AddressErrorKind.invalid_port)
+    test.expect_equal(edirne.offset, 14)
+}

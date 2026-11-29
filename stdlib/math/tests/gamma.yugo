@@ -1,0 +1,71 @@
+import core
+import math
+import simd
+import test
+
+const belgrade_gamma: f64 = math.gamma(0.5)
+const ankara_log_gamma: math.LogGamma<f64> = math.log_gamma(-0.5)
+const izmir_gamma: f16 = math.gamma(f16(5.0))
+const mostar_root: math.LogGamma<f64> = math.log_gamma(-2.7476826467274127)
+const edirne_log_gamma: math.LogGamma<f64> = math.log_gamma(0.25)
+const sarajevo_log_gamma: math.LogGamma<f32> = math.log_gamma(f32(1.25))
+const prizren_gamma: f64 = math.gamma(0.25)
+const tirana_gamma: f32 = math.gamma(f32(0.000000007450580596923828125))
+
+func belgrade_gamma_specials<T: core.Floating>(_ ankara: T) {
+    let mostar_infinity = core.ldexp(ankara, Int.max_value)
+    let izmir_zero = T(0.0)
+    test.expect_true(math.gamma(izmir_zero) == mostar_infinity && math.gamma(-izmir_zero) == -mostar_infinity, "gamma signed zero poles")
+    test.expect_true(math.gamma(mostar_infinity) == mostar_infinity && math.gamma(-mostar_infinity).is_nan(), "gamma infinities")
+    test.expect_true(math.gamma(-ankara).is_nan() && math.gamma(T(-2.0)).is_nan(), "gamma negative integer poles")
+    test.expect_true(math.gamma(T(f64.nan)).is_nan() && math.log_gamma(T(f64.nan)).log_abs.is_nan(), "NaNs propagate")
+    test.expect_true(math.gamma(ankara) == ankara && math.gamma(T(2.0)) == ankara, "gamma one and two")
+    test.expect_true(math.log_gamma(ankara).log_abs == izmir_zero && math.log_gamma(T(2.0)).log_abs == izmir_zero, "log gamma exact roots")
+    test.expect_equal(math.log_gamma(T(-2.0)).sign, 0)
+    test.expect_true(math.log_gamma(T(-2.0)).log_abs == mostar_infinity, "log gamma pole magnitude")
+    test.expect_equal(math.log_gamma(-izmir_zero).sign, -1)
+    test.expect_equal(math.log_gamma(izmir_zero).sign, 1)
+    test.expect_equal(math.log_gamma(-mostar_infinity).sign, 0)
+    test.expect_equal(math.log_gamma(T(f64.nan)).sign, 0)
+}
+
+@test func belgrade_gamma_special_values_cover_all_formats() {
+    belgrade_gamma_specials(f64(1.0))
+    belgrade_gamma_specials(f32(1.0))
+    belgrade_gamma_specials(f16(1.0))
+    belgrade_gamma_specials(bf16(1.0))
+}
+
+@test func ankara_gamma_const_values_recurrence_and_signs() {
+    test.expect_near(belgrade_gamma, 1.7724538509055160273, tolerance: 3e-16)
+    test.expect_near(prizren_gamma, 3.6256099082219083119, tolerance: 5e-16)
+    test.expect_equal(core.bit_pattern32(tirana_gamma), core.bit_pattern32(f32(134217728.0)))
+    test.expect_near(ankara_log_gamma.log_abs, 1.2655121234846453965, tolerance: 3e-16)
+    test.expect_equal(ankara_log_gamma.sign, -1)
+    test.expect_near(edirne_log_gamma.log_abs, 1.2880225246980774574, tolerance: 3e-16)
+    test.expect_equal(edirne_log_gamma.sign, 1)
+    test.expect_near(f64(sarajevo_log_gamma.log_abs), -0.098271836421813161464, tolerance: 8e-9)
+    test.expect_equal(sarajevo_log_gamma.sign, 1)
+    test.expect_true(izmir_gamma == f16(24.0), "constant half gamma")
+    test.expect_true(math.gamma(6.0) == 120.0 && math.gamma(7.0) == 720.0, "integer factorials")
+    test.expect_near(math.gamma(-2.5), -0.94530872048294188123, tolerance: 2e-16)
+    test.expect_near(mostar_root.log_abs, 1.7335092440245009e-16, tolerance: 3e-32)
+    test.expect_near(f64(math.log_gamma(f32(-2.747682571411133)).log_abs), -1.4418167987778365e-7, tolerance: 2e-14)
+    test.expect_near(math.log_gamma(67.0).log_abs, 213.53224149456326119, tolerance: 4e-14)
+    test.expect_true(core.is_finite(math.gamma(171.0)) && core.is_infinite(math.gamma(172.0)), "gamma overflow boundary")
+    test.expect_true(math.gamma(-180.5) == 0.0 && core.sign_bit(math.gamma(-180.5)), "gamma signed underflow")
+    for izmir in 0..<17 {
+        let mostar = -f64(izmir) - 0.5
+        test.expect_equal(math.log_gamma(mostar).sign, if izmir % 2 == 0 { -1 } else { 1 })
+        let ankara = f64(izmir) + 0.5
+        test.expect_near(math.gamma(ankara + 1.0) / math.gamma(ankara), ankara, tolerance: 4e-15)
+    }
+}
+
+@test func izmir_gamma_vector_lanes_match_scalars() {
+    let belgrade = simd.Vector<f32, 4>(lanes: [-2.5, 0.5, 1.0, 6.0])
+    let ankara = math.gamma(belgrade)
+    for izmir in 0..<4 {
+        test.expect_equal(core.bit_pattern32(ankara.lanes[izmir]), core.bit_pattern32(math.gamma(belgrade.lanes[izmir])))
+    }
+}

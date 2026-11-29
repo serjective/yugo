@@ -1,0 +1,209 @@
+import core
+import system
+import sync
+
+public enum ResolveErrorKind: core.Equatable, core.Format {
+    case invalid_name; case invalid_config; case malformed_response; case response_mismatch
+    case server_failure; case name_not_found; case no_addresses; case alias_limit; case allocation; case transport
+}
+public struct ResolveError: core.Equatable, core.Format {
+    public let kind: ResolveErrorKind
+    public let offset: Int = 0
+    public let native: Optional<system.Error> = .none
+}
+func dns_error(_ kind: ResolveErrorKind, _ offset: Int) -> ResolveError { return ResolveError(kind: kind, offset: offset) }
+public enum DnsQuestionType: core.Equatable { case a; case aaaa }
+public struct DnsName {
+    private let wire_: sync.Array<u8>
+    public func wire() -> ReadSpan<u8> from self { return self.wire_.span() }
+    public func equals(_ other: borrowing DnsName) -> Bool { return dns_same_bytes(self.wire(), other.wire()) }
+    public func text(allocator: borrowing Allocator) -> Optional<core.Array<u8>> {
+        let wire = self.wire()
+        guard case .some(var bytes) = core.try_buffer<u8>(capacity: wire.count, allocator: allocator) else { return .none }
+        var position = 0
+        while position < wire.count && wire[position] != 0 {
+            if position != 0 { bytes.append(46) }
+            let count = Int(wire[position])
+            position += 1
+            for _ in 0..<count { bytes.append(wire[position]); position += 1 }
+        }
+        switch core.try_freeze(consume bytes) { case .ok(let result): return .some(consume result); case .err(_): return .none }
+    }
+}
+func dns_same_bytes(_ first: ReadSpan<u8>, _ second: ReadSpan<u8>) -> Bool {
+    return core.bytes_equal(first, second)
+}
+func dns_lower(_ byte: u8) -> u8 { if byte >= 65 && byte <= 90 { return byte + 32 }; return byte }
+func dns_label_byte(_ byte: u8) -> Bool { return (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45 }
+public func dns_name(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<DnsName, ResolveError> {
+    if bytes.count == 0 || bytes.count > 254 { return .err(dns_error(.invalid_name, bytes.count)) }
+    var end = bytes.count
+    if bytes[end - 1] == 46 { end -= 1 }
+    if end == 0 || end > 253 { return .err(dns_error(.invalid_name, end)) }
+    guard case .some(var wire) = core.try_buffer<u8>(capacity: end + 2, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var start = 0
+    while start < end {
+        var next = start
+        while next < end && bytes[next] != 46 { next += 1 }
+        let count = next - start
+        if count == 0 || count > 63 { return .err(dns_error(.invalid_name, start)) }
+        if bytes[start] == 45 || bytes[next - 1] == 45 { return .err(dns_error(.invalid_name, start)) }
+        wire.append(u8(count))
+        for i in start..<next {
+            let byte = dns_lower(bytes[i])
+            if !dns_label_byte(byte) { return .err(dns_error(.invalid_name, i)) }
+            wire.append(byte)
+        }
+        start = next + 1
+        if start == end { return .err(dns_error(.invalid_name, next)) }
+    }
+    wire.append(0)
+    return .ok(DnsName(wire_: dns_freeze(consume wire)?))
+}
+func dns_question_type(_ kind: DnsQuestionType) -> Int { switch kind { case .a: return 1; case .aaaa: return 28 } }
+func dns_append_word(_ bytes: inout core.Buffer<u8>, _ value: Int) { bytes.append(u8(value / 256)); bytes.append(u8(value % 256)) }
+public func dns_query(_ name: borrowing DnsName, kind: DnsQuestionType, id: u16, allocator: borrowing Allocator) -> Result<core.Array<u8>, ResolveError> {
+    guard case .some(var bytes) = core.try_buffer<u8>(capacity: name.wire().count + 16, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    dns_append_word(&bytes, Int(id)); dns_append_word(&bytes, 256)
+    dns_append_word(&bytes, 1)
+    for _ in 0..<3 { dns_append_word(&bytes, 0) }
+    for byte in name.wire() { bytes.append(byte) }
+    dns_append_word(&bytes, dns_question_type(kind)); dns_append_word(&bytes, 1)
+    return .ok(dns_freeze_local(consume bytes)?)
+}
+func dns_word(_ bytes: ReadSpan<u8>, _ offset: Int) -> Result<Int, ResolveError> {
+    if offset < 0 || offset > bytes.count - 2 { return .err(dns_error(.malformed_response, offset)) }
+    return .ok(Int(bytes[offset]) * 256 + Int(bytes[offset + 1]))
+}
+func dns_dword(_ bytes: ReadSpan<u8>, _ offset: Int) -> Result<Int, ResolveError> {
+    let high = dns_word(bytes, offset)?
+    let low = dns_word(bytes, offset + 2)?
+    return .ok(high * 65536 + low)
+}
+struct DnsDecodedName { let name: DnsName; let next: Int }
+// Iterative decompression: only backward pointers, <=128 hops, <=255 expanded
+// bytes. next is the end in the original stream, independent of pointer targets.
+func dns_decode_name(_ packet: ReadSpan<u8>, start: Int, allocator: borrowing Allocator) -> Result<DnsDecodedName, ResolveError> {
+    guard case .some(var wire) = core.try_buffer<u8>(capacity: 255, allocator: allocator) else { return .err(dns_error(.allocation, start)) }
+    var offset = start
+    var next = -1
+    var hops = 0
+    while true {
+        if offset < 12 || offset >= packet.count { return .err(dns_error(.malformed_response, offset)) }
+        let count = Int(packet[offset])
+        if count >= 192 {
+            if offset + 1 >= packet.count { return .err(dns_error(.malformed_response, offset)) }
+            let target = (count - 192) * 256 + Int(packet[offset + 1])
+            if target < 12 || target >= offset || hops >= 128 { return .err(dns_error(.malformed_response, offset)) }
+            if next < 0 { next = offset + 2 }
+            offset = target
+            hops += 1
+        } else {
+            if count > 63 || count + 1 > packet.count - offset || count + 1 > 255 - wire.count() { return .err(dns_error(.malformed_response, offset)) }
+            wire.append(u8(count))
+            offset += 1
+            if count == 0 {
+                if next < 0 { next = offset }
+                return .ok(DnsDecodedName(name: DnsName(wire_: dns_freeze(consume wire)?), next: next))
+            }
+            for _ in 0..<count { wire.append(dns_lower(packet[offset])); offset += 1 }
+        }
+    }
+}
+public enum DnsRecordData { case address(IpAddress); case alias(DnsName) }
+public struct DnsRecord { public let name: DnsName; public let ttl_seconds: Int; public let data: DnsRecordData }
+public struct DnsReply {
+    public let records: sync.Array<DnsRecord>
+    public let name_error: Bool
+    public let truncated: Bool
+    public let negative_ttl_seconds: Optional<Int>
+}
+func dns_name_below(_ name: borrowing DnsName, _ zone: borrowing DnsName) -> Bool {
+    let bytes = name.wire()
+    var position = 0
+    while position < bytes.count {
+        guard case .some(let suffix) = core.slice_read(bytes, start: position, count: bytes.count - position) else { return false }
+        if dns_same_bytes(suffix, zone.wire()) { return true }
+        if bytes[position] == 0 { return false }
+        position += Int(bytes[position]) + 1
+    }
+    return false
+}
+public func parse_dns_reply(_ packet: ReadSpan<u8>, name: borrowing DnsName, kind: DnsQuestionType,
+    id: u16, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> {
+    if packet.count < 12 || packet.count > 65535 { return .err(dns_error(.malformed_response, packet.count)) }
+    if dns_word(packet, 0)? != Int(id) { return .err(dns_error(.response_mismatch, 0)) }
+    let flags = dns_word(packet, 2)?
+    if flags < 32768 || (flags / 2048) % 16 != 0 || (flags / 64) % 2 != 0 { return .err(dns_error(.malformed_response, 2)) }
+    if dns_word(packet, 4)? != 1 { return .err(dns_error(.response_mismatch, 4)) }
+    let question = dns_decode_name(packet, start: 12, allocator: allocator)?
+    if !question.name.equals(name) || dns_word(packet, question.next)? != dns_question_type(kind) || dns_word(packet, question.next + 2)? != 1 { return .err(dns_error(.response_mismatch, 12)) }
+    let response = flags % 16
+    if response != 0 && response != 3 { return .err(dns_error(.server_failure, 2)) }
+    if (flags / 512) % 2 != 0 {
+        guard case .some(let empty) = core.try_buffer<DnsRecord>(capacity: 0, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+        return .ok(DnsReply(records: dns_freeze(consume empty)?, name_error: response == 3, truncated: true, negative_ttl_seconds: .none))
+    }
+    let answers = dns_word(packet, 6)?
+    let authorities = dns_word(packet, 8)?
+    let additional = dns_word(packet, 10)?
+    if answers > 128 || answers + authorities + additional > 512 { return .err(dns_error(.malformed_response, 6)) }
+    guard case .some(var records) = core.try_buffer<DnsRecord>(capacity: answers, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var position = question.next + 4
+    var negative_ttl: Optional<Int> = .none
+    for index in 0..<answers + authorities + additional {
+        let owner = dns_decode_name(packet, start: position, allocator: allocator)?
+        let record_kind = dns_word(packet, owner.next)?
+        let record_class = dns_word(packet, owner.next + 2)?
+        var ttl = dns_dword(packet, owner.next + 4)?
+        if ttl > 2147483647 { ttl = 0 }
+        let size = dns_word(packet, owner.next + 8)?
+        let data = owner.next + 10
+        if data > packet.count || size > packet.count - data { return .err(dns_error(.malformed_response, data)) }
+        let end = data + size
+        if record_class == 1 && index < answers {
+            if record_kind == 1 {
+                if size != 4 { return .err(dns_error(.malformed_response, data)) }
+                var bytes: [u8; 4] = [0; 4]
+                for i in 0..<4 { bytes[i] = packet[data + i] }
+                records.append(DnsRecord(name: owner.name, ttl_seconds: ttl, data: .address(.v4(Ipv4Address(octets: bytes)))))
+            } else if record_kind == 28 {
+                if size != 16 { return .err(dns_error(.malformed_response, data)) }
+                var bytes: [u8; 16] = [0; 16]
+                for i in 0..<16 { bytes[i] = packet[data + i] }
+                records.append(DnsRecord(name: owner.name, ttl_seconds: ttl, data: .address(.v6(Ipv6Address(octets: bytes)))))
+            } else if record_kind == 5 {
+                let alias = dns_decode_name(packet, start: data, allocator: allocator)?
+                if alias.next != end { return .err(dns_error(.malformed_response, data)) }
+                records.append(DnsRecord(name: owner.name, ttl_seconds: ttl, data: .alias(alias.name)))
+            }
+        } else if record_class == 1 && record_kind == 6 && index >= answers && index < answers + authorities {
+            let primary = dns_decode_name(packet, start: data, allocator: allocator)?
+            let mailbox = dns_decode_name(packet, start: primary.next, allocator: allocator)?
+            if mailbox.next + 20 != end { return .err(dns_error(.malformed_response, data)) }
+            let minimum = dns_dword(packet, mailbox.next + 16)?
+            if dns_name_below(name, owner.name) {
+                if minimum < ttl { ttl = minimum }
+                switch negative_ttl { case .none: negative_ttl = .some(ttl); case .some(let previous): if ttl < previous { negative_ttl = .some(ttl) } }
+            }
+        }
+        position = end
+    }
+    if position != packet.count { return .err(dns_error(.malformed_response, position)) }
+    return .ok(DnsReply(records: dns_freeze(consume records)?, name_error: response == 3, truncated: false, negative_ttl_seconds: negative_ttl))
+}
+
+// Results handed to the caller are plain arrays; values the resolver keeps (names, the
+// configuration, cached answers) are sync arrays because resolvers are shared across threads.
+func dns_freeze_local<T>(_ bytes: core.Buffer<T>) -> Result<core.Array<T>, ResolveError> {
+    switch core.try_freeze(consume bytes) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(dns_error(.allocation, 0))
+    }
+}
+func dns_freeze<T>(_ bytes: core.Buffer<T>) -> Result<sync.Array<T>, ResolveError> {
+    switch sync.try_freeze(consume bytes) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(dns_error(.allocation, 0))
+    }
+}

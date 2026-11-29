@@ -1,0 +1,98 @@
+import core
+
+public enum Signal: core.Equatable, core.Format {
+    case interrupt; case terminate; case hangup; case user1; case user2; case window_changed
+}
+func signal_bit(_ signal: Signal) -> Int {
+    switch signal {
+        case .interrupt: return 1; case .terminate: return 2; case .hangup: return 4
+        case .user1: return 8; case .user2: return 16; case .window_changed: return 32
+    }
+}
+// Coalesced notifications: multiple deliveries of a kind become one bit. There
+// is no delivery count or ordering, including across different signal kinds.
+public struct SignalSet: core.Equatable {
+    private let bits_: Int
+    public func contains(_ signal: Signal) -> Bool { return (self.bits_ & signal_bit(signal)) != 0 }
+    public func is_empty() -> Bool { return self.bits_ == 0 }
+    public func including(_ signal: Signal) -> SignalSet { return SignalSet(bits_: self.bits_ | signal_bit(signal)) }
+}
+public func signal_set(_ signals: ReadSpan<Signal>) -> SignalSet {
+    var bits = 0
+    for signal in signals { bits |= signal_bit(signal) }
+    return SignalSet(bits_: bits)
+}
+public func no_signals() -> SignalSet { return SignalSet(bits_: 0) }
+public protocol SignalBackend {
+    mutating func poll() -> Result<SignalSet, Error>
+    mutating func close() -> Result<(), Error>
+}
+public struct SignalSubscription {
+    private var backend_: Unique<any SignalBackend & Send>
+    public mutating func poll() -> Result<SignalSet, Error> { return self.backend_.pointee.poll() }
+    public mutating func close() -> Result<(), Error> { return self.backend_.pointee.close() }
+    public mutating func wait(timeout_nanoseconds: Int = 30000000000) -> Result<SignalSet, Error> uses Clock {
+        if timeout_nanoseconds < 0 || timeout_nanoseconds > 300000000000 { return .err(invalid()) }
+        let started = process_now()?
+        if timeout_nanoseconds > 9223372036854775807 - started { return .err(invalid()) }
+        let deadline = started + timeout_nanoseconds
+        while true {
+            let pending = self.poll()?
+            if !pending.is_empty() { return .ok(pending) }
+            let now = process_now()?
+            if now >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+            var interval = deadline - now
+            if interval > 10000000 { interval = 10000000 }
+            Clock.sleep(seconds: 0, nanoseconds: interval)?
+        }
+    }
+    // Signal handlers never call Yugo; polling adds up to 10 ms plus scheduler delay.
+    public mutating async func wait_async(timeout_nanoseconds: Int = 30000000000)
+        -> Result<SignalSet, Error> uses Io {
+        if timeout_nanoseconds < 0 || timeout_nanoseconds > 300000000000 { return .err(invalid()) }
+        let reactor = Io.reactor()?
+        let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
+        while true {
+            let pending = self.poll()?
+            if !pending.is_empty() { return .ok(pending) }
+            let now = reactor.now()?
+            if now >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+            var next = deadline
+            if deadline - now > 10000000 { next = now + 10000000 }
+            let timer = reactor.at(next)?
+            switch await consume timer {
+                case .ok(_): {}
+                case .err(let failure): if failure.kind != .timed_out { return .err(failure) }
+            }
+        }
+    }
+}
+public func signal_subscription<B: SignalBackend & Send>(_ backend: B,
+    allocator: borrowing Allocator) -> Result<SignalSubscription, Error> {
+    switch core.try_unique(consume backend, allocator: allocator) {
+        case .err(_): return .err(allocation())
+        case .ok(let owner): return .ok(SignalSubscription(backend_: Unique<any SignalBackend & Send>(consume owner)))
+    }
+}
+@extern("C") unsafe func _yugo_sys_signals_open(_ mask: i32) -> Int
+@extern("C") unsafe func _yugo_sys_signals_poll(_ handle: Int) -> i32
+@extern("C") unsafe func _yugo_sys_signals_close(_ handle: Int) -> i32
+func native_signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> {
+    if selection.is_empty() { return .err(invalid()) }
+    guard case .ok(var owner) = core.try_unique(NativeSignals(handle: -1), allocator: allocator)
+    else { return .err(allocation()) }
+    unsafe { owner.pointee.handle = amount(_yugo_sys_signals_open(i32(selection.bits_)))? }
+    return .ok(SignalSubscription(backend_: Unique<any SignalBackend & Send>(consume owner)))
+}
+struct NativeSignals: SignalBackend {
+    var handle: Int
+    mutating func poll() -> Result<SignalSet, Error> {
+        unsafe { return .ok(SignalSet(bits_: amount(Int(_yugo_sys_signals_poll(self.handle)))?)) }
+    }
+    mutating func close() -> Result<(), Error> {
+        unsafe { status(_yugo_sys_signals_close(self.handle))? }
+        self.handle = -1
+        return .ok(())
+    }
+    deinit { if self.handle >= 0 { unsafe { _ = _yugo_sys_signals_close(self.handle) } } }
+}

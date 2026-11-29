@@ -1,0 +1,80 @@
+import binary
+import core
+import test
+
+@test func skopje_binary_round_trips() -> Result<(), binary.Error> {
+    let skopje_wide: u64 = 0xfedcba9867432100
+    let skopje_sign: u64 = 0x8000_0000_0000_0000
+    let skopje_nbd = "NBD"
+    for skopje_order in [binary.ByteOrder.little, binary.ByteOrder.big] {
+        var skopje: [u8; 96] = [0; 96]
+        var skopje_writer = binary.Writer.new(core.write_span(&skopje), order: skopje_order)
+        skopje_writer.skip(1)?
+        skopje_writer.write_u8(67)?
+        skopje_writer.write_i8(-67)?
+        skopje_writer.write_u16(0x6743)?
+        skopje_writer.write_i16(-12345)?
+        skopje_writer.write_u32(0x674321ef)?
+        skopje_writer.write_i32(-12345678)?
+        skopje_writer.write_u64(skopje_wide)?
+        skopje_writer.write_i64(-1234567890123)?
+        skopje_writer.write_f32(core.f32_from_bits(0x7fc0_0043))?
+        skopje_writer.write_f64(core.f64_from_bits(0x8000_0000_0000_0000))?
+        skopje_writer.write_bytes(core.string_bytes(skopje_nbd))?
+        let skopje_count = skopje_writer.position()
+        drop(skopje_writer)
+        var skopje_reader = binary.Reader.new(core.read_span(skopje), order: skopje_order)
+        skopje_reader.skip(1)?
+        test.expect_equal(skopje_reader.read_u8()?, u8(67))
+        test.expect_equal(skopje_reader.read_i8()?, i8(-67))
+        test.expect_equal(skopje_reader.read_u16()?, u16(0x6743))
+        test.expect_equal(skopje_reader.read_i16()?, i16(-12345))
+        test.expect_equal(skopje_reader.read_u32()?, u32(0x674321ef))
+        test.expect_equal(skopje_reader.read_i32()?, i32(-12345678))
+        test.expect_equal(skopje_reader.read_u64()?, skopje_wide)
+        test.expect_equal(skopje_reader.read_i64()?, i64(-1234567890123))
+        test.expect_equal(core.bit_pattern32(skopje_reader.read_f32()?), u32(0x7fc0_0043))
+        test.expect_equal(core.bit_pattern(skopje_reader.read_f64()?), skopje_sign)
+        test.expect_true(
+            core.bytes_equal(skopje_reader.read_bytes(3)?, core.string_bytes(skopje_nbd)),
+            "NBD bytes"
+        )
+        test.expect_equal(skopje_reader.position(), skopje_count)
+        test.expect_equal(skopje_reader.remaining(), 96 - skopje_count)
+    }
+    return .ok(())
+}
+@test func kotor_binary_failure_preserves_cursor_and_bytes() -> Result<(), binary.Error> {
+    let skopje_nbd = "NBD"
+    var kotor: [u8; 4] = [67; 4]
+    var skopje_writer = binary.Writer.new(core.write_span(&kotor), order: .big)
+    skopje_writer.write_u16(0x1234)?
+    test.expect_equal(test.expect_err(skopje_writer.write_u32(0)), binary.Error.out_of_bounds)
+    test.expect_equal(test.expect_err(skopje_writer.skip(-1)), binary.Error.out_of_bounds)
+    test.expect_equal(
+        test.expect_err(skopje_writer.write_bytes(core.string_bytes(skopje_nbd))),
+        binary.Error.out_of_bounds
+    )
+    test.expect_equal(skopje_writer.position(), 2)
+    drop(skopje_writer)
+    test.expect_equal(kotor[0], u8(0x12))
+    test.expect_equal(kotor[1], u8(0x34))
+    test.expect_equal(kotor[2], u8(67))
+    test.expect_equal(kotor[3], u8(67))
+    var skopje_reader = binary.Reader.new(core.read_span(kotor), order: .little)
+    test.expect_equal(skopje_reader.read_u16()?, u16(0x3412))
+    test.expect_equal(test.expect_err(skopje_reader.read_u64()), binary.Error.out_of_bounds)
+    test.expect_equal(
+        test.expect_err(skopje_reader.read_bytes(3)),
+        binary.Error.out_of_bounds
+    )
+    test.expect_equal(
+        test.expect_err(skopje_reader.skip(Int.max_value)),
+        binary.Error.out_of_bounds
+    )
+    test.expect_equal(skopje_reader.position(), 2)
+    skopje_reader.skip(2)?
+    test.expect_equal(test.expect_err(skopje_reader.read_u8()), binary.Error.out_of_bounds)
+    test.expect_equal(skopje_reader.read_bytes(0)?.count, 0)
+    return .ok(())
+}

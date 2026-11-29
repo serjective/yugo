@@ -1,0 +1,101 @@
+// Layer normalization of every row of a matrix as a group program: y = (x -
+// mean) / sqrt(variance + epsilon) * gamma + beta, one group of 8 subgroups (256 threads) per
+// row, written over rows of 256 elements, with no thread indices. The compiler expands it into
+// the per-thread code examples/gpu_layernorm.yugo writes by hand, in the same order, so both
+// print the same bits.
+//
+// Prints a hash of the output's bits, the largest error against an f64 layer norm on the CPU,
+// and whether that is within 1e-5. Run natively, or with
+// `yugoc --interpret --steps 20000000 examples/group_layernorm.yugo` in the GPU simulator.
+import core
+import gpu
+import tile
+
+const rows = 4
+const columns = 300
+const epsilon: f32 = 0.00001
+
+@kernel(.group(subgroups: 8))
+func skopje_norm(_ g: gpu.GroupInfo, _ x: tile.Matrix<f32>, _ gamma: ReadSpan<f32>,
+    _ beta: ReadSpan<f32>, _ y: tile.MatrixWrite<f32>) {
+    let xr = x.row(Int(g.group_index.value))
+    let width = x.column_count()
+    var partial = tile.Row<f32, 256>.zeros()
+    var c = 0
+    while c < width {
+        partial = partial + xr.load<256>(at: c, padding: 0.0)
+        c += 256
+    }
+    let mean = partial.sum() / f32(width)
+    var squares = tile.Row<f32, 256>.zeros()
+    c = 0
+    while c < width {
+        // Padding with the mean makes the difference exactly zero past the row's end.
+        let d = xr.load<256>(at: c, padding: mean).subtract_scalar(mean)
+        squares = squares + d * d
+        c += 256
+    }
+    let one: f32 = 1.0
+    let scale = one / core.sqrt(squares.sum() / f32(width) + epsilon)
+    c = 0
+    while c < width {
+        let n = xr.load<256>(at: c, padding: 0.0).subtract_scalar(mean) * scale
+        y.store_row(n * tile.Row<f32, 256>.load(gamma, at: c, padding: 0.0) +
+                tile.Row<f32, 256>.load(beta, at: c, padding: 0.0), at: c)
+        c += 256
+    }
+}
+
+func input(_ i: Int) -> f32 { return f32((i * 37 + 11) % 97) / 16.0 - 2.5 }
+func check(_ y: ReadSpan<f32>, _ gamma: ReadSpan<f32>, _ beta: ReadSpan<f32>, _ row: Int) -> f64 {
+    var total: f64 = 0.0
+    for c in 0..<columns { total = total + f64(input(row * columns + c)) }
+    let mean = total / f64(columns)
+    var spread: f64 = 0.0
+    for c in 0..<columns {
+        let d = f64(input(row * columns + c)) - mean
+        spread = spread + d * d
+    }
+    let scale = 1.0 / core.sqrt(spread / f64(columns) + f64(epsilon))
+    var worst: f64 = 0.0
+    for c in 0..<columns {
+        let exact = (f64(input(row * columns + c)) - mean) * scale * f64(gamma[c]) + f64(beta[c])
+        worst = core.maximum(worst, core.abs(f64(y[row * columns + c]) - exact))
+    }
+    return worst
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var x = device.buffer<f32>(count: rows * columns)?
+    var gamma = device.buffer<f32>(count: columns)?
+    var beta = device.buffer<f32>(count: columns)?
+    var y = device.buffer<f32>(count: rows * columns)?
+    let w = x.write()
+    for i in 0..<rows * columns { w[i] = input(i) }
+    let g = gamma.write()
+    let b = beta.write()
+    for c in 0..<columns {
+        g[c] = 1.0 + f32(c % 5) / 8.0
+        b[c] = f32(c % 3) / 4.0 - 0.25
+    }
+    device.run_groups(skopje_norm, groups: (rows, 1, 1),
+        (tile.Matrix<f32>.of(x.read(), columns: columns), gamma.read(), beta.read(),
+            tile.MatrixWrite<f32>.of(y.write(), columns: columns)))?
+    let r = y.read()
+    var hash: u64 = 0
+    for i in 0..<rows * columns { hash = (hash * 31 + u64(core.bit_pattern32(r[i]))) % 1000000007 }
+    var worst: f64 = 0.0
+    for row in 0..<rows { worst = core.maximum(worst, check(r, gamma.read(), beta.read(), row)) }
+    print(hash)
+    print(worst)
+    print(worst < 0.00001)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch skopje() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

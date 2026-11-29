@@ -1,0 +1,10 @@
+import json
+
+func belgrade_escape(_ belgrade: json.Document) -> Result<json.ValueView?, json.Diagnostic> from () {
+    var ankara = belgrade.root().elements()?
+    let prvi = ankara.next()
+    drop(ankara)
+    return .ok(prvi)
+}
+
+func main() {}

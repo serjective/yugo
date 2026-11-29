@@ -1,0 +1,167 @@
+name: Build executables
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            # Apple's floating-point std::from_chars requires macOS/Xcode 26.
+            runner: macos-26
+    defaults:
+      run:
+        shell: bash
+    env:
+      YUGO_PACKAGE_NAME: yugo-${{ matrix.target }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl ninja-build
+          curl --fail --silent --show-error --location --retry 3 \
+            https://apt.llvm.org/llvm-snapshot.gpg.key \
+            -o "$RUNNER_TEMP/llvm-snapshot.asc"
+          sudo install -m 644 "$RUNNER_TEMP/llvm-snapshot.asc" \
+            /usr/share/keyrings/llvm-snapshot.asc
+          echo 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' \
+            | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            llvm-22-dev clang-22 libclang-22-dev libclang-cpp22-dev lld-22 \
+            libedit-dev libzstd-dev zlib1g-dev
+          echo 'YUGO_LLVM_PREFIX=/usr/lib/llvm-22' >> "$GITHUB_ENV"
+          echo 'YUGO_LLD_PREFIX=/usr/lib/llvm-22' >> "$GITHUB_ENV"
+          echo 'CC=clang-22' >> "$GITHUB_ENV"
+          echo 'CXX=clang++-22' >> "$GITHUB_ENV"
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake ninja llvm@22 lld@22
+          echo "YUGO_LLVM_PREFIX=$(brew --prefix llvm@22)" >> "$GITHUB_ENV"
+          echo "YUGO_LLD_PREFIX=$(brew --prefix lld@22)" >> "$GITHUB_ENV"
+          echo 'CC=/usr/bin/clang' >> "$GITHUB_ENV"
+          echo 'CXX=/usr/bin/clang++' >> "$GITHUB_ENV"
+          echo 'MACOSX_DEPLOYMENT_TARGET=26.0' >> "$GITHUB_ENV"
+
+      - name: Configure Release without tests
+        run: |
+          cmake --preset release \
+            -DYUGO_BUILD_TESTS=OFF \
+            -DLLVM_DIR="$YUGO_LLVM_PREFIX/lib/cmake/llvm" \
+            -DClang_DIR="$YUGO_LLVM_PREFIX/lib/cmake/clang" \
+            -DYUGO_BINDGEN_CLANG="$YUGO_LLVM_PREFIX/bin/clang" \
+            -DYUGO_TARGET_CLANG="$YUGO_LLVM_PREFIX/bin/clang" \
+            -DYUGO_ELF_LINKER="$YUGO_LLD_PREFIX/bin/ld.lld" \
+            -DYUGO_DSYMUTIL="$YUGO_LLVM_PREFIX/bin/dsymutil" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_INSTALL_RPATH="$YUGO_LLVM_PREFIX/lib"
+
+      - name: Build executables and runtimes
+        run: cmake --build --preset release --parallel 2
+
+      - name: Install and archive
+        run: |
+          yugo_stage="$GITHUB_WORKSPACE/build/stage/$YUGO_PACKAGE_NAME"
+          cmake --install build/release --prefix "$yugo_stage"
+          cp LICENSE LICENSE-MIT LICENSE-APACHE "$yugo_stage/"
+          cp docs_public/building.md "$yugo_stage/BUILDING.md"
+          {
+            echo "Package: $YUGO_PACKAGE_NAME"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "LLVM: $("$YUGO_LLVM_PREFIX/bin/llvm-config" --version)"
+            echo 'Configuration: Release; async OFF; borrow-check bypass OFF; tests OFF'
+            echo 'External dependencies and usage: see BUILDING.md'
+          } > "$yugo_stage/BUILD-INFO.txt"
+          mkdir -p build/artifacts
+          COPYFILE_DISABLE=1 tar -czf "build/artifacts/$YUGO_PACKAGE_NAME.tar.gz" \
+            -C build/stage "$YUGO_PACKAGE_NAME"
+          cd build/artifacts
+          cmake -E sha256sum "$YUGO_PACKAGE_NAME.tar.gz" > "$YUGO_PACKAGE_NAME.tar.gz.sha256"
+
+      - name: Upload executable archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.YUGO_PACKAGE_NAME }}
+          path: |
+            build/artifacts/${{ env.YUGO_PACKAGE_NAME }}.tar.gz
+            build/artifacts/${{ env.YUGO_PACKAGE_NAME }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Prepare draft release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: yugo-*
+          path: build/release-assets
+          merge-multiple: true
+
+      - name: Verify archives and prepare draft
+        working-directory: build/release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          assets=()
+          for target in linux-x64 linux-arm64 macos-arm64; do
+            archive="yugo-${target}.tar.gz"
+            test -s "$archive"
+            test -s "$archive.sha256"
+            sha256sum --check "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
+
+          if is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft'); then
+            if [[ "$is_draft" != true ]]; then
+              echo '::error::This release is already published. Push a new version tag.'
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --draft --verify-tag --generate-notes --title "Yugo $RELEASE_TAG"
+          fi

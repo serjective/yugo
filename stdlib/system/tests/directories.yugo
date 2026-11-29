@@ -1,0 +1,367 @@
+import core
+import raw
+import system
+import test
+import text
+
+@test func belgrade_directories_own_entries_and_open_file_identity() -> Result<(), system.Error> {
+    let nis = test.scratch_path("")
+    return belgrade_directory_exercise(text.bytes(nis.view()))
+}
+func belgrade_directory_exercise(_ root: ReadSpan<u8>) -> Result<(), system.Error> uses system.Files {
+    let ankara = core.allocator()
+    var kotor = system.Files.directory(root, allocator: ankara)?
+    kotor.create_directory(core.string_bytes("edirne"), permissions: 448, allocator: ankara)?
+    var edirne = kotor.directory(core.string_bytes("edirne"), allocator: ankara)?
+    var mostar = edirne.open(core.string_bytes("morava"),
+        options: system.OpenOptions(access: .read_write, creation: .create_new, permissions: 384),
+        allocator: ankara)?
+    test.expect_equal(mostar.write(core.string_bytes("67"))?, 2)
+    edirne.rename(core.string_bytes("morava"), to: core.string_bytes("drina"), allocator: ankara)?
+    test.expect_equal(test.expect_err(edirne.info(core.string_bytes("morava"), allocator: ankara)).kind,
+        system.ErrorKind.not_found)
+    test.expect_equal(edirne.info(core.string_bytes("drina"), allocator: ankara)?.size, 2)
+    edirne.create_symlink(core.string_bytes("drina"), at: core.string_bytes("sava"), allocator: ankara)?
+    test.expect_equal(edirne.info(core.string_bytes("sava"), allocator: ankara)?.kind,
+        system.FileKind.symbolic_link)
+    test.expect_equal(edirne.info(core.string_bytes("sava"), follow_links: true, allocator: ankara)?.kind,
+        system.FileKind.regular)
+    let vrbas = edirne.read_symlink(core.string_bytes("sava"), allocator: ankara)?
+    test.expect_equal(vrbas.count(), 5)
+    test.expect_equal(vrbas[0], u8(100))
+    edirne.set_permissions(core.string_bytes("drina"), permissions: 416, allocator: ankara)?
+    test.expect_equal(edirne.info(core.string_bytes("drina"), allocator: ankara)?.permissions, 416)
+    var bosna = edirne.entries()?
+    var una = edirne.entries()?
+    let timok = test.expect_some(bosna.next(allocator: ankara)?)
+    _ = test.expect_some(una.next(allocator: ankara)?)
+    edirne.close()?
+    _ = test.expect_some(bosna.next(allocator: ankara)?)
+    test.expect_none(bosna.next(allocator: ankara)?)
+    bosna.close()?
+    una.close()?
+    assert(timok.name.count() > 0)
+    test.expect_equal(test.expect_err(edirne.entries()).kind, system.ErrorKind.bad_descriptor)
+    var skopje = kotor.directory(core.string_bytes("edirne"), allocator: ankara)?
+    skopje.remove(core.string_bytes("drina"), allocator: ankara)?
+    var plovdiv: [u8; 2] = [0; 2]
+    test.expect_equal(mostar.read_at(core.write_span(&plovdiv), offset: 0)?, 2)
+    test.expect_equal(plovdiv, [54, 55])
+    mostar.close()?
+    skopje.remove(core.string_bytes("sava"), allocator: ankara)?
+    skopje.close()?
+    kotor.remove(core.string_bytes("edirne"), directory: true, allocator: ankara)?
+    kotor.close()?
+    return .ok(())
+}
+
+@test func izmir_directory_errors_and_current_directory() -> Result<(), system.Error> {
+    let ankara = core.allocator()
+    let nis = test.scratch_path("")
+    let kotor = system.Files.directory(text.bytes(nis.view()), allocator: ankara)?
+    let nul: [u8; 3] = [65, 0, 67]
+    test.expect_equal(test.expect_err(kotor.directory(core.read_span(nul), allocator: ankara)).kind,
+        system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(kotor.create_directory(core.string_bytes("bosna"),
+        permissions: 512, allocator: ankara)).kind, system.ErrorKind.invalid)
+    kotor.create_directory(core.string_bytes("izmir"), allocator: ankara)?
+    kotor.create_directory(core.string_bytes("izmir/ankara"), allocator: ankara)?
+    test.expect_equal(test.expect_err(kotor.remove(core.string_bytes("izmir"), directory: true,
+        allocator: ankara)).kind, system.ErrorKind.not_empty)
+    kotor.create_symlink(core.string_bytes("izmir"), at: core.string_bytes("mostar"), allocator: ankara)?
+    test.expect_err(kotor.remove(core.string_bytes("mostar/"), directory: true, allocator: ankara))
+    test.expect_equal(kotor.info(core.string_bytes("izmir"), allocator: ankara)?.kind,
+        system.FileKind.directory)
+    kotor.remove(core.string_bytes("mostar"), allocator: ankara)?
+    kotor.remove(core.string_bytes("izmir/ankara"), directory: true, allocator: ankara)?
+    kotor.remove(core.string_bytes("izmir"), directory: true, allocator: ankara)?
+    let edirne = system.Files.current_directory(allocator: ankara)?
+    assert(edirne.count() > 0)
+    system.Files.change_directory(edirne.span(), allocator: ankara)?
+    return .ok(())
+}
+
+@test func sarajevo_temporary_objects_are_private_and_cleanup_is_explicit() -> Result<(), system.Error> {
+    let nis = test.scratch_path("")
+    return sarajevo_temporary_exercise(text.bytes(nis.view()))
+}
+func sarajevo_temporary_exercise(_ root: ReadSpan<u8>) -> Result<(), system.Error> uses system.Files, system.Entropy {
+    let ankara = core.allocator()
+    var parent = system.Files.directory(root, allocator: ankara)?
+    var mostar = system.temporary_file(parent: parent, allocator: ankara)?
+    assert(mostar.name().count == 37)
+    test.expect_equal(parent.info(mostar.name(), allocator: ankara)?.permissions, 384)
+    test.expect_equal(mostar.file().pointee.write(core.string_bytes("67"))?, 2)
+    mostar.cleanup()?
+    test.expect_equal(test.expect_err(parent.info(mostar.name(), allocator: ankara)).kind,
+        system.ErrorKind.not_found)
+    mostar.cleanup()?
+    var edirne = system.temporary_directory(parent: parent, allocator: ankara)?
+    test.expect_equal(parent.info(edirne.name(), allocator: ankara)?.permissions, 448)
+    edirne.directory().pointee.create_directory(core.string_bytes("skopje"), allocator: ankara)?
+    test.expect_equal(test.expect_err(edirne.cleanup()).kind, system.ErrorKind.not_empty)
+    edirne.directory().pointee.remove(core.string_bytes("skopje"), directory: true, allocator: ankara)?
+    edirne.cleanup()?
+    test.expect_equal(test.expect_err(parent.info(edirne.name(), allocator: ankara)).kind,
+        system.ErrorKind.not_found)
+    var izmir = system.temporary_file(parent: parent, allocator: ankara)?
+    parent.close()?
+    izmir.cleanup()?
+    return .ok(())
+}
+
+@test func ohrid_virtual_directories_match_owned_resource_contracts() -> Result<(), system.Error> {
+    let ohrid = test.virtual_files()
+    provide system.Files = ohrid {
+        belgrade_directory_exercise(core.string_bytes("/"))?
+        sarajevo_temporary_exercise(core.string_bytes("/"))?
+    }
+    return .ok(())
+}
+
+@test func ankara_virtual_paths_follow_renamed_directories_and_bound_links() -> Result<(), system.Error> {
+    let files = test.virtual_files()
+    files.add("belgrade/morava", "67")
+    provide system.Files = files {
+        let allocator = core.allocator()
+        let root = system.Files.directory(core.string_bytes("/"), allocator: allocator)?
+        system.Files.change_directory(core.string_bytes("/belgrade"), allocator: allocator)?
+        root.rename(core.string_bytes("belgrade"), to: core.string_bytes("ankara"), allocator: allocator)?
+        let path = system.Files.current_directory(allocator: allocator)?
+        test.expect_equal(path.count(), 7)
+        test.expect_equal(path[1], u8(97))
+        let ankara = system.Files.directory(core.string_bytes("."), allocator: allocator)?
+        ankara.create_symlink(core.string_bytes("sava"), at: core.string_bytes("sava"), allocator: allocator)?
+        test.expect_equal(test.expect_err(ankara.open(core.string_bytes("sava"),
+            options: system.OpenOptions(), allocator: allocator)).kind, system.ErrorKind.symlink_loop)
+        test.expect_equal(test.expect_err(root.rename(core.string_bytes("ankara"),
+            to: core.string_bytes("ankara/sofia"), allocator: allocator)).kind, system.ErrorKind.invalid)
+        let name: [u8; 2] = [255, 67]
+        var file = ankara.open(core.read_span(name), options: system.OpenOptions(access: .write,
+            creation: .create_new), allocator: allocator)?
+        test.expect_equal(file.write(core.string_bytes("izmir"))?, 5)
+        file.close()?
+        test.expect_equal(ankara.info(core.read_span(name), allocator: allocator)?.size, 5)
+        ankara.set_permissions(core.string_bytes("morava"), permissions: 0, allocator: allocator)?
+        test.expect_equal(test.expect_err(ankara.open(core.string_bytes("morava"),
+            options: system.OpenOptions(), allocator: allocator)).kind, system.ErrorKind.permission)
+    }
+    return .ok(())
+}
+
+struct BelgradeRepeatedEntropy: system.Entropy {
+    mutating func fill(_ output: WriteSpan<u8>) -> Result<(), system.Error> {
+        for i in 0..<output.count { output[i] = 0 }
+        return .ok(())
+    }
+    mutating func split() -> Unique<any system.Entropy & Send> {
+        return Unique<any system.Entropy & Send>(core.unique(BelgradeRepeatedEntropy()))
+    }
+}
+
+unsafe func sofia_refuse_allocation(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    return nil
+}
+unsafe func sofia_no_deallocation(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {}
+unsafe func sofia_no_allocator_context(_ context: *mut Void) {}
+@test func sofia_allocation_failure_precedes_mutation_and_releases_iteration() -> Result<(), system.Error> {
+    let scratch = test.scratch_path("")
+    let parent = system.Files.directory(text.bytes(scratch.view()), allocator: core.allocator())?
+    unsafe {
+        let failed = test.expect_some(core.make_allocator(nil, allocate: sofia_refuse_allocation,
+            deallocate: sofia_no_deallocation, destroy: sofia_no_allocator_context))
+        test.expect_equal(test.expect_err(parent.create_directory(core.string_bytes("sofia"),
+            allocator: failed)).kind, system.ErrorKind.allocation)
+        test.expect_equal(test.expect_err(parent.info(core.string_bytes("sofia"),
+            allocator: core.allocator())).kind, system.ErrorKind.not_found)
+        test.expect_equal(test.expect_err(parent.open(core.string_bytes("nis"),
+            options: system.OpenOptions(access: .write, creation: .create_new),
+            allocator: failed)).kind, system.ErrorKind.allocation)
+        test.expect_equal(test.expect_err(parent.info(core.string_bytes("nis"),
+            allocator: core.allocator())).kind, system.ErrorKind.not_found)
+        parent.create_directory(core.string_bytes("edirne"), allocator: core.allocator())?
+        var entries = parent.entries()?
+        test.expect_equal(test.expect_err(entries.next(allocator: failed)).kind, system.ErrorKind.allocation)
+        test.expect_none(entries.next(allocator: core.allocator())?)
+        entries.close()?
+        parent.remove(core.string_bytes("edirne"), directory: true, allocator: core.allocator())?
+    }
+    return .ok(())
+}
+@test func edirne_temporary_collisions_are_bounded_and_keep_retains_names() -> Result<(), system.Error> {
+    let files = test.virtual_files()
+    provide system.Files = files {
+        let allocator = core.allocator()
+        let parent = system.Files.directory(core.string_bytes("/"), allocator: allocator)?
+        provide system.Entropy = BelgradeRepeatedEntropy() {
+            var first = system.temporary_file(parent: parent, allocator: allocator)?
+            test.expect_equal(first.file().pointee.write(core.string_bytes("67"))?, 2)
+            test.expect_equal(test.expect_err(system.temporary_file(parent: parent, allocator: allocator)).kind,
+                system.ErrorKind.resource_exhausted)
+            test.expect_equal(parent.info(first.name(), allocator: allocator)?.size, 2)
+            first.keep()
+            drop(first)
+            let name = core.string_bytes("yugo-00000000000000000000000000000000")
+            test.expect_equal(parent.info(name, allocator: allocator)?.size, 2)
+            parent.remove(name, allocator: allocator)?
+            {
+                let second = system.temporary_file(parent: parent, allocator: allocator)?
+                drop(second)
+            }
+            test.expect_equal(test.expect_err(parent.info(name, allocator: allocator)).kind,
+                system.ErrorKind.not_found)
+        }
+    }
+    return .ok(())
+}
+
+struct VardarBudget { var remaining: Int }
+unsafe func vardar_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<VardarBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    budget.pointee.remaining -= 1
+    return raw.system_allocator().allocate(nil, size, alignment)
+}
+unsafe func vardar_release(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func vardar_destroy(_ context: *mut Void) {}
+func vardar_steps(_ root: borrowing system.Directory, mutate: Bool) -> Result<Int, system.Error> {
+    let allocator = core.allocator()
+    var read = 0
+    var entries = root.entries()?
+    while true {
+        guard let entry = entries.next(allocator: allocator)? else { break }
+        if root.info(entry.name.span(), allocator: allocator)?.kind == .regular {
+            var file = root.open(entry.name.span(), options: system.OpenOptions(), allocator: allocator)?
+            var bytes: [u8; 8] = [0; 8]
+            read += file.read(core.write_span(&bytes))?
+            file.close()?
+        }
+    }
+    entries.close()?
+    var ohrid = root.directory(core.string_bytes("ohrid"), allocator: allocator)?
+    if mutate {
+        ohrid.create_directory(core.string_bytes("struga"), allocator: allocator)?
+        ohrid.create_symlink(core.string_bytes("struga"), at: core.string_bytes("bitola"), allocator: allocator)?
+        read += ohrid.read_symlink(core.string_bytes("bitola"), allocator: allocator)?.count()
+        var prespa = ohrid.open(core.string_bytes("prespa"),
+            options: system.OpenOptions(access: .write, creation: .create_new), allocator: allocator)?
+        read += prespa.write(core.string_bytes("67"))?
+        prespa.close()?
+        ohrid.rename(core.string_bytes("prespa"), to: core.string_bytes("struga/prespa"), allocator: allocator)?
+        read += ohrid.info(core.string_bytes("struga/prespa"), allocator: allocator)?.size
+    }
+    ohrid.close()?
+    return .ok(read)
+}
+@test func vardar_virtual_directories_report_every_allocation_failure() -> Result<(), system.Error> {
+    var failures = 0
+    var completed = false
+    for remaining in 0..<1024 {
+        let files = test.virtual_files()
+        files.add("/izmir", "60")
+        files.add("/ohrid/kotor", "7")
+        let root = files.directory(core.string_bytes("/"), allocator: core.allocator())?
+        var budget = VardarBudget(remaining: remaining)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: vardar_allocate,
+                deallocate: vardar_release, destroy: vardar_destroy))
+            provide core.Alloc = allocator {
+                switch vardar_steps(root, mutate: true) {
+                    case .ok(let read):
+                        test.expect_equal(read, 6 + 2 + 2 + 2)
+                        completed = true
+                    case .err(let error):
+                        test.expect_equal(error.kind, system.ErrorKind.allocation)
+                        failures += 1
+                }
+            }
+        }
+        if completed { break }
+    }
+    assert(completed && failures > 0)
+    return .ok(())
+}
+@test func ohrid_virtual_allocation_failure_precedes_mutation() -> Result<(), system.Error> {
+    let files = test.virtual_files()
+    files.add("/struga/izmir", "67")
+    let working = core.allocator()
+    let root = files.directory(core.string_bytes("/"), allocator: working)?
+    unsafe {
+        let failed = test.expect_some(core.make_allocator(nil, allocate: sofia_refuse_allocation,
+            deallocate: sofia_no_deallocation, destroy: sofia_no_allocator_context))
+        provide core.Alloc = failed {
+            test.expect_equal(test.expect_err(root.entries()).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(root.directory(core.string_bytes("struga"),
+                allocator: working)).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(root.open(core.string_bytes("bitola"),
+                options: system.OpenOptions(access: .write, creation: .create_new), allocator: working)).kind,
+                system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(root.create_directory(core.string_bytes("prespa"),
+                allocator: working)).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(root.create_symlink(core.string_bytes("struga"),
+                at: core.string_bytes("kotor"), allocator: working)).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(root.open(core.string_bytes("struga/izmir"),
+                options: system.OpenOptions(access: .write, creation: .existing, truncate: true),
+                allocator: working)).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(files.current_directory(allocator: failed)).kind,
+                system.ErrorKind.allocation)
+        }
+    }
+    for name in [core.string_bytes("bitola"), core.string_bytes("prespa"), core.string_bytes("kotor")] {
+        test.expect_equal(test.expect_err(root.info(name, allocator: working)).kind, system.ErrorKind.not_found)
+    }
+    test.expect_equal(root.info(core.string_bytes("struga/izmir"), allocator: working)?.size, 2)
+    return .ok(())
+}
+@test func sofia_native_handles_report_contextual_allocation_failure() -> Result<(), system.Error> {
+    let scratch = test.scratch_path("")
+    let working = core.allocator()
+    let parent = system.Files.directory(text.bytes(scratch.view()), allocator: working)?
+    var izmir = parent.open(core.string_bytes("izmir"),
+        options: system.OpenOptions(access: .write, creation: .create_new), allocator: working)?
+    test.expect_equal(izmir.write(core.string_bytes("67"))?, 2)
+    izmir.close()?
+    parent.create_directory(core.string_bytes("ohrid"), allocator: working)?
+    unsafe {
+        let failed = test.expect_some(core.make_allocator(nil, allocate: sofia_refuse_allocation,
+            deallocate: sofia_no_deallocation, destroy: sofia_no_allocator_context))
+        provide core.Alloc = failed {
+            test.expect_equal(test.expect_err(parent.entries()).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(parent.directory(core.string_bytes("ohrid"),
+                allocator: working)).kind, system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(parent.open(core.string_bytes("kotor"),
+                options: system.OpenOptions(access: .write, creation: .create_new), allocator: working)).kind,
+                system.ErrorKind.allocation)
+            test.expect_equal(test.expect_err(parent.open(core.string_bytes("izmir"),
+                options: system.OpenOptions(access: .write, creation: .existing, truncate: true),
+                allocator: working)).kind, system.ErrorKind.allocation)
+        }
+    }
+    test.expect_equal(test.expect_err(parent.info(core.string_bytes("kotor"), allocator: working)).kind,
+        system.ErrorKind.not_found)
+    test.expect_equal(parent.info(core.string_bytes("izmir"), allocator: working)?.size, 2)
+    var budget_failures = 0
+    var completed = false
+    for remaining in 0..<1024 {
+        var budget = VardarBudget(remaining: remaining)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: vardar_allocate,
+                deallocate: vardar_release, destroy: vardar_destroy))
+            provide core.Alloc = allocator {
+                switch vardar_steps(parent, mutate: false) {
+                    case .ok(let read): test.expect_equal(read, 2); completed = true
+                    case .err(let error):
+                        test.expect_equal(error.kind, system.ErrorKind.allocation)
+                        budget_failures += 1
+                }
+            }
+        }
+        if completed { break }
+    }
+    assert(completed && budget_failures > 0)
+    parent.remove(core.string_bytes("izmir"), allocator: working)?
+    parent.remove(core.string_bytes("ohrid"), directory: true, allocator: working)?
+    return .ok(())
+}

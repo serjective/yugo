@@ -1,0 +1,408 @@
+import builtin
+
+public protocol Columnar {}
+
+@columns
+public struct FixedColumns<T: Columnar, const N: Int> {
+    // Concrete instances store one column per field; these rows exist only in the
+    // semantic representation.
+    var rows_: [T; N]
+
+    @verify public func count() -> Int
+        ensures result == N
+    {
+        return N
+    }
+    @verify public func columns() -> ColumnsRead<T> from self {
+        return fixed_columns_view<T, N>(self)
+    }
+    @verify public mutating func mutable_columns() -> ColumnsWrite<T> from self {
+        return fixed_columns_mutable_view<T, N>(&self)
+    }
+}
+
+@columns("read")
+public scoped struct ColumnsRead<T: Columnar> {}
+
+@columns("write")
+public noncopyable scoped struct ColumnsWrite<T: Columnar> {}
+
+// These calls only establish the borrow contract; concrete lowering replaces
+// them with the view itself.
+package func fixed_columns_view<T: Columnar, const N: Int>(_ c: borrowing FixedColumns<T, N>) -> ColumnsRead<T> from c {
+    builtin.trap("internal: a columns view is built by the compiler")
+}
+package func fixed_columns_mutable_view<T: Columnar, const N: Int>(_ c: inout FixedColumns<T, N>) -> ColumnsWrite<T> from c {
+    builtin.trap("internal: a columns view is built by the compiler")
+}
+package func growable_columns_view<T: Columnar>(_ c: borrowing Columns<T>) -> ColumnsRead<T> from c {
+    builtin.trap("internal: a columns view is built by the compiler")
+}
+package func growable_columns_mutable_view<T: Columnar>(_ c: inout Columns<T>) -> ColumnsWrite<T> from c {
+    builtin.trap("internal: a columns view is built by the compiler")
+}
+
+public func fixed_columns<T: Columnar & Copyable, const N: Int>(_ rows: [T; N]) -> FixedColumns<T, N> {
+    const if N == 0 {
+        return FixedColumns<T, N>(rows_: rows)
+    } else {
+        var result = FixedColumns<T, N>(rows_: [rows[0]; N])
+        for i in 1..<N {
+            result[i] = rows[i]
+        }
+        return result
+    }
+}
+
+public func fixed_columns_repeating<T: Columnar & Copyable, const N: Int>(_ row: T) -> FixedColumns<T, N> {
+    return FixedColumns<T, N>(rows_: [row; N])
+}
+
+// 64 bytes at 64-byte alignment. A Columns allocation is a whole number of these, and every
+// column starts at one, so each column starts on its own cache line.
+@align(64)
+struct ColumnBlock {
+    var bytes: [u8; 64]
+}
+
+// Field access borrows the whole collection so no reference can outlive a growth.
+@columns("growable")
+public struct Columns<T: Columnar> {
+    var blocks_: Buffer<Uninit<ColumnBlock>>
+    var starts_: [*mut u8; #field_count(T)]
+    var count_: Int
+    var capacity_: Int
+
+    @verify public func count() -> Int
+        ensures result == self.count
+    {
+        return self.count_
+    }
+    @verify public func capacity() -> Int
+        ensures result == self.capacity
+    {
+        return self.capacity_
+    }
+    @verify public func is_empty() -> Bool
+        ensures result == (self.count == 0)
+    {
+        return self.count_ == 0
+    }
+    public func allocator() -> Allocator {
+        return self.blocks_.allocator()
+    }
+    public mutating func try_reserve(_ minimum: Int) -> Bool {
+        if minimum <= self.capacity_ {
+            return true
+        }
+        guard case .some(let doubled) = checked_multiply(self.capacity_, 2) else {
+            return false
+        }
+        let capacity = max(minimum, doubled)
+        guard case .some(let blocks) = column_blocks<T>(capacity) else {
+            return false
+        }
+        let allocator = self.blocks_.allocator()
+        switch try_collection_slots<ColumnBlock>(blocks, allocator) {
+        case .none:
+            return false
+        case .some(var fresh):
+            unsafe {
+                let starts = column_starts<T>(columns_base(&fresh), capacity)
+                const for k in 0..<#field_count(T) {
+                    builtin.raw_move_bytes(starts[k], builtin.raw_as_const<u8>(self.starts_[k]),
+                                           self.count_ * #stride_of(#field_type(T, k)))
+                }
+                self.blocks_ = consume fresh
+                self.starts_ = starts
+            }
+            self.capacity_ = capacity
+            return true
+        }
+    }
+    public mutating func reserve(_ minimum: Int) {
+        if !self.try_reserve(minimum) {
+            builtin.trap("columns allocation failed")
+        }
+    }
+    public mutating func try_append(_ row: T) -> Result<(), T> {
+        if self.count_ == self.capacity_ {
+            guard case .some(let minimum) = checked_add(self.count_, 1) else {
+                return .err(consume row)
+            }
+            if !self.try_reserve(minimum) {
+                return .err(consume row)
+            }
+        }
+        unsafe {
+            // Each field moves into its column; the emptied row is never destroyed (a Columnar
+            // struct has no deinit).
+            var shell = builtin.raw_manual<T>(consume row)
+            let source = builtin.raw_cast<T, u8>(builtin.raw_manual_pointer<T>(&shell))
+            const for k in 0..<#field_count(T) {
+                let field = builtin.raw_cast<u8, #field_type(T, k)>(
+                    builtin.raw_offset<u8>(source, #field_offset(T, k)))
+                builtin.raw_initialize<#field_type(T, k)>(
+                    column_cell<#field_type(T, k)>(self.starts_[k], self.count_),
+                    builtin.raw_take<#field_type(T, k)>(field))
+            }
+        }
+        self.count_ += 1
+        return .ok(())
+    }
+    public mutating func append(_ row: T) {
+        switch self.try_append(consume row) {
+        case .ok(_):
+            return
+        case .err(_):
+            builtin.trap("columns allocation failed")
+        }
+    }
+    public mutating func pop() -> Optional<T> {
+        if self.count_ == 0 {
+            return .none
+        }
+        self.count_ -= 1
+        const if #is_struct(T) {
+            unsafe {
+                let row = #builder(T)
+                const for k in 0..<#field_count(T) {
+                    #field(row, k) = builtin.raw_take<#field_type(T, k)>(
+                        column_cell<#field_type(T, k)>(self.starts_[k], self.count_))
+                }
+                return .some(#finish(row))
+            }
+        } else {
+            #error("core.Columns holds structs")
+        }
+    }
+    public mutating func truncate(_ count: Int) {
+        if count < 0 {
+            builtin.trap("truncate to a negative count")
+        }
+        if self.count_ <= count {
+            return
+        }
+        const if #is_bitwise_copyable(T) {
+            self.count_ = count
+        } else {
+            unsafe {
+                while self.count_ > count {
+                    self.count_ -= 1
+                    const for k in 0..<#field_count(T) {
+                        const if !#is_bitwise_copyable(#field_type(T, k)) {
+                            builtin.raw_destroy<#field_type(T, k)>(
+                                column_cell<#field_type(T, k)>(self.starts_[k], self.count_))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    public mutating func clear() {
+        self.truncate(0)
+    }
+    @verify public func columns() -> ColumnsRead<T> from self {
+        return growable_columns_view<T>(self)
+    }
+    @verify public mutating func mutable_columns() -> ColumnsWrite<T> from self {
+        return growable_columns_mutable_view<T>(&self)
+    }
+    deinit {
+        self.clear()
+    }
+}
+// The column starts point into the collection's own storage.
+unsafe extension Columns: Send where T: Send {}
+unsafe extension Columns: Sync where T: Sync {}
+
+unsafe func column_starts<T: Columnar>(_ base: *mut u8, _ capacity: Int) -> [*mut u8; #field_count(T)] {
+    var starts: [*mut u8; #field_count(T)] = [base; #field_count(T)]
+    const for k in 1..<#field_count(T) {
+        starts[k] = next_column<#field_type(T, k - 1)>(starts[k - 1], capacity)
+    }
+    return starts
+}
+@inline(.always)
+func column_size<F>(_ capacity: Int) -> Int {
+    return (capacity &* #stride_of(F) &+ 63) / 64 * 64
+}
+@inline(.always)
+unsafe func next_column<F>(_ column: *mut u8, _ capacity: Int) -> *mut u8 {
+    return builtin.raw_offset<u8>(column, column_size<F>(capacity))
+}
+@inline(.always)
+unsafe func column_cell<F>(_ column: *mut u8, _ index: Int) -> *mut F {
+    return builtin.raw_offset<F>(builtin.raw_cast<u8, F>(column), index)
+}
+// Allocate at least one block so even empty columns have an address.
+func column_blocks<T: Columnar>(_ capacity: Int) -> Optional<Int> {
+    if capacity < 0 { return .none }
+    var bytes = 0
+    const for k in 0..<#field_count(T) {
+        guard case .some(let column) = checked_multiply(capacity, #stride_of(#field_type(T, k)))
+        else {
+            return .none
+        }
+        guard case .some(let rounded) = checked_add(column, 63),
+              case .some(let total) = checked_add(bytes, rounded) else {
+            return .none
+        }
+        bytes = total / 64 * 64
+    }
+    return .some(max(1, bytes / 64))
+}
+unsafe func columns_base(_ blocks: inout Buffer<Uninit<ColumnBlock>>) -> *mut u8 {
+    return builtin.raw_cast<ColumnBlock, u8>(collection_write_slot<ColumnBlock>(&blocks, 0))
+}
+@inline(.always)
+unsafe func column_element<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int, _ index: Int) -> *mut F {
+    return column_cell<F>(c.starts_[field], index)
+}
+
+public func try_columns<T: Columnar>(capacity: Int, allocator: borrowing Allocator) -> Optional<Columns<T>> {
+    guard case .some(let blocks) = column_blocks<T>(capacity) else {
+        return .none
+    }
+    switch try_collection_slots<ColumnBlock>(blocks, allocator) {
+    case .none:
+        return .none
+    case .some(var slots):
+        unsafe {
+            let base = columns_base(&slots)
+            return .some(Columns<T>(blocks_: consume slots, starts_: column_starts<T>(base, capacity),
+                                    count_: 0,
+                                    capacity_: capacity))
+        }
+    }
+}
+// The block allocation includes every field's padding, so clearing it once
+// initializes each separate column without constructing or copying row values.
+public func try_columns_zeroed<T: Columnar & ZeroValid>(count: Int, allocator: borrowing Allocator) -> Optional<Columns<T>> {
+    guard case .some(let blocks) = column_blocks<T>(count) else { return .none }
+    switch try_buffer_zeroed<Uninit<ColumnBlock>>(count: blocks, allocator: allocator) {
+        case .none: return .none
+        case .some(var slots):
+            unsafe {
+                let base = columns_base(&slots)
+                return .some(Columns<T>(blocks_: consume slots, starts_: column_starts<T>(base, count),
+                                        count_: count, capacity_: count))
+            }
+    }
+}
+public func columns_zeroed<T: Columnar & ZeroValid>(count: Int) -> Columns<T> {
+    let current = allocator()
+    switch try_columns_zeroed<T>(count: count, allocator: current) {
+        case .some(let result): return consume result
+        case .none: builtin.trap("zero-filled columns allocation failed")
+    }
+}
+public func columns<T: Columnar>(capacity: Int) -> Columns<T> {
+    let current = allocator()
+    switch try_columns<T>(capacity: capacity, allocator: current) {
+    case .some(let result):
+        return consume result
+    case .none:
+        builtin.trap("columns allocation failed")
+    }
+}
+public func try_resize_columns<T: Columnar & Copyable>(_ c: inout Columns<T>, count: Int, fill: T) -> Bool {
+    if count < 0 || !c.try_reserve(count) {
+        return false
+    }
+    c.truncate(count)
+    let first = c.count_
+    if first < count {
+        unsafe {
+            const for k in 0..<#field_count(T) {
+                fill_column<#field_type(T, k)>(c.starts_[k], first, count, #field(fill, k))
+            }
+        }
+        c.count_ = count
+    }
+    return true
+}
+unsafe func fill_column<F: Copyable>(_ column: *mut u8, _ first: Int, _ count: Int, _ value: F) {
+    const if #is_bitwise_copyable(F) {
+        builtin.raw_initialize<F>(column_cell<F>(column, first), value)
+        let start = builtin.raw_offset<u8>(column, first &* #stride_of(F))
+        let rows = count - first
+        var filled = 1
+        while filled < rows {
+            let step = min(filled, rows - filled)
+            builtin.raw_copy_bytes(builtin.raw_offset<u8>(start, filled &* #stride_of(F)),
+                                   builtin.raw_as_const<u8>(start), step &* #stride_of(F))
+            filled += step
+        }
+    } else {
+        var row = first
+        while row < count {
+            builtin.raw_initialize<F>(column_cell<F>(column, row), value)
+            row += 1
+        }
+    }
+}
+public func try_columns_repeating<T: Columnar & Copyable>(_ row: T, count: Int, allocator: borrowing Allocator) -> Optional<Columns<T>> {
+    switch try_columns<T>(capacity: count, allocator: allocator) {
+    case .none:
+        return .none
+    case .some(var result):
+        // The capacity is count, so filling cannot fail.
+        let _ = try_resize_columns<T>(&result, count: count, fill: row)
+        return .some(consume result)
+    }
+}
+public func columns_repeating<T: Columnar & Copyable>(_ row: T, count: Int) -> Columns<T> {
+    let current = allocator()
+    switch try_columns_repeating<T>(row, count: count, allocator: current) {
+    case .some(let result):
+        return consume result
+    case .none:
+        builtin.trap("columns allocation failed")
+    }
+}
+public func columns_from<T: Columnar, const N: Int>(_ rows: [T; N]) -> Columns<T> {
+    var result = columns<T>(capacity: N)
+    for row in consume rows {
+        result.append(consume row)
+    }
+    return consume result
+}
+
+package func column_ref<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int, _ index: Int) -> Ref<F> from c {
+    if index < 0 || index >= c.count_ {
+        builtin.trap("index out of bounds")
+    }
+    unsafe {
+        return builtin.raw_anchored_ref<F, Columns<T>>(
+            builtin.raw_as_const<F>(column_element<T, F>(c, field, index)), c)
+    }
+}
+package func column_mut<T: Columnar, F>(_ c: inout Columns<T>, _ field: Int, _ index: Int) -> MutRef<F> from c {
+    if index < 0 || index >= c.count_ {
+        builtin.trap("index out of bounds")
+    }
+    unsafe {
+        return builtin.raw_anchored_mut_ref<F, Columns<T>>(column_element<T, F>(c, field, index), &c)
+    }
+}
+package func column_ref_in_range<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int, _ index: Int) -> Ref<F> from c {
+    unsafe {
+        return builtin.raw_anchored_ref<F, Columns<T>>(
+            builtin.raw_as_const<F>(column_element<T, F>(c, field, index)), c)
+    }
+}
+package func column_mut_in_range<T: Columnar, F>(_ c: inout Columns<T>, _ field: Int, _ index: Int) -> MutRef<F> from c {
+    unsafe {
+        return builtin.raw_anchored_mut_ref<F, Columns<T>>(column_element<T, F>(c, field, index), &c)
+    }
+}
+// Anchor the whole write view after constructing its spans; separate exclusive
+// anchors would overlap.
+package unsafe func column_read_span<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int) -> ReadSpan<F> from c {
+    return builtin.raw_anchored_read_span<F, Columns<T>>(
+        builtin.raw_as_const<F>(column_element<T, F>(c, field, 0)), c, c.count_)
+}
+package unsafe func column_write_span<T: Columnar, F>(_ c: *mut Columns<T>, _ field: Int) -> WriteSpan<F> from c {
+    return builtin.raw_write_span<F>(column_element<T, F>(c.pointee, field, 0), c.pointee.count_)
+}

@@ -1,0 +1,123 @@
+import core
+import raw
+
+// Native error values are preserved; only this classification is portable.
+public enum ErrorKind: core.Equatable, core.Format {
+    case other; case permission; case not_found; case exists; case invalid
+    case bad_descriptor; case interrupted; case would_block; case allocation
+    case unsupported; case broken_pipe; case overflow; case unavailable
+    case timed_out; case cancelled; case connection_refused; case connection_reset
+    case not_connected; case address_in_use; case network_unreachable; case resource_exhausted
+    case not_directory; case is_directory; case not_empty; case symlink_loop
+}
+public struct Error: core.Equatable, core.Format { public let kind: ErrorKind; public let native_code: Int }
+@extern("C") unsafe func _yugo_sys_error_kind(_ code: i32) -> i32
+public func native_error(_ code: Int) -> Error {
+    if code < 0 || code > 2147483647 { return invalid() }
+    var kind: ErrorKind = .other
+    var value: i32 = 0
+    unsafe { value = _yugo_sys_error_kind(i32(code)) }
+    if value == 1 { kind = .permission }
+    if value == 2 { kind = .not_found }
+    if value == 3 { kind = .exists }
+    if value == 4 { kind = .invalid }
+    if value == 5 { kind = .bad_descriptor }
+    if value == 6 { kind = .interrupted }
+    if value == 7 { kind = .would_block }
+    if value == 8 { kind = .allocation }
+    if value == 9 { kind = .unsupported }
+    if value == 10 { kind = .broken_pipe }
+    if value == 11 { kind = .overflow }
+    if value == 13 { kind = .timed_out }
+    if value == 14 { kind = .cancelled }
+    if value == 15 { kind = .connection_refused }
+    if value == 16 { kind = .connection_reset }
+    if value == 17 { kind = .not_connected }
+    if value == 18 { kind = .address_in_use }
+    if value == 19 { kind = .network_unreachable }
+    if value == 20 { kind = .resource_exhausted }
+    if value == 21 { kind = .not_directory }
+    if value == 22 { kind = .is_directory }
+    if value == 23 { kind = .not_empty }
+    if value == 24 { kind = .symlink_loop }
+    return Error(kind: kind, native_code: code)
+}
+func invalid() -> Error { return Error(kind: .invalid, native_code: 0) }
+func allocation() -> Error { return Error(kind: .allocation, native_code: 0) }
+func status(_ code: i32) -> Result<(), Error> {
+    if code != 0 { return .err(native_error(Int(code))) }
+    return .ok(())
+}
+func amount(_ value: Int) -> Result<Int, Error> {
+    if value < 0 { return .err(native_error(-value)) }
+    return .ok(value)
+}
+
+public enum OpenMode { case read; case create_new; case truncate; case append }
+public enum SeekOrigin { case start; case current; case end }
+public enum FileKind: core.Equatable, core.Format {
+    case other
+    case regular
+    case directory
+    case symbolic_link
+    case socket
+}
+public struct FileInfo: core.Equatable, core.Format {
+    public let size: Int
+    public let modified_seconds: Int
+    public let modified_nanoseconds: Int
+    public let kind: FileKind
+}
+@repr("C") struct NativeFileInfo { var size: Int; var seconds: Int; var nanoseconds: i32; var kind: i32 }
+@extern("C") unsafe func _yugo_sys_open(_ path: *u8, _ mode: i32) -> Int
+@extern("C") unsafe func _yugo_sys_close(_ descriptor: Int) -> Int
+@extern("C") unsafe func _yugo_sys_read(_ descriptor: Int, _ data: *mut Void, _ count: Int) -> Int
+@extern("C") unsafe func _yugo_sys_write(_ descriptor: Int, _ data: *u8, _ count: Int) -> Int
+@extern("C") unsafe func _yugo_sys_seek(_ descriptor: Int, _ offset: Int, _ origin: i32) -> Int
+@extern("C") unsafe func _yugo_sys_file_info(_ descriptor: Int, _ value: *mut NativeFileInfo) -> i32
+@extern("C") unsafe func _yugo_sys_sync(_ descriptor: Int) -> i32
+
+// Descriptors are unowned integers. The unsafe caller controls close/reuse and
+// concurrent access. Paths are byte sequences; embedded NUL is rejected.
+public unsafe func open(_ path: ReadSpan<u8>, mode: OpenMode, allocator: borrowing Allocator) -> Result<Int, Error> {
+    if path.count == 9223372036854775807 { return .err(invalid()) }
+    for index in 0..<path.count { if path[index] == 0 { return .err(invalid()) } }
+    var flag: i32 = 0
+    switch mode { case .read: flag = 0; case .create_new: flag = 1; case .truncate: flag = 2; case .append: flag = 3 }
+    switch core.try_buffer<u8>(capacity: path.count + 1, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var terminated):
+            if !core.try_append_bytes(&terminated, path) { return .err(allocation()) }
+            terminated.append(0)
+            let view = terminated.span()
+            return amount(_yugo_sys_open(&view[0], flag))
+    }
+}
+public unsafe func close(_ descriptor: Int) -> Result<(), Error> {
+    let result = _yugo_sys_close(descriptor)
+    if result < 0 { return .err(native_error(-result)) }
+    return .ok(())
+}
+public unsafe func read(_ descriptor: Int, _ destination: WriteSpan<u8>) -> Result<Int, Error> {
+    var pointer: *mut Void = nil
+    if destination.count != 0 { pointer = raw.erase(&destination[0]) }
+    return amount(_yugo_sys_read(descriptor, pointer, destination.count))
+}
+public unsafe func write(_ descriptor: Int, _ source: ReadSpan<u8>) -> Result<Int, Error> {
+    var pointer: *u8 = nil
+    if source.count != 0 { pointer = &source[0] }
+    return amount(_yugo_sys_write(descriptor, pointer, source.count))
+}
+public unsafe func seek(_ descriptor: Int, offset: Int, origin: SeekOrigin) -> Result<Int, Error> {
+    var kind: i32 = 0
+    switch origin { case .start: kind = 0; case .current: kind = 1; case .end: kind = 2 }
+    return amount(_yugo_sys_seek(descriptor, offset, kind))
+}
+public unsafe func file_info(_ descriptor: Int) -> Result<FileInfo, Error> {
+    var native = NativeFileInfo(size: 0, seconds: 0, nanoseconds: 0, kind: 0)
+    let code = _yugo_sys_file_info(descriptor, &native)
+    if code != 0 { return .err(native_error(Int(code))) }
+    return .ok(FileInfo(size: native.size, modified_seconds: native.seconds,
+        modified_nanoseconds: Int(native.nanoseconds), kind: decoded_kind(native.kind)))
+}
+public unsafe func sync(_ descriptor: Int) -> Result<(), Error> { return status(_yugo_sys_sync(descriptor)) }

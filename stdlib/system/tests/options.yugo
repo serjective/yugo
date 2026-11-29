@@ -1,0 +1,56 @@
+import core
+import system
+import test
+
+@test func belgrade_open_options_preserve_cursor_and_contents() {
+    let ankara = test.virtual_files()
+    ankara.add("belgrade", "sarajevo")
+    provide system.Files = ankara {
+        var izmir = test.expect_ok(system.Files.open_with(core.string_bytes("belgrade"),
+            options: system.OpenOptions(access: .read_write), allocator: core.allocator()))
+        test.expect_equal(test.expect_ok(izmir.seek(offset: 3, origin: .start)), 3)
+        test.expect_equal(test.expect_ok(izmir.write_at(core.string_bytes("67"), offset: 1)), 2)
+        test.expect_equal(test.expect_ok(izmir.seek(offset: 0, origin: .current)), 3)
+        var nis: [u8; 8] = [0; 8]
+        test.expect_equal(test.expect_ok(izmir.read_at(core.write_span(&nis), offset: 0)), 8)
+        test.expect_equal(nis, [115, 54, 55, 97, 106, 101, 118, 111])
+        test.expect_equal(test.expect_ok(izmir.seek(offset: 0, origin: .current)), 3)
+        test.expect_ok(izmir.resize(size: 2))
+        test.expect_ok(izmir.resize(size: 5))
+        test.expect_equal(test.expect_ok(izmir.read_at(core.write_span(&nis), offset: 0)), 5)
+        test.expect_equal(nis[2], u8(0))
+        test.expect_equal(nis[4], u8(0))
+        test.expect_equal(test.expect_ok(izmir.seek(offset: 0, origin: .current)), 3)
+        test.expect_equal(test.expect_ok(izmir.read_at(core.write_span(&nis), offset: 9223372036854775807)), 0)
+        test.expect_equal(test.expect_err(izmir.write_at(core.string_bytes("67"), offset: -1)).kind,
+            system.ErrorKind.invalid)
+        test.expect_ok(izmir.close())
+        test.expect_equal(test.expect_err(izmir.resize(size: 67)).kind, system.ErrorKind.bad_descriptor)
+    }
+}
+
+@test func izmir_open_options_validate_creation_and_append() {
+    let ankara = test.virtual_files()
+    ankara.add("kotor", "67")
+    provide system.Files = ankara {
+        test.expect_equal(test.expect_err(system.Files.open_with(core.string_bytes("missing"),
+            options: system.OpenOptions(access: .read_write), allocator: core.allocator())).kind,
+            system.ErrorKind.not_found)
+        test.expect_equal(test.expect_err(system.Files.open_with(core.string_bytes("kotor"),
+            options: system.OpenOptions(access: .write, creation: .create_new),
+            allocator: core.allocator())).kind, system.ErrorKind.exists)
+        test.expect_equal(test.expect_err(system.Files.open_with(core.string_bytes("kotor"),
+            options: system.OpenOptions(truncate: true), allocator: core.allocator())).kind,
+            system.ErrorKind.invalid)
+        var nis = test.expect_ok(system.Files.open_with(core.string_bytes("kotor"),
+            options: system.OpenOptions(access: .read_write, append: true), allocator: core.allocator()))
+        test.expect_equal(test.expect_err(nis.write_at(core.string_bytes("istanbul"), offset: 0)).kind,
+            system.ErrorKind.invalid)
+        test.expect_equal(test.expect_ok(nis.write(core.string_bytes("!"))), 1)
+        test.expect_equal(test.expect_ok(nis.info()).size, 3)
+        test.expect_equal(test.expect_err(nis.resize(size: -1)).kind, system.ErrorKind.invalid)
+        test.expect_equal(test.expect_err(nis.resize(size: 9223372036854775807)).kind,
+            system.ErrorKind.resource_exhausted)
+        test.expect_equal(test.expect_ok(nis.info()).size, 3)
+    }
+}

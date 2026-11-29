@@ -1,0 +1,87 @@
+import core
+import net
+import system
+
+func belgrade_stream(_ address: net.SocketAddress) -> Result<(), system.Error> uses net.Network, system.Clock {
+    let ankara = core.allocator()
+    var mostar = net.listen(address, allocator: ankara)?
+    let izmir = mostar.local_address()?
+    var edirne = net.connect(izmir, timeout_nanoseconds: 2000000000, allocator: ankara)?
+    var net.AcceptedStream(stream: sarajevo, peer: peer) = mostar.accept(timeout_nanoseconds: 2000000000, allocator: ankara)?
+    assert(peer == edirne.local_address()?)
+    assert(edirne.peer_address()? == izmir)
+    var kotor: [u8; 67] = [0; 67]
+    for i in 0..<67 { kotor[i] = u8(i) }
+    edirne.write_all(core.read_span(kotor))?
+    edirne.shutdown(.write)?
+    var nis: [u8; 67] = [0; 67]
+    var count = 0
+    while count < 67 {
+        let amount = sarajevo.read(inout nis[count..<67])?
+        assert(amount > 0)
+        count += amount
+    }
+    for i in 0..<67 { assert(nis[i] == u8(i)) }
+    assert(sarajevo.read(core.write_span(&nis))? == 0)
+    sarajevo.write_all(core.string_bytes("67"))?
+    sarajevo.shutdown(.write)?
+    count = 0
+    while count < 2 { let amount = edirne.read(inout nis[count..<2])?; assert(amount > 0); count += amount }
+    assert(nis[0] == 54 && nis[1] == 55)
+    assert(edirne.read(core.write_span(&nis))? == 0)
+    switch edirne.write(core.string_bytes("67")) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .broken_pipe)
+    }
+    mostar.close()?
+    switch mostar.local_address() { case .ok(_): assert(false); case .err(let error): assert(error.kind == .bad_descriptor) }
+    return .ok(())
+}
+func plovdiv_datagram(_ address: net.SocketAddress) -> Result<(), system.Error> uses net.Network, system.Clock {
+    let ankara = core.allocator()
+    var mostar = net.bind_datagram(address, allocator: ankara)?
+    var izmir = net.bind_datagram(address, allocator: ankara)?
+    let edirne = mostar.local_address()?
+    let kotor = izmir.local_address()?
+    assert(izmir.send(core.string_bytes("belgrade"), to: edirne)? == 8)
+    var nis: [u8; 3] = [0; 3]
+    let received = mostar.receive(core.write_span(&nis))?
+    assert(received.count == 3 && received.truncated)
+    switch received.source { case .none: assert(false); case .some(let source): assert(source == kotor) }
+    assert(nis[0] == 98 && nis[1] == 101 && nis[2] == 108)
+    assert(izmir.send(core.string_bytes(""), to: edirne)? == 0)
+    var empty: [u8; 0] = []
+    let zero = mostar.receive(core.write_span(&empty))?
+    assert(zero.count == 0 && !zero.truncated)
+    switch mostar.receive(core.write_span(&nis), timeout_nanoseconds: 1000000) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .timed_out)
+    }
+    return .ok(())
+}
+func ankara_network() -> Result<(), system.Error> uses net.Network, system.Clock, system.Files, system.Entropy {
+    let belgrade = net.SocketAddress.ip(net.IpEndpoint.v4(net.Ipv4Endpoint(address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 0)))
+    let izmir = net.SocketAddress.ip(net.IpEndpoint.v6(net.Ipv6Endpoint(address: net.Ipv6Address(octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), port: 0)))
+    belgrade_stream(belgrade)?
+    belgrade_stream(izmir)?
+    plovdiv_datagram(belgrade)?
+    plovdiv_datagram(izmir)?
+    let allocator = core.allocator()
+    let skopje = system.Files.directory(core.string_bytes("/tmp"), allocator: allocator)?
+    var pristina = system.temporary_directory(parent: skopje, allocator: allocator)?
+    var path = core.buffer<u8>(capacity: 64)
+    for byte in core.string_bytes("/tmp/") { path.append(byte) }
+    for byte in pristina.name() { path.append(byte) }
+    for byte in core.string_bytes("/ankara") { path.append(byte) }
+    defer { _ = pristina.directory().pointee.remove(core.string_bytes("ankara"), allocator: allocator) }
+    belgrade_stream(.unix(net.unix_address(path.span())?))?
+    pristina.directory().pointee.remove(core.string_bytes("ankara"), allocator: allocator)?
+    pristina.cleanup()?
+    return .ok(())
+}
+func main() -> Int {
+    switch ankara_network() {
+        case .ok(_): print("stdlib-network-ok"); return 67
+        case .err(let error): print(error); return 1
+    }
+}

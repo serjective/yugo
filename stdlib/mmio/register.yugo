@@ -1,0 +1,93 @@
+import core
+
+public protocol Readable {}
+public protocol Writable {}
+// Reading has no effect and writing back bits unchanged is harmless, so read, change and
+// write back (`modify`) is safe.
+public protocol Modifiable: Readable, Writable {}
+public protocol Clearable: Readable {}
+
+public struct ReadOnly: Readable {}
+public struct WriteOnly: Writable {}
+public struct ReadWrite: Modifiable {}
+// Reads or writes act on the device (a FIFO's data register, status cleared by reading):
+// readable and writable, but never read-modify-written.
+public struct ReadWriteEffects: Readable, Writable {}
+public struct WriteOneToClear: Clearable {}
+
+// Register accesses are relaxed; device ordering against other memory needs barriers.
+public struct Register<T: core.UnsignedInteger & AtomicValue, Access, B: Bus> {
+    private let address_: UInt
+    // Requires an aligned mapped register of T's size whose behavior matches Access.
+    // This constructor performs no checks.
+    @no_trap @no_alloc @inline(.always)
+    public unsafe static func at(_ address: VirtAddr) -> Register<T, Access, B> {
+        return Register<T, Access, B>(address_: address.value)
+    }
+    @no_trap @no_alloc @inline(.always)
+    public func address() -> VirtAddr {
+        return VirtAddr(value: self.address_)
+    }
+    @inline(.always)
+    func load() -> T {
+        unsafe {
+            const if #size_of(T) == 1 {
+                return T(truncating: B.load8(self.address_))
+            } else {
+                const if #size_of(T) == 2 {
+                    return T(truncating: B.load16(self.address_))
+                } else {
+                    const if #size_of(T) == 4 {
+                        return T(truncating: B.load32(self.address_))
+                    } else {
+                        return T(truncating: B.load64(self.address_))
+                    }
+                }
+            }
+        }
+    }
+    @inline(.always)
+    func store(_ value: T) {
+        unsafe {
+            const if #size_of(T) == 1 {
+                B.store8(self.address_, u8(truncating: value))
+            } else {
+                const if #size_of(T) == 2 {
+                    B.store16(self.address_, u16(truncating: value))
+                } else {
+                    const if #size_of(T) == 4 {
+                        B.store32(self.address_, u32(truncating: value))
+                    } else {
+                        B.store64(self.address_, u64(truncating: value))
+                    }
+                }
+            }
+        }
+    }
+}
+extension Register where Access: Readable {
+    @inline(.always)
+    public func read() -> T {
+        return self.load()
+    }
+}
+extension Register where Access: Writable {
+    @inline(.always)
+    public func write(_ value: T) {
+        self.store(value)
+    }
+}
+extension Register where Access: Modifiable {
+    @inline(.always)
+    public func modify<F: CallOnce<(inout T) -> ()>>(_ change: F) {
+        var value = self.load()
+        (consume change)(&value)
+        self.store(value)
+    }
+}
+extension Register where Access: Clearable {
+    @inline(.always)
+    public func clear(_ mask: T) {
+        self.store(mask)
+    }
+}

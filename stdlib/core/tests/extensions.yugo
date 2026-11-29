@@ -1,0 +1,22 @@
+import core
+import test
+
+struct Kervan<T> { let teret: T }
+extension Kervan: core.Hashable where T: core.Hashable {}
+extension Kervan: core.Format where T: core.Format {}
+extension Kervan where T: core.Numeric & Copyable {
+    func dvostruko() -> T { return self.teret + self.teret }
+}
+
+@test func conditional_conformances_follow_their_arguments() {
+    test.expect_equal(Kervan(teret: 67), Kervan(teret: 67))
+    test.expect_not_equal(Kervan(teret: "Ankara"), Kervan(teret: "Izmir"))
+    var konaci = core.hash_map<Kervan<Int>, Int>(capacity: 0)
+    konaci[Kervan(teret: 1)] = 67
+    test.expect_equal(konaci[Kervan(teret: 1)], 67)
+    test.expect_equal(tekst(Kervan(teret: (1, 2))), doslovno("Kervan(teret: (1, 2))"))
+}
+@test func constrained_members_need_their_condition() {
+    test.expect_equal(Kervan(teret: 30).dvostruko(), 60)
+    test.expect_true(Kervan(teret: 3.5).dvostruko() == 7.0, "floats are numeric too")
+}

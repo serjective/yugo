@@ -1,0 +1,23 @@
+import builtin
+
+// Each slot is always a valid Uninit<T>. Its owner separately tracks live T
+// payloads and destroys those before the Buffer releases the backing allocation.
+func try_collection_slots<T: ?Owned>(_ count: Int, _ allocator: borrowing Allocator) -> Optional<Buffer<Uninit<T>>> from () {
+    switch try_buffer<Uninit<T>>(capacity: count, allocator: allocator) {
+    case .none: return .none
+    case .some(var slots):
+        // Every slot at once: the capacity is count and an Uninit slot needs no bytes.
+        if !try_extend_uninit_slots<T>(&slots, count) {
+            return .none
+        }
+        return .some(consume slots)
+    }
+}
+unsafe func collection_read_slot<T: ?Owned>(_ slots: borrowing Buffer<Uninit<T>>, _ index: Int) -> *T {
+    let view = slots.span()
+    return builtin.raw_cast_const<Uninit<T>, T>(&view[index])
+}
+unsafe func collection_write_slot<T: ?Owned>(_ slots: inout Buffer<Uninit<T>>, _ index: Int) -> *mut T {
+    let view = slots.mutable_span()
+    return builtin.raw_cast<Uninit<T>, T>(&view[index])
+}

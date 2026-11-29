@@ -1,0 +1,66 @@
+import builtin
+
+// Word states: 0 unlocked, 1 locked, 2 locked with possible waiters.
+func try_acquire_word(_ state: borrowing Atomic<u32>) -> Bool {
+    switch state.compare_exchange(expected: 0, desired: 1, ordering: .acquiring,
+        failure_ordering: .relaxed) {
+    case .ok(_): return true
+    case .err(_): return false
+    }
+}
+func acquire_word(_ state: borrowing Atomic<u32>) {
+    if try_acquire_word(state) {
+        return
+    }
+    // Exponential backoff: a waiter rechecks after 1, 2, 4, ... 64 pauses (127 in all), so
+    // contending threads stop competing for the lock's cache line on every iteration.
+    var pause = 1
+    while pause <= 64 {
+        if state.load(ordering: .relaxed) == 0 && try_acquire_word(state) {
+            return
+        }
+        for _ in 0..<pause { spin_loop_hint() }
+        pause *= 2
+    }
+    while state.exchange(2, ordering: .acquiring) != 0 {
+        wait(state, expected: 2, timeout_nanoseconds: -1)
+    }
+}
+func release_word(_ state: borrowing Atomic<u32>) {
+    if state.exchange(0, ordering: .releasing) == 2 {
+        wake_one(state)
+    }
+}
+
+// Reentering from the callback deadlocks.
+public struct Lock<T> {
+    let state: Atomic<u32>
+    var value: UnsafeCell<T>
+    public func with<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> R {
+        acquire_word(self.state)
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(&*pointer)
+            release_word(self.state)
+            return consume result
+        }
+    }
+    public func try_with<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> Result<R, F> from body {
+        if !try_acquire_word(self.state) {
+            return .err(consume body)
+        }
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(&*pointer)
+            release_word(self.state)
+            return .ok(consume result)
+        }
+    }
+    // Exclusive access needs no locking.
+    public mutating func value_mut() -> MutRef<T> from self {
+        return builtin.raw_cell_mut_ref<T>(&self.value)
+    }
+}
+public func lock<T>(_ value: T) -> Lock<T> {
+    return Lock<T>(state: atomic(u32(0)), value: builtin.raw_cell<T>(consume value))
+}

@@ -1,0 +1,186 @@
+// Attention on the GPU, as flash attention computes it: O = softmax(Q K^T / sqrt(d)) V for
+// `heads` heads of `size` queries and keys and head dimension `headDim`, with f16 inputs and
+// outputs, optionally causal. Q, K and V hold the heads one after another.
+// Each group takes one block of `queries` rows of one head's queries; each of its four
+// subgroups loads `queryFragments` fragments' rows of them into registers once, streams K and V
+// through group memory in blocks of `keys` keys, and folds each block into an online softmax.
+// O's heads are padded to whole query blocks, so each group writes its own block.
+//
+// Prints a hash of O's bits and the largest error against an f64 attention on the CPU for the
+// precise kernel, whether that is within its bound, and whether the fast-exp kernel stays
+// within its bound of the precise one, causal and not. Run natively, or in the GPU simulator
+// with `yugoc --interpret --steps 50000000 examples/gpu_attention.yugo` (about 14 million
+// steps); the precise kernel prints the same bits either way.
+import core
+import gpu
+import math
+import tile
+
+const heads = 2
+const size = 32
+const head_dim = 32
+const d_fragments = head_dim / tile.side
+// Block sizes measured on an M2 Pro: one fragment row of queries per subgroup;
+// 4 fragments of keys suit head dimension 64, 2 are faster at 128.
+const query_fragments = 1
+const key_fragments = 4
+const queries = 4 * query_fragments * tile.side // Query rows per group.
+const keys = key_fragments * tile.side // Keys per block.
+const stride = head_dim + 8 // Padded rows spread a column over memory banks.
+typealias Scores = tile.RegisterTile<f32, tile.Accumulator, query_fragments, key_fragments>
+
+@kernel
+func izmir_attention<E: tile.ExpPolicy>(_ t: gpu.ThreadInfo, _ q: ReadSpan<f16>,
+    _ k: ReadSpan<f16>, _ v: ReadSpan<f16>,
+    _ o: tile.BlockWrite<f16, 4, 1, query_fragments, d_fragments>,
+    _ heads: Int, _ length: Int, _ scale: f32, _ causal: Bool,
+    _ key_tile: tile.GroupTile<f16, keys, head_dim, stride>,
+    _ value_tile: tile.GroupTile<f16, keys, head_dim, stride>) {
+    let negative = core.f32_from_bits(0xff800000)
+    // Group g: head g / groupsPerHead, its query block g % groupsPerHead (rows from `first`).
+    let groups_per_head = (length + queries - 1) / queries
+    let g = Int(t.group_index.value)
+    let head = g / groups_per_head
+    let first = (g - head * groups_per_head) * queries
+    let base = head * length
+    let total = heads * length
+    let (ti, _) = o.tile_position(t.subgroup_index)
+    let query_row = first + ti * query_fragments * tile.side
+    // This subgroup's query rows, each fragment read once from Q. A block past Q's end reads
+    // the last whole block instead: its rows are masked below.
+    var qs = tile.RegisterTile<f16, tile.Left, query_fragments, d_fragments>.filled(0.0)
+    const for i in 0..<query_fragments {
+        var r = base + query_row + i * tile.side
+        if r > total - tile.side { r = total - tile.side }
+        const for j in 0..<d_fragments {
+            let f = tile.Fragment<f16, tile.Left>.load(q, row: r, column: j * tile.side,
+                stride: head_dim)
+            qs.set_fragment(i, j, f)
+        }
+    }
+    var softmax = tile.OnlineSoftmax<query_fragments>.start()
+    var out = tile.RegisterTile<f32, tile.Accumulator, query_fragments, d_fragments>.filled(0.0)
+    var kt = consume key_tile
+    var vt = consume value_tile
+    // Causal queries never see keys past the group's last query.
+    var end = length
+    if causal && first + queries < length { end = first + queries }
+    var kb = 0
+    while kb < end {
+        kt.copy(from: k, rows: total, columns: head_dim, row: base + kb, column: 0,
+            local: t.local_index)
+        vt.copy(from: v, rows: total, columns: head_dim, row: base + kb, column: 0,
+            local: t.local_index)
+        let (rk, rv) = gpu.barrier_pair(consume kt, consume vt)
+        // S = Q K^T in the exp2 domain: the key block, transposed, is the Right operand.
+        let ks = tile.RegisterTile<f16, tile.Right, d_fragments, key_fragments>.load(
+            rk, row: 0, column: 0, transposed: true)
+        var scores = Scores.filled(0.0)
+        tile.mma(qs, ks, &scores)
+        // Rows and columns past the head's own belong to the next head (or are zeros).
+        scores = scores.scale(scale).mask_outside(rows: length, columns: length, row: query_row,
+            column: kb, negative)
+        if causal { scores = scores.mask_causal(query: query_row, key: kb, negative) }
+        let (p, factor) = softmax.update<key_fragments, E>(scores)
+        out = out.multiply_rows(factor)
+        let vs = tile.RegisterTile<f16, tile.Right, key_fragments, d_fragments>.load(rv, row: 0,
+            column: 0)
+        tile.mma(p.convert<f16, tile.Left>(), vs, &out)
+        let (wk, wv) = gpu.barrier_pair(consume rk, consume rv)
+        kt = consume wk
+        vt = consume wv
+        kb += keys
+    }
+    o.store_tile(softmax.finish(out), local: t.local_index, group: t.group_index)
+}
+
+func input(_ i: Int, _ salt: Int) -> f16 { return f16(f32((i * 37 + salt) % 101) / 50.0 - 1.0) }
+// Row i of head h of the attention, computed in f64 on the CPU.
+func reference(_ q: ReadSpan<f16>, _ k: ReadSpan<f16>, _ v: ReadSpan<f16>, _ h: Int, _ i: Int,
+    _ causal: Bool) -> [f64; head_dim] {
+    let keys_seen = if causal { i + 1 } else { size }
+    let qi = (h * size + i) * head_dim
+    var scores: [f64; size] = [0.0; size]
+    var highest: f64 = -1000000.0
+    for key in 0..<keys_seen {
+        var s: f64 = 0.0
+        let kk = (h * size + key) * head_dim
+        for d in 0..<head_dim { s = s + f64(q[qi + d]) * f64(k[kk + d]) }
+        scores[key] = s / core.sqrt(f64(head_dim))
+        if scores[key] > highest { highest = scores[key] }
+    }
+    var total: f64 = 0.0
+    var row: [f64; head_dim] = [0.0; head_dim]
+    for key in 0..<keys_seen {
+        let p = math.exp(scores[key] - highest)
+        total = total + p
+        for j in 0..<head_dim { row[j] = row[j] + p * f64(v[(h * size + key) * head_dim + j]) }
+    }
+    for j in 0..<head_dim { row[j] = row[j] / total }
+    return row
+}
+// Query rows per head in O: padded to whole query blocks.
+const padded = (size + queries - 1) / queries * queries
+func run<E: tile.ExpPolicy>(_ device: gpu.Device, _ q: ReadSpan<f16>, _ k: ReadSpan<f16>,
+    _ v: ReadSpan<f16>, _ out: WriteSpan<f16>, _ causal: Bool)
+    -> Result<(), gpu.Error> {
+    let groups = heads * (padded / queries)
+    let scale = f32(1.4426950408889634 / core.sqrt(f64(head_dim)))
+    return device.run(izmir_attention<E>, grid: (groups * 128, 1, 1), group: (128, 1, 1),
+        (q, k, v, tile.MatrixWrite<f16>.of(consume out, columns: head_dim), heads,
+            size, scale, causal))
+}
+
+func istanbul() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let n = heads * size * head_dim
+    var q = device.buffer<f16>(count: n)?
+    var k = device.buffer<f16>(count: n)?
+    var v = device.buffer<f16>(count: n)?
+    var precise = device.buffer<f16>(count: heads * padded * head_dim)?
+    var fast = device.buffer<f16>(count: heads * padded * head_dim)?
+    let wq = q.write()
+    let wk = k.write()
+    let wv = v.write()
+    for i in 0..<n {
+        wq[i] = input(i, 11)
+        wk[i] = input(i, 29)
+        wv[i] = input(i, 53)
+    }
+    for pass in 0..<2 {
+        let causal = pass == 1
+        run<tile.PreciseExp>(device, q.read(), k.read(), v.read(), precise.write(), causal)?
+        run<tile.FastExp>(device, q.read(), k.read(), v.read(), fast.write(), causal)?
+        let r = precise.read()
+        let f = fast.read()
+        var hash: u64 = 0
+        var worst: f64 = 0.0
+        var apart: f64 = 0.0
+        for row in 0..<heads * size {
+            let h = row / size
+            let i = row - h * size
+            let expected = reference(q.read(), k.read(), v.read(), h, i, causal)
+            for j in 0..<head_dim {
+                let x = (h * padded + i) * head_dim + j
+                hash = (hash * 31 + u64(core.bit_pattern_f16(r[x]))) % 1000000007
+                let error = core.abs(f64(r[x]) - expected[j])
+                if error > worst { worst = error }
+                let difference = core.abs(f64(f[x]) - f64(r[x]))
+                if difference > apart { apart = difference }
+            }
+        }
+        print(hash)
+        print(worst)
+        // P rounds to f16 before multiplying V, values are at most 1: a few f16 steps.
+        print(worst < 0.004)
+        print(apart < 0.004)
+    }
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch istanbul() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

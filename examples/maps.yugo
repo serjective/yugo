@@ -1,0 +1,30 @@
+import core
+
+func precedes(_ first: borrowing Int, _ second: borrowing Int) -> Bool { return first < second }
+
+// Count repeated city visits, queue work in arrival order, then schedule counts
+// by priority. The explicit seed makes this workload reproducible.
+func main() {
+    var visits = core.hash_map_seeded<StaticString, Int>(capacity: 0, seed: core.HashSeed(low: 67, high: 7))
+    var pending = core.deque<StaticString>(capacity: 0)
+    let cities = ["Belgrade", "Ankara", "Belgrade", "Sarajevo", "Ankara", "Belgrade"]
+    for city in borrow cities { pending.push_back(city.pointee) }
+    for city in consume pending {
+        var count = 0
+        switch visits.get(city) { case .none: count = 0; case .some(let value): count = value.pointee }
+        visits.insert(city, count + 1)
+    }
+    var distinct = core.hash_set<StaticString>(capacity: 0)
+    var work = core.priority_queue<Int, (borrowing Int, borrowing Int) -> Bool>(capacity: 0, before: precedes)
+    for entry in borrow visits {
+        distinct.insert(entry.pointee.0)
+        work.push(entry.pointee.1)
+    }
+    assert(distinct.count() == 3)
+    var total = 0
+    for count in consume work { print(count); total += count }
+    assert(total == 6)
+    let key = "Belgrade"
+    switch visits.get(key) { case .none: assert(false); case .some(let count): assert(count.pointee == 3) }
+    print(67)
+}

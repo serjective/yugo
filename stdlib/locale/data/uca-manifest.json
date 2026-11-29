@@ -1,0 +1,32 @@
+{
+  "version": "17.0.0",
+  "inputs": {
+    "allkeys.txt": {
+      "source": "https://www.unicode.org/Public/17.0.0/uca/allkeys.txt",
+      "sha256": "2503d09367c2639a4fb8fd55e81aaacb0d9fb4ea26600333329bd12456b99ecd",
+      "stored": "allkeys.txt.gz"
+    },
+    "CollationTest.zip": {
+      "source": "https://www.unicode.org/Public/17.0.0/uca/CollationTest.zip",
+      "sha256": "9ba92cb7627c2d09ba537dc2035d006f44f0cafb4e2198f147897fdd9d71bb10",
+      "files": {
+        "CollationTest_SHIFTED_SHORT.txt.gz": {
+          "member": "CollationTest/CollationTest_SHIFTED_SHORT.txt",
+          "sha256": "3ede425165f0faf776f8d702a4d65863c347e8948aea18778ef78a7f410897ad"
+        },
+        "CollationTest_SHIFTED.txt.gz": {
+          "member": "CollationTest/CollationTest_SHIFTED.txt",
+          "sha256": "cbeecf871a3567e8229c869a1f7c36e777c077ee2be6470efe4fb17f01886d4b"
+        },
+        "CollationTest_NON_IGNORABLE_SHORT.txt.gz": {
+          "member": "CollationTest/CollationTest_NON_IGNORABLE_SHORT.txt",
+          "sha256": "06a8d9d2191574c74623f66af960682feadeb714a9fa12ab4657c425f8683f53"
+        },
+        "CollationTest_NON_IGNORABLE.txt.gz": {
+          "member": "CollationTest/CollationTest_NON_IGNORABLE.txt",
+          "sha256": "6c43c92ea9c87fcefa94a2e362fb31fb0650d5c80ae420b46d9ccc02784a0c5f"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,222 @@
+{
+  "name": "yugo",
+  "displayName": "Yugo",
+  "description": "Yugo language support: syntax highlighting, project commands (yugoc build, run, test, fetch, update) and the yugodbg debugger (interpreter with reverse execution) plus native debugging through lldb-dap.",
+  "version": "0.1.0",
+  "publisher": "yugolang",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onDebugResolve:yugo",
+    "onLanguage:yugo",
+    "workspaceContains:**/yugo.toml"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "yugo",
+        "aliases": [
+          "Yugo",
+          "yugo"
+        ],
+        "extensions": [
+          ".yugo"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "yugo",
+        "scopeName": "source.yugo",
+        "path": "./syntaxes/yugo.tmLanguage.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "yugo"
+      }
+    ],
+    "configuration": {
+      "title": "Yugo",
+      "properties": {
+        "yugo.debugger.path": {
+          "type": "string",
+          "default": "yugodbg",
+          "description": "Path to the yugodbg executable (the Yugo debug adapter)."
+        },
+        "yugo.compiler.path": {
+          "type": "string",
+          "default": "yugoc",
+          "description": "Path to the yugoc executable, used by the project commands."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "yugo",
+        "label": "Yugo (interpreter)",
+        "languages": [
+          "yugo"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The root .yugo file."
+              },
+              "modulePaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Directories searched for imported modules (-I)."
+              },
+              "packageRoots": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Package roots for embedded files (--package-root): a file under one may embed any file under it."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false
+              },
+              "seed": {
+                "type": "integer",
+                "default": 67,
+                "description": "Collection hash seed; runs are deterministic and replayable."
+              },
+              "steps": {
+                "type": "integer",
+                "default": 100000000,
+                "description": "Interpreter step budget."
+              },
+              "profile": {
+                "type": "string",
+                "enum": [
+                  "debug",
+                  "release"
+                ],
+                "default": "debug"
+              },
+              "system": {
+                "type": "string",
+                "enum": [
+                  "deny",
+                  "host",
+                  "virtual"
+                ],
+                "default": "deny",
+                "description": "System calls: trap (deny), the real system (host) or a deterministic in-memory system (virtual). Reverse execution replays them."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "Program arguments."
+              },
+              "input": {
+                "type": "string",
+                "description": "Standard input for the virtual system."
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "contents": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "Files of the virtual system."
+              },
+              "replay": {
+                "type": "string",
+                "description": "A .yrec recording to replay instead of any system."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "yugo",
+            "request": "launch",
+            "name": "Debug Yugo program",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Yugo: interpreter (reverse execution)",
+            "body": {
+              "type": "yugo",
+              "request": "launch",
+              "name": "Debug Yugo program",
+              "program": "^\"\\${file}\""
+            }
+          },
+          {
+            "label": "Yugo: native binary with lldb-dap",
+            "description": "Build with `yugoc -g file.yugo -o program` first; needs the LLDB DAP extension.",
+            "body": {
+              "type": "lldb-dap",
+              "request": "launch",
+              "name": "Debug native Yugo program",
+              "program": "^\"\\${workspaceFolder}/program\"",
+              "initCommands": [
+                "command script import ^\"\\${workspaceFolder}/tools/lldb/yugo.py\"",
+                "yugo-traps"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "yugo.build",
+        "title": "Build Project",
+        "category": "Yugo"
+      },
+      {
+        "command": "yugo.run",
+        "title": "Run Project",
+        "category": "Yugo"
+      },
+      {
+        "command": "yugo.test",
+        "title": "Test Project",
+        "category": "Yugo"
+      },
+      {
+        "command": "yugo.fetch",
+        "title": "Fetch Dependencies",
+        "category": "Yugo"
+      },
+      {
+        "command": "yugo.update",
+        "title": "Update Dependencies",
+        "category": "Yugo"
+      }
+    ]
+  }
+}

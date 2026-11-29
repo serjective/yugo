@@ -1,0 +1,85 @@
+import core
+import system
+import test
+
+func pocinje(_ unos: borrowing core.Array<u8>, _ prefiks: StaticString) -> Bool {
+    let bajtovi = unos.span()
+    let trazeno = core.string_bytes(prefiks)
+    if bajtovi.count < trazeno.count {
+        return false
+    }
+    for i in 0..<trazeno.count {
+        if bajtovi[i] != trazeno[i] {
+            return false
+        }
+    }
+    return true
+}
+
+@test func monotonic_time_advances_across_a_sleep() -> Result<(), system.Error> {
+    let prije = system.Clock.monotonic()?
+    system.Clock.sleep(seconds: 0, nanoseconds: 2000000)?
+    let poslije = system.Clock.monotonic()?
+    test.expect_less(prije, poslije)
+    test.expect_true(poslije.nanoseconds >= 0 && poslije.nanoseconds < 1000000000, "normalized nanoseconds")
+    return .ok(())
+}
+@test func wall_time_is_recent() -> Result<(), system.Error> {
+    let sada = system.Clock.wall()?
+    test.expect_true(sada.seconds > 1735689600, "a plausible wall clock")
+    return .ok(())
+}
+@test func times_compare_seconds_then_nanoseconds() {
+    test.expect_less(system.Time(seconds: 1, nanoseconds: 999), system.Time(seconds: 2, nanoseconds: 0))
+    test.expect_less(system.Time(seconds: 2, nanoseconds: 6), system.Time(seconds: 2, nanoseconds: 7))
+    test.expect_equal(system.Time(seconds: 6, nanoseconds: 7), system.Time(seconds: 6, nanoseconds: 7))
+}
+@test func zero_sleep_returns_at_once() -> Result<(), system.Error> {
+    system.Clock.sleep(seconds: 0, nanoseconds: 0)?
+    return .ok(())
+}
+@test func random_bytes_fill_the_destination() -> Result<(), system.Error> {
+    var prvi = [u8(0); 32]
+    var drugi = [u8(0); 32]
+    system.Entropy.fill(core.write_span(&prvi))?
+    system.Entropy.fill(core.write_span(&drugi))?
+    var razlicito = false
+    for i in 0..<32 {
+        if prvi[i] != drugi[i] {
+            razlicito = true
+        }
+    }
+    test.expect_true(razlicito, "two draws differ")
+    var prazno: [u8; 0] = []
+    system.Entropy.fill(core.write_span(&prazno))?
+    return .ok(())
+}
+@test func process_id_is_positive() {
+    test.expect_true(system.Process.id() > 0, "a process ID")
+}
+@test func arguments_start_with_the_program() -> Result<(), system.Error> {
+    let argumenti = system.Environment.arguments(allocator: core.system_allocator())?
+    test.expect_true(argumenti.count() >= 1, "argv[0]")
+    test.expect_true(argumenti.at(0).pointee.count() > 0, "a program name")
+    return .ok(())
+}
+@test func environment_includes_the_test_directory() -> Result<(), system.Error> {
+    let okruzenje = system.Environment.variables(allocator: core.system_allocator())?
+    var nadjeno = false
+    for unos in borrow okruzenje {
+        if pocinje(unos.pointee, "YUGO_TEST_DIRECTORY=") {
+            nadjeno = true
+        }
+    }
+    test.expect_true(nadjeno, "the runner's scratch directory variable")
+    return .ok(())
+}
+@test func exiting_with_zero_counts_as_a_pass() {
+    system.Process.exit(0)
+    test.fail("exit returned")
+}
+@test func errors_compare_and_format() {
+    let greska = system.Error(kind: .not_found, native_code: 2)
+    test.expect_equal(greska, system.Error(kind: .not_found, native_code: 2))
+    test.expect_not_equal(greska.kind, system.ErrorKind.exists)
+}

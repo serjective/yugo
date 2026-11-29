@@ -1,0 +1,69 @@
+import core
+
+// A 3x3 matrix with the operators of linear algebra: `a + b` and `a * b` (the matrix
+// product) between matrices, `2.0 * m` and `m / 2.0` with its f64 Scalar, and `m[i, j]`
+// for its entries. Matrix-vector products stay a named method.
+struct Matrix: core.Add, core.Multiply, core.MultiplyScalar, core.DivideScalar, core.MultiplyScalarAssign, core.MutableKeyedCollection {
+    typealias Scalar = f64
+    typealias Key = (Int, Int)
+    typealias Value = f64
+    var entries: [f64; 9]
+
+    func add(_ other: borrowing Self) -> Self {
+        var sum = Matrix(entries: [0.0; 9])
+        for i in 0..<9 { sum.entries[i] = self.entries[i] + other.entries[i] }
+        return sum
+    }
+    func multiply(_ other: borrowing Self) -> Self {
+        var product = Matrix(entries: [0.0; 9])
+        for row in 0..<3 {
+            for column in 0..<3 {
+                for k in 0..<3 { product[row, column] += self[row, k] * other[k, column] }
+            }
+        }
+        return product
+    }
+    func multiply_scalar(_ scalar: borrowing f64) -> Self {
+        var scaled = self
+        scaled *= scalar
+        return scaled
+    }
+    func divide_scalar(_ scalar: borrowing f64) -> Self { return self * (1.0 / scalar) }
+    mutating func multiply_scalar_assign(_ scalar: borrowing f64) {
+        for i in 0..<9 { self.entries[i] *= scalar }
+    }
+    // `m[i, j]` passes the key (i, j); the default set_at_key replaces an entry.
+    func at_key(_ key: borrowing (Int, Int)) -> Ref<f64> from self {
+        return borrow self.entries[key.0 * 3 + key.1]
+    }
+    mutating func at_key_mut(_ key: borrowing (Int, Int)) -> MutRef<f64> from self {
+        return inout self.entries[key.0 * 3 + key.1]
+    }
+    func trace() -> f64 { return self[0, 0] + self[1, 1] + self[2, 2] }
+}
+
+func identity() -> Matrix {
+    var result = Matrix(entries: [0.0; 9])
+    for i in 0..<3 { result[i, i] = 1.0 }
+    return result
+}
+
+func main() {
+    var m = identity()
+    m[0, 2] = 4.0
+    m[2, 0] = 2.0
+    let scaled = 2.0 * m * 0.5 + m / 2.0 // 1.5 m
+    var product = scaled * identity()
+    product *= 2.0 // 3 m: trace 9
+    assert(product[0, 2] == 12.0)
+
+    // Keyed subscripts on a map: a missing key traps, so the tally inserts first.
+    var visits = core.hash_map_seeded<StaticString, Int>(capacity: 0, seed: core.HashSeed(low: 67, high: 7))
+    let cities = ["Belgrade", "Ankara", "Belgrade", "Sarajevo"]
+    for city in borrow cities {
+        if !visits.contains(city.pointee) { visits[city.pointee] = 0 }
+        visits[city.pointee] += 1
+    }
+    assert(visits["Belgrade"] == 2 && visits.count() == 3)
+    print(Int(product.trace()) * 7 + visits["Ankara"] + visits["Sarajevo"] + 2)
+}

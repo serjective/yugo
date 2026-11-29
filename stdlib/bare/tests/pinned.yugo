@@ -1,0 +1,74 @@
+import bare
+import core
+import sync
+import test
+
+struct Kvar {
+    let kod: Int
+}
+struct Uredjaj {
+    var prvi: Kovceg
+    var podaci: [u64; 512]
+    var drugi: Kovceg
+}
+func sagradi(_ mesto: out Uredjaj, _ neuspeh: Int) -> Result<(), Kvar> {
+    mesto.prvi = Kovceg(broj: 1)
+    if neuspeh == 1 {
+        return .err(Kvar(kod: 1))
+    }
+    mesto.podaci = [67; 512]
+    mesto.drugi = Kovceg(broj: 2)
+    if neuspeh == 2 {
+        return .err(Kvar(kod: 2))
+    }
+    return .ok(())
+}
+func prikvaceno() {
+    let kutija = test.expect_ok(bare.PinnedBox<Uredjaj, Knjiga>.try_init(
+        flags: (), { [] mesto in sagradi(out mesto, 0) }))
+    test.expect_equal(kutija.get().pointee.podaci[511], 67)
+    test.expect_equal(kutija.get().pointee.drugi.broj, 2)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 1)
+    test.expect_equal(unisteno.load(ordering: .relaxed), 0)
+}
+@test func a_pinned_box_builds_in_place_and_destroys_once() {
+    prikvaceno()
+    test.expect_equal(unisteno.load(ordering: .relaxed), 2)
+    nista_zivo()
+}
+@test func a_failed_pinned_build_frees_its_block() {
+    for neuspeh in 1..<3 {
+        switch bare.PinnedBox<Uredjaj, Knjiga>.try_init(
+            flags: (), { [neuspeh] mesto in sagradi(out mesto, neuspeh) }) {
+            case .ok(_): test.fail("the build failed")
+            case .err(let greska):
+                switch greska {
+                    case .failed(let kvar): test.expect_equal(kvar.kod, neuspeh)
+                    case .allocation(_): test.fail("not an allocation failure")
+                }
+        }
+    }
+    test.expect_equal(unisteno.load(ordering: .relaxed), 3)
+    nista_zivo()
+}
+@test func a_pinned_box_without_a_block_never_builds() {
+    budzet(0)
+    switch bare.PinnedBox<Uredjaj, Knjiga>.try_init(flags: (), { [] mesto in sagradi(out mesto, 0) }) {
+        case .ok(_): test.fail("the heap had no block")
+        case .err(let greska):
+            switch greska {
+                case .allocation(let alloc): test.expect_true(alloc == bare.AllocError(), "an AllocError")
+                case .failed(_): test.fail("the build never ran")
+            }
+    }
+    test.expect_equal(unisteno.load(ordering: .relaxed), 0)
+    nista_zivo()
+}
+@test func try_new_fills_its_out_storage() {
+    let kutija = test.expect_ok(bare.PinnedBox<Kovceg, Knjiga>.try_new(
+        flags: (), { [] mesto in mesto = Kovceg(broj: 67) }))
+    test.expect_equal(kutija.get().pointee.broj, 67)
+    drop(kutija)
+    test.expect_equal(unisteno.load(ordering: .relaxed), 1)
+    nista_zivo()
+}

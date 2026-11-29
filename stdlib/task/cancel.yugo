@@ -1,0 +1,38 @@
+import core
+import sync
+
+struct Cancellation {
+    var cancelled: Bool
+    var waiters: core.Deque<core.Waker>
+}
+public struct CancellationToken {
+    let state: sync.Shared<Mutex<Cancellation>>
+    public func cancel() {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.cancelled = true
+        wake_all(&held.pointee.waiters)
+    }
+    public func is_cancelled() -> Bool {
+        let held = core.lock_mutex(self.state.pointee)
+        return held.pointee.cancelled
+    }
+    public func cancelled() -> Cancelled {
+        return Cancelled(state: self.state)
+    }
+}
+public struct Cancelled: core.Future {
+    public typealias Output = ()
+    let state: sync.Shared<Mutex<Cancellation>>
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<()> {
+        let held = core.lock_mutex(self.state.pointee)
+        if held.pointee.cancelled {
+            return .ready(())
+        }
+        held.pointee.waiters.push_back(context.waker)
+        return .pending
+    }
+}
+public func cancellation_token() -> CancellationToken {
+    return CancellationToken(state: sync.shared(core.mutex(Cancellation(
+        cancelled: false, waiters: core.deque<core.Waker>(capacity: 2)))))
+}

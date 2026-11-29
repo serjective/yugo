@@ -1,0 +1,91 @@
+import bare
+import builtin
+import core
+
+public struct Recorder: Bus {
+    public unsafe static func load8(_ address: UInt) -> u8 { return u8(truncating: recorded_load(8, address)) }
+    public unsafe static func load16(_ address: UInt) -> u16 { return u16(truncating: recorded_load(16, address)) }
+    public unsafe static func load32(_ address: UInt) -> u32 { return u32(truncating: recorded_load(32, address)) }
+    public unsafe static func load64(_ address: UInt) -> u64 { return recorded_load(64, address) }
+    public unsafe static func store8(_ address: UInt, _ value: u8) { record(.store, 8, address, u64(value)) }
+    public unsafe static func store16(_ address: UInt, _ value: u16) { record(.store, 16, address, u64(value)) }
+    public unsafe static func store32(_ address: UInt, _ value: u32) { record(.store, 32, address, u64(value)) }
+    public unsafe static func store64(_ address: UInt, _ value: u64) { record(.store, 64, address, value) }
+
+    public static func respond(_ value: u64) {
+        recorder_state.with({ [value] safe consuming (state: inout RecorderState) -> () in
+            if state.responses == 64 {
+                builtin.trap("mmio.Recorder response queue is full")
+            }
+            state.queued[state.responses] = value
+            state.responses += 1
+        })
+    }
+    public static func count() -> Int {
+        return recorder_state.with({ [] safe consuming (state: inout RecorderState) -> Int in
+            return state.transfers
+        })
+    }
+    public static func transfer(_ index: Int) -> Transfer {
+        return recorder_state.with({ [index] safe consuming (state: inout RecorderState) -> Transfer in
+            if index < 0 || index >= state.transfers {
+                builtin.trap("mmio.Recorder transfer index out of bounds")
+            }
+            return state.log[index]
+        })
+    }
+    public static func reset() {
+        recorder_state.with({ [] safe consuming (state: inout RecorderState) -> () in
+            state.transfers = 0
+            state.responses = 0
+            state.answered = 0
+        })
+    }
+}
+
+public enum Direction: core.Equatable, core.Format { case load; case store }
+public struct Transfer: core.Equatable, core.Format {
+    public let direction: Direction
+    public let width: Int
+    public let address: UInt
+    public let value: u64
+    public static func load(_ width: Int, at address: UInt, value: u64) -> Transfer {
+        return Transfer(direction: .load, width: width, address: address, value: value)
+    }
+    public static func store(_ width: Int, at address: UInt, value: u64) -> Transfer {
+        return Transfer(direction: .store, width: width, address: address, value: value)
+    }
+}
+
+struct RecorderState {
+    var log: [Transfer; 256]
+    var transfers: Int
+    var queued: [u64; 64]
+    var responses: Int
+    var answered: Int
+}
+static let recorder_state: bare.SpinLock<RecorderState> = bare.spin_lock(RecorderState(
+    log: [Transfer(direction: .load, width: 0, address: 0, value: 0); 256], transfers: 0,
+    queued: [0; 64], responses: 0, answered: 0))
+
+func recorded_load(_ width: Int, _ address: UInt) -> u64 {
+    let value = recorder_state.with({ [] safe consuming (state: inout RecorderState) -> u64 in
+        if state.answered == state.responses {
+            return 0
+        }
+        state.answered += 1
+        return state.queued[state.answered - 1]
+    })
+    let mask = if width == 64 { u64.max_value } else { (u64(1) << u64(width)) - 1 }
+    record(.load, width, address, value & mask)
+    return value & mask
+}
+func record(_ direction: Direction, _ width: Int, _ address: UInt, _ value: u64) {
+    recorder_state.with({ [direction, width, address, value] safe consuming (state: inout RecorderState) -> () in
+        if state.transfers == 256 {
+            builtin.trap("mmio.Recorder log is full")
+        }
+        state.log[state.transfers] = Transfer(direction: direction, width: width, address: address, value: value)
+        state.transfers += 1
+    })
+}

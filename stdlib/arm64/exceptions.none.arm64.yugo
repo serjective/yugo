@@ -1,0 +1,405 @@
+import builtin
+import bare
+import target
+
+// Each vector slot must fit in 128 bytes; .org rejects overflow. Assembly frame offsets
+// must match ExceptionFrame. FP/SIMD-enabled tables save vector state above that frame.
+@naked @section(".text.vectors") @align(2048)
+unsafe func exception_vectors() -> Never {
+    asm("""
+        .org 0x0
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #0
+        b 9f
+        .org 0x80
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #1
+        b 9f
+        .org 0x100
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #2
+        b 9f
+        .org 0x180
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #3
+        b 9f
+        .org 0x200
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #4
+        b 9f
+        .org 0x280
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #5
+        b 9f
+        .org 0x300
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #6
+        b 9f
+        .org 0x380
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #7
+        b 9f
+        .org 0x400
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #8
+        b 9f
+        .org 0x480
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #9
+        b 9f
+        .org 0x500
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #10
+        b 9f
+        .org 0x580
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #11
+        b 9f
+        .org 0x600
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #12
+        b 9f
+        .org 0x680
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #13
+        b 9f
+        .org 0x700
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #14
+        b 9f
+        .org 0x780
+        sub sp, sp, #304
+        stp x0, x1, [sp, #0]
+        mov x0, #15
+        b 9f
+        9:
+        str x0, [sp, #288]
+        stp x2, x3, [sp, #16]
+        stp x4, x5, [sp, #32]
+        stp x6, x7, [sp, #48]
+        stp x8, x9, [sp, #64]
+        stp x10, x11, [sp, #80]
+        stp x12, x13, [sp, #96]
+        stp x14, x15, [sp, #112]
+        stp x16, x17, [sp, #128]
+        stp x18, x19, [sp, #144]
+        stp x20, x21, [sp, #160]
+        stp x22, x23, [sp, #176]
+        stp x24, x25, [sp, #192]
+        stp x26, x27, [sp, #208]
+        stp x28, x29, [sp, #224]
+        cmp x0, #4
+        b.lo 3f
+        cmp x0, #8
+        b.lo 1f
+        3:
+        mrs x21, sp_el0
+        b 2f
+        1:
+        add x21, sp, #304
+        2:
+        stp x30, x21, [sp, #240]
+        mrs x22, elr_el1
+        mrs x23, spsr_el1
+        stp x22, x23, [sp, #256]
+        mrs x24, esr_el1
+        mrs x25, far_el1
+        stp x24, x25, [sp, #272]
+        mov x0, sp
+        bl yugo_env_arm64_exception
+        ldp x22, x23, [sp, #256]
+        msr elr_el1, x22
+        msr spsr_el1, x23
+        ldp x2, x3, [sp, #16]
+        ldp x4, x5, [sp, #32]
+        ldp x6, x7, [sp, #48]
+        ldp x8, x9, [sp, #64]
+        ldp x10, x11, [sp, #80]
+        ldp x12, x13, [sp, #96]
+        ldp x14, x15, [sp, #112]
+        ldp x16, x17, [sp, #128]
+        ldp x18, x19, [sp, #144]
+        ldp x20, x21, [sp, #160]
+        ldp x22, x23, [sp, #176]
+        ldp x24, x25, [sp, #192]
+        ldp x26, x27, [sp, #208]
+        ldp x28, x29, [sp, #224]
+        ldr x30, [sp, #240]
+        ldp x0, x1, [sp, #0]
+        add sp, sp, #304
+        eret
+        """)
+}
+@naked @section(".text.vectors") @align(2048)
+unsafe func exception_vectors_simd() -> Never {
+    asm("""
+        .org 0x0
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #0
+        b 9f
+        .org 0x80
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #1
+        b 9f
+        .org 0x100
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #2
+        b 9f
+        .org 0x180
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #3
+        b 9f
+        .org 0x200
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #4
+        b 9f
+        .org 0x280
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #5
+        b 9f
+        .org 0x300
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #6
+        b 9f
+        .org 0x380
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #7
+        b 9f
+        .org 0x400
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #8
+        b 9f
+        .org 0x480
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #9
+        b 9f
+        .org 0x500
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #10
+        b 9f
+        .org 0x580
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #11
+        b 9f
+        .org 0x600
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #12
+        b 9f
+        .org 0x680
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #13
+        b 9f
+        .org 0x700
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #14
+        b 9f
+        .org 0x780
+        sub sp, sp, #832
+        stp x0, x1, [sp, #0]
+        mov x0, #15
+        b 9f
+        9:
+        str x0, [sp, #288]
+        stp x2, x3, [sp, #16]
+        stp x4, x5, [sp, #32]
+        stp x6, x7, [sp, #48]
+        stp x8, x9, [sp, #64]
+        stp x10, x11, [sp, #80]
+        stp x12, x13, [sp, #96]
+        stp x14, x15, [sp, #112]
+        stp x16, x17, [sp, #128]
+        stp x18, x19, [sp, #144]
+        stp x20, x21, [sp, #160]
+        stp x22, x23, [sp, #176]
+        stp x24, x25, [sp, #192]
+        stp x26, x27, [sp, #208]
+        stp x28, x29, [sp, #224]
+        cmp x0, #4
+        b.lo 3f
+        cmp x0, #8
+        b.lo 1f
+        3:
+        mrs x21, sp_el0
+        b 2f
+        1:
+        add x21, sp, #832
+        2:
+        stp x30, x21, [sp, #240]
+        mrs x22, elr_el1
+        mrs x23, spsr_el1
+        stp x22, x23, [sp, #256]
+        mrs x24, esr_el1
+        mrs x25, far_el1
+        stp x24, x25, [sp, #272]
+        stp q0, q1, [sp, #304]
+        stp q2, q3, [sp, #336]
+        stp q4, q5, [sp, #368]
+        stp q6, q7, [sp, #400]
+        stp q8, q9, [sp, #432]
+        stp q10, q11, [sp, #464]
+        stp q12, q13, [sp, #496]
+        stp q14, q15, [sp, #528]
+        stp q16, q17, [sp, #560]
+        stp q18, q19, [sp, #592]
+        stp q20, q21, [sp, #624]
+        stp q22, q23, [sp, #656]
+        stp q24, q25, [sp, #688]
+        stp q26, q27, [sp, #720]
+        stp q28, q29, [sp, #752]
+        stp q30, q31, [sp, #784]
+        mrs x22, fpcr
+        mrs x23, fpsr
+        str x22, [sp, #816]
+        str x23, [sp, #824]
+        mov x0, sp
+        bl yugo_env_arm64_exception
+        ldr x22, [sp, #816]
+        ldr x23, [sp, #824]
+        msr fpcr, x22
+        msr fpsr, x23
+        ldp q0, q1, [sp, #304]
+        ldp q2, q3, [sp, #336]
+        ldp q4, q5, [sp, #368]
+        ldp q6, q7, [sp, #400]
+        ldp q8, q9, [sp, #432]
+        ldp q10, q11, [sp, #464]
+        ldp q12, q13, [sp, #496]
+        ldp q14, q15, [sp, #528]
+        ldp q16, q17, [sp, #560]
+        ldp q18, q19, [sp, #592]
+        ldp q20, q21, [sp, #624]
+        ldp q22, q23, [sp, #656]
+        ldp q24, q25, [sp, #688]
+        ldp q26, q27, [sp, #720]
+        ldp q28, q29, [sp, #752]
+        ldp q30, q31, [sp, #784]
+        ldp x22, x23, [sp, #256]
+        msr elr_el1, x22
+        msr spsr_el1, x23
+        ldp x2, x3, [sp, #16]
+        ldp x4, x5, [sp, #32]
+        ldp x6, x7, [sp, #48]
+        ldp x8, x9, [sp, #64]
+        ldp x10, x11, [sp, #80]
+        ldp x12, x13, [sp, #96]
+        ldp x14, x15, [sp, #112]
+        ldp x16, x17, [sp, #128]
+        ldp x18, x19, [sp, #144]
+        ldp x20, x21, [sp, #160]
+        ldp x22, x23, [sp, #176]
+        ldp x24, x25, [sp, #192]
+        ldp x26, x27, [sp, #208]
+        ldp x28, x29, [sp, #224]
+        ldr x30, [sp, #240]
+        ldp x0, x1, [sp, #0]
+        add sp, sp, #832
+        eret
+        """)
+}
+
+// The environment must define yugo_env_arm64_exception. The current stack needs
+// 304 bytes for the frame (832 with SIMD) plus the handler's frames.
+@no_trap @no_alloc
+public unsafe func install_exception_vectors() {
+    const if target.cpu_has_simd {
+        let table: u64 = asm("adrp {table}, {vectors}\nadd {table}, {table}, :lo12:{vectors}",
+            table: out u64, vectors: sym exception_vectors_simd)
+        write_system_register(.vbar_el1, table)
+    } else {
+        let table: u64 = asm("adrp {table}, {vectors}\nadd {table}, {table}, :lo12:{vectors}",
+            table: out u64, vectors: sym exception_vectors)
+        write_system_register(.vbar_el1, table)
+    }
+    isb()
+}
+
+@inline(.always)
+public safe func with_interrupts_masked<F: ?Owned & CallOnce<() -> R>, R>(_ body: F) -> R {
+    unsafe {
+        let saved: u64 = asm("mrs {saved}, daif\nmsr daifset, #3", saved: out u64)
+        let result = (consume body)()
+        asm("msr daif, {saved}", saved: in saved)
+        return consume result
+    }
+}
+@no_trap @no_alloc @inline(.always)
+public safe func interrupts_masked() -> Bool {
+    unsafe {
+        let daif: u64 = asm("mrs {daif}, daif", daif: out u64)
+        return daif & 0x80 != 0
+    }
+}
+
+// Mask interrupts while locked so a handler cannot spin on a lock held by the
+// code it interrupted.
+public struct IrqSpinLock<T> {
+    let lock: bare.SpinLock<T>
+    @inline(.always)
+    public safe func with<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> R {
+        unsafe {
+            let saved: u64 = asm("mrs {saved}, daif\nmsr daifset, #3", saved: out u64)
+            let result = self.lock.with(consume body)
+            asm("msr daif, {saved}", saved: in saved)
+            return consume result
+        }
+    }
+}
+public safe func irq_spin_lock<T>(_ value: T) -> IrqSpinLock<T> {
+    return IrqSpinLock<T>(lock: bare.spin_lock(consume value))
+}
+
+// Without a debugger or emulator handling semihosting, hlt #0xf000 raises an exception.
+@no_trap @no_alloc
+public unsafe func semihosting_exit(_ status: Int) -> Never {
+    var block: [u64; 2] = [0x20026, u64(truncating: status)]
+    asm("hlt #0xf000", operation: in("x0") 0x20, parameters: in("x1") &block, options: [.no_return])
+}
+@no_trap @no_alloc
+public unsafe func semihosting_command_line(into buffer: *mut u8, capacity: Int) -> Optional<Int> {
+    var block: [u64; 2] = [u64(truncating: builtin.raw_address<u8>(builtin.raw_as_const<u8>(buffer))),
+        u64(truncating: capacity)]
+    var operation: u64 = 0x15
+    asm("hlt #0xf000", operation: inout("x0") &operation, parameters: in("x1") &block)
+    if operation != 0 {
+        return .none
+    }
+    return .some(Int(truncating: block[1]))
+}
+@no_trap @no_alloc
+public unsafe func semihosting_write(_ bytes: ReadSpan<u8>) {
+    for byte in bytes {
+        var character = byte
+        var operation: u64 = 0x03
+        asm("hlt #0xf000", operation: inout("x0") &operation, parameters: in("x1") &character)
+    }
+}

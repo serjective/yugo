@@ -1,0 +1,97 @@
+import core
+import raw
+import test
+
+noncopyable struct Sanduk {
+    let broj: Int
+}
+
+@test func spans_index_and_slice() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let blok = test.expect_some(raw.allocate<Int>(count: 4, allocator: sistem))
+        for i in 0..<4 {
+            raw.initialize<Int>(raw.offset<Int>(blok, by: i), to: i * 10)
+        }
+        let pisanje = raw.MutSpan<Int>(pointer: blok, count: 4)
+        pisanje.at(3).pointee = 67
+        let citanje = pisanje.read_only()
+        test.expect_equal(citanje.at(3).pointee, 67)
+        test.expect_equal(citanje.unchecked(1).pointee, 10)
+        let sredina = citanje.subspan(1, count: 2)
+        test.expect_equal(sredina.count, 2)
+        test.expect_equal(sredina.at(1).pointee, 20)
+        let pisanje_sredine = pisanje.subspan(2, count: 2)
+        pisanje_sredine.unchecked(0).pointee = 7
+        test.expect_equal(citanje.at(2).pointee, 7)
+        raw.deallocate<Int>(blok, count: 4, allocator: sistem)
+    }
+}
+@test(traps: "raw.Span index out of bounds") func span_indexing_is_checked() {
+    let niz = [1, 2]
+    unsafe {
+        let pogled = raw.Span<Int>(pointer: &niz[0], count: 2)
+        print(pogled.at(2).pointee)
+    }
+}
+@test(traps: "raw.MutSpan range out of bounds") func mut_span_slicing_is_checked() {
+    var niz = [1, 2]
+    unsafe {
+        let pogled = raw.MutSpan<Int>(pointer: &niz[0], count: 2)
+        print(pogled.subspan(1, count: 2).count)
+    }
+}
+@test func vectors_grow_and_release_explicitly() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        var vektor = raw.empty_vector<Sanduk>(allocator: sistem)
+        for i in 0..<12 {
+            switch vektor.append(Sanduk(broj: i)) {
+            case .ok(_):
+                continue
+            case .err(let vraceno):
+                test.expect_equal(vraceno.broj, i)
+                test.fail("system allocation failed")
+            }
+        }
+        test.expect_equal(vektor.count, 12)
+        test.expect_true(vektor.capacity >= 12, "capacity covers the count")
+        test.expect_equal(test.expect_some(vektor.pop()).broj, 11)
+        var zbir = 0
+        let pogled = vektor.span()
+        for i in 0..<pogled.count {
+            zbir += pogled.at(i).pointee.broj
+        }
+        test.expect_equal(zbir, 55)
+        vektor.mutable_span().at(0).pointee = Sanduk(broj: 12)
+        test.expect_equal(vektor.span().at(0).pointee.broj, 12)
+        vektor.clear()
+        test.expect_equal(vektor.count, 0)
+        test.expect_none(vektor.pop())
+        test.expect_true(vektor.reserve(67), "reserve")
+        test.expect_false(vektor.reserve(-1), "negative capacity")
+        raw.destroy_vector(consume vektor)
+        let gotov = test.expect_some(raw.create_vector<Int>(capacity: 8, allocator: sistem))
+        test.expect_equal(gotov.capacity, 8)
+        raw.destroy_vector(consume gotov)
+    }
+}
+@test func manual_arenas_bump_allocate_and_reset() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let arena = test.expect_some(raw.create_manual_arena(capacity: 64, alignment: 16, allocator: sistem))
+        let prostor = arena.allocator()
+        let prvi = test.expect_some(raw.allocate<Int>(count: 4, allocator: prostor))
+        let drugi = test.expect_some(raw.allocate<Int>(count: 4, allocator: prostor))
+        test.expect_none(raw.allocate<Int>(count: 1, allocator: prostor))
+        test.expect_none(raw.allocate_bytes(size: 1, alignment: 32, allocator: prostor))
+        raw.initialize<Int>(prvi, to: 60)
+        raw.initialize<Int>(drugi, to: 7)
+        test.expect_equal(prvi.pointee + drugi.pointee, 67)
+        arena.reset()
+        let opet = test.expect_some(raw.allocate<Int>(count: 8, allocator: prostor))
+        test.expect_true(opet == prvi, "a reset reuses the block from its start")
+        raw.destroy_arena(consume arena)
+        test.expect_none(raw.create_manual_arena(capacity: 64, alignment: 3, allocator: sistem))
+    }
+}

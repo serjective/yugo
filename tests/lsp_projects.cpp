@@ -1,0 +1,251 @@
+#include "lsp_support.h"
+#include "project_support.h"
+#include <cstdlib>
+
+using namespace lsp_test;
+using namespace yugo::project_test;
+
+namespace {
+lsp::ServerOptions project_options() {
+    auto result = options();
+    result.projects =
+        lsp::project_locator([](std::string_view name) { return discover_module(name, {}, ""); });
+    return result;
+}
+struct Workspace {
+    TempDirectory directory;
+    std::filesystem::path root = std::filesystem::weakly_canonical(directory.path()) / "app";
+    std::filesystem::path lokal = std::filesystem::weakly_canonical(directory.path()) / "lokal";
+    Client client{project_options()};
+    Workspace() {
+        write(root / "yugo.toml",
+              manifest("app", "[dependencies]\nlokal = { path = \"../lokal\" }\n"
+                              "[dev-dependencies]\nbench = { path = \"../lokal\" }\n"));
+        write(root / "src" / "main.yugo",
+              "import kopru\nimport lokal\nfunc main() -> Int { return kopru.span() + "
+              "lokal.value() }\n");
+        write(root / "src" / "kopru" / "span.yugo", "public func span() -> Int { return 60 }\n");
+        write(lokal / "yugo.toml", manifest("lokal"));
+        write(lokal / "src" / "lokal.yugo",
+              "import util\n/// The value of lokal.\npublic func value() -> Int { return "
+              "util.seven() }\n");
+        write(lokal / "src" / "util" / "u.yugo", "public func seven() -> Int { return 7 }\n");
+        client.initialize();
+    }
+    std::string uri_of(const std::filesystem::path& path) {
+        return uri(path);
+    }
+    void open(const std::filesystem::path& path) {
+        client.open(uri_of(path), read(path));
+    }
+};
+json::Value position(uint32_t line, uint32_t character) {
+    return object({{"line", line}, {"character", character}});
+}
+json::Value at(Workspace& w, const std::filesystem::path& path, uint32_t line, uint32_t character) {
+    return object({{"textDocument", object({{"uri", w.uri_of(path)}})},
+                   {"position", position(line, character)}});
+}
+}
+
+TEST_CASE("project files are analyzed as their package", "[lsp][projects]") {
+    Workspace w;
+    auto main_file = w.root / "src" / "main.yugo";
+    auto span_file = w.root / "src" / "kopru" / "span.yugo";
+    w.open(main_file);
+    auto published = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(published);
+    INFO(published->dump());
+    REQUIRE(error_codes(*published).empty());
+    auto info = w.client.request("yugo/unitInfo", w.client.text_document(w.uri_of(main_file)));
+    CHECK(info.find("unit")->string_field("kind") == "project");
+    CHECK(info.find("unit")->string_field("name") == w.root.string());
+    auto hover = w.client.request("textDocument/hover", at(w, main_file, 2, 50));
+    CHECK(hover.find("contents")->string_field("value").value_or("").find("The value of lokal") !=
+          std::string::npos);
+    auto definition = w.client.request("textDocument/definition", at(w, main_file, 2, 50));
+    CHECK(definition.string_field("uri") == w.uri_of(w.lokal / "src" / "lokal.yugo"));
+    w.open(span_file);
+    w.client.change(w.uri_of(span_file), "public func spun() -> Int { return 60 }\n", 2);
+    auto broken = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(broken);
+    CHECK(error_codes(*broken) == std::vector<std::string>{"E0201"});
+    w.client.change(w.uri_of(span_file), "public func span() -> Int { return \"x\" }\n", 3);
+    auto inner = w.client.diagnostics(w.uri_of(span_file));
+    REQUIRE(inner);
+    CHECK(error_codes(*inner) == std::vector<std::string>{"E0203"});
+}
+
+TEST_CASE("manifest documents have manifest diagnostics and errors block the package",
+          "[lsp][projects]") {
+    Workspace w;
+    auto main_file = w.root / "src" / "main.yugo";
+    auto manifest_file = w.root / "yugo.toml";
+    w.open(main_file);
+    w.client.diagnostics(w.uri_of(main_file));
+    w.open(manifest_file);
+    auto clean = w.client.diagnostics(w.uri_of(manifest_file));
+    REQUIRE(clean);
+    CHECK(codes(*clean).empty());
+    auto typo = read(manifest_file);
+    typo.insert(typo.find("[dependencies]"), "lisence = \"MIT\"\n");
+    w.client.change(w.uri_of(manifest_file), typo, 2);
+    auto wrong = w.client.diagnostics(w.uri_of(manifest_file));
+    REQUIRE(wrong);
+    CHECK(codes(*wrong) == std::vector<std::string>{"E0510"});
+    const auto& diagnostic = wrong->find("diagnostics")->items().front();
+    CHECK(diagnostic.string_field("message").value_or("").starts_with(
+        "unknown key 'lisence' in [package]"));
+    auto blocked = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(blocked);
+    CHECK(error_codes(*blocked) == std::vector<std::string>{"L0103"});
+    w.client.change(w.uri_of(manifest_file), read(manifest_file), 3);
+    auto fixed = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(fixed);
+    CHECK(error_codes(*fixed).empty());
+    write(w.root / "yugo.lock", "version = 9\n");
+    w.open(w.root / "yugo.lock");
+    auto lock = w.client.diagnostics(w.uri_of(w.root / "yugo.lock"));
+    REQUIRE(lock);
+    CHECK(codes(*lock) == std::vector<std::string>{"E0530"});
+}
+
+TEST_CASE("missing dependencies are explained and nothing is fetched", "[lsp][projects]") {
+    TempDirectory cache;
+    auto previous = process_environment("YUGO_CACHE");
+    setenv("YUGO_CACHE", cache.path().c_str(), 1);
+    Workspace w;
+    write(w.root / "yugo.toml",
+          manifest("app", "[dependencies]\ntarih = { git = "
+                          "\"https://git.example/ana/tarih\", version = \"1\" }\n"));
+    write(w.root / "src" / "main.yugo", "func main() {}\n");
+    auto main_file = w.root / "src" / "main.yugo";
+    w.open(main_file);
+    auto published = w.client.diagnostics(w.uri_of(main_file));
+    if (previous) {
+        setenv("YUGO_CACHE", previous->c_str(), 1);
+    } else {
+        unsetenv("YUGO_CACHE");
+    }
+    REQUIRE(published);
+    REQUIRE(error_codes(*published) == std::vector<std::string>{"L0102"});
+    const auto& diagnostic = published->find("diagnostics")->items().front();
+    CHECK(diagnostic.string_field("message").value_or("").starts_with(
+        "this project's dependencies are not fetched"));
+    CHECK(diagnostic.find("message")->string().find("while offline") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(w.root / "yugo.lock"));
+    CHECK_FALSE(std::filesystem::exists(cache.path() / "v1" / "git"));
+}
+
+TEST_CASE("project tests, lenses and renames stay inside the package", "[lsp][projects]") {
+    Workspace w;
+    auto test_file = w.root / "src" / "main.test.yugo";
+    write(test_file, "import test\nimport bench\n@test\nfunc benchWorks() { "
+                     "test.expect_equal(bench.value(), 7) }\n");
+    auto integration = w.root / "tests" / "whole.yugo";
+    write(integration, "import test\nimport app\nimport lokal\n@test\nfunc together() { "
+                       "test.expect_equal(lokal.value(), 7) }\n");
+    w.open(test_file);
+    auto unit_tests = w.client.diagnostics(w.uri_of(test_file));
+    REQUIRE(unit_tests);
+    CHECK(error_codes(*unit_tests).empty());
+    auto lenses =
+        w.client.request("textDocument/codeLens", w.client.text_document(w.uri_of(test_file)));
+    REQUIRE(lenses.size() == 1);
+    const auto& argument = lenses.items()[0].find("command")->find("arguments")->items()[0];
+    CHECK(argument.string_field("name") == "app.benchWorks");
+    CHECK(argument.string_field("unit") == "project");
+    CHECK(argument.string_field("project") == w.root.string());
+    w.open(integration);
+    auto whole = w.client.diagnostics(w.uri_of(integration));
+    REQUIRE(whole);
+    CHECK(error_codes(*whole).empty());
+    auto info = w.client.request("yugo/unitInfo", w.client.text_document(w.uri_of(integration)));
+    CHECK(info.find("unit")->string_field("kind") == "projectTests");
+
+    auto main_file = w.root / "src" / "main.yugo";
+    w.open(main_file);
+    auto renamed = w.client.request(
+        "textDocument/rename", object({{"textDocument", object({{"uri", w.uri_of(main_file)}})},
+                                       {"position", position(2, 34)},
+                                       {"newName", "length"}}));
+    REQUIRE(renamed.find("changes"));
+    CHECK(renamed.find("changes")->size() == 2);
+    bool error = false;
+    auto refused =
+        w.client.request("textDocument/rename",
+                         object({{"textDocument", object({{"uri", w.uri_of(main_file)}})},
+                                 {"position", position(2, 50)},
+                                 {"newName", "amount"}}),
+                         &error);
+    CHECK(error);
+    CHECK(refused.string_field("message").value_or("").find("dependency module 'lokal', which is "
+                                                            "read-only") != std::string::npos);
+}
+
+TEST_CASE("vendored files are read-only and watched files rebuild projects", "[lsp][projects]") {
+    Workspace w;
+    auto vendored = w.root / "vendor" / "tarih@1.0.0" / "src" / "tarih.yugo";
+    write(w.root / "vendor" / "yugo-vendor.toml", "version = 1\n");
+    write(w.root / "vendor" / "tarih@1.0.0" / "yugo.toml", manifest("tarih", "", "1.0.0"));
+    write(vendored, "func broken() -> Int { return \"x\" }\n");
+    w.open(vendored);
+    auto notice = w.client.diagnostics(w.uri_of(vendored));
+    REQUIRE(notice);
+    CHECK(codes(*notice) == std::vector<std::string>{"L0104"});
+    std::filesystem::remove_all(w.root / "vendor");
+
+    Client client(project_options());
+    auto params =
+        object({{"processId", nullptr},
+                {"capabilities",
+                 object({{"workspace", object({{"didChangeWatchedFiles",
+                                                object({{"dynamicRegistration", true}})}})}})}});
+    client.request("initialize", params);
+    client.notify("initialized", json::Value::object());
+    auto requests = client.take("client/registerCapability");
+    REQUIRE(requests.size() == 1);
+    const auto& watchers = requests[0]
+                               .find("params")
+                               ->find("registrations")
+                               ->items()[0]
+                               .find("registerOptions")
+                               ->find("watchers")
+                               ->items();
+    CHECK(watchers.size() == 4);
+    auto main_file = w.root / "src" / "main.yugo";
+    client.open(uri(main_file), read(main_file));
+    REQUIRE(client.diagnostics(uri(main_file)));
+    write(w.root / "yugo.toml", manifest("app"));
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        object({{"changes", array({object({{"uri", uri(w.root / "yugo.toml")}, {"type", 2}})})}}));
+    auto rebuilt = client.diagnostics(uri(main_file));
+    REQUIRE(rebuilt);
+    CHECK(error_codes(*rebuilt) == std::vector<std::string>{"E0240"});
+}
+
+TEST_CASE("project units take their warnings from the manifest", "[lsp][projects][warnings]") {
+    Workspace w;
+    write(w.root / "yugo.toml",
+          manifest("app", "[dependencies]\nlokal = { path = \"../lokal\" }\n[build]\n"
+                          "disabled-warnings = [\"unused-variable\"]\n"
+                          "enabled-warnings = [\"copy-at-last-use\"]\n"));
+    auto main_file = w.root / "src" / "main.yugo";
+    write(main_file, "import core\nimport lokal\nfunc main() -> Int {\n    let unused = 1\n"
+                     "    var mostovi = core.buffer<Shared<Int>>(capacity: 1)\n"
+                     "    let most = core.shared(lokal.value())\n    mostovi.append(most)\n"
+                     "    return mostovi.count() + 66\n}\n");
+    w.open(main_file);
+    auto published = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(published);
+    INFO(published->dump());
+    CHECK(codes(*published) == std::vector<std::string>{"W0007"});
+    w.client.notify(
+        "workspace/didChangeConfiguration",
+        object({{"settings",
+                 object({{"yugo", object({{"enabledWarnings", array({"unused-variable"})}})}})}}));
+    auto again = w.client.diagnostics(w.uri_of(main_file));
+    REQUIRE(again);
+    CHECK(codes(*again) == std::vector<std::string>{"W0002", "W0007"});
+}

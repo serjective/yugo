@@ -1,0 +1,54 @@
+import core
+
+// One serialization interface for every format.
+// An Encodable value describes itself to any Encoder, and an Encoder accepts any Encodable
+// value: both requirements are generic, so neither side is known to the code that joins
+// them, and every call lowers to a direct call of the concrete format.
+public protocol Encoder {
+    mutating func put_int(_ value: Int)
+    mutating func put_bool(_ value: Bool)
+    // A record or enum case: `name`, then `fields` values.
+    mutating func begin(_ name: StaticString, fields: Int)
+    mutating func end()
+    // Encodes a nested value; a format may override it to frame nested values.
+    mutating func encode<T: Encodable>(_ value: borrowing T) {
+        value.encode(into: &self)
+    }
+}
+
+public protocol Encodable {
+    func encode<E: Encoder>(into encoder: inout E)
+}
+
+// A list of encodable values, encoded as a record with one field per element.
+public struct List<T: Encodable>: Encodable {
+    public let items: core.Buffer<T>
+    public func encode<E: Encoder>(into encoder: inout E) {
+        encoder.begin("list", fields: self.items.count())
+        for item in borrow self.items {
+            encoder.encode(*item)
+        }
+        encoder.end()
+    }
+}
+
+// The number of values a value encodes, counted by an Encoder that stores nothing.
+public struct Counter: Encoder {
+    public var values: Int
+    public mutating func put_int(_ value: Int) {
+        self.values = self.values + 1
+    }
+    public mutating func put_bool(_ value: Bool) {
+        self.values = self.values + 1
+    }
+    public mutating func begin(_ name: StaticString, fields: Int) {
+    }
+    public mutating func end() {
+    }
+}
+
+public func value_count<T: Encodable>(_ value: borrowing T) -> Int {
+    var counter = Counter(values: 0)
+    counter.encode(value)
+    return counter.values
+}

@@ -1,0 +1,35 @@
+import core
+import io
+
+// Encode explicitly: never serialize a struct's layout or padding.
+func write_ppm<W: io.Writer>(_ writer: inout W, _ width: Int, _ height: Int,
+    _ pixels: ReadSpan<Pixel>) -> Result<(), io.Error> {
+    guard let count = core.checked_multiply(width, height) else {
+        return .err(io.Error(kind: .invalid_count, native_code: 0, transferred: 0, offset: 0))
+    }
+    if width <= 0 || height <= 0 || count != pixels.count {
+        return .err(io.Error(kind: .invalid_count, native_code: 0, transferred: 0, offset: 0))
+    }
+    io.write_literal(&writer, "P6\n")?
+    io.write(&writer, width)?
+    io.write_literal(&writer, " ")?
+    io.write(&writer, height)?
+    io.write_literal(&writer, "\n255\n")?
+    var bytes: [u8; 3072] = [0; 3072]
+    var used = 0
+    for pixel in pixels {
+        bytes[used] = pixel.red
+        bytes[used + 1] = pixel.green
+        bytes[used + 2] = pixel.blue
+        used += 3
+        if used == 3072 {
+            writer.write_all(core.read_span(bytes))?
+            used = 0
+        }
+    }
+    if used != 0 {
+        let buffer = core.read_span(bytes)
+        writer.write_all(buffer[0..<used])?
+    }
+    return writer.flush()
+}

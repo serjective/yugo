@@ -1,0 +1,243 @@
+import bare
+import core
+import raw
+import sync
+import test
+
+immovable struct Tajmer: bare.Linked, ZeroValid {
+    var link: bare.Link
+    var rok: Int
+}
+func tajmer(_ rok: Int) -> Tajmer {
+    return Tajmer(link: bare.Link.unlinked(), rok: rok)
+}
+func ocekuj(_ lista: borrowing bare.List<Tajmer>, _ ocekivano: ReadSpan<Int>) {
+    var redom = bare.FixedVector<Int, 8>.empty()
+    lista.for_each({ [inout redom] mutating (t: *mut Tajmer) -> () in
+        unsafe { _ = redom.pointee.push(t.pointee.rok) }
+    })
+    test.expect_equal(lista.count(), ocekivano.count)
+    test.expect_equal(redom.span().count, ocekivano.count)
+    for i in 0..<ocekivano.count {
+        test.expect_equal(redom.span()[i], ocekivano[i])
+    }
+}
+
+func lista_san_rok(_ rok: Int) -> Int uses bare.Sleep { return rok }
+func lista_san_zbir(_ lista: borrowing bare.List<Tajmer>) -> Int uses bare.Sleep {
+    var zbir = 0
+    lista.for_each({ [inout zbir] mutating (t: *mut Tajmer) -> () uses bare.Sleep in
+        unsafe { zbir.pointee += lista_san_rok(t.pointee.rok) }
+    })
+    return zbir
+}
+@test func for_each_passes_on_a_sleeping_callback() {
+    var a = tajmer(60)
+    var b = tajmer(7)
+    var lista = bare.List<Tajmer>.empty()
+    unsafe {
+        lista.push_back(&a)
+        lista.push_back(&b)
+        provide bare.Sleep = bare.sleep_allowed() {
+            test.expect_equal(lista_san_zbir(lista), 67)
+        }
+        lista.remove(&a)
+        lista.remove(&b)
+    }
+}
+
+@test func an_unowned_list_links_in_order() {
+    var a = tajmer(1)
+    var b = tajmer(2)
+    var c = tajmer(3)
+    var d = tajmer(4)
+    var lista = bare.List<Tajmer>.empty()
+    test.expect_true(lista.is_empty(), "empty")
+    unsafe {
+        lista.push_back(&b)
+        lista.push_front(&a)
+        lista.push_back(&d)
+        lista.insert_after(&b, &c)
+    }
+    ocekuj(lista, core.read_span<Int, 4>([1, 2, 3, 4]))
+    test.expect_true(a.link.is_linked(), "a is linked")
+    unsafe {
+        test.expect_equal(test.expect_some(lista.front()).pointee.rok, 1)
+        test.expect_equal(test.expect_some(lista.back()).pointee.rok, 4)
+        lista.remove(&c)
+    }
+    test.expect_false(c.link.is_linked(), "c is unlinked")
+    ocekuj(lista, core.read_span<Int, 3>([1, 2, 4]))
+    unsafe {
+        lista.insert_before(&a, &c)
+    }
+    ocekuj(lista, core.read_span<Int, 4>([3, 1, 2, 4]))
+    unsafe {
+        test.expect_equal(test.expect_some(lista.pop_front()).pointee.rok, 3)
+        test.expect_equal(test.expect_some(lista.pop_back()).pointee.rok, 4)
+        lista.insert_before(&b, &d)
+        lista.insert_after(&b, &c)
+        lista.remove(&a)
+    }
+    ocekuj(lista, core.read_span<Int, 3>([4, 2, 3]))
+    // The list goes first (declared last): it unlinks b, c and d before they are destroyed.
+}
+@test func popping_empties_the_list() {
+    var a = tajmer(60)
+    var b = tajmer(7)
+    var lista = bare.List<Tajmer>.empty()
+    unsafe {
+        lista.push_back(&a)
+        lista.push_back(&b)
+    }
+    var zbir = 0
+    unsafe {
+        zbir += test.expect_some(lista.pop_front()).pointee.rok
+        zbir += test.expect_some(lista.pop_back()).pointee.rok
+    }
+    test.expect_equal(zbir, 67)
+    test.expect_true(lista.is_empty(), "empty")
+    test.expect_none(lista.pop_front())
+    test.expect_none(lista.front())
+    test.expect_false(b.link.is_linked(), "b is unlinked")
+}
+@test func lists_append_and_take_whole() {
+    var a = tajmer(1)
+    var b = tajmer(2)
+    var c = tajmer(3)
+    var prva = bare.List<Tajmer>.empty()
+    var druga = bare.List<Tajmer>.empty()
+    unsafe {
+        prva.push_back(&a)
+        druga.push_back(&b)
+        druga.push_back(&c)
+    }
+    prva.append(&druga)
+    test.expect_true(druga.is_empty(), "moved")
+    ocekuj(prva, core.read_span<Int, 3>([1, 2, 3]))
+    druga.append(&prva)
+    ocekuj(druga, core.read_span<Int, 3>([1, 2, 3]))
+    var treca = druga.take()
+    test.expect_true(druga.is_empty(), "taken")
+    ocekuj(treca, core.read_span<Int, 3>([1, 2, 3]))
+    treca.append(&prva)
+    ocekuj(treca, core.read_span<Int, 3>([1, 2, 3]))
+}
+
+static var kotor_tajmeri: [Tajmer; 3] = zeroed
+static let kotor_red: bare.SpinLock<bare.List<Tajmer>> = bare.spin_lock(bare.List<Tajmer>.empty())
+@test func a_locked_list_holds_static_elements() {
+    unsafe {
+        for i in 0..<3 {
+            kotor_tajmeri[i].rok = 20 * i + 7
+            let tajmer: *mut Tajmer = &kotor_tajmeri[i]
+            kotor_red.with({ [tajmer] safe consuming (lista: inout bare.List<Tajmer>) -> () in
+                unsafe { lista.push_back(tajmer) }
+            })
+        }
+    }
+    let zbir = kotor_red.with({ [] safe consuming (lista: inout bare.List<Tajmer>) -> Int in
+        var zbir = 0
+        while true {
+            switch lista.pop_front() {
+                case .some(let t): unsafe { zbir += t.pointee.rok }
+                case .none: return zbir
+            }
+        }
+    })
+    test.expect_equal(zbir - 14, 67)
+}
+
+immovable struct RedCvor: bare.Linked {
+    var link: bare.Link
+}
+immovable struct VremeCvor: bare.Linked {
+    var link: bare.Link
+}
+immovable struct Zadatak {
+    var id: Int
+    var red: RedCvor
+    var vreme: VremeCvor
+}
+@test func an_element_on_two_lists_uses_two_nodes() {
+    var zadatak = Zadatak(id: 67, red: RedCvor(link: bare.Link.unlinked()),
+        vreme: VremeCvor(link: bare.Link.unlinked()))
+    var spremni = bare.List<RedCvor>.empty()
+    var tajmeri = bare.List<VremeCvor>.empty()
+    unsafe {
+        spremni.push_back(&zadatak.red)
+        tajmeri.push_back(&zadatak.vreme)
+        let cvor = test.expect_some(tajmeri.pop_front())
+        let vlasnik = raw.container_of<Zadatak, _>(cvor, "vreme")
+        test.expect_equal(vlasnik.pointee.id, 67)
+        test.expect_equal(spremni.count(), 1)
+        spremni.remove(&vlasnik.pointee.red)
+    }
+}
+
+immovable struct Posao: bare.Linked {
+    var link: bare.Link
+    var tezina: Int
+    var trag: Kovceg
+}
+func posao(_ tezina: Int) -> bare.PinnedBox<Posao, Knjiga> {
+    return test.expect_ok(bare.PinnedBox<Posao, Knjiga>.try_new(flags: (),
+        { [tezina] safe consuming (mesto: out Posao) -> () in
+            mesto = Posao(link: bare.Link.unlinked(), tezina: tezina, trag: Kovceg(broj: tezina))
+        }))
+}
+func vlasnicka() {
+    var poslovi = bare.OwnedList<Posao, Knjiga>.empty()
+    for i in 1...5 {
+        poslovi.push_back(posao(i))
+    }
+    poslovi.push_front(posao(0))
+    test.expect_equal(poslovi.count(), 6)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 6)
+    test.expect_equal(test.expect_some(poslovi.front()).pointee.tezina, 0)
+    test.expect_equal(test.expect_some(poslovi.back()).pointee.tezina, 5)
+    poslovi.for_each_mut({ [] (p: inout Posao) -> () in p.tezina *= 2 })
+    var zbir = 0
+    poslovi.for_each({ [inout zbir] mutating (p: borrowing Posao) -> () in zbir.pointee += p.tezina })
+    test.expect_equal(zbir, 30)
+    let cetiri = test.expect_some(poslovi.remove_first({ [] (p: borrowing Posao) -> Bool in p.tezina == 4 }))
+    test.expect_equal(cetiri.get().pointee.tezina, 4)
+    poslovi.retain({ [] (p: borrowing Posao) -> Bool in p.tezina >= 6 })
+    test.expect_equal(poslovi.count(), 3)
+    test.expect_equal(unisteno.load(ordering: .relaxed), 2)
+    let prvi = test.expect_some(poslovi.pop_front())
+    test.expect_equal(prvi.get().pointee.tezina, 6)
+    var druga = bare.OwnedList<Posao, Knjiga>.empty()
+    druga.push_back(posao(67))
+    poslovi.append(&druga)
+    test.expect_equal(test.expect_some(poslovi.pop_back()).get().pointee.tezina, 67)
+    test.expect_equal(poslovi.count(), 2)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 4)
+}
+@test func an_owned_list_frees_every_element() {
+    vlasnicka()
+    nista_zivo()
+    test.expect_equal(unisteno.load(ordering: .relaxed), 7)
+}
+
+@test(traps: "bare.Link is already linked") func linking_twice_traps() {
+    var a = tajmer(1)
+    var lista = bare.List<Tajmer>.empty()
+    unsafe {
+        lista.push_back(&a)
+        lista.push_back(&a)
+    }
+}
+@test(traps: "bare.Link is not linked") func removing_an_unlinked_element_traps() {
+    var a = tajmer(1)
+    var lista = bare.List<Tajmer>.empty()
+    unsafe { lista.remove(&a) }
+}
+func ostavi(_ lista: inout bare.List<Tajmer>) {
+    var a = tajmer(1)
+    unsafe { lista.push_back(&a) }
+}
+@test(traps: "bare.Link destroyed while linked") func destroying_a_linked_element_traps() {
+    var lista = bare.List<Tajmer>.empty()
+    ostavi(&lista)
+}

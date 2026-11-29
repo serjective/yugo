@@ -1,0 +1,30 @@
+import core
+import dylib
+import raw
+import test
+
+unsafe func ankara_refuse(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void { return nil }
+unsafe func ankara_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {}
+unsafe func ankara_drop(_ context: *mut Void) {}
+@test func belgrade_loader_validates_inputs_and_copies_errors() {
+    let allocator = core.allocator()
+    unsafe {
+        if !dylib.supported() {
+            let izmir = test.expect_err(dylib.open(core.string_bytes("/belgrade/absent.so"), allocator: allocator))
+            test.expect_equal(izmir.kind, dylib.ErrorKind.unsupported)
+            test.expect_equal(izmir.message().count, 0)
+            return
+        }
+        for path in ["", "belgrade.so", "/belgrade\0/izmir"] {
+            test.expect_equal(test.expect_err(dylib.open(core.string_bytes(path), allocator: allocator)).kind, dylib.ErrorKind.invalid)
+        }
+        let izmir = test.expect_err(dylib.open(core.string_bytes("/yugo-missing-belgrade/ankara.so"), allocator: allocator))
+        test.expect_equal(izmir.kind, dylib.ErrorKind.load)
+        test.expect_true(izmir.message().count > 0 && izmir.message().count <= 512, "owned bounded loader diagnostic")
+        let mostar = test.expect_err(dylib.open(core.string_bytes("/yugo-missing-izmir/mostar.so"), allocator: allocator))
+        test.expect_equal(mostar.kind, dylib.ErrorKind.load)
+        test.expect_true(izmir.message().count > 0, "later loader calls preserve previous error")
+        let nis = test.expect_some(core.make_allocator(nil, allocate: ankara_refuse, deallocate: ankara_free, destroy: ankara_drop))
+        test.expect_equal(test.expect_err(dylib.open(core.string_bytes("/yugo-missing-belgrade/ankara.so"), allocator: nis)).kind, dylib.ErrorKind.allocation)
+    }
+}

@@ -1,0 +1,174 @@
+import builtin
+
+// Fixed integer bounds and independent cursors. Ordered unsigned keys let full-width
+// signed ranges use checked distances without overflowing a signed subtraction.
+func range_key<T: Integer>(_ value: T) -> UInt {
+    if T.min_value < 0 {
+        if value < 0 { return UInt(value &- T.min_value) }
+        return UInt(T.max_value) + 1 + UInt(value)
+    }
+    return UInt(value)
+}
+func range_value<T: Integer>(_ key: UInt) -> T {
+    if T.min_value < 0 {
+        let half = UInt(T.max_value) + 1
+        if key < half { return T.min_value + T(key) }
+        return T(key - half)
+    }
+    return T(key)
+}
+
+public struct RangeIterator<T: Integer>: ViewIterator {
+    public typealias Element = T
+    private var current_: UInt
+    private let last_: UInt
+    private let step_: UInt
+    private let descending_: Bool
+    private var exhausted_: Bool
+    public mutating func next() -> Optional<T> {
+        if self.exhausted_ { return .none }
+        let value = range_value<T>(self.current_)
+        var distance = self.last_ &- self.current_
+        if self.descending_ { distance = self.current_ - self.last_ }
+        if distance < self.step_ {
+            self.exhausted_ = true
+        } else if self.descending_ {
+            self.current_ -= self.step_
+        } else {
+            self.current_ += self.step_
+        }
+        return .some(value)
+    }
+}
+
+// first/last are selected elements, not exclusive endpoints. Empty ranges never use
+// their keys. Reversal and repeated stepping preserve the exact selected sequence.
+public struct StridedRange<T: Integer>: ConsumingIterable {
+    public typealias Element = T
+    public typealias OwnedIterator = RangeIterator<T>
+    private let first_: UInt
+    private let last_: UInt
+    private let step_: UInt
+    private let descending_: Bool
+    private let empty_: Bool
+    public func iterator() -> RangeIterator<T> {
+        return RangeIterator<T>(current_: self.first_, last_: self.last_, step_: self.step_,
+            descending_: self.descending_, exhausted_: self.empty_)
+    }
+    public static func into_iter(_ value: Self) -> RangeIterator<T> { return value.iterator() }
+    public func is_empty() -> Bool { return self.empty_ }
+    public func contains(_ value: T) -> Bool {
+        if self.empty_ { return false }
+        let key = range_key(value)
+        if self.descending_ {
+            return key <= self.first_ && key >= self.last_ && (self.first_ - key) % self.step_ == 0
+        }
+        return key >= self.first_ && key <= self.last_ && (key - self.first_) % self.step_ == 0
+    }
+    public func checked_count() -> Optional<Int> {
+        if self.empty_ { return .some(0) }
+        var distance = self.last_ &- self.first_
+        if self.descending_ { distance = self.first_ - self.last_ }
+        let intervals = distance / self.step_
+        if intervals >= UInt(Int.max_value) { return .none }
+        return .some(Int(intervals) + 1)
+    }
+    public func count() -> Int {
+        if let count = self.checked_count() { return count }
+        builtin.trap("range count exceeds Int.max_value")
+    }
+    public func reversed() -> Self {
+        return Self(first_: self.last_, last_: self.first_, step_: self.step_,
+            descending_: !self.descending_, empty_: self.empty_)
+    }
+    public func stride(by amount: T) -> Self {
+        if amount <= 0 { builtin.trap("range stride must be positive") }
+        if self.empty_ { return self }
+        let stride = UInt(amount)
+        var distance = self.last_ &- self.first_
+        if self.descending_ { distance = self.first_ - self.last_ }
+        let intervals = distance / self.step_
+        if stride > intervals {
+            return Self(first_: self.first_, last_: self.first_, step_: 1,
+                descending_: self.descending_, empty_: false)
+        }
+        // The product cannot exceed distance. Round the last element toward first.
+        let step = self.step_ * stride
+        let extent = (distance / step) * step
+        var last = self.first_ &+ extent
+        if self.descending_ { last = self.first_ - extent }
+        return Self(first_: self.first_, last_: last, step_: step,
+            descending_: self.descending_, empty_: false)
+    }
+}
+
+func range_sequence<T: Integer>(_ lower: T, _ upper: T, _ closed: Bool) -> StridedRange<T> {
+    let empty = lower > upper || (!closed && lower == upper)
+    let first = range_key(lower)
+    var last = first
+    if !empty {
+        last = range_key(upper)
+        if !closed { last -= 1 }
+    }
+    return StridedRange<T>(first_: first, last_: last, step_: 1, descending_: false, empty_: empty)
+}
+
+public struct Range<T: Integer>: ConsumingIterable {
+    public typealias Element = T
+    public typealias OwnedIterator = RangeIterator<T>
+    public let lower_bound: T
+    public let upper_bound: T
+    public func iterator() -> RangeIterator<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, false).iterator()
+    }
+    public static func into_iter(_ value: Self) -> RangeIterator<T> { return value.iterator() }
+    public func is_empty() -> Bool { return self.lower_bound >= self.upper_bound }
+    public func contains(_ value: T) -> Bool {
+        return value >= self.lower_bound && value < self.upper_bound
+    }
+    public func checked_count() -> Optional<Int> {
+        return range_sequence(self.lower_bound, self.upper_bound, false).checked_count()
+    }
+    public func count() -> Int {
+        return range_sequence(self.lower_bound, self.upper_bound, false).count()
+    }
+    public func reversed() -> StridedRange<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, false).reversed()
+    }
+    public func stride(by amount: T) -> StridedRange<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, false).stride(by: amount)
+    }
+}
+public const func range<T: Integer>(_ lower: T, _ upper: T) -> Range<T> {
+    return Range<T>(lower_bound: lower, upper_bound: upper)
+}
+
+public struct ClosedRange<T: Integer>: ConsumingIterable {
+    public typealias Element = T
+    public typealias OwnedIterator = RangeIterator<T>
+    public let lower_bound: T
+    public let upper_bound: T
+    public func iterator() -> RangeIterator<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, true).iterator()
+    }
+    public static func into_iter(_ value: Self) -> RangeIterator<T> { return value.iterator() }
+    public func is_empty() -> Bool { return self.lower_bound > self.upper_bound }
+    public func contains(_ value: T) -> Bool {
+        return value >= self.lower_bound && value <= self.upper_bound
+    }
+    public func checked_count() -> Optional<Int> {
+        return range_sequence(self.lower_bound, self.upper_bound, true).checked_count()
+    }
+    public func count() -> Int {
+        return range_sequence(self.lower_bound, self.upper_bound, true).count()
+    }
+    public func reversed() -> StridedRange<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, true).reversed()
+    }
+    public func stride(by amount: T) -> StridedRange<T> {
+        return range_sequence(self.lower_bound, self.upper_bound, true).stride(by: amount)
+    }
+}
+public const func closed_range<T: Integer>(_ lower: T, _ upper: T) -> ClosedRange<T> {
+    return ClosedRange<T>(lower_bound: lower, upper_bound: upper)
+}

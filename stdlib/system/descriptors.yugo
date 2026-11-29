@@ -1,0 +1,76 @@
+import core
+
+@extern("C") unsafe func _yugo_sys_descriptor_duplicate(_ descriptor: Int) -> Int
+
+// A native descriptor borrowed from an owner. The integer may be passed to FFI
+// only while this borrow lives; closing it or retaining it beyond the borrow is unsafe.
+public scoped struct BorrowedDescriptor<T: ?Owned> {
+    private let owner_: Ref<T>
+    private let value_: Int
+    public unsafe func value() -> Int {
+        return self.value_
+    }
+    public func duplicate() -> Result<OwnedDescriptor, Error> {
+        unsafe {
+            return .ok(
+                OwnedDescriptor(value_: amount(_yugo_sys_descriptor_duplicate(self.value_))?)
+            )
+        }
+    }
+}
+// For native backends in other modules. The caller proves descriptor ownership
+// belongs to owner and that the integer is an OS handle, not a deterministic token.
+public unsafe func borrow_native_descriptor<T: ?Owned>(_ descriptor: Int, owner: borrowing T)
+    -> BorrowedDescriptor<T> from owner {
+    return BorrowedDescriptor<T>(owner_: borrow owner, value_: descriptor)
+}
+public struct OwnedDescriptor {
+    private var value_: Int
+    deinit {
+        if self.value_ >= 0 {
+            unsafe {
+                _ = close(self.value_)
+            }
+        }
+    }
+    public func borrow_descriptor() -> Result<BorrowedDescriptor<OwnedDescriptor>, Error>
+        from self {
+        if self.value_ < 0 {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        unsafe {
+            return .ok(borrow_native_descriptor(self.value_, owner: self))
+        }
+    }
+    public mutating func close() -> Result<(), Error> {
+        if self.value_ < 0 {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        let descriptor = self.value_
+        self.value_ = -1
+        unsafe {
+            return close(descriptor)
+        }
+    }
+    public consuming func into_file() -> File {
+        var owner = consume self
+        let descriptor = owner.value_
+        owner.value_ = -1
+        unsafe {
+            return adopt_descriptor(descriptor)
+        }
+    }
+}
+public func native_descriptors_supported() -> Bool {
+    unsafe {
+        return (_yugo_sys_capabilities() & 2) != 0
+    }
+}
+
+// Takes sole ownership of a native descriptor. On failure the caller retains it.
+// The caller proves it is not a deterministic token or already owned elsewhere.
+public unsafe func adopt_owned_descriptor(_ descriptor: Int) -> Result<OwnedDescriptor, Error> {
+    if !native_descriptors_supported() { return .err(unsupported()) }
+    if descriptor < 0 || descriptor > 2147483647 { return .err(invalid()) }
+    return .ok(OwnedDescriptor(value_: descriptor))
+}

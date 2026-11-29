@@ -1,0 +1,48 @@
+import core
+import builtin
+
+// Switch to KMP after confirmations scan a haystack's worth of bytes so repeated
+// prefixes stay linear. A valid UTF-8 needle cannot start at a continuation byte.
+public func find(_ haystack: View, _ needle: View, from start: Int, allocator: borrowing Allocator) -> Result<Optional<ByteRange>, Error> {
+    if !is_scalar_boundary(haystack, at: start) { return .err(Error(kind: .bounds, offset: start)) }
+    let data = bytes(haystack)
+    let pattern = bytes(needle)
+    if pattern.count == 0 { return .ok(.some(ByteRange(start: start, end: start))) }
+    if pattern.count > data.count - start { return .ok(.none) }
+    let starts = builtin.slice_read<u8>(data, 0, data.count - pattern.count + 1)
+    var position = start
+    var compared = 0
+    while true {
+        position = builtin.find_byte(starts, position, pattern[0])
+        if position == starts.count { return .ok(.none) }
+        if pattern.count == 1 { return .ok(.some(ByteRange(start: position, end: position + 1))) }
+        if compared > data.count - start { break }
+        compared += pattern.count
+        if builtin.bytes_equal(builtin.slice_read<u8>(data, position, pattern.count), pattern) {
+            return .ok(.some(ByteRange(start: position, end: position + pattern.count)))
+        }
+        position += 1
+    }
+    return kmp_find(data, pattern, from: position, allocator: allocator)
+}
+func kmp_find(_ data: ReadSpan<u8>, _ pattern: ReadSpan<u8>, from start: Int, allocator: borrowing Allocator) -> Result<Optional<ByteRange>, Error> {
+    switch core.try_buffer<Int>(capacity: pattern.count, allocator: allocator) {
+    case .none: return .err(Error(kind: .allocation, offset: 0))
+    case .some(var prefixes):
+        if !core.try_resize_buffer<Int>(&prefixes, count: pattern.count, fill: 0) { return .err(Error(kind: .allocation, offset: 0)) }
+        let table = prefixes.mutable_span()
+        var matched = 0
+        for i in 1..<pattern.count {
+            while matched > 0 && pattern[i] != pattern[matched] { matched = table[matched - 1] }
+            if pattern[i] == pattern[matched] { matched += 1 }
+            table[i] = matched
+        }
+        matched = 0
+        for i in start..<data.count {
+            while matched > 0 && data[i] != pattern[matched] { matched = table[matched - 1] }
+            if data[i] == pattern[matched] { matched += 1 }
+            if matched == pattern.count { return .ok(.some(ByteRange(start: i + 1 - matched, end: i + 1))) }
+        }
+        return .ok(.none)
+    }
+}

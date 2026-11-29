@@ -1,0 +1,293 @@
+import core
+import text
+
+public enum Kind: core.Equatable, core.Format {
+    case null
+    case boolean
+    case number
+    case string
+    case array
+    case object
+}
+
+struct NodeId {
+    let index: Int
+}
+
+// Preorder storage. next is the exclusive subtree end; children counts direct values.
+// Object keys belong to their value node, never to separate synthetic value nodes.
+struct Node {
+    let kind: Kind
+    var next: Int
+    var children: Int = 0
+    let boolean: Bool = false
+    let value: Range = Range(start: 0, end: 0)
+    let key: Range = Range(start: 0, end: 0)
+    let key_source: Range = Range(start: 0, end: 0)
+    var source: Range
+}
+
+struct DocumentStorage {
+    var nodes: core.Buffer<Node>
+    var pool: text.MutableString
+}
+
+public struct Document {
+    private let storage_: DocumentStorage
+
+    @verify
+    static func make(_ storage: DocumentStorage) -> Document
+        ensures storage_of(result) == storage
+    {
+        return Document(storage_: consume storage)
+    }
+
+    func node_span() -> ReadSpan<Node> from self {
+        return self.storage_.nodes.span()
+    }
+
+    func pool_view() -> text.View from self {
+        return self.storage_.pool.view()
+    }
+
+    public func root() -> ValueView from self {
+        return ValueView(nodes_: self.storage_.nodes.span(), text_: self.storage_.pool.view(),
+            id_: NodeId(index: 0))
+    }
+
+    public func node_count() -> Int {
+        return self.storage_.nodes.count()
+    }
+
+    public func text_byte_count() -> Int {
+        return self.storage_.pool.byte_count()
+    }
+}
+
+// The arena and pool of a document, for contracts.
+spec func storage_of(_ document: Document) -> DocumentStorage {
+    return document.storage_
+}
+
+// A parsed document has at least its root and stays within the limits.
+spec func parsed_within(_ outcome: Result<Document, Diagnostic>, _ limits: Limits) -> Bool {
+    switch outcome {
+        case .ok(let document):
+            return 0 < core.contents(storage_of(document).nodes).count &&
+                core.contents(storage_of(document).nodes).count <= MathInt(limits.nodes) &&
+                text.string_content(storage_of(document).pool).count <=
+                    MathInt(limits.text_bytes)
+        case .err(_):
+            return true
+    }
+}
+
+// Verified: ranges on scalar boundaries never panic.
+@verify
+func stored_text(_ pool: text.View, _ range: Range) -> text.View from pool
+    requires range.start <= range.end
+    requires text.boundary(text.content(pool), MathInt(range.start))
+    requires text.boundary(text.content(pool), MathInt(range.end))
+    ensures text.content(result) ==
+        text.content(pool).subrange(MathInt(range.start), MathInt(range.end))
+{
+    switch text.slice(pool, range: text.ByteRange(start: range.start, end: range.end)) {
+        case .ok(let view):
+            return view
+        case .err(_):
+            core.panic("JSON invariant: stored text range must lie on UTF-8 scalar boundaries")
+    }
+}
+
+public scoped struct ValueView {
+    private let nodes_: ReadSpan<Node>
+    private let text_: text.View
+    private let id_: NodeId
+
+    public func kind() -> Kind {
+        return self.nodes_[self.id_.index].kind
+    }
+
+    public func source_range() -> Range {
+        return self.nodes_[self.id_.index].source
+    }
+
+    func problem(_ code: Code) -> Diagnostic {
+        return Diagnostic(code: code, range: self.source_range())
+    }
+
+    public func as_bool() -> Result<Bool, Diagnostic> {
+        if self.kind() != .boolean {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(self.nodes_[self.id_.index].boolean)
+    }
+
+    public consuming func as_string() -> Result<text.View, Diagnostic> from self {
+        if self.kind() != .string {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(stored_text(self.text_, self.nodes_[self.id_.index].value))
+    }
+
+    public consuming func number_spelling() -> Result<text.View, Diagnostic> from self {
+        if self.kind() != .number {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(stored_text(self.text_, self.nodes_[self.id_.index].value))
+    }
+
+    public func count() -> Result<Int, Diagnostic> {
+        if self.kind() != .array && self.kind() != .object {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(self.nodes_[self.id_.index].children)
+    }
+
+    public consuming func elements() -> Result<Values, Diagnostic> from self {
+        if self.kind() != .array {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(Values(nodes_: self.nodes_, text_: self.text_,
+            cursor_: self.id_.index + 1, end_: self.nodes_[self.id_.index].next))
+    }
+
+    public consuming func members() -> Result<Members, Diagnostic> from self {
+        if self.kind() != .object {
+            return .err(self.problem(.wrong_type))
+        }
+        return .ok(Members(nodes_: self.nodes_, text_: self.text_,
+            cursor_: self.id_.index + 1, end_: self.nodes_[self.id_.index].next))
+    }
+
+    public consuming func element(_ index: Int) -> Result<ValueView, Diagnostic> from self {
+        if self.kind() != .array {
+            return .err(self.problem(.wrong_type))
+        }
+        if index < 0 || index >= self.nodes_[self.id_.index].children {
+            return .err(self.problem(.index_bounds))
+        }
+        var cursor = self.id_.index + 1
+        for _ in 0..<index {
+            cursor = self.nodes_[cursor].next
+        }
+        return .ok(ValueView(nodes_: self.nodes_, text_: self.text_, id_: NodeId(index: cursor)))
+    }
+
+    public consuming func lookup(_ key: text.View)
+        -> Result<Optional<ValueView>, Diagnostic> from self {
+        if self.kind() != .object {
+            return .err(self.problem(.wrong_type))
+        }
+        var found = -1
+        var cursor = self.id_.index + 1
+        let end = self.nodes_[self.id_.index].next
+        while cursor < end {
+            let node = self.nodes_[cursor]
+            if text.equal(stored_text(self.text_, node.key), key) {
+                if found >= 0 {
+                    return .err(Diagnostic(code: .duplicate_key, range: node.key_source,
+                        related: .some(self.nodes_[found].key_source)))
+                }
+                found = cursor
+            }
+            cursor = node.next
+        }
+        if found < 0 {
+            return .ok(.none)
+        }
+        return .ok(.some(ValueView(nodes_: self.nodes_, text_: self.text_,
+            id_: NodeId(index: found))))
+    }
+
+    func plain_integer() -> Result<(), Diagnostic> {
+        let spelling = self.number_spelling()?
+        for byte in text.bytes(spelling) {
+            if byte == b'.' || byte == b'E' || byte == b'e' {
+                return .err(self.problem(.integer_spelling))
+            }
+        }
+        return .ok(())
+    }
+
+    public func as_i64() -> Result<i64, Diagnostic> {
+        self.plain_integer()?
+        switch text.parse_integer<i64>(self.number_spelling()?) {
+            case .ok(let number):
+                return .ok(number)
+            case .err(_):
+                return .err(self.problem(.number_range))
+        }
+    }
+
+    public func as_u64() -> Result<u64, Diagnostic> {
+        self.plain_integer()?
+        switch text.parse_integer<u64>(self.number_spelling()?) {
+            case .ok(let number):
+                return .ok(number)
+            case .err(_):
+                return .err(self.problem(.number_range))
+        }
+    }
+
+    public func as_f64() -> Result<f64, Diagnostic> {
+        switch text.parse_f64(self.number_spelling()?) {
+            case .ok(let number):
+                if core.is_finite(number) {
+                    return .ok(number)
+                }
+                return .err(self.problem(.number_range))
+            case .err(_):
+                return .err(self.problem(.number_range))
+        }
+    }
+}
+
+public scoped struct Values: core.ViewIterator {
+    public typealias Element = ValueView
+    private let nodes_: ReadSpan<Node>
+    private let text_: text.View
+    private var cursor_: Int
+    private let end_: Int
+
+    public mutating func next() -> Optional<ValueView> from self {
+        if self.cursor_ == self.end_ {
+            return .none
+        }
+        let index = self.cursor_
+        self.cursor_ = self.nodes_[index].next
+        return .some(ValueView(nodes_: self.nodes_, text_: self.text_, id_: NodeId(index: index)))
+    }
+}
+
+public scoped struct Member {
+    private let key_: text.View
+    private let value_: ValueView
+
+    public consuming func key() -> text.View from self {
+        return self.key_
+    }
+
+    public consuming func value() -> ValueView from self {
+        return self.value_
+    }
+}
+
+public scoped struct Members: core.ViewIterator {
+    public typealias Element = Member
+    private let nodes_: ReadSpan<Node>
+    private let text_: text.View
+    private var cursor_: Int
+    private let end_: Int
+
+    public mutating func next() -> Optional<Member> from self {
+        if self.cursor_ == self.end_ {
+            return .none
+        }
+        let index = self.cursor_
+        let node = self.nodes_[index]
+        self.cursor_ = node.next
+        return .some(Member(key_: stored_text(self.text_, node.key),
+            value_: ValueView(nodes_: self.nodes_, text_: self.text_, id_: NodeId(index: index))))
+    }
+}

@@ -1,0 +1,57 @@
+import x86_64
+import target
+import test
+
+@test func ankara_features_match_the_architecture() {
+    const if target.is_x86_64 {
+        test.expect_true(x86_64.is_supported(.sse2), "SSE2 is the x64 baseline")
+        test.expect_false(x86_64.is_supported(.dotprod), "ARM features stay separate")
+    } else {
+        test.expect_false(x86_64.is_supported(.sse2), "no x64 features elsewhere")
+    }
+}
+
+@test func belgrade_crc32c_matches_check_values() {
+    const if target.is_x86_64 {
+        if x86_64.is_supported(.sse4_2) {
+            var belgrade_crc: u32 = 0xffffffff
+            let nis_digits: [u8; 9] = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+            for nis in 0..<9 {
+                unsafe { belgrade_crc = x86_64.crc32c(belgrade_crc, nis_digits[nis]) }
+            }
+            test.expect_equal(~belgrade_crc, 0xe3069283)
+            unsafe {
+                test.expect_equal(x86_64.crc32c<u16>(67, 0x0201),
+                    x86_64.crc32c<u8>(x86_64.crc32c<u8>(67, 1), 2))
+                test.expect_equal(x86_64.crc32c<u64>(67, 0x0807060504030201),
+                    x86_64.crc32c<u32>(x86_64.crc32c<u32>(67, 0x04030201), 0x08070605))
+            }
+        }
+    }
+}
+
+@test func sarajevo_bits_deposit_and_extract() {
+    const if target.is_x86_64 {
+        if x86_64.is_supported(.bmi2) {
+            unsafe {
+                test.expect_equal(x86_64.pdep<u64>(15, 0x8000000000000043), 0x8000000000000043)
+                test.expect_equal(x86_64.pext<u64>(0x8000000000000043, 0x8000000000000043), 15)
+                test.expect_equal(x86_64.pdep<u32>(15, 0x80000043), 0x80000043)
+                test.expect_equal(x86_64.pext<u32>(0x80000043, 0x80000043), 15)
+            }
+        }
+    }
+}
+
+@test func izmir_fences_and_counters_are_available() {
+    const if target.is_x86_64 {
+        x86_64.pause()
+        x86_64.lfence()
+        x86_64.sfence()
+        x86_64.mfence()
+        unsafe { let _ankara_ticks = x86_64.rdtsc() }
+        if x86_64.is_supported(.rdtscp) {
+            unsafe { let _kotor_clock = x86_64.rdtscp() }
+        }
+    }
+}

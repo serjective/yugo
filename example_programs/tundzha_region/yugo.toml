@@ -1,0 +1,23 @@
+[package]
+name = "tundzha"
+version = "0.1.0"
+kind = "library"
+yugo = "0.1"
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["tundzha.measure"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+    { theorem = "Proofs:Tundzha.measure_refines", goal = "Goals:Tundzha.MeasureRefines", digest = "d26bd356529c218f43132c072e3992b86d5c93158f2b26e56dff03ce9e45ab28" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+    { theorem = "Proofs:measure_refines", goal = "Goals:measure_refines_goal", digest = "a4e2114f4884d8b6337790353a6af170213f537d181096658668b55be68c22eb" },
+]

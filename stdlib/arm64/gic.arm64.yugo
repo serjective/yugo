@@ -1,0 +1,39 @@
+import core
+import mmio
+
+public struct Gic3<B: mmio.Bus> {
+    let distributor_: UInt
+    let redistributor_: UInt
+    // Unsafe: a GICv3 distributor and this CPU's redistributor frames (RD, then SGI 64 KiB
+    // later) are mapped as device memory at these addresses.
+    @no_trap @no_alloc
+    public unsafe static func at(distributor: mmio.VirtAddr, redistributor: mmio.VirtAddr) -> Gic3<B> {
+        return Gic3<B>(distributor_: distributor.value, redistributor_: redistributor.value)
+    }
+    public unsafe func initialize() {
+        let control = self.distributor(0x0000)
+        control.write(0x12) // GICD_CTLR: ARE_NS | EnableGrp1NS
+        while control.read() & 0x8000_0000 != 0 {} // RWP
+        let waker = self.redistributor(0x0014)
+        waker.write(waker.read() & ~u32(0x2)) // GICR_WAKER: clear ProcessorSleep
+        while waker.read() & 0x4 != 0 {} // ChildrenAsleep
+    }
+    public unsafe func enable_private(_ intid: u32) {
+        let bit = u32(1) << (intid & 31)
+        let group = self.private_frame(0x0080) // GICR_IGROUPR0
+        group.write(group.read() | bit)
+        self.private_frame(0x0100).write(bit) // GICR_ISENABLER0: a 1 enables, a 0 does nothing
+    }
+    public unsafe func disable_private(_ intid: u32) {
+        self.private_frame(0x0180).write(u32(1) << (intid & 31))
+    }
+    func distributor(_ offset: UInt) -> mmio.Register<u32, mmio.ReadWrite, B> {
+        unsafe { return mmio.Register<u32, mmio.ReadWrite, B>.at(mmio.VirtAddr(value: self.distributor_ &+ offset)) }
+    }
+    func redistributor(_ offset: UInt) -> mmio.Register<u32, mmio.ReadWrite, B> {
+        unsafe { return mmio.Register<u32, mmio.ReadWrite, B>.at(mmio.VirtAddr(value: self.redistributor_ &+ offset)) }
+    }
+    func private_frame(_ offset: UInt) -> mmio.Register<u32, mmio.ReadWrite, B> {
+        unsafe { return mmio.Register<u32, mmio.ReadWrite, B>.at(mmio.VirtAddr(value: self.redistributor_ &+ 0x1_0000 &+ offset)) }
+    }
+}

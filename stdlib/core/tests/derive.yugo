@@ -1,0 +1,98 @@
+import core
+import test
+import text
+
+struct Grad: core.Hashable, core.Comparable, core.Format {
+    let ime: StaticString
+    let stanovnici: Int
+}
+enum Kapija: core.Hashable, core.Comparable, core.Format {
+    case otvorena(Int)
+    case zatvorena
+    case odskrinuta(Bool, Char)
+}
+struct Paket: core.Equatable, core.Format {
+    let par: (Int, Bool)
+    let niz: [u8; 2]
+    let mozda: Int?
+    let ishod: Result<Int, Kapija>
+}
+struct Rucno: core.Equatable {
+    let a: Int
+    let b: Int
+    func equals(_ other: borrowing Self) -> Bool {
+        return self.a == other.a
+    }
+}
+func poredi<T: core.Comparable>(_ a: borrowing T, _ b: borrowing T) -> core.Ordering {
+    return a.compare(b)
+}
+
+@test func derived_equality_compares_every_field() {
+    test.expect_equal(Grad(ime: "Mostar", stanovnici: 67), Grad(ime: "Mostar", stanovnici: 67))
+    test.expect_not_equal(Grad(ime: "Mostar", stanovnici: 67), Grad(ime: "Mostar", stanovnici: 68))
+    test.expect_not_equal(Grad(ime: "Mostar", stanovnici: 67), Grad(ime: "Trebinje", stanovnici: 67))
+    test.expect_equal(Kapija.otvorena(67), Kapija.otvorena(67))
+    test.expect_not_equal(Kapija.otvorena(67), Kapija.otvorena(7))
+    test.expect_not_equal(Kapija.otvorena(0), Kapija.zatvorena)
+}
+@test func derived_format_shows_fields_and_cases() {
+    test.expect_equal(tekst(Grad(ime: "Mostar", stanovnici: 67)),
+        doslovno("Grad(ime: Mostar, stanovnici: 67)"))
+    test.expect_equal(tekst(Kapija.zatvorena), doslovno(".zatvorena"))
+    test.expect_equal(tekst(Kapija.odskrinuta(true, 'k')), doslovno(".odskrinuta(true, k)"))
+}
+@test func derivation_accepts_tuples_arrays_optionals_and_results() {
+    let prvi = Paket(par: (67, true), niz: [6, 7], mozda: .some(67), ishod: .ok(1))
+    let drugi = Paket(par: (67, true), niz: [6, 7], mozda: .some(67), ishod: .ok(1))
+    let treci = Paket(par: (67, true), niz: [6, 7], mozda: .none, ishod: .err(.zatvorena))
+    test.expect_equal(prvi, drugi)
+    test.expect_not_equal(prvi, treci)
+    test.expect_equal(tekst(treci),
+        doslovno("Paket(par: (67, true), niz: [6, 7], mozda: .none, ishod: .err(.zatvorena))"))
+}
+@test func derived_order_is_lexicographic() {
+    test.expect_equal(poredi(Grad(ime: "A", stanovnici: 2), Grad(ime: "B", stanovnici: 1)),
+        core.Ordering.less)
+    test.expect_equal(poredi(Grad(ime: "B", stanovnici: 1), Grad(ime: "B", stanovnici: 2)),
+        core.Ordering.less)
+    test.expect_equal(poredi(Grad(ime: "B", stanovnici: 2), Grad(ime: "B", stanovnici: 2)),
+        core.Ordering.equal)
+    test.expect_less(Kapija.otvorena(67), Kapija.zatvorena)
+    test.expect_less(Kapija.otvorena(7), Kapija.otvorena(67))
+    test.expect_less(Kapija.odskrinuta(false, 'z'), Kapija.odskrinuta(true, 'a'))
+    test.expect_equal(poredi(Kapija.zatvorena, Kapija.otvorena(0)), core.Ordering.greater)
+}
+@test func built_in_orders() {
+    test.expect_less(false, true)
+    test.expect_less('a', 'b')
+    test.expect_less(i8(-1), i8(0))
+    let a: StaticString = "Ankara"
+    let b: StaticString = "Antalya"
+    test.expect_less(a, b)
+    test.expect_equal(poredi(67, 67), core.Ordering.equal)
+}
+@test func equal_values_hash_equally() {
+    let sjeme = core.HashSeed(low: 67, high: 7)
+    test.expect_equal(core.hash_value(Grad(ime: "Mostar", stanovnici: 67), seed: sjeme),
+        core.hash_value(Grad(ime: "Mostar", stanovnici: 67), seed: sjeme))
+    test.expect_equal(core.hash_value(Kapija.otvorena(67), seed: sjeme),
+        core.hash_value(Kapija.otvorena(67), seed: sjeme))
+    test.expect_not_equal(core.hash_value(Kapija.otvorena(67), seed: sjeme),
+        core.hash_value(Kapija.zatvorena, seed: sjeme))
+}
+@test func hand_written_methods_win() {
+    test.expect_true(Rucno(a: 67, b: 1).equals(Rucno(a: 67, b: 2)), "only a is compared")
+}
+@test func ordering_is_equatable_and_format() {
+    test.expect_equal(core.Ordering.less, core.Ordering.less)
+    test.expect_not_equal(core.Ordering.less, core.Ordering.greater)
+    test.expect_equal(tekst(core.Ordering.greater), doslovno(".greater"))
+}
+
+func tekst<T: core.Format>(_ value: T) -> text.String {
+    return test.expect_ok(text.format(consume value, allocator: core.system_allocator()))
+}
+func doslovno(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}

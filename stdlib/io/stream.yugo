@@ -1,0 +1,97 @@
+import core
+import text
+import builtin
+
+public enum ErrorKind: core.Equatable, core.Format { case os; case closed; case allocation; case limit; case invalid_path; case invalid_utf8; case no_progress; case invalid_count }
+public struct Error: core.Equatable, core.Format { public let kind: ErrorKind; public let native_code: Int; public let transferred: Int; public let offset: Int }
+func error(_ kind: ErrorKind) -> Error { return Error(kind: kind, native_code: 0, transferred: 0, offset: 0) }
+func progress(_ value: Error, _ count: Int) -> Error {
+    return Error(kind: value.kind, native_code: value.native_code, transferred: count, offset: value.offset)
+}
+public func message(_ value: Error) -> StaticString {
+    switch value.kind {
+    case .os: return "operating system I/O error"
+    case .closed: return "stream is closed"
+    case .allocation: return "I/O allocation failed"
+    case .limit: return "input exceeds byte limit"
+    case .invalid_path: return "file path contains NUL"
+    case .invalid_utf8: return "input is not valid UTF-8"
+    case .no_progress: return "writer made no progress"
+    case .invalid_count: return "stream returned an invalid transfer count"
+    }
+}
+public protocol Reader { mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> }
+public protocol Writer: core.Sink {
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error>
+    mutating func flush() -> Result<(), Error>
+
+    mutating func write_all(_ source: ReadSpan<u8>) -> Result<(), Error> {
+        var offset = 0
+        while offset < source.count {
+            switch self.write(builtin.slice_read(source, offset, source.count - offset)) {
+            case .err(let failure): return .err(progress(failure, offset))
+            case .ok(let count):
+                if count < 0 || count > source.count - offset { return .err(progress(error(.invalid_count), offset)) }
+                if count == 0 { return .err(progress(error(.no_progress), offset)) }
+                offset += count
+            }
+        }
+        return .ok(())
+    }
+    mutating func write_text(_ value: text.View) -> Result<(), Error> {
+        return self.write_all(text.bytes(value))
+    }
+    mutating func write_literal(_ value: StaticString) -> Result<(), Error> {
+        return self.write_all(core.string_bytes(value))
+    }
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        switch self.write_all(bytes) {
+        case .ok(_): return .ok(())
+        case .err(let failure): return .err(sink_failure(failure))
+        }
+    }
+    mutating func write_bool(_ value: Bool) -> Result<(), Error> {
+        if value { return self.write_literal("true") }
+        return self.write_literal("false")
+    }
+}
+public func write_all<W: Writer>(_ writer: inout W, _ source: ReadSpan<u8>) -> Result<(), Error> {
+    return writer.write_all(source)
+}
+public func write_text<W: Writer>(_ writer: inout W, _ value: text.View) -> Result<(), Error> {
+    return writer.write_text(value)
+}
+public func write_literal<W: Writer>(_ writer: inout W, _ value: StaticString) -> Result<(), Error> {
+    return writer.write_literal(value)
+}
+public func write_bool<W: Writer>(_ writer: inout W, _ value: Bool) -> Result<(), Error> {
+    return writer.write_bool(value)
+}
+public struct MemoryReader: Reader {
+    private let data_: core.Array<u8>
+    private var offset_: Int
+    public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        let source = self.data_.span()
+        var count = destination.count
+        if count > source.count - self.offset_ { count = source.count - self.offset_ }
+        for i in 0..<count { destination[i] = source[self.offset_ + i] }
+        self.offset_ += count
+        return .ok(count)
+    }
+}
+public func memory_reader(_ data: borrowing core.Array<u8>) -> MemoryReader { return MemoryReader(data_: data, offset_: 0) }
+public struct MemoryWriter: Writer {
+    private var data_: core.Buffer<u8>
+    public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
+        if !core.try_append_bytes(&self.data_, source) { return .err(error(.allocation)) }
+        return .ok(source.count)
+    }
+    public mutating func flush() -> Result<(), Error> { return .ok(()) }
+    public func bytes() -> ReadSpan<u8> from self { return self.data_.span() }
+}
+public func memory_writer(capacity: Int, allocator: borrowing Allocator) -> Result<MemoryWriter, Error> {
+    switch core.try_buffer<u8>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(error(.allocation))
+    case .some(let data): return .ok(MemoryWriter(data_: consume data))
+    }
+}

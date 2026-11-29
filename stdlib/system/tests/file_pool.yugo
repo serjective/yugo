@@ -1,0 +1,208 @@
+import core
+import raw
+import sync
+import system
+import task
+import test
+import text
+
+func belgrade_bytes(_ count: Int) -> core.Buffer<u8> {
+    var bytes = core.buffer<u8>(capacity: count)
+    for _ in 0..<count { bytes.append(67) }
+    return consume bytes
+}
+@test func belgrade_file_workers_return_owned_buffers_files_and_io_errors() -> Result<(), system.Error> {
+    let allocator = core.allocator()
+    let pool = system.file_io_pool(threads: 2, capacity: 2, max_buffer_bytes: 134, allocator: allocator)?
+    defer { pool.shutdown() }
+    let path = test.scratch_path("belgrade-worker")
+    let file = system.Files.open_with(text.bytes(path.view()), options: system.OpenOptions(access: .read_write, creation: .create_new), allocator: allocator)?
+    let writing = system.FileIoRequest(file: consume file, bytes: belgrade_bytes(67), operation: .write_at(3))
+    let written = task.block_on(test.expect_ok(pool.submit(consume writing, allocator: allocator)))?
+    test.expect_equal(written.result?, 67)
+    let system.FileIoCompletion(request: written_request, result: _written_result) = consume written
+    var system.FileIoRequest(file: returned, bytes: bytes, operation: _operation) = consume written_request
+    test.expect_equal(returned.seek(offset: 0, origin: .current)?, 0)
+    let reading = system.FileIoRequest(file: consume returned, bytes: consume bytes, operation: .read_at(3))
+    let read = task.block_on(test.expect_ok(pool.submit(consume reading, allocator: allocator)))?
+    test.expect_equal(read.result?, 67)
+    for byte in read.request.bytes.span() { test.expect_equal(byte, u8(67)) }
+    let system.FileIoCompletion(request: read_request, result: _read_result) = consume read
+    let system.FileIoRequest(file: resized_file, bytes: reused, operation: _read) = consume read_request
+    let resize = system.FileIoRequest(file: consume resized_file, bytes: consume reused, operation: .resize(9))
+    let resized = task.block_on(test.expect_ok(pool.submit(consume resize, allocator: allocator)))?
+    test.expect_equal(resized.result?, 0)
+    test.expect_equal(resized.request.file.info()?.size, 9)
+    let system.FileIoCompletion(request: resized_request, result: _resized_result) = consume resized
+    let system.FileIoRequest(file: synced_file, bytes: last, operation: _resize) = consume resized_request
+    let syncing = system.FileIoRequest(file: consume synced_file, bytes: consume last, operation: .synchronize)
+    let synced = task.block_on(test.expect_ok(pool.submit(consume syncing, allocator: allocator)))?
+    test.expect_equal(synced.result?, 0)
+    test.expect_equal(pool.pending(), 0)
+    test.expect_equal(pool.buffer_bytes(), 0)
+    return .ok(())
+}
+
+struct AnkaraDiskState {
+    let started: sync.Sender<Int>
+    let release: sync.Receiver<Int>
+    let closed: sync.Atomic<Int>
+}
+struct AnkaraDisk: system.FileBackend {
+    let state: sync.Shared<AnkaraDiskState>
+    let blocked: Bool
+    let regular: Bool
+    var open: Bool = true
+    deinit { if self.open { self.state.pointee.closed.fetch_add(1, ordering: .relaxed) } }
+    mutating func read_at(_ bytes: WriteSpan<u8>, offset: Int) -> Result<Int, system.Error> {
+        if self.blocked { _ = self.state.pointee.started.send(67); _ = self.state.pointee.release.recv() }
+        for i in 0..<bytes.count { bytes[i] = 67 }
+        return .ok(bytes.count)
+    }
+    mutating func read(_ bytes: WriteSpan<u8>) -> Result<Int, system.Error> { return self.read_at(consume bytes, offset: 0) }
+    mutating func write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> { return .ok(bytes.count) }
+    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .ok(offset) }
+    func info() -> Result<system.FileInfo, system.Error> {
+        var kind: system.FileKind = .other
+        if self.regular { kind = .regular }
+        return .ok(system.FileInfo(size: 67, modified_seconds: 0, modified_nanoseconds: 0, kind: kind))
+    }
+    func sync() -> Result<(), system.Error> { return .ok(()) }
+    mutating func close() -> Result<(), system.Error> {
+        if self.open { self.open = false; self.state.pointee.closed.fetch_add(1, ordering: .relaxed) }
+        return .ok(())
+    }
+}
+func ankara_disk() -> (sync.Shared<AnkaraDiskState>, sync.Receiver<Int>, sync.Sender<Int>) {
+    let (send, started) = sync.channel<Int>(capacity: 1)
+    let (release, receive) = sync.channel<Int>(capacity: 1)
+    return (sync.shared(AnkaraDiskState(started: consume send, release: consume receive, closed: sync.atomic(0))), consume started, consume release)
+}
+func ankara_request(_ disk: sync.Shared<AnkaraDiskState>, blocked: Bool = false, regular: Bool = true,
+    count: Int = 67) -> system.FileIoRequest {
+    return system.FileIoRequest(file: system.file(AnkaraDisk(state: disk, blocked: blocked, regular: regular)),
+        bytes: belgrade_bytes(count), operation: .read_at(0))
+}
+struct MostarPoolWake: core.Wake {
+    let pool: system.FileIoPool
+    let dropped: sync.Shared<sync.Atomic<Int>>
+    func wake() { _ = self.pool.pending() }
+    deinit { _ = self.pool.pending(); self.dropped.pointee.fetch_add(1, ordering: .relaxed) }
+}
+@test func ankara_file_pool_bounds_and_cancellation_preserve_running_storage() {
+    let allocator = core.allocator()
+    let pool = test.expect_ok(system.file_io_pool(threads: 1, capacity: 2, max_buffer_bytes: 134, allocator: allocator))
+    let (disk, started, release) = ankara_disk()
+    let running = test.expect_ok(pool.submit(ankara_request(disk, blocked: true), allocator: allocator))
+    test.expect_equal(test.expect_some(started.recv()), 67)
+    var queued = test.expect_ok(pool.submit(ankara_request(disk), allocator: allocator))
+    let rejected = test.expect_err(pool.submit(ankara_request(disk), allocator: allocator))
+    test.expect_equal(rejected.cause.kind, system.ErrorKind.resource_exhausted)
+    test.expect_equal(rejected.request.bytes.count(), 67)
+    test.expect_equal(pool.pending(), 2)
+    test.expect_equal(pool.buffer_bytes(), 134)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 0)
+    drop(rejected)
+    let dropped = sync.shared(sync.atomic(0))
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(MostarPoolWake(pool: pool, dropped: dropped)))))
+    unsafe { switch queued.poll(context) { case .pending: {}; case .ready(_): test.fail("only worker is occupied") } }
+    drop(context)
+    queued.cancel()
+    test.expect_equal(dropped.pointee.load(ordering: .relaxed), 1)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 2)
+    // A manually polled future stays in place until drop, including after cancel.
+    drop(queued)
+    running.cancel()
+    test.expect_equal(test.expect_err(task.block_on(consume running)).kind, system.ErrorKind.cancelled)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 2)
+    pool.close()
+    test.expect_equal(pool.pending(), 1)
+    test.expect_equal(pool.buffer_bytes(), 67)
+    _ = test.expect_ok(release.send(67))
+    pool.shutdown()
+    test.expect_equal(pool.pending(), 0)
+    test.expect_equal(pool.buffer_bytes(), 0)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 3)
+}
+@test func edirne_file_pool_close_wakes_queued_waiters_and_returns_rejected_owners() {
+    let allocator = core.allocator()
+    let pool = test.expect_ok(system.file_io_pool(threads: 1, capacity: 2, allocator: allocator))
+    let (disk, started, release) = ankara_disk()
+    let running = test.expect_ok(pool.submit(ankara_request(disk, blocked: true), allocator: allocator))
+    _ = test.expect_some(started.recv())
+    let queued = test.expect_ok(pool.submit(ankara_request(disk), allocator: allocator))
+    pool.close()
+    test.expect_equal(test.expect_err(task.block_on(consume queued)).kind, system.ErrorKind.cancelled)
+    let rejected = test.expect_err(pool.submit(ankara_request(disk), allocator: allocator))
+    test.expect_equal(rejected.cause.kind, system.ErrorKind.cancelled)
+    drop(rejected)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 2)
+    _ = test.expect_ok(release.send(67))
+    let finished = test.expect_ok(task.block_on(consume running))
+    test.expect_equal(test.expect_ok(finished.result), 67)
+    test.expect_equal(finished.request.bytes.at(0).pointee, u8(67))
+    pool.shutdown()
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 2)
+    drop(finished)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 3)
+}
+@test func sofia_file_pool_rejects_nonregular_io_and_excess_buffer_capacity() {
+    let allocator = core.allocator()
+    let pool = test.expect_ok(system.file_io_pool(threads: 1, capacity: 2, max_buffer_bytes: 67, allocator: allocator))
+    let (disk, _started, _release) = ankara_disk()
+    let rejected = test.expect_err(pool.submit(ankara_request(disk, count: 68), allocator: allocator))
+    test.expect_equal(rejected.cause.kind, system.ErrorKind.resource_exhausted)
+    drop(rejected)
+    let job = test.expect_ok(pool.submit(ankara_request(disk, regular: false), allocator: allocator))
+    let completion = test.expect_ok(task.block_on(consume job))
+    test.expect_equal(test.expect_err(completion.result).kind, system.ErrorKind.unsupported)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 1)
+    drop(completion)
+    pool.shutdown()
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 2)
+}
+
+struct BursaFileBudget { var remaining: Int; var live: Int }
+unsafe func bursa_file_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<BursaFileBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    let memory = raw.system_allocator().allocate(nil, size, alignment)
+    if memory != nil { budget.pointee.remaining -= 1; budget.pointee.live += 1 }
+    return memory
+}
+unsafe func bursa_file_free(_ context: *mut Void, _ memory: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<BursaFileBudget>(context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, memory, size, alignment)
+}
+unsafe func bursa_file_destroy(_ context: *mut Void) {}
+@test func bursa_file_pool_and_job_allocation_failures_release_owners() {
+    var complete = false
+    var failures = 0
+    for limit in 0..<67 {
+        var budget = BursaFileBudget(remaining: limit, live: 0)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: bursa_file_allocate,
+                deallocate: bursa_file_free, destroy: bursa_file_destroy))
+            switch system.file_io_pool(threads: 2, capacity: 2, allocator: allocator) {
+                case .err(let error): test.expect_equal(error.kind, system.ErrorKind.allocation); failures += 1
+                case .ok(let pool): pool.shutdown(); complete = true
+            }
+        }
+        test.expect_equal(budget.live, 0)
+        if complete { break }
+    }
+    test.expect_true(complete && failures >= 4, "each pool owner allocation rejected once")
+    let pool = test.expect_ok(system.file_io_pool(threads: 1, allocator: core.allocator()))
+    let (disk, _started, _release) = ankara_disk()
+    var budget = BursaFileBudget(remaining: 0, live: 0)
+    unsafe {
+        let allocator = test.expect_some(core.make_allocator(raw.erase(&budget), allocate: bursa_file_allocate,
+            deallocate: bursa_file_free, destroy: bursa_file_destroy))
+        let rejected = test.expect_err(pool.submit(ankara_request(disk), allocator: allocator))
+        test.expect_equal(rejected.cause.kind, system.ErrorKind.allocation)
+        test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 0)
+    }
+    pool.shutdown()
+    test.expect_equal(budget.live, 0)
+    test.expect_equal(disk.pointee.closed.load(ordering: .relaxed), 1)
+}

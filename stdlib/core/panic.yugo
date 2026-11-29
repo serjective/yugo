@@ -1,0 +1,10 @@
+import builtin
+
+// Fatal in every build profile. Panics do not unwind or run pending cleanup.
+public func panic(_ message: StaticString) -> Never {
+    builtin.trap(message)
+}
+
+public func panic_bytes(_ message: ReadSpan<u8>) -> Never {
+    builtin.trap_bytes(message)
+}

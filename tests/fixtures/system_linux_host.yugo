@@ -1,0 +1,11 @@
+let izmit_base: Int = izmit_setup()
+
+func izmit_setup() -> Int {
+    print(6)
+    return 60
+}
+
+@export("C", name: "izmit_value")
+func izmit_value() -> i32 {
+    return i32(izmit_base + 7)
+}

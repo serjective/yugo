@@ -1,0 +1,26 @@
+import core
+import locale
+import text
+import raw
+
+@export("C", name: "belgrade_collation_key")
+unsafe func belgrade_collation_key(_ identifier: Int, _ shifted: Int, _ strength: Int,
+    _ input: *u8, _ count: Int, _ output: *mut u8, _ capacity: Int) -> Int {
+    let names: [StaticString; 18] = ["root", "en-US", "en-GB", "en-GH", "tr", "sr-Cyrl", "sr-Latn", "ak", "ak-GH",
+        "bs-Latn", "bs-Cyrl", "hr", "sl", "mk", "sr-Cyrl-ME", "sr-Latn-ME", "sq", "ro"]
+    let strengths: [locale.CollationStrength; 5] = [.primary, .secondary, .tertiary, .quaternary, .identical]
+    let alternate: locale.Alternate = if shifted == 0 { .non_ignorable } else { .shifted }
+    var collator = locale.ducet(strength: strengths[strength], alternate: alternate)
+    if identifier >= 0 {
+        let selected = switch locale.named(names[identifier]) { case .ok(let value): value; case .err(_): return -1 }
+        collator = selected.collator(strength: strengths[strength], alternate: alternate)
+    }
+    let view = switch text.validate(raw.read_span(input, count: count)) { case .ok(let value): value; case .err(_): return -2 }
+    switch collator.key(view, max_bytes: capacity, allocator: core.allocator()) {
+        case .ok(let value):
+            let bytes = value.bytes()
+            for index in 0..<bytes.count { raw.offset(output, by: index).pointee = bytes[index] }
+            return bytes.count
+        case .err(_): return -3
+    }
+}

@@ -1,0 +1,84 @@
+// Vardar-8 executable implementation. Handwritten architecture specifications and
+// refinement proofs live in proofs/{lean,hol4}. MUL writes the product to B:A.
+struct Cpu {
+    var a: u8
+    var b: u8
+    var carry: Bool
+    var zero: Bool
+    var pc: u16
+}
+
+enum Instruction {
+    case adc(u8)
+    case mask(u8)
+    case lsr
+    case mul
+    case inc
+    case jmp(u16)
+}
+
+func adc(_ cpu: inout Cpu, _ operand: u8) {
+    var carry: u16 = 0
+    if cpu.carry { carry = 1 }
+    let sum = u16(cpu.a) + u16(operand) + carry
+    cpu.a = u8(sum & 0xFF)
+    cpu.carry = (sum >> 8) != 0
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 2
+}
+
+func mask(_ cpu: inout Cpu, _ operand: u8) {
+    cpu.a = cpu.a & operand
+    cpu.carry = false
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 2
+}
+
+func lsr(_ cpu: inout Cpu) {
+    cpu.carry = cpu.a % 2 == 1
+    cpu.a = cpu.a / 2
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+// MUL: B:A = A × B with one host multiply.
+func mul(_ cpu: inout Cpu) {
+    let product = u16(cpu.a) * u16(cpu.b)
+    cpu.a = u8(product & 0xFF)
+    cpu.b = u8(product >> 8)
+    cpu.zero = product == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+func inc(_ cpu: inout Cpu) {
+    cpu.a = cpu.a &+ 1
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+func jmp(_ cpu: inout Cpu, _ target: u16) {
+    cpu.pc = target
+}
+
+// One instruction; the external proofs relate this implementation to the architecture.
+func step(_ cpu: inout Cpu, _ instruction: Instruction) {
+    switch instruction {
+    case .adc(let operand): adc(&cpu, operand)
+    case .mask(let operand): mask(&cpu, operand)
+    case .lsr: lsr(&cpu)
+    case .mul: mul(&cpu)
+    case .inc: inc(&cpu)
+    case .jmp(let target): jmp(&cpu, target)
+    }
+}
+
+// The exported bounded runner executes an arbitrary prefix of a fixed program.
+// The external precondition is count <= 67. This is an ordinary runtime assertion.
+func run67(_ cpu: inout Cpu, _ program: borrowing [Instruction; 67], _ count: u8) {
+    assert(count <= 67)
+    var index: u8 = 0
+    while index < count {
+        step(&cpu, program[Int(index)])
+        index = index + 1
+    }
+}

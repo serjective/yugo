@@ -1,0 +1,22 @@
+import builtin
+
+public func identity<T>(_ value: T) -> T {
+    return consume value
+}
+
+public func replace<T>(_ destination: inout T, _ value: T) -> T {
+    unsafe {
+        let old = builtin.raw_take<T>(&destination)
+        builtin.raw_initialize<T>(&destination, consume value)
+        return consume old
+    }
+}
+
+public func swap<T>(_ first: inout T, _ second: inout T) {
+    unsafe {
+        let saved = builtin.raw_take<T>(&first)
+        let moved = builtin.raw_take<T>(&second)
+        builtin.raw_initialize<T>(&first, consume moved)
+        builtin.raw_initialize<T>(&second, consume saved)
+    }
+}

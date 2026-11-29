@@ -1,0 +1,207 @@
+import core
+import builtin
+
+// Compensate leading terms to preserve small complements; ordinary FMA tails
+// retain enough accuracy for a scalar result.
+struct ErrorScaled<T: core.Floating> { var high: T; var low: T; var exponent: Int }
+
+public const func erf<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = erf(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(erf_binary64<Lazy>(f64(x))) }
+        else { return T(erf_binary32<Lazy>(f32(x))) }
+    }
+}
+
+public const func erfc<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = erfc(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(erfc_binary64<Lazy>(f64(x))) }
+        else { return T(erfc_binary32<Lazy>(f32(x))) }
+    }
+}
+
+// Carry the Horner rounding residual without normalizing at every coefficient.
+// Scalar kernels use this only for their leading terms and normalize when
+// combining the final pair; small polynomial tails use ordinary FMA.
+const func error_horner32<L>(_ value: (f32, f32), _ x: f32, _ x_low: f32, _ high: f32, _ low: f32) -> (f32, f32) {
+    let (first, second) = value
+    let product = first * x
+    let product_low = core.fma(first, x, -product)
+    let (sum, sum_low) = two_sum32<Lazy>(product, high)
+    let correction = core.fma(second, x, low) + core.fma(first, x_low, product_low + sum_low)
+    return (sum, correction)
+}
+const func erfc_scaled32<L>(_ x: f32) -> (f32, f32) {
+    if x < 2.5 { return erfc_center_2_32<Lazy>(x - 2.0, 0.0) }
+    if x < 3.5 { return erfc_center_3_32<Lazy>(x - 3.0, 0.0) }
+    if x < 4.5 { return erfc_center_4_32<Lazy>(x - 4.0, 0.0) }
+    if x < 5.5 { return erfc_center_5_32<Lazy>(x - 5.0, 0.0) }
+    if x < 6.5 { return erfc_center_6_32<Lazy>(x - 6.0, 0.0) }
+    if x < 7.5 { return erfc_center_7_32<Lazy>(x - 7.0, 0.0) }
+    if x < 8.5 { return erfc_center_8_32<Lazy>(x - 8.0, 0.0) }
+    let reciprocal: f32 = 1.0 / x
+    let reciprocal_low = core.fma(-reciprocal, x, 1.0) / x
+    let (square, square_low) = multiply_double32<Lazy>(reciprocal, reciprocal_low, reciprocal, reciprocal_low)
+    let (polynomial, polynomial_low) = erfc_asymptotic32<Lazy>(square, square_low)
+    let (inverse, inverse_low) = error_inverse_sqrt_pi32<Lazy>()
+    let (factor, factor_low) = multiply_double32<Lazy>(reciprocal, reciprocal_low, inverse, inverse_low)
+    return multiply_double32<Lazy>(factor, factor_low, polynomial, polynomial_low)
+}
+const func error_exponential32<L>(_ x: f32) -> ErrorScaled<f32> {
+    let square = x * x
+    let square_low = core.fma(x, x, -square)
+    let exponent = core.round_even(-square * 1.4426950408889634)
+    let reduced = core.fma(-exponent, 0.69314718246459961, -square)
+    let reduced_low = -square_low - exponent * -1.904654323148236e-9
+    let (high, low) = two_sum32<Lazy>(reduced, reduced_low)
+    let (result, result_low) = error_exp32<Lazy>(high, low)
+    return ErrorScaled<f32>(high: result, low: result_low, exponent: Int(exponent))
+}
+const func erfc_positive32<L>(_ x: f32) -> ErrorScaled<f32> {
+    if x >= 11.0 { return ErrorScaled<f32>(high: 0.0, low: 0.0, exponent: 0) }
+    if x < 0.5 {
+        let square = x * x
+        let square_low = core.fma(x, x, -square)
+        let (polynomial, polynomial_low) = erf_direct_small32<Lazy>(square, square_low)
+        let (high, low) = multiply_double32<Lazy>(x, 0.0, polynomial, polynomial_low)
+        let (result, result_low) = add_double32<Lazy>(1.0, 0.0, -high, -low)
+        return ErrorScaled<f32>(high: result, low: result_low, exponent: 0)
+    }
+    if x <= 1.5 {
+        let (high, low) = erfc_direct32<Lazy>(x - 1.0, 0.0)
+        return ErrorScaled<f32>(high: high, low: low, exponent: 0)
+    }
+    let (scaled, scaled_low) = erfc_scaled32<Lazy>(x)
+    let exponential = error_exponential32<Lazy>(x)
+    let (result, result_low) = multiply_double32<Lazy>(scaled, scaled_low, exponential.high, exponential.low)
+    return ErrorScaled<f32>(high: result, low: result_low, exponent: exponential.exponent)
+}
+const func erf_binary32<L>(_ x: f32) -> f32 {
+    if x != x { return x + x }
+    let magnitude = core.abs(x)
+    if magnitude >= 4.0 { return core.copy_sign(f32(1.0), x) }
+    if magnitude < 1.0 {
+        let square = magnitude * magnitude
+        let square_low = core.fma(magnitude, magnitude, -square)
+        let (polynomial, polynomial_low) = erf_direct_small32<Lazy>(square, square_low)
+        let (high, low) = multiply_double32<Lazy>(magnitude, 0.0, polynomial, polynomial_low)
+        return core.copy_sign(high + low, x)
+    }
+    var result: (f32, f32) = (0.0, 0.0)
+    if magnitude < 2.0 { result = erf_direct_1_32<Lazy>(magnitude - 1.5, 0.0) }
+    else if magnitude < 3.0 { result = erf_direct_2_32<Lazy>(magnitude - 2.5, 0.0) }
+    else { result = erf_direct_3_32<Lazy>(magnitude - 3.5, 0.0) }
+    let (high, low) = result
+    return core.copy_sign(high + low, x)
+}
+const func erfc_binary32<L>(_ x: f32) -> f32 {
+    if x != x { return x + x }
+    let complement = erfc_positive32<Lazy>(core.abs(x))
+    if x < 0.0 {
+        let (high, low) = add_double32<Lazy>(2.0, 0.0, -core.ldexp(complement.high, complement.exponent), -core.ldexp(complement.low, complement.exponent))
+        return high + low
+    }
+    let rounded = complement.high + complement.low
+    // The mantissa is finite and the exponent is nonpositive. A normal power
+    // of two scales exactly; hardware handles any subnormal result in one step.
+    if complement.exponent >= -126 {
+        let scale = builtin.raw_float_from_bits<f32>(UInt(complement.exponent + 127) << 23)
+        return rounded * scale
+    }
+    return core.ldexp(rounded, complement.exponent)
+}
+
+const func error_horner64<L>(_ value: (f64, f64), _ x: f64, _ x_low: f64, _ high: f64, _ low: f64) -> (f64, f64) {
+    let (first, second) = value
+    let product = first * x
+    let product_low = core.fma(first, x, -product)
+    let (sum, sum_low) = two_sum64<Lazy>(product, high)
+    let correction = core.fma(second, x, low) + core.fma(first, x_low, product_low + sum_low)
+    return (sum, correction)
+}
+const func erfc_scaled64<L>(_ x: f64) -> (f64, f64) {
+    if x < 2.5 { return erfc_center_2_64<Lazy>(x - 2.0, 0.0) }
+    if x < 3.5 { return erfc_center_3_64<Lazy>(x - 3.0, 0.0) }
+    if x < 4.5 { return erfc_center_4_64<Lazy>(x - 4.0, 0.0) }
+    if x < 5.5 { return erfc_center_5_64<Lazy>(x - 5.0, 0.0) }
+    if x < 6.5 { return erfc_center_6_64<Lazy>(x - 6.0, 0.0) }
+    if x < 7.5 { return erfc_center_7_64<Lazy>(x - 7.0, 0.0) }
+    if x < 8.5 { return erfc_center_8_64<Lazy>(x - 8.0, 0.0) }
+    let reciprocal: f64 = 1.0 / x
+    let reciprocal_low = core.fma(-reciprocal, x, 1.0) / x
+    let (square, square_low) = multiply_double64<Lazy>(reciprocal, reciprocal_low, reciprocal, reciprocal_low)
+    let (polynomial, polynomial_low) = erfc_asymptotic64<Lazy>(square, square_low)
+    let (inverse, inverse_low) = error_inverse_sqrt_pi64<Lazy>()
+    let (factor, factor_low) = multiply_double64<Lazy>(reciprocal, reciprocal_low, inverse, inverse_low)
+    return multiply_double64<Lazy>(factor, factor_low, polynomial, polynomial_low)
+}
+const func error_exponential64<L>(_ x: f64) -> ErrorScaled<f64> {
+    let square = x * x
+    let square_low = core.fma(x, x, -square)
+    let exponent = core.round_even(-square * 1.4426950408889634)
+    let reduced = core.fma(-exponent, 0.693147180559945309417, -square)
+    let reduced_low = -square_low - exponent * 2.3190468138462995584e-17
+    let (high, low) = two_sum64<Lazy>(reduced, reduced_low)
+    let (result, result_low) = error_exp64<Lazy>(high, low)
+    return ErrorScaled<f64>(high: result, low: result_low, exponent: Int(exponent))
+}
+const func erfc_positive64<L>(_ x: f64) -> ErrorScaled<f64> {
+    if x >= 28.0 { return ErrorScaled<f64>(high: 0.0, low: 0.0, exponent: 0) }
+    if x < 0.5 {
+        let square = x * x
+        let square_low = core.fma(x, x, -square)
+        let (polynomial, polynomial_low) = erf_direct_small64<Lazy>(square, square_low)
+        let (high, low) = multiply_double64<Lazy>(x, 0.0, polynomial, polynomial_low)
+        let (result, result_low) = add_double64<Lazy>(1.0, 0.0, -high, -low)
+        return ErrorScaled<f64>(high: result, low: result_low, exponent: 0)
+    }
+    if x <= 1.5 {
+        let (high, low) = erfc_direct64<Lazy>(x - 1.0, 0.0)
+        return ErrorScaled<f64>(high: high, low: low, exponent: 0)
+    }
+    let (scaled, scaled_low) = erfc_scaled64<Lazy>(x)
+    let exponential = error_exponential64<Lazy>(x)
+    let (result, result_low) = multiply_double64<Lazy>(scaled, scaled_low, exponential.high, exponential.low)
+    return ErrorScaled<f64>(high: result, low: result_low, exponent: exponential.exponent)
+}
+const func erf_binary64<L>(_ x: f64) -> f64 {
+    if x != x { return x + x }
+    let magnitude = core.abs(x)
+    if magnitude >= 6.0 { return core.copy_sign(f64(1.0), x) }
+    if magnitude < 1.0 {
+        let square = magnitude * magnitude
+        let square_low = core.fma(magnitude, magnitude, -square)
+        let (polynomial, polynomial_low) = erf_direct_small64<Lazy>(square, square_low)
+        let (high, low) = multiply_double64<Lazy>(magnitude, 0.0, polynomial, polynomial_low)
+        return core.copy_sign(high + low, x)
+    }
+    var result: (f64, f64) = (0.0, 0.0)
+    if magnitude < 2.0 { result = erf_direct_1_64<Lazy>(magnitude - 1.5, 0.0) }
+    else if magnitude < 3.0 { result = erf_direct_2_64<Lazy>(magnitude - 2.5, 0.0) }
+    else if magnitude < 4.0 { result = erf_direct_3_64<Lazy>(magnitude - 3.5, 0.0) }
+    else if magnitude < 5.0 { result = erf_direct_4_64<Lazy>(magnitude - 4.5, 0.0) }
+    else { result = erf_direct_5_64<Lazy>(magnitude - 5.5, 0.0) }
+    let (high, low) = result
+    return core.copy_sign(high + low, x)
+}
+const func erfc_binary64<L>(_ x: f64) -> f64 {
+    if x != x { return x + x }
+    let complement = erfc_positive64<Lazy>(core.abs(x))
+    if x < 0.0 {
+        let (high, low) = add_double64<Lazy>(2.0, 0.0, -core.ldexp(complement.high, complement.exponent), -core.ldexp(complement.low, complement.exponent))
+        return high + low
+    }
+    let rounded = complement.high + complement.low
+    if complement.exponent >= -1022 {
+        let scale = builtin.raw_float_from_bits<f64>(UInt(complement.exponent + 1023) << 52)
+        return rounded * scale
+    }
+    return core.ldexp(rounded, complement.exponent)
+}

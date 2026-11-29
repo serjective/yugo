@@ -1,0 +1,42 @@
+public protocol VectorElement: ConstValue, BitwiseCopyable, Send, Sync {}
+public protocol Real: ConstValue, BitwiseCopyable, Send, Sync {}
+
+public protocol Numeric: BitwiseCopyable, Send, Sync, Add, Subtract, Multiply, Divide, Negate, VectorElement {}
+public protocol Integer: Numeric, Hashable, Comparable, Remainder {
+    const min_value: Self
+    const max_value: Self
+    const bit_width: Int
+}
+public protocol SignedInteger: Integer {}
+public protocol UnsignedInteger: Integer {}
+public protocol Floating: Numeric, Real {
+    const infinity: Self
+    const nan: Self
+    func is_nan() -> Bool
+}
+
+@verify
+public func min<T: Numeric>(_ first: T, _ second: T) -> T
+    ensures result == (if second < first { second } else { first })
+{
+    if second < first { return second }
+    return first
+}
+
+@verify
+public func max<T: Numeric>(_ first: T, _ second: T) -> T
+    ensures result == (if second > first { second } else { first })
+{
+    if second > first { return second }
+    return first
+}
+
+@verify
+public func clamp<T: Numeric>(_ value: T, lower: T, upper: T) -> T
+    requires lower <= upper
+    ensures result == (if upper < (if lower > value { lower } else { value }) { upper }
+        else { if lower > value { lower } else { value } })
+{
+    assert(lower <= upper)
+    return min(max(value, lower), upper)
+}

@@ -1,0 +1,253 @@
+import core
+import builtin
+
+public const func asinh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = asinh(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(asinh_binary64<Lazy>(f64(x))) }
+        else { return T(asinh_binary32<Lazy>(f32(x))) }
+    }
+}
+
+public const func acosh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = acosh(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(acosh_binary64<Lazy>(f64(x))) }
+        else { return T(acosh_binary32<Lazy>(f32(x))) }
+    }
+}
+
+public const func atanh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = atanh(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(atanh_binary64<Lazy>(f64(x))) }
+        else { return T(atanh_binary32<Lazy>(f32(x))) }
+    }
+}
+
+// log(high + low), where high > 0 and abs(low/high) is at most one ulp.
+// The omitted quadratic of low/high is far below a result ulp in these callers.
+const func natural_log_pair32<L>(_ high: f32, _ low: f32) -> (f32, f32) {
+    let (logarithm, tail) = log2_double32<Lazy>(high)
+    let (result, error) = multiply_double32<Lazy>(logarithm, tail, 0.69314718246459961, -1.904654323148236e-9)
+    let correction = low / high
+    return add_double32<Lazy>(result, error, correction, -0.5 * correction * correction)
+}
+// Only leading coefficients of the centered scalar interpolant need residuals;
+// its ordinary tail has already been evaluated in independent chains.
+const func inverse_horner32<L>(_ value: (f32, f32), _ x: f32, _ x_low: f32, _ high: f32, _ low: f32) -> (f32, f32) {
+    let (first, second) = value
+    let product = first * x
+    let product_low = core.fma(first, x, -product)
+    let (sum, sum_low) = two_sum32<Lazy>(product, high)
+    let correction = core.fma(second, x, low) + core.fma(first, x_low, product_low + sum_low)
+    return (sum, correction)
+}
+// These inputs are at least 2+sqrt(3), so log(x) > 1. An ordinary tail and split
+// ln(2) meet the absolute error budget without a full two-word logarithm.
+const func inverse_log_reduce32<L>(_ x: f32) -> (f32, f32) {
+    let shifted = builtin.raw_float_bits<f32>(x) &+ 0x4A_FB0D
+    let exponent = f32(shifted >> 23) - 127.0
+    let mantissa = builtin.raw_float_from_bits<f32>((shifted & 0x7F_FFFF) &+ 0x3F35_04F3)
+    return (exponent, mantissa - 1.0)
+}
+const func inverse_log_kernel32<L>(_ f: f32) -> (f32, f32) {
+    let z = f * f
+    var even = core.fma(0.0703582093, z, 0.116773807)
+    even = core.fma(even, z, 0.142492965)
+    even = core.fma(even, z, 0.200007156)
+    even = core.fma(even, z, 0.333333313)
+    var odd = core.fma(-0.115140826, z, -0.124202274)
+    odd = core.fma(odd, z, -0.16668053)
+    odd = core.fma(odd, z, -0.24999994)
+    let polynomial = core.fma(odd, f, even)
+    return (f, z * core.fma(f, polynomial, -0.5))
+}
+const func inverse_log_relative32<L>(_ high: f32, _ correction: f32) -> f32 {
+    let (exponent, fraction) = inverse_log_reduce32<Lazy>(high)
+    let (result, tail) = inverse_log_kernel32<Lazy>(fraction)
+    let reduced = result + (tail + correction + exponent * -1.904654323148236e-9)
+    return core.fma(exponent, 0.69314718246459961, reduced)
+}
+const func inverse_log32<L>(_ high: f32, _ low: f32) -> f32 {
+    return inverse_log_relative32<Lazy>(high, low / high)
+}
+const func large_inverse_hyperbolic32<L>(_ x: f32) -> f32 {
+    let (exponent, fraction) = inverse_log_reduce32<Lazy>(x)
+    let (result, tail) = inverse_log_kernel32<Lazy>(fraction)
+    let scaled_exponent = exponent + 1.0
+    let reduced = result + (tail + scaled_exponent * -1.904654323148236e-9)
+    return core.fma(scaled_exponent, 0.69314718246459961, reduced)
+}
+const func asinh_binary32<L>(_ x: f32) -> f32 {
+    let magnitude_bits = builtin.raw_float_bits<f32>(x) & 0x7FFF_FFFF
+    if magnitude_bits >= 0x7F80_0000 { return x + x }
+    if magnitude_bits < 0x3900_0000 { return x }
+    let magnitude = core.abs(x)
+    if magnitude_bits > 0x4680_0000 { return core.copy_sign(large_inverse_hyperbolic32<Lazy>(magnitude), x) }
+    if magnitude_bits >= 0x4000_0000 {
+        // At these result magnitudes, rounding the fused radicand and its root
+        // fits the scalar error budget without a separate root correction.
+        let root = core.sqrt(core.fma(magnitude, magnitude, 1.0))
+        let argument = root + magnitude
+        let argument_low = (root - argument) + magnitude
+        return core.copy_sign(inverse_log32<Lazy>(argument, argument_low), x)
+    }
+    if magnitude_bits >= 0x3F80_0000 {
+        let (high, low) = inverse_asinh_center32<Lazy>(magnitude - 1.5, 0.0)
+        return core.copy_sign(high + low, x)
+    }
+    // asinh(x) = x + x^3 Q(x^2). Factoring x preserves relative accuracy.
+    let square = magnitude * magnitude
+    let (polynomial, _) = inverse_asinh_small32<Lazy>(square - 0.5, 0.0)
+    return core.copy_sign(core.fma(magnitude, square * polynomial, magnitude), x)
+}
+const func acosh_binary32<L>(_ x: f32) -> f32 {
+    if x <= 1.0 {
+        if x == 1.0 { return 0.0 }
+        return builtin.raw_float_from_bits<f32>(0x7FC00000)
+    }
+    let bits = builtin.raw_float_bits<f32>(x)
+    if bits >= 0x7F80_0000 { return x + x }
+    if bits > 0x4680_0000 { return large_inverse_hyperbolic32<Lazy>(x) }
+    if bits >= 0x4000_0000 {
+        let root = core.sqrt(core.fma(x, x, -1.0))
+        let argument = x + root
+        let argument_low = (x - argument) + root
+        return inverse_log32<Lazy>(argument, argument_low)
+    }
+    // acosh(1+t) = sqrt(2t) * (1 + t Q(t)); x-1 is exact here.
+    let offset = x - 1.0
+    let radicand = 2.0 * offset
+    let root = core.sqrt(radicand)
+    let root_low = core.fma(-root, root, radicand) / (2.0 * root)
+    let (polynomial, _) = inverse_acosh_root32<Lazy>(offset - 0.5, 0.0)
+    return root + core.fma(root, offset * polynomial, root_low)
+}
+const func atanh_binary32<L>(_ x: f32) -> f32 {
+    let magnitude_bits = builtin.raw_float_bits<f32>(x) & 0x7FFF_FFFF
+    if magnitude_bits >= 0x3F80_0000 {
+        if magnitude_bits == 0x3F80_0000 { return core.copy_sign(builtin.raw_float_from_bits<f32>(0x7F800000), x) }
+        if magnitude_bits > 0x7F80_0000 { return x + x }
+        return builtin.raw_float_from_bits<f32>(0x7FC00000)
+    }
+    if magnitude_bits < 0x3900_0000 { return x }
+    let magnitude = core.abs(x)
+    if magnitude_bits < 0x3F20_0000 {
+        // atanh(x) = x + x^3 Q(x^2); the endpoint poles stay on the log path.
+        let square = magnitude * magnitude
+        let (polynomial, _) = inverse_atanh_small32<Lazy>(square - 0.1953125, 0.0)
+        return core.copy_sign(core.fma(magnitude, square * polynomial, magnitude), x)
+    }
+    // magnitude >= 5/8: the denominator subtraction is exact.
+    let denominator = 1.0 - magnitude
+    let numerator = 1.0 + magnitude
+    let numerator_tail = (1.0 - numerator) + magnitude
+    let argument = numerator / denominator
+    // Recover the relative quotient residual directly. Dividing first by the
+    // denominator and then by the quotient would round twice and cost a divide.
+    let residual = core.fma(-argument, denominator, numerator) + numerator_tail
+    let correction = residual / numerator
+    let result = inverse_log_relative32<Lazy>(argument, correction)
+    return core.copy_sign(result * 0.5, x)
+}
+
+const func sqrt_pair64<L>(_ high: f64, _ low: f64) -> (f64, f64) {
+    let root = core.sqrt(high)
+    let error = (core.fma(-root, root, high) + low) / (2.0 * root)
+    return two_sum64<Lazy>(root, error)
+}
+const func natural_log_pair64<L>(_ high: f64, _ low: f64) -> (f64, f64) {
+    let (logarithm, tail) = log2_double64<Lazy>(high)
+    let (result, error) = multiply_double64<Lazy>(logarithm, tail, 0.693147180559945309417, 2.3190468138462995584e-17)
+    let correction = low / high
+    return add_double64<Lazy>(result, error, correction, -0.5 * correction * correction)
+}
+const func natural_log1p_pair64<L>(_ high: f64, _ low: f64) -> (f64, f64) {
+    let (value, tail) = add_double64<Lazy>(1.0, 0.0, high, low)
+    return natural_log_pair64<Lazy>(value, tail)
+}
+// For scalar results, adding the input residual before final rounding avoids
+// computing a full two-word logarithm only to discard its extra precision.
+const func inverse_log64<L>(_ high: f64, _ low: f64) -> f64 {
+    let (exponent, fraction) = log_reduce64<Lazy>(high)
+    let (result, tail) = log1p_kernel64<Lazy>(fraction)
+    return log_combine64<Lazy>(exponent, result, tail + low / high)
+}
+const func inverse_log1p64<L>(_ high: f64, _ low: f64) -> f64 {
+    let (value, tail) = add_double64<Lazy>(1.0, 0.0, high, low)
+    return inverse_log64<Lazy>(value, tail)
+}
+const func large_inverse_hyperbolic64<L>(_ x: f64) -> f64 {
+    let (exponent, fraction) = log_reduce64<Lazy>(x)
+    let (result, tail) = log1p_kernel64<Lazy>(fraction)
+    return log_combine64<Lazy>(exponent + 1.0, result, tail)
+}
+const func asinh_binary64<L>(_ x: f64) -> f64 {
+    let magnitude = core.abs(x)
+    if x != x { return x + x }
+    if !core.is_finite(x) || magnitude < 0.000000007450580596923828125 { return x }
+    if magnitude > 268435456.0 { return core.copy_sign(large_inverse_hyperbolic64<Lazy>(magnitude), x) }
+    if magnitude >= 1.0 {
+        // No cancellation in x + sqrt(x*x + 1). Recover the square/root
+        // residual instead of forming the small-x rational identity.
+        let square = magnitude * magnitude
+        let root = core.sqrt(square + 1.0)
+        let root_low = ((core.fma(-root, root, square) + 1.0) + core.fma(magnitude, magnitude, -square)) / (2.0 * root)
+        let (argument, argument_low) = two_sum64<Lazy>(magnitude, root)
+        let result = inverse_log64<Lazy>(argument, argument_low + root_low)
+        return core.copy_sign(result, x)
+    }
+    let square = magnitude * magnitude
+    let square_tail = core.fma(magnitude, magnitude, -square)
+    let (sum, sum_tail) = add_double64<Lazy>(1.0, 0.0, square, square_tail)
+    let (root, root_tail) = sqrt_pair64<Lazy>(sum, sum_tail)
+    let (denominator, denominator_tail) = add_double64<Lazy>(root, root_tail, 1.0, 0.0)
+    let (quotient, quotient_tail) = divide_double64<Lazy>(square, square_tail, denominator, denominator_tail)
+    let (argument, argument_tail) = add_double64<Lazy>(magnitude, 0.0, quotient, quotient_tail)
+    let result = inverse_log1p64<Lazy>(argument, argument_tail)
+    return core.copy_sign(result, x)
+}
+const func acosh_binary64<L>(_ x: f64) -> f64 {
+    if x != x { return x + x }
+    if x < 1.0 { return builtin.raw_float_from_bits<f64>(0x7FF8000000000000) }
+    if x == 1.0 { return 0.0 }
+    if core.is_infinite(x) { return x }
+    if x > 268435456.0 { return large_inverse_hyperbolic64<Lazy>(x) }
+    if x >= 2.0 {
+        let square = x * x
+        let root = core.sqrt(square - 1.0)
+        let root_low = ((core.fma(-root, root, square) - 1.0) + core.fma(x, x, -square)) / (2.0 * root)
+        let (argument, argument_low) = two_sum64<Lazy>(x, root)
+        let result = inverse_log64<Lazy>(argument, argument_low + root_low)
+        return result
+    }
+    let (minus, minus_tail) = two_sum64<Lazy>(x, -1.0)
+    let (plus, plus_tail) = two_sum64<Lazy>(x, 1.0)
+    let (product, product_tail) = multiply_double64<Lazy>(minus, minus_tail, plus, plus_tail)
+    let (root, root_tail) = sqrt_pair64<Lazy>(product, product_tail)
+    let (argument, argument_tail) = add_double64<Lazy>(minus, minus_tail, root, root_tail)
+    let result = inverse_log1p64<Lazy>(argument, argument_tail)
+    return result
+}
+const func atanh_binary64<L>(_ x: f64) -> f64 {
+    let magnitude = core.abs(x)
+    if x != x { return x + x }
+    if magnitude > 1.0 { return builtin.raw_float_from_bits<f64>(0x7FF8000000000000) }
+    if magnitude == 1.0 { return core.copy_sign(builtin.raw_float_from_bits<f64>(0x7FF0000000000000), x) }
+    if magnitude < 0.000000007450580596923828125 { return x }
+    let (denominator, denominator_tail) = two_sum64<Lazy>(1.0, -magnitude)
+    let (numerator, numerator_tail) = two_sum64<Lazy>(1.0, magnitude)
+    let (argument, argument_tail) = divide_double64<Lazy>(numerator, numerator_tail, denominator, denominator_tail)
+    let result = inverse_log64<Lazy>(argument, argument_tail)
+    return core.copy_sign(result * 0.5, x)
+}

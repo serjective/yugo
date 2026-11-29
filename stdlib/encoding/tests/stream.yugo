@@ -1,0 +1,163 @@
+import core
+import encoding
+import test
+
+func belgrade_slice<T>(_ input: ReadSpan<T>, _ start: Int, _ count: Int) -> ReadSpan<T> from input {
+    return test.expect_some(core.slice_read(input, start: start, count: count))
+}
+func belgrade_decode(_ format: encoding.Encoding, _ input: ReadSpan<u8>, _ expected: ReadSpan<u32>, _ policy: encoding.Policy) {
+    for ankara in 1..<6 {
+        for izmir in 1..<5 {
+            var mostar = encoding.decoder(format, policy: policy)
+            var edirne = 0
+            var sarajevo = 0
+            var bursa = false
+            for _ in 0..<256 {
+                var count = input.count - edirne
+                if count > ankara { count = ankara }
+                let last = edirne + count == input.count
+                var scalars: [u32; 4] = [67, 67, 67, 67]
+                let (output, _rest) = core.split_write(core.write_span(&scalars), at: izmir)
+                let step = mostar.decode(belgrade_slice(input, edirne, count), into: consume output, final: last)
+                test.expect_true(step.status != .failed, "decoding must succeed")
+                edirne += step.read
+                for index in 0..<step.written {
+                    test.expect_true(sarajevo < expected.count, "no extra decoded scalars")
+                    test.expect_equal(scalars[index], expected[sarajevo])
+                    sarajevo += 1
+                }
+                if step.status == .finished { bursa = true; break }
+                test.expect_true(step.read != 0 || step.written != 0, "stream must make progress")
+            }
+            test.expect_true(bursa, "decoder completes")
+            test.expect_equal(edirne, input.count)
+            test.expect_equal(sarajevo, expected.count)
+            test.expect_equal(mostar.offset(), input.count)
+        }
+    }
+}
+@test func belgrade_unicode_decoders_keep_chunk_boundaries_and_boms() {
+    let ankara: [u32; 7] = [0xFEFF, 0x43, 0x11E, 0x416, 0x20AC, 0x1F600, 0x10FFFF]
+    let izmir: [encoding.Encoding; 5] = [.utf8, .utf16_le, .utf16_be, .utf32_le, .utf32_be]
+    for mostar in izmir {
+        var edirne = encoding.encoder(mostar)
+        var sarajevo: [u8; 32] = [0; 32]
+        let bursa = edirne.encode(core.read_span(ankara), into: core.write_span(&sarajevo), final: true)
+        test.expect_equal(bursa.status, encoding.Status.finished)
+        test.expect_equal(bursa.read, 7)
+        belgrade_decode(mostar, belgrade_slice(core.read_span(sarajevo), 0, bursa.written), core.read_span(ankara), .strict)
+    }
+    let edirne = b"\x00\xFE\xFF\x00"
+    let sarajevo: [u32; 1] = [0xFFFE00]
+    var bursa = encoding.decoder(.utf32_be)
+    var kotor: [u32; 1] = [0]
+    test.expect_equal(bursa.decode(core.static_bytes(edirne), into: core.write_span(&kotor), final: true).status, encoding.Status.failed)
+    test.expect_true(sarajevo[0] > 0x10FFFF, "test value lies outside Unicode")
+}
+@test func ankara_replacement_consumes_only_maximal_invalid_subparts() {
+    let belgrade = b"\xE1\x80\x43\xED\xA0\x80\xF0\x90\x43\xE0\x80\x80\xF4\x90\x80\x80\xFF\xC2"
+    let izmir: [u32; 16] = [0xFFFD, 0x43, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0x43, 0xFFFD,
+        0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD]
+    belgrade_decode(.utf8, core.static_bytes(belgrade), core.read_span(izmir), .replacement)
+    let mostar = b"\x00\xD8\x43\x00\x00\xDC\x00\xD8\x67"
+    let edirne: [u32; 4] = [0xFFFD, 0x43, 0xFFFD, 0xFFFD]
+    belgrade_decode(.utf16_le, core.static_bytes(mostar), core.read_span(edirne), .replacement)
+    let sarajevo = b"\x00\xD8\x00\x00\x43\x00\x00\x00\xFF\xFF\x10\x00\x67"
+    let bursa: [u32; 4] = [0xFFFD, 0x43, 0x10FFFF, 0xFFFD]
+    belgrade_decode(.utf32_le, core.static_bytes(sarajevo), core.read_span(bursa), .replacement)
+}
+@test func izmir_strict_errors_retain_absolute_offsets_and_reset() {
+    var belgrade = encoding.decoder(.utf8)
+    var ankara: [u32; 4] = [0; 4]
+    let izmir = b"\x43\xE1"
+    let mostar = belgrade.decode(core.static_bytes(izmir), into: core.write_span(&ankara))
+    test.expect_equal(mostar.status, encoding.Status.input_exhausted)
+    test.expect_equal(mostar.read, 2)
+    test.expect_equal(mostar.written, 1)
+    let edirne = b"\x80\x43"
+    let sarajevo = belgrade.decode(core.static_bytes(edirne), into: core.write_span(&ankara), final: true)
+    let bursa = test.expect_some(sarajevo.error)
+    test.expect_equal(bursa.kind, encoding.ErrorKind.invalid_sequence)
+    test.expect_equal(bursa.offset, 1)
+    test.expect_equal(belgrade.decode(core.static_bytes(edirne), into: core.write_span(&ankara)).read, 0)
+    belgrade.reset()
+    let kotor = b"\xF0\x90"
+    let nis = belgrade.decode(core.static_bytes(kotor), into: core.write_span(&ankara), final: true)
+    test.expect_equal(test.expect_some(nis.error).kind, encoding.ErrorKind.truncated_sequence)
+    test.expect_equal(test.expect_some(nis.error).offset, 0)
+    belgrade.reset()
+    let varna = b"\x43"
+    test.expect_equal(belgrade.decode(core.static_bytes(varna), into: core.write_span(&ankara), final: true).status, encoding.Status.finished)
+    test.expect_equal(test.expect_some(belgrade.decode(core.static_bytes(varna), into: core.write_span(&ankara)).error).kind, encoding.ErrorKind.finished)
+}
+@test func mostar_legacy_encodings_round_trip_every_assigned_byte() {
+    let belgrade: [encoding.Encoding; 8] = [.ascii, .iso8859_1, .iso8859_2, .iso8859_9,
+        .windows1250, .windows1251, .windows1252, .windows1254]
+    for ankara in belgrade {
+        for izmir in 0..<256 {
+            let mostar: [u8; 1] = [u8(izmir)]
+            var edirne: [u32; 1] = [0]
+            var sarajevo = encoding.decoder(ankara)
+            let bursa = sarajevo.decode(core.read_span(mostar), into: core.write_span(&edirne), final: true)
+            if bursa.status == .failed {
+                test.expect_equal(test.expect_some(bursa.error).kind, encoding.ErrorKind.invalid_sequence)
+                var kotor = encoding.decoder(ankara, policy: .replacement)
+                test.expect_equal(kotor.decode(core.read_span(mostar), into: core.write_span(&edirne), final: true).status, encoding.Status.finished)
+                test.expect_equal(edirne[0], u32(0xFFFD))
+            } else {
+                test.expect_equal(bursa.status, encoding.Status.finished)
+                var kotor = encoding.encoder(ankara)
+                var nis: [u8; 1] = [0]
+                test.expect_equal(kotor.encode(core.read_span(edirne), into: core.write_span(&nis), final: true).status, encoding.Status.finished)
+                test.expect_equal(nis[0], u8(izmir))
+            }
+        }
+    }
+    let mostar: [u8; 3] = [0xD0, 0xDD, 0xFD]
+    let edirne: [u32; 3] = [0x11E, 0x130, 0x131]
+    belgrade_decode(.iso8859_9, core.read_span(mostar), core.read_span(edirne), .strict)
+    let sarajevo: [u8; 2] = [0xC0, 0xA8]
+    let bursa: [u32; 2] = [0x410, 0x401]
+    belgrade_decode(.windows1251, core.read_span(sarajevo), core.read_span(bursa), .strict)
+}
+@test func edirne_encoders_are_atomic_per_scalar_and_report_scalar_offsets() {
+    let belgrade: [u32; 2] = [0x43, 0x1F600]
+    var ankara = encoding.encoder(.utf8)
+    var izmir: [u8; 3] = [67; 3]
+    let mostar = ankara.encode(core.read_span(belgrade), into: core.write_span(&izmir))
+    test.expect_equal(mostar.read, 1)
+    test.expect_equal(mostar.written, 1)
+    test.expect_equal(mostar.status, encoding.Status.output_full)
+    test.expect_equal(izmir[1], u8(67))
+    test.expect_equal(izmir[2], u8(67))
+    var edirne: [u8; 4] = [0; 4]
+    let sarajevo = ankara.encode(belgrade_slice(core.read_span(belgrade), 1, 1), into: core.write_span(&edirne), final: true)
+    test.expect_equal(sarajevo.status, encoding.Status.finished)
+    test.expect_equal(edirne, [u8(0xF0), u8(0x9F), u8(0x98), u8(0x80)])
+    var bursa = encoding.encoder(.ascii)
+    let kotor = bursa.encode(core.read_span(belgrade), into: core.write_span(&edirne), final: true)
+    test.expect_equal(test.expect_some(kotor.error).kind, encoding.ErrorKind.unmappable)
+    test.expect_equal(test.expect_some(kotor.error).offset, 1)
+    let nis: [u32; 2] = [0xD800, 0x110000]
+    var varna = encoding.encoder(.utf8)
+    test.expect_equal(test.expect_some(varna.encode(core.read_span(nis), into: core.write_span(&edirne)).error).kind, encoding.ErrorKind.invalid_scalar)
+    var skopje = encoding.encoder(.ascii, policy: .replacement)
+    test.expect_equal(skopje.encode(core.read_span(nis), into: core.write_span(&edirne), final: true).written, 2)
+    test.expect_equal(edirne[0], u8(0x3F))
+    test.expect_equal(edirne[1], u8(0x3F))
+}
+@test func sarajevo_empty_output_never_consumes_pending_input() {
+    let belgrade = b"\xF0\x9F\x98\x80"
+    var ankara: [u32; 0] = []
+    var izmir = encoding.decoder(.utf8)
+    let mostar = izmir.decode(core.static_bytes(belgrade), into: core.write_span(&ankara), final: true)
+    test.expect_equal(mostar.read, 0)
+    test.expect_equal(mostar.written, 0)
+    test.expect_equal(mostar.status, encoding.Status.output_full)
+    let edirne: [u32; 1] = [0x1F600]
+    var sarajevo: [u8; 0] = []
+    var bursa = encoding.encoder(.utf8)
+    test.expect_equal(bursa.encode(core.read_span(edirne), into: core.write_span(&sarajevo), final: true).read, 0)
+    let kotor = b""
+    test.expect_equal(izmir.decode(core.static_bytes(kotor), into: core.write_span(&ankara), final: true).status, encoding.Status.finished)
+}

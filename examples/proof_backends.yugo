@@ -1,0 +1,12 @@
+@proof(lean: "proofs/Belgrade.lean", hol4: "proofs/BelgradeScript.sml")
+proof func belgrade(_ ankara: MathInt)
+    ensures ankara + 1 > ankara
+
+@verify func edirne(_ bursa: Int) -> Int
+    ensures result == bursa
+{
+    proof { belgrade(MathInt(bursa)) }
+    return bursa
+}
+
+func main() -> Int { return edirne(67) - 67 }

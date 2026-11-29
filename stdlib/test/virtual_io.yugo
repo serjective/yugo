@@ -1,0 +1,120 @@
+import core
+import sync
+import system
+
+struct VirtualState {
+    var woken: Bool
+    var waiting: Bool
+    var advance: Bool
+    var task_woken: Bool
+}
+struct VirtualCore {
+    let state: Mutex<VirtualState>
+    let changed: sync.Condvar
+    let clock: ManualClock
+}
+struct VirtualQueue: system.ReactorBackend {
+    let core: sync.Shared<VirtualCore>
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> {
+        return .err(system.Error(kind: .unsupported, native_code: 0))
+    }
+    func remove(descriptor: Int) -> Result<(), system.Error> { return .ok(()) }
+    func wake() -> Result<(), system.Error> {
+        let held = core.lock_mutex(self.core.pointee.state)
+        held.pointee.woken = true
+        drop(held)
+        self.core.pointee.changed.notify_all()
+        return .ok(())
+    }
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+        let marked = core.lock_mutex(self.core.pointee.state)
+        marked.pointee.waiting = true
+        drop(marked)
+        self.core.pointee.changed.notify_all()
+        var quiet = { [] (state: borrowing VirtualState) -> Bool in !state.woken && !state.advance }
+        let held = self.core.pointee.changed.wait_while(
+            core.lock_mutex(self.core.pointee.state), self.core.pointee.state, &quiet)
+        held.pointee.waiting = false
+        let advance = !held.pointee.woken
+        held.pointee.woken = false
+        held.pointee.advance = false
+        drop(held)
+        if advance && timeout_nanoseconds > 0 {
+            self.core.pointee.clock.advance(seconds: 0, nanoseconds: timeout_nanoseconds)
+        }
+        return .ok(0)
+    }
+}
+struct VirtualWake: core.Wake {
+    let core: sync.Shared<VirtualCore>
+    func wake() {
+        let held = core.lock_mutex(self.core.pointee.state)
+        held.pointee.task_woken = true
+        drop(held)
+        self.core.pointee.changed.notify_all()
+    }
+}
+@requires_async
+public struct VirtualIo: system.Io {
+    private let reactor_: system.IoReactor
+    private let core_: sync.Shared<VirtualCore>
+    public func reactor() -> Result<system.IoReactor, system.Error> { return .ok(self.reactor_) }
+    public func share() -> sync.Shared<any system.Io & Send & Sync> {
+        return sync.Shared<any system.Io & Send & Sync>(sync.shared(self))
+    }
+    public func shutdown() { self.reactor_.shutdown() }
+}
+@requires_async
+public func virtual_io(clock: ManualClock, capacity: Int = 1024,
+    allocator: borrowing Allocator) -> Result<VirtualIo, system.Error> {
+    let state = VirtualState(woken: false, waiting: false, advance: false, task_woken: false)
+    let shared = switch sync.try_shared(VirtualCore(state: core.mutex(state), changed: sync.condvar(), clock: clock), allocator: allocator) {
+        case .ok(let shared): shared
+        case .err(_): return .err(system.Error(kind: .allocation, native_code: 0))
+    }
+    provide system.Clock = clock {
+        let reactor = system.reactor_from_backend(VirtualQueue(core: shared), capacity: capacity, allocator: allocator)?
+        return .ok(VirtualIo(reactor_: reactor, core_: shared))
+    }
+}
+// Advance virtual time only when the future is unwoken and the reactor has seen
+// all registrations and blocked. Waiting on another thread must still park.
+@requires_async
+public func run_virtual<F: ?Owned & core.Future>(_ io: borrowing VirtualIo, _ future: F) -> F.Output {
+    let shared = io.core_
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(VirtualWake(core: shared)))))
+    var pinned = consume future
+    while true {
+        let reset = core.lock_mutex(shared.pointee.state)
+        reset.pointee.task_woken = false
+        drop(reset)
+        unsafe {
+            switch pinned.poll(context) {
+                case .ready(let value): return consume value
+                case .pending: {}
+            }
+        }
+        while true {
+            var unsettled = { [] (state: borrowing VirtualState) -> Bool in
+                !state.task_woken && !(state.waiting && !state.woken && !state.advance) }
+            let settled = shared.pointee.changed.wait_while(
+                core.lock_mutex(shared.pointee.state), shared.pointee.state, &unsettled)
+            let woken = settled.pointee.task_woken
+            drop(settled)
+            if woken { break }
+            if io.reactor_.pending() == 0 {
+                var asleep = { [] (state: borrowing VirtualState) -> Bool in !state.task_woken }
+                let awake = shared.pointee.changed.wait_while(
+                    core.lock_mutex(shared.pointee.state), shared.pointee.state, &asleep)
+                drop(awake)
+                break
+            }
+            let request = core.lock_mutex(shared.pointee.state)
+            if request.pointee.waiting && !request.pointee.woken && !request.pointee.task_woken {
+                request.pointee.advance = true
+            }
+            drop(request)
+            shared.pointee.changed.notify_all()
+        }
+    }
+}

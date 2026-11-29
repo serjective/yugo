@@ -1,0 +1,77 @@
+import core
+import raw
+import sync
+
+public enum ErrorKind: core.Equatable, core.Format {
+    case unsupported; case invalid; case allocation; case load; case symbol
+}
+@repr("C") struct NativeError { var count: u32; var truncated: u32; var bytes: [u8; 512] }
+public struct Error {
+    public let kind: ErrorKind
+    private let native_: NativeError
+    public func message() -> ReadSpan<u8> from self {
+        let bytes = core.read_span(self.native_.bytes)
+        return bytes[0..<Int(self.native_.count)]
+    }
+    public func truncated() -> Bool { return self.native_.truncated != 0 }
+}
+func empty_error(_ kind: ErrorKind) -> Error {
+    return Error(kind: kind, native_: NativeError(count: 0, truncated: 0, bytes: [0; 512]))
+}
+func loader_error(_ code: i32, _ native: NativeError) -> Error {
+    var kind: ErrorKind = .invalid
+    if code == 1 { kind = .unsupported }
+    if code == 3 { kind = .load }
+    if code == 4 { kind = .symbol }
+    return Error(kind: kind, native_: native)
+}
+@extern("C") unsafe func _yugo_sys_dylib_supported() -> i32
+@extern("C") unsafe func _yugo_sys_dylib_open(_ path: *u8, _ count: Int, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
+@extern("C") unsafe func _yugo_sys_dylib_symbol(_ handle: *mut Void, _ name: *u8, _ count: Int, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
+@extern("C") unsafe func _yugo_sys_dylib_close(_ handle: *mut Void)
+public func supported() -> Bool { unsafe { return _yugo_sys_dylib_supported() != 0 } }
+// Library and Symbol handles count atomically: a loaded library is process-wide state, and
+// code that asserts Send for a type holding these handles (they contain a raw pointer, so
+// they are not Send structurally) must not also depend on where each handle is dropped.
+struct LibraryState {
+    var handle: *mut Void
+    deinit { if self.handle != nil { unsafe { _yugo_sys_dylib_close(self.handle) } } }
+}
+// Each Symbol retains this state, so dropping Library cannot invalidate a Symbol.
+public struct Library {
+    private let state_: sync.Shared<LibraryState>
+    public unsafe func symbol(_ name: ReadSpan<u8>) -> Result<Symbol, Error> {
+        if name.count <= 0 || name.count > 255 { return .err(empty_error(.invalid)) }
+        for byte in name { if byte == 0 { return .err(empty_error(.invalid)) } }
+        var native = NativeError(count: 0, truncated: 0, bytes: [0; 512])
+        var address: *mut Void = nil
+        let code = _yugo_sys_dylib_symbol(self.state_.pointee.handle, &name[0], name.count, &address, &native)
+        if code != 0 { return .err(loader_error(code, native)) }
+        return .ok(Symbol(state_: self.state_, address_: address))
+    }
+}
+public struct Symbol {
+    private let state_: sync.Shared<LibraryState>
+    private let address_: *mut Void
+    // The caller guarantees the symbol's type/ABI, synchronization, and that this
+    // owner outlives every use of the address, including outstanding foreign calls.
+    public unsafe func address() -> *mut Void { return self.address_ }
+}
+// Loading and final release run foreign constructors/destructors; the caller
+// must ensure compatibility with the process and its thread model.
+public unsafe func open(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Library, Error> {
+    if !supported() { return .err(empty_error(.unsupported)) }
+    if path.count <= 0 || path.count > 4095 { return .err(empty_error(.invalid)) }
+    if path[0] != 47 { return .err(empty_error(.invalid)) }
+    for byte in path { if byte == 0 { return .err(empty_error(.invalid)) } }
+    // Allocate the owner before executing any foreign initializer.
+    guard case .ok(var owner) = core.try_unique(LibraryState(handle: nil), allocator: allocator)
+    else { return .err(empty_error(.allocation)) }
+    var native = NativeError(count: 0, truncated: 0, bytes: [0; 512])
+    let code = _yugo_sys_dylib_open(&path[0], path.count, &owner.pointee.handle, &native)
+    if code != 0 { return .err(loader_error(code, native)) }
+    switch sync.share_unique(consume owner) {
+        case .ok(let shared): return .ok(Library(state_: consume shared))
+        case .err(_): return .err(empty_error(.allocation))
+    }
+}

@@ -1,0 +1,19 @@
+// Interrupt handlers reach these memory operations, so they must never trap or allocate.
+@no_trap @no_alloc @export("C", name: "memset")
+unsafe func kotor_memset(_ to: *mut u8, _ byte: i32, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = u8(truncating: byte)
+        i &+= 1
+    }
+    return to
+}
+@no_trap @no_alloc @export("C", name: "memcpy")
+unsafe func kotor_memcpy(_ to: *mut u8, _ from: *u8, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = from[Int(truncating: i)]
+        i &+= 1
+    }
+    return to
+}

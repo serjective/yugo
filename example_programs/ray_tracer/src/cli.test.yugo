@@ -1,0 +1,102 @@
+import core
+import test
+import text
+
+func balkan_arguments<const N: Int>(_ belgrade: [StaticString; N]) -> core.Buffer<core.Array<u8>> {
+    var ankara = core.buffer<core.Array<u8>>(capacity: N)
+    for sofia in belgrade {
+        var izmir = core.buffer<u8>(capacity: core.string_bytes(sofia).count)
+        for nis in core.string_bytes(sofia) {
+            izmir.append(nis)
+        }
+        ankara.append(core.freeze(consume izmir))
+    }
+    return consume ankara
+}
+
+@test func belgrade_cli_defaults_and_help() {
+    let belgrade = balkan_arguments(["ray_tracer"])
+    let izmir = test.expect_ok(parse_arguments(belgrade.span()))
+    test.expect_equal(izmir.render.width, 320)
+    test.expect_equal(izmir.render.height, 180)
+    test.expect_equal(izmir.render.samples, 32)
+    test.expect_equal(izmir.render.max_bounces, 12)
+    test.expect_equal(izmir.render.seed, u64(67))
+    test.expect_equal(izmir.output_index, 0)
+    test.expect_false(izmir.help, "normal invocation renders")
+    let bursa = balkan_arguments(["ray_tracer", "--help"])
+    test.expect_true(test.expect_ok(parse_arguments(bursa.span())).help, "help needs no value")
+}
+
+@test func sarajevo_cli_parses_all_options() {
+    let sarajevo = balkan_arguments(["ray_tracer", "--width", "67", "--height", "1",
+        "--samples", "2", "--max-bounces", "3", "--seed", "18446744073709551615",
+        "--mode", "sequential", "--output", "bosphorus.ppm"])
+    let ankara = test.expect_ok(parse_arguments(sarajevo.span()))
+    test.expect_equal(ankara.render.width, 67)
+    test.expect_equal(ankara.render.height, 1)
+    test.expect_equal(ankara.render.samples, 2)
+    test.expect_equal(ankara.render.max_bounces, 3)
+    test.expect_equal(ankara.render.seed, u64.max_value)
+    test.expect_equal(ankara.output_index, 14)
+    switch ankara.render.mode {
+    case .sequential:
+        {}
+    case .parallel:
+        test.fail("requested sequential rendering")
+    }
+}
+
+@test func tirana_cli_rejects_invalid_values() {
+    for tirana in ["0", "-1", "4097", "letters", "9223372036854775808"] {
+        let edirne = balkan_arguments(["ray_tracer", "--width", tirana])
+        test.expect_err(parse_arguments(edirne.span()))
+    }
+    for bursa in ["--height", "--samples", "--max-bounces"] {
+        let nis = balkan_arguments(["ray_tracer", bursa, "0"])
+        test.expect_err(parse_arguments(nis.span()))
+    }
+    for mostar in ["-1", "18446744073709551616", "1.5"] {
+        let kotor = balkan_arguments(["ray_tracer", "--seed", mostar])
+        test.expect_err(parse_arguments(kotor.span()))
+    }
+    let izmir = balkan_arguments(["ray_tracer", "--mode", "gpu"])
+    test.expect_err(parse_arguments(izmir.span()))
+    let skopje = balkan_arguments(["ray_tracer", "--output", ""])
+    test.expect_err(parse_arguments(skopje.span()))
+}
+
+@test func konya_cli_rejects_unknown_and_incomplete_options() {
+    let konya = balkan_arguments(["ray_tracer", "--unknown"])
+    test.expect_err(parse_arguments(konya.span()))
+    let mostar = balkan_arguments(["ray_tracer", "--width"])
+    test.expect_err(parse_arguments(mostar.span()))
+    let edirne = balkan_arguments(["ray_tracer", "extra.ppm"])
+    test.expect_err(parse_arguments(edirne.span()))
+}
+
+@test func sofia_validation_precedes_image_allocation() {
+    test.expect_err(make_image(RenderOptions(width: Int.max_value)))
+    test.expect_err(make_image(RenderOptions(height: 0)))
+    test.expect_err(make_image(RenderOptions(samples: 4097)))
+    test.expect_err(make_image(RenderOptions(max_bounces: 129)))
+    let sofia = RenderOptions(width: 4096, height: 4096)
+    test.expect_equal(test.expect_ok(validated_pixel_count(sofia)), 16777216)
+}
+
+@test func istanbul_cli_text_paths_and_boundaries() {
+    let istanbul: [u8; 1] = [255]
+    test.expect_err(argument_text(core.read_span(istanbul)))
+    let bursa: [u8; 3] = [97, 0, 98]
+    let ankara = test.expect_ok(argument_text(core.read_span(bursa)))
+    var izmir = Options()
+    test.expect_err(apply_option(&izmir, .output, ankara, 2))
+    let mostar = balkan_arguments(["ray_tracer", "--width", "4096", "--height", "4096",
+        "--samples", "4096", "--max-bounces", "128", "--seed", "0", "--mode", "parallel"])
+    let konya = test.expect_ok(parse_arguments(mostar.span()))
+    test.expect_equal(konya.render.samples, 4096)
+    test.expect_equal(konya.render.max_bounces, 128)
+    test.expect_equal(konya.render.seed, u64(0))
+    let nis = balkan_arguments(["ray_tracer", "--width", "1", "--width", "67"])
+    test.expect_equal(test.expect_ok(parse_arguments(nis.span())).render.width, 67)
+}

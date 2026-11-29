@@ -1,0 +1,92 @@
+// A matrix product as a group program: C = A B with f16 inputs, f32
+// accumulation and f16 output, written over blocks with no thread indices, layouts, group
+// memory or barriers. Each group computes its own 64 x 64 block of C: `acc += a @ b` over the
+// 64 x 32 and 32 x 64 blocks along k. The compiler splits the block over the group's four
+// subgroups (2 x 2, a 32 x 32 tile each), stages both operands through group memory with two
+// barriers per step, and writes the products as examples/gpu_gemm.yugo does by hand, in the
+// same order, so both print the same bits. Sizes need not be multiples of anything: blocks past
+// the matrices read as zero and stores skip the edges.
+//
+// Prints a hash of C's bits, the largest error against an f64 product on the CPU, and whether
+// every element is within its bound (f16 rounding plus f32 accumulation). Run natively, or in
+// the GPU simulator with `yugoc --interpret --steps 10000000 examples/group_gemm.yugo`; both
+// print the same. Above 128 (change `size`), it checks 256 sampled elements.
+import core
+import gpu
+import tile
+
+const size = 32
+
+@kernel(.group)
+func istanbul_product(_ g: gpu.GroupInfo, _ a: tile.Matrix<f16>, _ b: tile.Matrix<f16>,
+    _ c: tile.MatrixWrite<f16>) {
+    let (row, column) = g.block_origin(64, 64, columns: c.column_count())
+    var acc = tile.Block<f32, 64, 64>.zeros()
+    var kb = 0
+    while kb < a.column_count() {
+        acc += a.block<64, 32>(row, kb) @ b.block<32, 64>(kb, column)
+        kb += 32
+    }
+    c.store(acc)
+}
+
+func input(_ i: Int) -> f16 { return f16(f32((i * 37 + 11) % 97) / 64.0 - 0.75) }
+// Element (i, j) of C: its error against the exact product and whether that is within the
+// bound for f32 accumulation over n terms and one f16 rounding.
+func check(_ c: ReadSpan<f16>, _ a: ReadSpan<f16>, _ b: ReadSpan<f16>, _ n: Int, _ i: Int,
+    _ j: Int) -> (f64, Bool) {
+    var exact: f64 = 0.0
+    var magnitude: f64 = 0.0
+    for p in 0..<n {
+        let term = f64(a[i * n + p]) * f64(b[p * n + j])
+        exact = exact + term
+        magnitude = magnitude + core.abs(term)
+    }
+    let error = core.abs(f64(c[i * n + j]) - exact)
+    let accumulation = f64(n + 1) * 0.000000059604644775390625 * magnitude
+    let bound = 0.00048828125 * core.abs(exact) + 2.0 * accumulation + 0.0000000596
+    return (error, error <= bound)
+}
+
+func istanbul() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let n = size
+    var a = device.buffer<f16>(count: n * n)?
+    var b = device.buffer<f16>(count: n * n)?
+    var c = device.buffer<f16>(count: n * n)?
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<n * n {
+        wa[i] = input(i)
+        wb[i] = input(i + 7)
+    }
+    let blocks = (n + 63) / 64
+    device.run_groups(istanbul_product, groups: (blocks * blocks, 1, 1),
+        (tile.Matrix<f16>.of(a.read(), columns: n),
+            tile.Matrix<f16>.of(b.read(), columns: n),
+            tile.MatrixWrite<f16>.of(c.write(), columns: n)))?
+    let r = c.read()
+    var hash: u64 = 0
+    for x in 0..<n * n { hash = (hash * 31 + u64(core.bit_pattern_f16(r[x]))) % 1000000007 }
+    var worst: f64 = 0.0
+    var within = true
+    let every = n <= 128
+    let samples = if every { n * n } else { 256 }
+    for sample in 0..<samples {
+        let x = if every { sample } else { (sample * 7919 + 13) % (n * n) }
+        let (error, ok) = check(r, a.read(), b.read(), n, x / n, x % n)
+        if error > worst { worst = error }
+        within = within && ok
+    }
+    print(hash)
+    print(worst)
+    print(within)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch istanbul() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

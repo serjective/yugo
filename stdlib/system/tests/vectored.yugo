@@ -1,0 +1,63 @@
+import core
+import system
+import test
+
+@test func nis_vectors_keep_prefixes_and_positions() -> Result<(), system.Error> {
+    let nis_files = test.virtual_files()
+    nis_files.add("nis", "abcdefg")
+    provide system.Files = nis_files {
+        var nis_file = system.Files.open_with(
+            core.string_bytes("nis"),
+            options: system.OpenOptions(access: .read_write),
+            allocator: core.allocator()
+        )?
+        var nis_first: [u8; 3] = [67; 3]
+        var nis_last: [u8; 6] = [67; 6]
+        var nis_read = system.IoSlicesMut.new()
+        nis_read.push(core.write_span(&nis_first))?
+        nis_read.push(core.write_span(&nis_last))?
+        test.expect_equal(nis_file.read_vectored_at(nis_read, offset: 0)?, 7)
+        test.expect_equal(nis_file.seek(offset: 0, origin: .current)?, 0)
+        nis_read.advance(4)?
+        test.expect_equal(nis_file.read_vectored(nis_read)?, 5)
+        test.expect_equal(nis_file.seek(offset: 0, origin: .current)?, 5)
+        drop(nis_read)
+        test.expect_equal(nis_first, [97, 98, 99])
+        test.expect_equal(nis_last, [100, 97, 98, 99, 100, 101])
+        let nis_header = "67"
+        let nis_body = "burek"
+        var nis_write = system.IoSlices.new()
+        nis_write.push(core.string_bytes(nis_header))?
+        nis_write.push(core.string_bytes(nis_body))?
+        nis_write.advance(1)?
+        test.expect_equal(nis_file.write_vectored_at(nis_write, offset: 0)?, 6)
+        test.expect_equal(nis_file.seek(offset: 0, origin: .current)?, 5)
+        nis_write.advance(6)?
+        test.expect_equal(nis_file.write_vectored(nis_write)?, 0)
+        test.expect_equal(
+            test.expect_err(nis_write.advance(1)).kind,
+            system.ErrorKind.invalid
+        )
+        nis_file.close()?
+    }
+    return .ok(())
+}
+@test func bursa_vectors_bound_slots_and_advancement() -> Result<(), system.Error> {
+    let bursa = "67"
+    var bursa_views = system.IoSlices.new()
+    for _ in 0..<system.max_io_slices {
+        bursa_views.push(core.string_bytes(bursa))?
+    }
+    test.expect_equal(bursa_views.remaining(), 32)
+    test.expect_equal(
+        test.expect_err(bursa_views.push(core.string_bytes(bursa))).kind,
+        system.ErrorKind.invalid
+    )
+    test.expect_equal(test.expect_err(bursa_views.advance(-1)).kind, system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(bursa_views.advance(33)).kind, system.ErrorKind.invalid)
+    test.expect_equal(bursa_views.remaining(), 32)
+    test.expect_equal(test.expect_err(bursa_views.segment(16)).kind, system.ErrorKind.invalid)
+    bursa_views.advance(31)?
+    test.expect_equal(bursa_views.segment(15)?.count, 1)
+    return .ok(())
+}

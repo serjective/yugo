@@ -1,0 +1,32 @@
+import builtin
+import simd
+
+// AES input byte i is row i % 4, column i / 4. The last encryption round omits MixColumns.
+
+// AESE: SubBytes(ShiftRows(state ^ key)).
+@target_features(.aes)
+public func aese(_ state: simd.Vector<u8, 16>, _ key: simd.Vector<u8, 16>) -> simd.Vector<u8, 16> {
+    return builtin.raw_arm64_aese<simd.Vector<u8, 16>>(state, key)
+}
+
+// AESD: InvSubBytes(InvShiftRows(state ^ key)).
+@target_features(.aes)
+public func aesd(_ state: simd.Vector<u8, 16>, _ key: simd.Vector<u8, 16>) -> simd.Vector<u8, 16> {
+    return builtin.raw_arm64_aesd<simd.Vector<u8, 16>>(state, key)
+}
+
+@target_features(.aes)
+public func aesmc(_ state: simd.Vector<u8, 16>) -> simd.Vector<u8, 16> {
+    return builtin.raw_arm64_aesmc<simd.Vector<u8, 16>>(state)
+}
+
+@target_features(.aes)
+public func aesimc(_ state: simd.Vector<u8, 16>) -> simd.Vector<u8, 16> {
+    return builtin.raw_arm64_aesimc<simd.Vector<u8, 16>>(state)
+}
+
+// PMULL (64 x 64): the carry-less product of a and b as [low, high].
+@target_features(.aes)
+public func pmull(_ a: u64, _ b: u64) -> simd.Vector<u64, 2> {
+    return builtin.raw_arm64_pmull<simd.Vector<u64, 2>>(a, b)
+}

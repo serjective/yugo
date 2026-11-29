@@ -1,0 +1,80 @@
+import core
+import builtin
+import simd
+import test
+
+const belgrade_adjacent: f64 = core.next_after(1.0, 2.0)
+const ankara_split: core.FloatParts<f64> = core.frexp(-67.0)
+const izmir_scaled: f64 = core.ldexp(1.5, -1074)
+const mostar_modulo: f64 = core.fmod(67.0, 4.0)
+const edirne_remainder: f64 = core.remainder(67.0, 2.0)
+
+func belgrade_format<T: core.Floating>(_ ankara: T, _ izmir_width: Int, _ mostar_bias: Int) {
+    let edirne_bits = builtin.raw_float_bits<T>(ankara)
+    let sofia_zero = T(0.0)
+    let sarajevo_zero = -sofia_zero
+    let skopje_smallest = builtin.raw_float_from_bits<T>(1)
+    let nis_infinity = core.ldexp(ankara, Int.max_value)
+    test.expect_equal(builtin.raw_float_bits(core.next_after(ankara, T(2.0))), edirne_bits + 1)
+    test.expect_equal(builtin.raw_float_bits(core.next_after(ankara, sofia_zero)), edirne_bits - 1)
+    test.expect_equal(builtin.raw_float_bits(core.next_after(sofia_zero, ankara)), UInt(1))
+    test.expect_true(core.sign_bit(core.next_after(sofia_zero, sarajevo_zero)), "target zero sign")
+    test.expect_true(core.sign_bit(core.next_after(-skopje_smallest, ankara)), "negative underflow zero")
+    test.expect_true(core.is_finite(core.next_after(nis_infinity, ankara)), "infinity steps to finite")
+    test.expect_true(core.next_after(T(f64.nan), ankara).is_nan(), "NaN is propagated")
+    let kotor = core.frexp(T(-67.0))
+    test.expect_equal(kotor.exponent, 7)
+    test.expect_true(kotor.fraction == T(-0.5234375), "normalized negative fraction")
+    let prizren = core.frexp(skopje_smallest)
+    test.expect_equal(prizren.exponent, 2 - mostar_bias - izmir_width)
+    test.expect_true(prizren.fraction == T(0.5), "subnormal decomposition")
+    test.expect_equal(builtin.raw_float_bits(core.ldexp(prizren.fraction, prizren.exponent)), UInt(1))
+    test.expect_equal(builtin.raw_float_bits(core.ldexp(skopje_smallest, -1)), UInt(0))
+    test.expect_equal(builtin.raw_float_bits(core.ldexp(builtin.raw_float_from_bits<T>(3), -1)), UInt(2))
+    test.expect_equal(builtin.raw_float_bits(core.ldexp(builtin.raw_float_from_bits<T>(5), -1)), UInt(2))
+    test.expect_true(core.sign_bit(core.ldexp(-ankara, Int.min_value)), "large negative exponent retains sign")
+    test.expect_true(core.ldexp(sarajevo_zero, Int.max_value) == sofia_zero, "zero remains zero")
+    test.expect_true(core.is_infinite(core.ldexp(nis_infinity, Int.min_value)), "infinity remains infinity")
+    test.expect_true(core.fmod(T(67.0), T(4.0)) == T(3.0), "truncated quotient")
+    test.expect_true(core.remainder(T(67.0), T(4.0)) == T(-1.0), "nearest quotient")
+    test.expect_true(core.remainder(T(5.0), T(2.0)) == T(1.0), "even lower tie")
+    test.expect_true(core.remainder(T(7.0), T(2.0)) == T(-1.0), "even upper tie")
+    test.expect_true(core.remainder(T(-7.0), T(-2.0)) == T(1.0), "operand signs")
+    test.expect_equal(builtin.raw_float_bits(core.remainder(builtin.raw_float_from_bits<T>(3), builtin.raw_float_from_bits<T>(2))), builtin.raw_float_bits(-skopje_smallest))
+    test.expect_true(core.sign_bit(core.fmod(T(-4.0), T(2.0))), "exact zero sign")
+    test.expect_true(core.fmod(nis_infinity, ankara).is_nan(), "infinite numerator invalid")
+    test.expect_true(core.remainder(ankara, sofia_zero).is_nan(), "zero divisor invalid")
+    test.expect_true(core.fmod(ankara, nis_infinity) == ankara, "infinite divisor")
+}
+@test func belgrade_exact_helpers_cover_every_scalar_format() {
+    belgrade_format(f64(1.0), 52, 1023)
+    belgrade_format(f32(1.0), 23, 127)
+    belgrade_format(f16(1.0), 10, 15)
+    belgrade_format(bf16(1.0), 7, 127)
+}
+@test func ankara_exact_helpers_have_identical_constant_results() {
+    test.expect_equal(core.bit_pattern(belgrade_adjacent), UInt(0x3FF0000000000001))
+    test.expect_equal(ankara_split.exponent, 7)
+    test.expect_true(ankara_split.fraction == -0.5234375, "constant fraction")
+    test.expect_equal(core.bit_pattern(izmir_scaled), UInt(2))
+    test.expect_true(mostar_modulo == 3.0, "constant fmod")
+    test.expect_true(edirne_remainder == -1.0, "constant remainder")
+}
+@test func izmir_exact_helpers_apply_per_vector_lane() {
+    let belgrade = simd.Vector<f32, 4>(lanes: [1.0, -1.0, 67.0, -67.0])
+    let ankara = simd.Vector<f32, 4>(lanes: [2.0, 0.0, 4.0, 4.0])
+    let mostar = core.next_after(belgrade, ankara)
+    let edirne = core.ldexp(belgrade, -3)
+    let sofia = core.fmod(belgrade, ankara)
+    let nis = core.remainder(belgrade, ankara)
+    for izmir in 0..<4 {
+        test.expect_equal(core.bit_pattern32(mostar.lanes[izmir]), core.bit_pattern32(core.next_after(belgrade.lanes[izmir], ankara.lanes[izmir])))
+        test.expect_equal(core.bit_pattern32(edirne.lanes[izmir]), core.bit_pattern32(core.ldexp(belgrade.lanes[izmir], -3)))
+        if izmir != 1 {
+            test.expect_equal(core.bit_pattern32(sofia.lanes[izmir]), core.bit_pattern32(core.fmod(belgrade.lanes[izmir], ankara.lanes[izmir])))
+            test.expect_equal(core.bit_pattern32(nis.lanes[izmir]), core.bit_pattern32(core.remainder(belgrade.lanes[izmir], ankara.lanes[izmir])))
+        } else {
+            test.expect_true(sofia.lanes[izmir].is_nan() && nis.lanes[izmir].is_nan(), "invalid vector lane")
+        }
+    }
+}

@@ -1,0 +1,144 @@
+import core
+
+enum RuleDay { case julian(Int); case ordinal(Int); case month_weekday(Int, Int, Int) }
+struct TransitionRule { let day: RuleDay; let seconds: Int }
+struct ZoneType {
+    let offset: Int
+    let daylight: Bool
+    let name_start: Int
+    let name_count: Int
+}
+struct PosixRule {
+    let standard: ZoneType
+    let daylight: Optional<ZoneType>
+    let start: TransitionRule
+    let end: TransitionRule
+    func type_at(_ seconds: Int) -> ZoneType {
+        guard case .some(let daylight) = self.daylight else { return self.standard }
+        let days = core.clamp(floor_div(seconds, 86400), lower: -719162, upper: 2932896)
+        var year = 1
+        if case .ok(let date) = date_from_unix_days(days) { year = date.year() }
+        var latest = Int.min_value
+        var active = false
+        for candidate in (year - 1)...(year + 1) {
+            let finish = rule_instant(self.end, candidate, daylight.offset)
+            if finish <= seconds && finish > latest { latest = finish; active = false }
+            let begin = rule_instant(self.start, candidate, self.standard.offset)
+            // A start wins simultaneous transitions, including all-year DST.
+            if begin <= seconds && begin >= latest { latest = begin; active = true }
+        }
+        if active { return daylight }
+        return self.standard
+    }
+}
+func rule_instant(_ rule: TransitionRule, _ year: Int, _ before_offset: Int) -> Int {
+    var ordinal = 0
+    switch rule.day {
+        case .ordinal(let day): ordinal = day
+        case .julian(let day):
+            ordinal = day - 1
+            if day >= 60 && is_leap_year(year) { ordinal += 1 }
+        case .month_weekday(let month, let week, let weekday):
+            for previous in 1..<month { ordinal += month_days(year, previous) }
+            // 0001-01-01 is Monday. Floor remainder also covers adjacent year 0.
+            let absolute = year_days(year) + ordinal + 1
+            let first_weekday = absolute - floor_div(absolute, 7) * 7
+            var day = (weekday - first_weekday + 7) % 7 + (week - 1) * 7
+            if day >= month_days(year, month) { day -= 7 }
+            ordinal += day
+    }
+    return (year_days(year) - 719162 + ordinal) * 86400 + rule.seconds - before_offset
+}
+scoped struct RuleParser {
+    let bytes: ReadSpan<u8>
+    var position: Int
+    let end: Int
+    let extended: Bool
+    func current() -> Int {
+        if self.position >= self.end { return -1 }
+        return Int(self.bytes[self.position])
+    }
+    mutating func take(_ byte: Int) -> Bool {
+        if self.current() != byte { return false }
+        self.position += 1
+        return true
+    }
+    mutating func number(_ maximum: Int) -> Result<Int, Error> {
+        let start = self.position
+        var value = 0
+        while self.current() >= 48 && self.current() <= 57 {
+            value = value * 10 + self.current() - 48
+            if value > maximum { return .err(error(.invalid_zone, self.position)) }
+            self.position += 1
+        }
+        if self.position == start { return .err(error(.invalid_zone, start)) }
+        return .ok(value)
+    }
+    mutating func name() -> Result<(Int, Int), Error> {
+        let quoted = self.take(60)
+        let start = self.position
+        while self.position < self.end {
+            let byte = self.current()
+            let letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+            if !letter && !(quoted && ((byte >= 48 && byte <= 57) || byte == 43 || byte == 45)) { break }
+            self.position += 1
+        }
+        let count = self.position - start
+        if count < 3 || count > 255 { return .err(error(.invalid_zone, start)) }
+        if quoted && !self.take(62) { return .err(error(.invalid_zone, self.position)) }
+        return .ok((start, count))
+    }
+    mutating func hms(_ transition: Bool) -> Result<Int, Error> {
+        let start = self.position
+        var sign = 1
+        if self.take(45) { sign = -1 } else { _ = self.take(43) }
+        if transition && !self.extended && self.position != start { return .err(error(.invalid_zone, start)) }
+        var maximum = 24
+        if transition && self.extended { maximum = 167 }
+        let hours = self.number(maximum)?
+        var minutes = 0
+        var seconds = 0
+        if self.take(58) {
+            minutes = self.number(59)?
+            if self.take(58) { seconds = self.number(59)? }
+        }
+        return .ok(sign * (hours * 3600 + minutes * 60 + seconds))
+    }
+    mutating func transition() -> Result<TransitionRule, Error> {
+        var day = RuleDay.ordinal(0)
+        if self.take(77) {
+            let month = self.number(12)?
+            if month == 0 || !self.take(46) { return .err(error(.invalid_zone, self.position)) }
+            let week = self.number(5)?
+            if week == 0 || !self.take(46) { return .err(error(.invalid_zone, self.position)) }
+            let weekday = self.number(6)?
+            day = .month_weekday(month, week, weekday)
+        } else if self.take(74) {
+            let julian = self.number(365)?
+            if julian == 0 { return .err(error(.invalid_zone, self.position)) }
+            day = .julian(julian)
+        } else {
+            day = .ordinal(self.number(365)?)
+        }
+        var seconds = 7200
+        if self.take(47) { seconds = self.hms(true)? }
+        return .ok(TransitionRule(day: day, seconds: seconds))
+    }
+    mutating func parse() -> Result<PosixRule, Error> {
+        let (name_start, name_count) = self.name()?
+        let offset = -self.hms(false)?
+        let standard = ZoneType(offset: offset, daylight: false, name_start: name_start, name_count: name_count)
+        let unused = TransitionRule(day: .ordinal(0), seconds: 0)
+        if self.position == self.end { return .ok(PosixRule(standard: standard, daylight: .none, start: unused, end: unused)) }
+        let (dst_start, dst_count) = self.name()?
+        var dst_offset = offset + 3600
+        if self.current() != 44 { dst_offset = -self.hms(false)? }
+        if dst_offset < -93599 || dst_offset > 93599 { return .err(error(.invalid_zone, self.position)) }
+        if !self.take(44) { return .err(error(.invalid_zone, self.position)) }
+        let start = self.transition()?
+        if !self.take(44) { return .err(error(.invalid_zone, self.position)) }
+        let end = self.transition()?
+        if self.position != self.end { return .err(error(.invalid_zone, self.position)) }
+        return .ok(PosixRule(standard: standard, daylight: .some(ZoneType(offset: dst_offset, daylight: true, name_start: dst_start, name_count: dst_count)), start: start, end: end))
+    }
+}

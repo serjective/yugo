@@ -1,0 +1,33 @@
+import bits
+import core
+import raw
+import test
+
+@test func conversions_swap_on_little_endian_targets() {
+    test.expect_equal(bits.to_big(u32(0x0102_0343)), u32(0x4303_0201))
+    test.expect_equal(bits.from_big(bits.to_big(u64(67))), u64(67))
+    test.expect_equal(bits.to_little(u16(0x4367)), u16(0x4367))
+    test.expect_equal(bits.from_little(i32(-67)), i32(-67))
+    test.expect_equal(bits.to_big(u8(67)), u8(67))
+}
+@test func stored_types_keep_their_byte_order() {
+    let bajtovi: [u8; 8] = [0x01, 0x02, 0x03, 0x43, 0x00, 0x00, 0x00, 0x67]
+    let span = core.read_span<u8, 8>(bajtovi)
+    test.expect_equal(raw.read_value<bits.Be32>(span, at: 0).get(), u32(0x0102_0343))
+    test.expect_equal(raw.read_value<bits.Le32>(span, at: 0).get(), u32(0x4303_0201))
+    test.expect_equal(raw.read_value<bits.Be16>(span, at: 2).get(), u16(0x0343))
+    test.expect_equal(raw.read_value<bits.Le16>(span, at: 2).get(), u16(0x4303))
+    test.expect_equal(raw.read_value<bits.Be64>(span, at: 0).get(), u64(0x0102_0343_0000_0067))
+    test.expect_equal(raw.read_value<bits.Le64>(span, at: 0).get(), u64(0x6700_0000_4303_0201))
+}
+@test func stored_types_round_trip() {
+    test.expect_equal(bits.Be16.new(67).get(), u16(67))
+    test.expect_equal(bits.Be32.new(0x4367).get(), u32(0x4367))
+    test.expect_equal(bits.Be64.new(67).get(), u64(67))
+    test.expect_equal(bits.Le16.new(67).get(), u16(67))
+    test.expect_equal(bits.Le32.new(67).get(), u32(67))
+    test.expect_equal(bits.Le64.new(67).get(), u64(67))
+    test.expect_equal(bits.Be32.new(67), bits.Be32.new(67))
+    test.expect_equal(raw.size_of<bits.Be64>(), 8)
+    test.expect_equal(raw.alignment_of<bits.Be32>(), 4)
+}

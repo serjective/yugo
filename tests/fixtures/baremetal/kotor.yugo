@@ -1,0 +1,368 @@
+unsafe module
+import arm64
+import bare
+import bits
+import core
+import mmio
+import raw
+import sync
+import target
+
+struct KotorOps {
+    let value: (Int) -> Int
+    let head: *mut KotorNode
+}
+immovable struct KotorNode {
+    var next: *mut KotorNode
+    var value: Int
+}
+static var kotor_head: KotorNode = KotorNode(next: &kotor_head, value: 7)
+struct KotorEntry {
+    var value: Int
+    var node: KotorNode
+}
+static var kotor_entry: KotorEntry = KotorEntry(value: 7, node: KotorNode(next: &kotor_entry.node, value: 0))
+static let kotor_ops: KotorOps = KotorOps(value: kotor_value, head: &kotor_head)
+static let kotor_calls: sync.Atomic<u64> = sync.atomic<u64>(0)
+@section(".data..page_aligned") @align(4096)
+static var kotor_tables: [u64; 512] = zeroed
+@repr(transparent) struct KotorPte: ZeroValid { var bits: u64 }
+@align(4096) struct KotorPageTable: ZeroValid { var entries: [KotorPte; 512] }
+static var kotor_page_table: KotorPageTable = zeroed
+
+@align(16) struct KotorArena: ZeroValid { var bytes: [u8; 16384] }
+static var kotor_arena: KotorArena = zeroed
+static let kotor_cursor: sync.Atomic<UInt> = sync.atomic(UInt(0))
+struct KotorHeap: bare.Heap {
+    typealias Flags = ()
+    safe static func allocate(size: UInt, alignment: UInt, flags: ()) -> *mut u8 {
+        unsafe {
+            while true {
+                let current = kotor_cursor.load(ordering: .relaxed)
+                let start = (current + alignment - 1) & ~(alignment - 1)
+                if start > 16384 || size > 16384 - start {
+                    return nil
+                }
+                switch kotor_cursor.compare_exchange(expected: current, desired: start + size,
+                    ordering: .relaxed, failure_ordering: .relaxed) {
+                    case .ok(_): return &kotor_arena.bytes[Int(start)]
+                    case .err(_): {}
+                }
+            }
+        }
+    }
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {}
+}
+static let kotor_lock: bare.SpinLock<Int> = bare.spin_lock(0)
+struct KotorFault {
+    let code: Int
+}
+immovable struct KotorDevice {
+    var base: UInt
+    var rx: bare.RingBuffer<Int, 4>
+    var irq: Int
+}
+safe func kotor_device(_ slot: out KotorDevice, _ base: UInt) -> Result<(), KotorFault> {
+    slot.base = base
+    slot.rx = bare.RingBuffer<Int, 4>.empty()
+    if base == 0 {
+        return .err(KotorFault(code: 1))
+    }
+    slot.irq = 33
+    return .ok(())
+}
+
+safe func kotor_heap_check() -> Int {
+    var rest = 0
+    switch bare.Box<Int, KotorHeap>.try_new(67, flags: ()) {
+        case .ok(let boxed): rest += boxed.get().pointee - 67
+        case .err(_): rest += 1
+    }
+    var numbers = bare.Vector<Int, KotorHeap>.empty()
+    for i in 0..<20 {
+        if case .err(_) = numbers.try_push(i, flags: ()) {
+            rest += 1
+        }
+    }
+    rest += numbers[19] - 19
+    switch bare.Arc<Int, KotorHeap>.try_new(7, flags: ()) {
+        case .ok(let first):
+            let second = first.clone()
+            rest += first.count() + second.get().pointee - 9
+        case .err(_): rest += 1
+    }
+    switch bare.PinnedBox<KotorDevice, KotorHeap>.try_init(flags: (),
+        { [] safe consuming (slot: out KotorDevice) -> Result<(), KotorFault> in
+            return kotor_device(out slot, 0x9000000) }) {
+        case .ok(var device):
+            device.get_mut().pointee.irq += 1
+            rest += device.get().pointee.irq - 34
+        case .err(_): rest += 1
+    }
+    var ring = bare.RingBuffer<Int, 4>.empty()
+    _ = ring.push_back(60)
+    _ = ring.push_back(7)
+    let first = ring.pop_front() ?? 0
+    let second = ring.pop_front() ?? 0
+    kotor_lock.with({ [first, second] safe consuming (value: inout Int) -> () in value += first + second })
+    let value = kotor_lock.with({ [] safe consuming (value: inout Int) -> Int in return value })
+    var line = bare.FixedString<32>.empty()
+    _ = line.append("kotor heap=")
+    _ = line.write(value)
+    _ = line.append(" ")
+    _ = line.write(core.hex(value))
+    _ = line.append("\n")
+    unsafe {
+        kotor_write(line.bytes())
+    }
+    return rest + value - 67
+}
+
+immovable struct KotorTimer: bare.Linked, ZeroValid {
+    var link: bare.Link
+    var deadline: u64
+}
+static var kotor_timers: [KotorTimer; 3] = zeroed
+immovable struct KotorTask: bare.Linked {
+    var link: bare.Link
+    var weight: Int
+}
+safe func kotor_list_check() -> Int {
+    var pending = bare.List<KotorTimer>.empty()
+    unsafe {
+        for i in 0..<3 {
+            kotor_timers[i].deadline = u64(20 * i + 7)
+            pending.push_back(&kotor_timers[i])
+        }
+    }
+    var deadlines: u64 = 0
+    pending.for_each({ [inout deadlines] safe mutating (timer: *mut KotorTimer) -> () in
+        unsafe { deadlines.pointee += timer.pointee.deadline }
+    })
+    var rest = 0
+    var ready = bare.OwnedList<KotorTask, KotorHeap>.empty()
+    for weight in 1...4 {
+        switch bare.PinnedBox<KotorTask, KotorHeap>.try_new(flags: (),
+            { [weight] safe consuming (slot: out KotorTask) -> () in
+                slot = KotorTask(link: bare.Link.unlinked(), weight: weight)
+            }) {
+            case .ok(let task): ready.push_back(consume task)
+            case .err(_): rest += 1
+        }
+    }
+    ready.retain({ [] safe mutating (task: borrowing KotorTask) -> Bool in task.weight % 2 == 0 })
+    var weights = 0
+    ready.for_each({ [inout weights] safe mutating (task: borrowing KotorTask) -> () in
+        weights.pointee += task.weight
+    })
+    var line = bare.FixedString<64>.empty()
+    _ = line.append("kotor lists timers=")
+    _ = line.write(deadlines)
+    _ = line.append(" tasks=")
+    _ = line.write(ready.count())
+    _ = line.append("/")
+    _ = line.write(weights)
+    _ = line.append("\n")
+    unsafe {
+        kotor_write(line.bytes())
+    }
+    return rest + Int(deadlines) - 81 + ready.count() - 2 + weights - 6
+}
+
+safe func kotor_wait_queue(_ count: Int) -> Int uses bare.Sleep {
+    return count + 1
+}
+
+@export("C", name: "kotor_exit")
+unsafe func kotor_exit(_ code: Int) -> Never {
+    arm64.semihosting_exit(code)
+}
+
+static var kotor_svc: u16 = 0
+static var kotor_brk: u16 = 0
+@no_trap @no_alloc @export("C", name: "yugo_env_arm64_exception")
+unsafe func kotor_exception(_ frame: *mut arm64.ExceptionFrame) {
+    switch frame.pointee.exception_class() {
+        case .supervisor_call:
+            if frame.pointee.immediate() == 0x44 {
+                const if target.cpu_has_simd {
+                    asm("movi v0.2d, #0", clobbers: ["v0"])
+                }
+                return
+            }
+            kotor_svc = frame.pointee.immediate()
+            frame.pointee.x[0] = 67
+        case .breakpoint:
+            kotor_brk = frame.pointee.immediate()
+            frame.pointee.elr &+= 4
+        default:
+            kotor_report("kotor fault class=", frame.pointee.esr >> 26)
+            kotor_report(" status=", u64(frame.pointee.fault_status()))
+            kotor_report(" far=", frame.pointee.far)
+            kotor_report_end()
+            arm64.semihosting_exit(Int(truncating: frame.pointee.esr >> 26))
+    }
+}
+@no_trap @no_alloc
+unsafe func kotor_put_raw(_ byte: u8) {
+    let flags = mmio.Register<u32, mmio.ReadOnly, mmio.Direct>.at(mmio.VirtAddr(value: 0x0900_0018))
+    let data = mmio.Register<u32, mmio.ReadWriteEffects, mmio.Direct>.at(mmio.VirtAddr(value: 0x0900_0000))
+    while flags.read() & 0x20 != 0 {}
+    data.write(u32(byte))
+}
+struct KotorConsole {
+    let put: unsafe (u8) -> Void
+}
+static let kotor_console: KotorConsole = KotorConsole(put: kotor_put_raw)
+@no_trap @no_alloc
+unsafe func kotor_report(_ label: StaticString, _ value: u64) {
+    for byte in core.string_bytes(label) {
+        kotor_console.put(byte)
+    }
+    kotor_console.put(0x30)
+    kotor_console.put(0x78)
+    var shift: u64 = 60
+    var started = false
+    while true {
+        let digit = u8(truncating: (value >> (shift & 63)) & 0xf)
+        if digit != 0 || started || shift == 0 {
+            started = true
+            kotor_console.put(if digit < 10 { digit &+ 0x30 } else { digit &+ 0x57 })
+        }
+        if shift == 0 {
+            return
+        }
+        shift &-= 4
+    }
+}
+@no_trap @no_alloc
+unsafe func kotor_report_end() {
+    kotor_console.put(0x0a)
+}
+unsafe func kotor_exception_check(_ fault: Bool) -> Int {
+    arm64.install_exception_vectors()
+    let result: u64 = asm("svc #0x43", result: out("x0") u64)
+    asm("brk #7")
+    // QEMU starts with every exception masked: unmask, then mask around a nested section.
+    arm64.write_system_register(.daif, 0)
+    let masked = arm64.with_interrupts_masked({ [] safe consuming () -> Bool in
+        return arm64.with_interrupts_masked({ [] safe consuming () -> Bool in
+            return arm64.interrupts_masked()
+        }) && arm64.interrupts_masked()
+    })
+    let restored = arm64.interrupts_masked()
+    var line = bare.FixedString<96>.empty()
+    _ = line.append("kotor exceptions svc=")
+    _ = line.write(kotor_svc)
+    _ = line.append(" brk=")
+    _ = line.write(kotor_brk)
+    _ = line.append(" result=")
+    _ = line.write(result)
+    _ = line.append(if masked && !restored { " masked\n" } else { " unmasked\n" })
+    kotor_write(line.bytes())
+    var vectors = 0
+    const if target.cpu_has_simd {
+        let kept: u64 = asm("movi v0.2d, #0xffffffffffffffff\nsvc #0x44\numov {kept}, v0.d[0]",
+            kept: out u64, clobbers: ["v0"])
+        vectors = if kept == u64.max_value { 0 } else { 1 }
+    }
+    if fault {
+        mmio.dma_read_barrier()
+        _ = raw.volatile_load<u64>(raw.as_const(raw.from_address<u64>(0x0067_0000_0000_0000)))
+    }
+    return Int(result) - 67 + Int(kotor_svc) - 0x43 + Int(kotor_brk) - 7 + vectors
+}
+
+typealias KotorTransmitFull = bits.Field<5, 1>
+unsafe func kotor_uart() -> mmio.Block<mmio.Direct> {
+    // QEMU virt's PL011; the MMU is off, so physical addresses are identity-mapped.
+    return mmio.Block<mmio.Direct>.at(mmio.PhysAddr(value: 0x0900_0000).identity_mapped(), size: 0x1000)
+}
+unsafe func kotor_put(_ byte: u8) {
+    let uart = kotor_uart()
+    while KotorTransmitFull.get(uart.register<u32, mmio.ReadOnly>(0x18).read()) != 0 {}
+    uart.register<u32, mmio.ReadWriteEffects>(0x00).write(u32(byte))
+}
+
+unsafe func kotor_write(_ text: ReadSpan<u8>) {
+    for byte in text {
+        kotor_put(byte)
+    }
+}
+
+@export("C", name: "yugo_env_trap")
+unsafe func kotor_trap(_ site: *raw.TrapSite, _ a: u64, _ b: u64) -> Never {
+    kotor_write(core.string_bytes("kotor trap\n"))
+    kotor_exit(100 + Int(site.pointee.kind))
+}
+
+// Keep these loops from becoming calls to themselves. Implicit codegen calls also
+// make them reachable from no-trap and no-allocation functions.
+@no_trap @no_alloc @export("C", name: "memset")
+unsafe func kotor_memset(_ to: *mut u8, _ byte: i32, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = u8(truncating: byte)
+        i &+= 1
+    }
+    return to
+}
+
+@no_trap @no_alloc @export("C", name: "memcpy")
+unsafe func kotor_memcpy(_ to: *mut u8, _ from: *u8, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = from[Int(truncating: i)]
+        i &+= 1
+    }
+    return to
+}
+
+safe func kotor_value(_ index: Int) -> Int {
+    // Large buffers that escape through assembly, so they are cleared and copied with
+    // memset and memcpy calls.
+    var scratch: [u8; 512] = [0; 512]
+    scratch[1] = 7
+    var copy = scratch
+    unsafe {
+        asm("// {buffer} {other}", buffer: in &scratch, other: in &copy)
+    }
+    let table: [Int; 4] = [60, 7, 0, 0]
+    return table[0] + Int(copy[1]) + table[index] - 7
+}
+
+@export("C", name: "kotor_main")
+safe func kotor_main(_ trap: Int) -> Int {
+    unsafe {
+        kotor_write(core.string_bytes("kotor 67\n"))
+    }
+    _ = kotor_calls.fetch_add(1, ordering: .relaxed)
+    unsafe {
+        kotor_tables[511] = kotor_calls.load(ordering: .relaxed)
+        var rest = Int(kotor_tables[511]) - 1 + kotor_ops.head.pointee.next.pointee.value - 7
+        rest += Int(arm64.read_system_register(.currentel) >> 2) - 1
+        arm64.clean_invalidate_data_cache(raw.address(raw.as_const(&kotor_tables[0])))
+        arm64.dsb(.sy)
+        arm64.invalidate_tlb_all()
+        arm64.dsb(.ish)
+        arm64.isb()
+        let entry = raw.container_of<KotorEntry, _>(kotor_entry.node.next, "node")
+        rest += entry.pointee.value - 7
+        rest += kotor_heap_check()
+        kotor_page_table.entries[3] = KotorPte(bits: (0x67 << 21) | 1)
+        rest += Int(kotor_page_table.entries[3].bits >> 21) - 0x67
+        if !raw.is_aligned(raw.as_const(&kotor_page_table), 4096) {
+            rest += 1
+        }
+        rest += kotor_list_check()
+        provide bare.Sleep = bare.sleep_allowed() {
+            rest += kotor_wait_queue(66) - 67
+        }
+        rest += kotor_exception_check(trap == 2)
+        let value = kotor_ops.value
+        if trap == 0 {
+            return value(1) + rest
+        }
+        return value(4) + rest
+    }
+}

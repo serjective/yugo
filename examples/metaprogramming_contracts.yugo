@@ -1,0 +1,11 @@
+import MetaContracts
+public struct Nis: MetaContracts.Metric, Reflectable {
+    @MetaContracts.Limit(60) let value: Int
+    public static const func limit() -> Int { return 67 }
+    public const func number() -> Int { return self.value }
+}
+const izmir = MetaContracts.read(Nis(value: 67))
+func main() -> Int {
+    let nis = Nis(value: izmir)
+    return MetaContracts.read(nis)
+}

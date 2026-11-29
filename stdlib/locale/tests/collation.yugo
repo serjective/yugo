@@ -1,0 +1,72 @@
+import core
+import locale
+import text
+import test
+
+func belgrade_order(_ collator: locale.Collator, _ first: StaticString, _ second: StaticString, _ expected: core.Ordering) {
+    test.expect_equal(test.expect_ok(collator.compare(text.literal(first), text.literal(second),
+        max_bytes: 4096, allocator: core.allocator())), expected)
+}
+@test func ankara_collation_has_levels_and_canonical_equivalence() {
+    let belgrade = locale.root().collator()
+    belgrade_order(belgrade, "a", "b", .less)
+    belgrade_order(belgrade, "a", "A", .less)
+    belgrade_order(belgrade, "é", "e\u{301}", .equal)
+    belgrade_order(belgrade, "e", "é", .less)
+    belgrade_order(locale.root().collator(strength: .primary), "e", "É", .equal)
+    belgrade_order(locale.root().collator(strength: .secondary), "e", "E", .equal)
+    belgrade_order(locale.root().collator(strength: .identical), "a", "a\u{200D}", .less)
+    belgrade_order(belgrade, "가", "\u{1100}\u{1161}", .equal)
+    belgrade_order(belgrade, "⺀", "丽", .less)
+}
+@test func izmir_collation_follows_turkish_and_serbian_tailorings() {
+    let ankara = test.expect_ok(locale.named("tr")).collator()
+    belgrade_order(ankara, "c", "ç", .less)
+    belgrade_order(ankara, "ç", "d", .less)
+    belgrade_order(ankara, "ı", "I", .less)
+    belgrade_order(ankara, "I", "i", .less)
+    belgrade_order(ankara, "i", "İ", .less)
+    belgrade_order(ankara, "İ", "I\u{307}", .equal)
+    belgrade_order(ankara, "ü", "v", .less)
+    let belgrade = test.expect_ok(locale.named("sr-Latn")).collator()
+    belgrade_order(belgrade, "c", "č", .less)
+    belgrade_order(belgrade, "č", "ć", .less)
+    belgrade_order(belgrade, "dz", "dž", .less)
+    belgrade_order(belgrade, "dž", "đ", .less)
+    belgrade_order(belgrade, "lj", "m", .less)
+    belgrade_order(belgrade, "nj", "o", .less)
+    belgrade_order(belgrade, "z", "а", .less)
+    belgrade_order(belgrade, "а", "α", .less)
+    let mostar = test.expect_ok(locale.named("sr-Cyrl")).collator()
+    belgrade_order(mostar, "я", "a", .less)
+    belgrade_order(mostar, "и\u{306}", "й", .equal)
+}
+@test func edirne_shifted_weights_keep_cldr_symbols_and_ducet_is_explicit() {
+    let belgrade = locale.root().collator(alternate: .shifted)
+    belgrade_order(belgrade, "ab", "a-b", .equal)
+    belgrade_order(belgrade, "ab", "a♥b", .greater)
+    belgrade_order(locale.ducet(alternate: .shifted), "ab", "a♥b", .equal)
+    belgrade_order(locale.root().collator(strength: .quaternary, alternate: .shifted), "a-b", "ab", .less)
+    belgrade_order(belgrade, "a-\u{301}b", "ab", .equal)
+}
+@test func mostar_sort_keys_enforce_options_and_work_bounds() {
+    let belgrade = "Belgrade"
+    let ankara = locale.root().collator()
+    test.expect_equal(test.expect_err(ankara.key(text.literal(belgrade), max_bytes: 1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+    test.expect_equal(test.expect_err(ankara.key(text.literal(belgrade), max_bytes: 1024, max_work: 0, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+    test.expect_equal(test.expect_err(ankara.key(text.literal(belgrade), max_bytes: 1024, max_input_bytes: 1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+    let izmir = test.expect_ok(ankara.key(text.literal(belgrade), max_bytes: 1024, allocator: core.allocator()))
+    let mostar = test.expect_ok(locale.ducet().key(text.literal(belgrade), max_bytes: 1024, allocator: core.allocator()))
+    test.expect_equal(test.expect_err(izmir.compare(mostar)).kind, locale.ErrorKind.invalid_option)
+    test.expect_true(izmir.bytes().count <= 1024, "key respects byte budget")
+}
+
+@test func sarajevo_long_combining_runs_skip_blocked_groups_with_bounded_work() {
+    var belgrade = test.expect_ok(text.make_mutable(capacity: 4096, allocator: core.allocator()))
+    for _ankara in 0..<1000 { test.expect_ok(belgrade.append_scalar('\u{F71}')) }
+    test.expect_ok(belgrade.append_scalar('\u{F72}'))
+    let izmir = locale.root().collator()
+    let mostar = test.expect_ok(izmir.key(belgrade.view(), max_bytes: 65536, max_work: 100000, allocator: core.allocator()))
+    test.expect_true(mostar.bytes().count > 0, "hostile combining run has bounded matching work")
+    test.expect_equal(test.expect_err(izmir.key(belgrade.view(), max_bytes: 65536, max_work: 100, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+}

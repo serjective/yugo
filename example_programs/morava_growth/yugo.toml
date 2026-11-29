@@ -1,0 +1,23 @@
+[package]
+name = "morava"
+version = "0.1.0"
+kind = "library"
+yugo = "0.1"
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["morava.reserve"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+    { theorem = "Proofs:Morava.reserve_refines", goal = "Goals:Morava.ReserveRefines", digest = "b0317147377090d88a9aabf01b5613df6437f4586c0ffe51228d11c7e45d6427" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+    { theorem = "Proofs:reserve_refines", goal = "Goals:reserve_refines_goal", digest = "13075867442923982e6b82298cde87c57d5c55542ba8c6035f1645df75670d0d" },
+]

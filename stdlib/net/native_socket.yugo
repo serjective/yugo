@@ -1,0 +1,238 @@
+import core
+import raw
+import system
+
+@repr("C") struct NativeSocketAddress {
+    var kind: u32
+    var port: u16
+    var reserved: u16
+    var scope: u32
+    var length: u32
+    var bytes: [u8; 112]
+}
+@repr("C") struct NativeSocketReceive { var source: NativeSocketAddress; var truncated: i32; var reserved: i32 }
+@repr("C") struct NativeSocketPair { var first: Int; var second: Int }
+@extern("C") unsafe func _yugo_sys_socket_pair(_ kind: i32, _ output: *mut NativeSocketPair) -> i32
+@extern("C") unsafe func _yugo_sys_socket_buffer(_ descriptor: Int, _ receive: i32, _ requested: i32) -> Int
+@extern("C") unsafe func _yugo_sys_socket_open(_ family: i32, _ kind: i32) -> Int
+@extern("C") unsafe func _yugo_sys_socket_control(_ descriptor: Int, _ operation: i32, _ value: i32, _ address: *NativeSocketAddress, _ output: *mut NativeSocketAddress) -> i32
+@extern("C") unsafe func _yugo_sys_socket_accept(_ descriptor: Int, _ peer: *mut NativeSocketAddress) -> Int
+@extern("C") unsafe func _yugo_sys_socket_send(_ descriptor: Int, _ bytes: *u8, _ count: Int, _ destination: *NativeSocketAddress) -> Int
+@extern("C") unsafe func _yugo_sys_socket_receive(_ descriptor: Int, _ bytes: *mut Void, _ capacity: Int, _ datagram: i32, _ output: *mut NativeSocketReceive) -> Int
+@extern("C") unsafe func _yugo_sys_socket_wait(_ descriptor: Int, _ events: i32, _ timeout: Int) -> i32
+
+@extern("C") unsafe func _yugo_sys_socket_send_vectored(_ descriptor: Int, _ vectors: *system.IoVector, _ count: Int, _ destination: *NativeSocketAddress) -> Int
+@extern("C") unsafe func _yugo_sys_socket_receive_vectored(_ descriptor: Int, _ vectors: *system.IoVector, _ count: Int, _ datagram: i32, _ output: *mut NativeSocketReceive) -> Int
+
+@repr("C") struct NativeDescriptorReceive { var descriptor: Int; var truncated: i32; var reserved: i32 }
+@extern("C") unsafe func _yugo_sys_socket_send_descriptor(_ socket: Int, _ descriptor: Int, _ bytes: *u8, _ count: Int) -> Int
+@extern("C") unsafe func _yugo_sys_socket_receive_descriptor(_ socket: Int, _ bytes: *mut u8, _ count: Int, _ output: *mut NativeDescriptorReceive) -> Int
+public struct ReceivedDescriptor {
+    public let count: Int
+    public let truncated: Bool
+    private var descriptor_: Optional<system.OwnedDescriptor>
+    public mutating func take_descriptor() -> Optional<system.OwnedDescriptor> {
+        return core.replace(&self.descriptor_, .none)
+    }
+}
+
+func empty_socket_address() -> NativeSocketAddress { return NativeSocketAddress(kind: 0, port: 0, reserved: 0, scope: 0, length: 0, bytes: [0; 112]) }
+func socket_status(_ code: i32) -> Result<(), system.Error> {
+    if code != 0 { return .err(system.native_error(Int(code))) }
+    return .ok(())
+}
+func socket_amount(_ amount: Int) -> Result<Int, system.Error> {
+    if amount < 0 { return .err(system.native_error(-amount)) }
+    return .ok(amount)
+}
+func socket_native_address(_ address: SocketAddress) -> NativeSocketAddress {
+    var result = empty_socket_address()
+    switch address {
+        case .ip(let endpoint):
+            switch endpoint {
+                case .v4(let endpoint):
+                    result.kind = 1; result.port = endpoint.port; result.length = 4
+                    for i in 0..<4 { result.bytes[i] = endpoint.address.octets[i] }
+                case .v6(let endpoint):
+                    result.kind = 2; result.port = endpoint.port; result.scope = endpoint.scope; result.length = 16
+                    for i in 0..<16 { result.bytes[i] = endpoint.address.octets[i] }
+            }
+        case .unix(let path):
+            result.kind = 3; result.length = u32(path.count())
+            let bytes = path.bytes()
+            for i in 0..<path.count() { result.bytes[i] = bytes[i] }
+    }
+    return result
+}
+func socket_portable_address(_ address: NativeSocketAddress) -> Result<SocketAddress, system.Error> {
+    if address.kind == 1 && address.length == 4 {
+        var bytes: [u8; 4] = [0; 4]
+        for i in 0..<4 { bytes[i] = address.bytes[i] }
+        return .ok(.ip(.v4(Ipv4Endpoint(address: Ipv4Address(octets: bytes), port: address.port))))
+    }
+    if address.kind == 2 && address.length == 16 {
+        var bytes: [u8; 16] = [0; 16]
+        for i in 0..<16 { bytes[i] = address.bytes[i] }
+        return .ok(.ip(.v6(Ipv6Endpoint(address: Ipv6Address(octets: bytes), port: address.port, scope: address.scope))))
+    }
+    if address.kind == 3 && address.length <= 103 {
+        var bytes: [u8; 103] = [0; 103]
+        for i in 0..<Int(address.length) { bytes[i] = address.bytes[i] }
+        return .ok(.unix(unix_address_value(bytes, Int(address.length))))
+    }
+    return .err(net_error(.invalid))
+}
+func native_socket(family: SocketFamily, kind: SocketType, allocator: borrowing Allocator) -> Result<Socket, system.Error> {
+    var native_family: i32 = 1
+    switch family { case .ipv4: native_family = 1; case .ipv6: native_family = 2; case .unix: native_family = 3 }
+    var native_type: i32 = 1
+    if kind == .datagram { native_type = 2 }
+    switch core.try_unique(NativeSocket(descriptor: -1), allocator: allocator) {
+        case .err(_): return .err(net_error(.allocation))
+        case .ok(var owner):
+            unsafe { owner.pointee.descriptor = socket_amount(_yugo_sys_socket_open(native_family, native_type))? }
+            return .ok(socket_from_owner(Unique<any SocketBackend & Send>(consume owner)))
+    }
+}
+struct NativeSocket: SocketBackend {
+    unsafe mutating func try_send_descriptor(_ descriptor: Int, payload: ReadSpan<u8>) -> Result<Int, system.Error> {
+        if payload.count == 0 { return .err(net_error(.invalid)) }
+        let count = socket_amount(_yugo_sys_socket_send_descriptor(self.descriptor, descriptor, &payload[0], payload.count))?
+        if count > payload.count { return .err(net_error(.invalid)) }
+        return .ok(count)
+    }
+    mutating func try_receive_descriptor(_ bytes: WriteSpan<u8>) -> Result<ReceivedDescriptor, system.Error> {
+        if !system.native_descriptors_supported() { return .err(net_error(.unsupported)) }
+        if bytes.count == 0 { return .err(net_error(.invalid)) }
+        var output = NativeDescriptorReceive(descriptor: -1, truncated: 0, reserved: 0)
+        unsafe {
+            let count = socket_amount(_yugo_sys_socket_receive_descriptor(self.descriptor, &bytes[0], bytes.count, &output))?
+            if count > bytes.count || output.reserved != 0 || output.truncated < 0 || output.truncated > 1 ||
+                (count == 0 && output.descriptor != -1) || (count > 0 && (output.descriptor < 3 || output.descriptor > 2147483647)) {
+                if output.descriptor >= 0 { _ = system.close(output.descriptor) }
+                return .err(net_error(.invalid))
+            }
+            var descriptor: Optional<system.OwnedDescriptor> = .none
+            if output.descriptor >= 0 { descriptor = .some(system.adopt_owned_descriptor(output.descriptor)?) }
+            return .ok(ReceivedDescriptor(count: count, truncated: output.truncated != 0, descriptor_: consume descriptor))
+        }
+    }
+    mutating func try_send_vectored(_ buffers: borrowing system.IoSlices, destination: Optional<SocketAddress>) -> Result<Int, system.Error> {
+        var address = empty_socket_address()
+        if let target = destination { address = socket_native_address(target) }
+        unsafe {
+            let vectors = buffers.native_vectors()
+            let count = socket_amount(_yugo_sys_socket_send_vectored(self.descriptor, &vectors[0], buffers.count(), raw.as_const(&address)))?
+            if count > buffers.remaining() { return .err(net_error(.invalid)) }
+            return .ok(count)
+        }
+    }
+    mutating func try_receive_vectored(_ buffers: borrowing system.IoSlicesMut, datagram: Bool) -> Result<Received, system.Error> {
+        var output = NativeSocketReceive(source: empty_socket_address(), truncated: 0, reserved: 0)
+        let mode: i32 = if datagram { 1 } else { 0 }
+        var count = 0
+        unsafe {
+            let vectors = buffers.native_vectors()
+            count = socket_amount(_yugo_sys_socket_receive_vectored(self.descriptor, &vectors[0], buffers.count(), mode, &output))?
+        }
+        if count > buffers.remaining() { return .err(net_error(.invalid)) }
+        var source: Optional<SocketAddress> = .none
+        if datagram { source = .some(socket_portable_address(output.source)?) }
+        return .ok(Received(count: count, source: source, truncated: output.truncated != 0))
+    }
+    mutating func buffer_size(_ buffer: SocketBuffer, requested: Int) -> Result<Int, system.Error> {
+        if requested < 0 || requested > 2147483647 { return .err(net_error(.invalid)) }
+        let receive: i32 = if buffer == .receive { 1 } else { 0 }
+        unsafe { return socket_amount(_yugo_sys_socket_buffer(self.descriptor, receive, i32(requested))) }
+    }
+    unsafe func native_descriptor() -> Result<Int, system.Error> {
+        if self.descriptor < 0 { return .err(net_error(.bad_descriptor)) }
+        return .ok(self.descriptor)
+    }
+    unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
+        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        if self.descriptor < 0 { return .err(net_error(.bad_descriptor)) }
+        return reactor.watch_descriptor(self.descriptor, readable: readable, writable: writable, deadline: deadline)
+    }
+    var descriptor: Int
+    deinit { if self.descriptor >= 0 { unsafe { _ = system.close(self.descriptor) } } }
+    func control(_ operation: i32, _ value: i32, _ address: NativeSocketAddress) -> Result<NativeSocketAddress, system.Error> {
+        var output = empty_socket_address()
+        unsafe { socket_status(_yugo_sys_socket_control(self.descriptor, operation, value, &address, &output))? }
+        return .ok(output)
+    }
+    mutating func bind(_ address: SocketAddress) -> Result<(), system.Error> {
+        _ = self.control(1, 0, socket_native_address(address))?
+        return .ok(())
+    }
+    mutating func try_connect(_ address: SocketAddress) -> Result<(), system.Error> {
+        _ = self.control(2, 0, socket_native_address(address))?
+        return .ok(())
+    }
+    mutating func finish_connect() -> Result<(), system.Error> { _ = self.control(10, 0, empty_socket_address())?; return .ok(()) }
+    mutating func listen(backlog: Int) -> Result<(), system.Error> {
+        if backlog <= 0 || backlog > 65535 { return .err(net_error(.invalid)) }
+        _ = self.control(3, i32(backlog), empty_socket_address())?
+        return .ok(())
+    }
+    mutating func try_accept(allocator: borrowing Allocator) -> Result<AcceptedSocket, system.Error> {
+        switch core.try_unique(NativeSocket(descriptor: -1), allocator: allocator) {
+            case .err(_): return .err(net_error(.allocation))
+            case .ok(var owner):
+                var peer = empty_socket_address()
+                unsafe { owner.pointee.descriptor = socket_amount(_yugo_sys_socket_accept(self.descriptor, &peer))? }
+                let address = socket_portable_address(peer)?
+                return .ok(AcceptedSocket(socket: socket_from_owner(Unique<any SocketBackend & Send>(consume owner)), peer: address))
+        }
+    }
+    mutating func try_send(_ bytes: ReadSpan<u8>, destination: Optional<SocketAddress>) -> Result<Int, system.Error> {
+        var target = empty_socket_address()
+        switch destination { case .none: {}; case .some(let address): target = socket_native_address(address) }
+        var pointer: *u8 = nil
+        unsafe { if bytes.count > 0 { pointer = &bytes[0] } }
+        let address = target
+        unsafe { return socket_amount(_yugo_sys_socket_send(self.descriptor, pointer, bytes.count, &address)) }
+    }
+    mutating func try_receive(_ bytes: WriteSpan<u8>, datagram: Bool) -> Result<Received, system.Error> {
+        var pointer: *mut Void = nil
+        unsafe { if bytes.count > 0 { pointer = raw.erase(&bytes[0]) } }
+        var mode: i32 = 0
+        if datagram { mode = 1 }
+        var output = NativeSocketReceive(source: empty_socket_address(), truncated: 0, reserved: 0)
+        var count = 0
+        unsafe { count = socket_amount(_yugo_sys_socket_receive(self.descriptor, pointer, bytes.count, mode, &output))? }
+        var source: Optional<SocketAddress> = .none
+        if datagram { source = .some(socket_portable_address(output.source)?) }
+        return .ok(Received(count: count, source: source, truncated: output.truncated != 0))
+    }
+    mutating func shutdown(_ direction: Shutdown) -> Result<(), system.Error> {
+        var value: i32 = 0
+        switch direction { case .read: value = 0; case .write: value = 1; case .both: value = 2 }
+        _ = self.control(4, value, empty_socket_address())?
+        return .ok(())
+    }
+    mutating func set_option(_ option: SocketOption, enabled: Bool) -> Result<(), system.Error> {
+        var operation: i32 = 5
+        switch option { case .reuse_address: operation = 5; case .no_delay: operation = 6; case .ipv6_only: operation = 7 }
+        var value: i32 = 0
+        if enabled { value = 1 }
+        _ = self.control(operation, value, empty_socket_address())?
+        return .ok(())
+    }
+    func local_address() -> Result<SocketAddress, system.Error> { return socket_portable_address(self.control(8, 0, empty_socket_address())?) }
+    func peer_address() -> Result<SocketAddress, system.Error> { return socket_portable_address(self.control(9, 0, empty_socket_address())?) }
+    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<Readiness, system.Error> {
+        var events: i32 = 0
+        if readable { events += 1 }
+        if writable { events += 2 }
+        var result = 0
+        unsafe { result = socket_amount(Int(_yugo_sys_socket_wait(self.descriptor, events, timeout_nanoseconds)))? }
+        return .ok(Readiness(readable: result % 2 == 1, writable: result >= 2))
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if self.descriptor < 0 { return .err(net_error(.bad_descriptor)) }
+        let descriptor = self.descriptor
+        self.descriptor = -1
+        unsafe { return system.close(descriptor) }
+    }
+}

@@ -1,0 +1,47 @@
+import core
+import raw
+
+@repr("C") struct NativeTime { var seconds: Int; var nanoseconds: Int }
+public struct Time: core.Equatable, core.Comparable, core.Format { public let seconds: Int; public let nanoseconds: Int }
+@extern("C") unsafe func _yugo_sys_time(_ clock: i32, _ output: *mut NativeTime) -> i32
+@extern("C") unsafe func _yugo_sys_sleep(_ seconds: Int, _ nanoseconds: Int) -> i32
+@extern("C") unsafe func _yugo_sys_random(_ data: *mut Void, _ count: UInt) -> i32
+@extern("C") unsafe func _yugo_sys_pid() -> Int
+@extern("C") unsafe func _yugo_sys_exit(_ code: i32)
+@extern("C") unsafe func _yugo_sys_process_count(_ environment: i32) -> Int
+@extern("C") unsafe func _yugo_sys_process_bytes(_ environment: i32, _ index: Int, _ data: *mut Void, _ capacity: Int) -> Int
+func time(_ clock: i32) -> Result<Time, Error> {
+    var value = NativeTime(seconds: 0, nanoseconds: 0)
+    var code: i32 = 0
+    unsafe { code = _yugo_sys_time(clock, &value) }
+    if code != 0 { return .err(native_error(Int(code))) }
+    return .ok(Time(seconds: value.seconds, nanoseconds: value.nanoseconds))
+}
+func process_entries(_ environment: i32, _ allocator: borrowing Allocator) -> Result<core.Array<core.Array<u8>>, Error> {
+    var count = 0
+    unsafe { count = _yugo_sys_process_count(environment) }
+    if count == -1 { return .err(Error(kind: .unavailable, native_code: 0)) }
+    if count < 0 { return .err(native_error(-count)) }
+    switch core.try_buffer<core.Array<u8>>(capacity: count, allocator: allocator) {
+    case .none: return .err(allocation())
+    case .some(var entries):
+        for index in 0..<count {
+            var size = 0
+            unsafe { size = _yugo_sys_process_bytes(environment, index, nil, 0) }
+            if size < 0 { return .err(native_error(-size)) }
+            switch core.try_buffer<u8>(capacity: size, allocator: allocator) {
+            case .none: return .err(allocation())
+            case .some(var bytes):
+                if !core.try_resize_buffer(&bytes, count: size, fill: u8(0)) { return .err(allocation()) }
+                if size != 0 {
+                    let view = bytes.mutable_span()
+                    var copied = 0
+                    unsafe { copied = _yugo_sys_process_bytes(environment, index, raw.erase(&view[0]), size) }
+                    if copied < 0 { return .err(native_error(-copied)) }
+                }
+                entries.append(core.freeze(consume bytes))
+            }
+        }
+        return .ok(core.freeze(consume entries))
+    }
+}

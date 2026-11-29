@@ -1,0 +1,63 @@
+import builtin
+
+public protocol Iterable {
+    associatedtype Element
+    associatedtype Cursor
+    func make_cursor() -> Self.Cursor
+    func next(_ cursor: inout Self.Cursor) -> Optional<Ref<Self.Element>> from self
+}
+public protocol MutableIterable: Iterable {
+    associatedtype MutableElement
+    mutating func next_mut(_ cursor: inout Self.Cursor) -> Optional<MutRef<Self.MutableElement>> from self
+}
+public protocol Iterator {
+    associatedtype Element: ?Owned
+    mutating func next() -> Optional<Self.Element> from self
+    // An overridden step must consume at most one source step; a rejected element returns
+    // some(none) so adapter chains stay within one consuming loop.
+    mutating func step() -> Optional<Optional<Self.Element>> from self {
+        if let value = self.next() { return .some(.some(consume value)) }
+        return .none
+    }
+}
+// Results borrow readonly data captured by the iterator, never the iterator's own
+// storage. They remain usable across next(), moves and cleanup of the iterator.
+public protocol ViewIterator: Iterator {}
+public protocol ConsumingIterable where Self.OwnedIterator.Element == Self.Element {
+    associatedtype Element
+    associatedtype OwnedIterator: Iterator
+    static func into_iter(_ value: Self) -> Self.OwnedIterator
+}
+public func into_iter<C: ConsumingIterable>(_ value: C) -> C.OwnedIterator {
+    return C.into_iter(consume value)
+}
+
+// A fixed array's inline ownership moves into suppressed storage. Only the
+// unvisited suffix remains live, including on break/return/error cleanup.
+public struct FixedArrayIterator<T, const N: Int>: Iterator {
+    public typealias Element = T
+    private var data_: Manual<[T; N]>
+    private var cursor_: Int
+    public mutating func next() -> Optional<T> {
+        if self.cursor_ == N { return .none }
+        let index = self.cursor_
+        self.cursor_ += 1
+        unsafe {
+            let pointer = builtin.raw_cast<[T; N], T>(builtin.raw_manual_pointer<[T; N]>(&self.data_))
+            return .some(builtin.raw_take<T>(builtin.raw_offset<T>(pointer, index)))
+        }
+    }
+    deinit {
+        var index = N
+        while index > self.cursor_ {
+            index -= 1
+            unsafe {
+                let pointer = builtin.raw_cast<[T; N], T>(builtin.raw_manual_pointer<[T; N]>(&self.data_))
+                builtin.raw_destroy<T>(builtin.raw_offset<T>(pointer, index))
+            }
+        }
+    }
+}
+public func array_into_iter<T, const N: Int>(_ value: [T; N]) -> FixedArrayIterator<T, N> {
+    return FixedArrayIterator<T, N>(data_: builtin.raw_manual<[T; N]>(consume value), cursor_: 0)
+}

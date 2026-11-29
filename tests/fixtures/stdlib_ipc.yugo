@@ -1,0 +1,108 @@
+import core
+import net
+import system
+
+func belgrade_accept(_ belgrade_listener: inout net.Socket) -> Result<net.AcceptedSocket,
+    system.Error> uses system.Clock {
+    let belgrade_start = system.Clock.monotonic()?
+    while true {
+        switch belgrade_listener.try_accept(allocator: core.allocator()) {
+            case .ok(let belgrade_connection):
+                return .ok(consume belgrade_connection)
+            case .err(let belgrade_error):
+                if belgrade_error.kind != .would_block && belgrade_error.kind != .interrupted {
+                    return .err(belgrade_error)
+                }
+        }
+        assert(system.Clock.monotonic()?.seconds - belgrade_start.seconds < 20)
+        _ = belgrade_listener.wait(
+            readable: true,
+            writable: false,
+            timeout_nanoseconds: 1000000000
+        )?
+    }
+}
+func belgrade_ipc() -> Result<(), system.Error> uses system.Files, system.Environment,
+    system.Process, system.Clock, net.Network {
+    let belgrade_allocator = core.allocator()
+    let belgrade_arguments = system.Environment.arguments(allocator: belgrade_allocator)?
+    system.Files.change_directory(belgrade_arguments[1].span(), allocator: belgrade_allocator)?
+    let belgrade_name = "belgrade.sock"
+    let belgrade_address = net.unix_address(core.string_bytes(belgrade_name))?
+    var belgrade_listener = net.Network.open(
+        family: .unix,
+        kind: .stream,
+        allocator: belgrade_allocator
+    )?
+    belgrade_listener.bind(.unix(belgrade_address))?
+    belgrade_listener.listen()?
+    let belgrade_template = system.command(
+        "belgrade",
+        arguments: ["ipc-client", belgrade_name],
+        allocator: belgrade_allocator
+    )?
+    let belgrade_argv = belgrade_template.arguments.span()
+    let belgrade_empty: [core.Array<u8>; 0] = []
+    let belgrade_command = system.command_bytes(
+        belgrade_arguments[2].span(),
+        arguments: belgrade_argv[1..<3],
+        environment: core.read_span(belgrade_empty),
+        allocator: belgrade_allocator
+    )?
+    var belgrade_child = belgrade_command.spawn(allocator: belgrade_allocator)?
+    var belgrade_connection = belgrade_accept(&belgrade_listener)?
+    var belgrade_shared = system.shared_memory(size: 4096)?
+    var belgrade_mapping = belgrade_shared.map()?
+    unsafe {
+        belgrade_mapping.data().pointee = 67
+    }
+    let belgrade_payload: [u8; 1] = [67]
+    assert(
+        belgrade_connection.socket.try_send_descriptor(
+            belgrade_shared.borrow_descriptor()?,
+            payload: core.read_span(belgrade_payload)
+        )? == 1
+    )
+    belgrade_shared.close()?
+    let belgrade_start = system.Clock.monotonic()?
+    var belgrade_ack: [u8; 1] = [0]
+    while true {
+        switch belgrade_connection.socket.try_receive(core.write_span(&belgrade_ack)) {
+            case .ok(let belgrade_received):
+                assert(belgrade_received.count == 1 && belgrade_ack[0] == 89)
+                break
+            case .err(let belgrade_error):
+                if belgrade_error.kind != .would_block && belgrade_error.kind != .interrupted {
+                    return .err(belgrade_error)
+                }
+        }
+        assert(system.Clock.monotonic()?.seconds - belgrade_start.seconds < 20)
+        _ = belgrade_connection.socket.wait(
+            readable: true,
+            writable: false,
+            timeout_nanoseconds: 1000000000
+        )?
+    }
+    assert(belgrade_child.wait()?.code == 67)
+    unsafe {
+        assert(belgrade_mapping.data().pointee == 89)
+        belgrade_mapping.unmap()?
+    }
+    belgrade_connection.socket.close()?
+    belgrade_listener.close()?
+    let belgrade_directory = system.Files.directory(
+        core.string_bytes("."),
+        allocator: belgrade_allocator
+    )?
+    belgrade_directory.remove(core.string_bytes(belgrade_name), allocator: belgrade_allocator)?
+    return .ok(())
+}
+func main() -> Int {
+    switch belgrade_ipc() {
+        case .ok(_):
+            return 67
+        case .err(let belgrade_error):
+            print(belgrade_error)
+            return 1
+    }
+}

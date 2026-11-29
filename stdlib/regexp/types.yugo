@@ -1,0 +1,277 @@
+import core
+import raw
+import text
+
+public struct Options {
+    public var case_insensitive: Bool = false
+    public var multiline: Bool = false
+    public var dot_matches_newline: Bool = false
+}
+public struct CompileLimits {
+    public var pattern_bytes: Int = 65536
+    public var nesting: Int = 128
+    public var captures: Int = 64
+    public var states: Int = 65536
+    public var memory_bytes: Int = 16777216
+    public var lookbehind_scalars: Int = 255
+}
+public struct MatchLimits {
+    public var work: Int = 10000000
+    public var memory_bytes: Int = 67108864
+    public var output_bytes: Int = 16777216
+}
+public enum ErrorKind: core.Equatable, core.Format {
+    case syntax
+    case unsupported
+    case duplicate_capture
+    case unknown_property
+    case lookbehind_width
+    case capture_in_assertion
+    case compile_limit
+    case allocation
+    case bounds
+    case work_limit
+    case memory_limit
+    case output_limit
+    case replacement
+    case invalid_limits
+    case capture_storage
+}
+public enum ErrorSource: core.Equatable, core.Format {
+    case pattern
+    case input
+    case replacement
+}
+public struct Error: core.Equatable, core.Format {
+    public let kind: ErrorKind
+    public let source: ErrorSource
+    public let range: text.ByteRange
+    public let related: Optional<text.ByteRange> = .none
+    public func code() -> StaticString {
+        switch self.kind {
+            case .syntax:
+                return "RX0001"
+            case .unsupported:
+                return "RX0002"
+            case .duplicate_capture:
+                return "RX0003"
+            case .unknown_property:
+                return "RX0004"
+            case .lookbehind_width:
+                return "RX0005"
+            case .capture_in_assertion:
+                return "RX0006"
+            case .compile_limit:
+                return "RX0007"
+            case .allocation:
+                return "RX0008"
+            case .bounds:
+                return "RX0009"
+            case .work_limit:
+                return "RX0010"
+            case .memory_limit:
+                return "RX0011"
+            case .output_limit:
+                return "RX0012"
+            case .replacement:
+                return "RX0013"
+            case .invalid_limits:
+                return "RX0014"
+            case .capture_storage:
+                return "RX0015"
+        }
+    }
+    public func message() -> StaticString {
+        switch self.kind {
+            case .syntax:
+                return "invalid regexp syntax; check the marked delimiter, escape or quantifier"
+            case .unsupported:
+                return "unsupported construct; use grouping, named captures and regular assertions"
+            case .duplicate_capture:
+                return "capture names must be unique; rename this capture"
+            case .unknown_property:
+                return "unknown Unicode property; use a documented category, script or binary property"
+            case .lookbehind_width:
+                return "lookbehind must have finite scalar width within the configured limit"
+            case .capture_in_assertion:
+                return "lookaround only tests context; move the capture outside the assertion"
+            case .compile_limit:
+                return "pattern compilation exceeds a limit; simplify the pattern or raise the limit"
+            case .allocation:
+                return "allocator refused storage"
+            case .bounds:
+                return "offset must be within the input and on a UTF-8 scalar boundary"
+            case .work_limit:
+                return "matching session exhausted its work budget"
+            case .memory_limit:
+                return "matching session exceeds its scratch memory limit"
+            case .output_limit:
+                return "replacement exceeds its output byte limit"
+            case .replacement:
+                return "invalid replacement; use ${name}, ${0} or $$ with an existing capture"
+            case .invalid_limits:
+                return "limits must be nonnegative and fit the implementation's index arithmetic"
+            case .capture_storage:
+                return "capture storage has the wrong size; restore this matcher's storage or create a new matcher"
+        }
+    }
+    public func describe(allocator: borrowing Allocator) -> Result<text.String, text.Error> {
+        var output = text.make_mutable(capacity: 0, allocator: allocator)?
+        output.append_literal(self.code())?
+        output.append_literal(": ")?
+        output.append_literal(self.message())?
+        output.append_literal(" at ")?
+        output.append_format(self.source)?
+        output.append_literal(" bytes ")?
+        output.append_format(self.range.start)?
+        output.append_literal("..")?
+        output.append_format(self.range.end)?
+        return text.share(consume output)
+    }
+    public func json(allocator: borrowing Allocator) -> Result<text.String, text.Error> {
+        var output = text.make_mutable(capacity: 0, allocator: allocator)?
+        output.append_literal(#"{"code":""#)?
+        output.append_literal(self.code())?
+        output.append_literal(#"","message":""#)?
+        // Messages are static ASCII without JSON metacharacters.
+        output.append_literal(self.message())?
+        output.append_literal(#"","source":""#)?
+        switch self.source {
+            case .pattern:
+                output.append_literal("pattern")?
+            case .input:
+                output.append_literal("input")?
+            case .replacement:
+                output.append_literal("replacement")?
+        }
+        output.append_literal(#"","range":{"start":"#)?
+        output.append_format(self.range.start)?
+        output.append_literal(#", "end":"#)?
+        output.append_format(self.range.end)?
+        output.append_literal(#"},"related":"#)?
+        if let range = self.related {
+            output.append_literal(#"{"start":"#)?
+            output.append_format(range.start)?
+            output.append_literal(#", "end":"#)?
+            output.append_format(range.end)?
+            output.append_literal("}")?
+        } else {
+            output.append_literal("null")?
+        }
+        output.append_literal("}")?
+        return text.share(consume output)
+    }
+}
+public typealias CompileError = Error
+func problem(_ kind: ErrorKind, _ source: ErrorSource, _ start: Int, _ end: Int) -> Error {
+    return Error(kind: kind, source: source, range: text.ByteRange(start: start, end: end))
+}
+
+// Compilation charges every buffer allocation, including old/new storage during growth.
+// The conservative accounting bounds peak storage and allocation work together.
+struct Memory {
+    var remaining: Int
+    mutating func take(_ count: Int, _ size: Int, _ source: ErrorSource) -> Result<(), Error> {
+        if count < 0 || size < 1 || count > self.remaining / size {
+            return .err(
+                problem(
+                    if source ==
+                        .pattern { .compile_limit } else { .memory_limit },
+                    source,
+                    0,
+                    0
+                )
+            )
+        }
+        self.remaining -= count * size
+        return .ok(())
+    }
+}
+func empty_buffer<T>(_ allocator: borrowing Allocator) -> Result<core.Buffer<T>, Error> {
+    if let value = core.try_buffer<T>(capacity: 0, allocator: allocator) {
+        return .ok(consume value)
+    }
+    return .err(problem(.allocation, .pattern, 0, 0))
+}
+func push<T: Copyable>(_ values: inout core.Buffer<T>, _ value: T, _ memory: inout Memory)
+    -> Result<(), Error> {
+    if values.count() == values.capacity() {
+        let capacity = values.capacity()
+        if capacity > Int.max_value / 2 {
+            return .err(problem(.compile_limit, .pattern, 0, 0))
+        }
+        let next = if capacity == 0 { 4 } else { capacity * 2 }
+        memory.take(next, raw.size_of<T>(), .pattern)?
+        if !values.try_reserve(capacity: next) {
+            return .err(problem(.allocation, .pattern, 0, 0))
+        }
+    }
+    switch values.try_append(value) {
+        case .ok(_):
+            return .ok(())
+        case .err(_):
+            return .err(problem(.allocation, .pattern, 0, 0))
+    }
+}
+struct NodeId {
+    let value: Int
+}
+struct StateId {
+    let value: Int
+}
+enum NodeKind {
+    case empty
+    case character
+    case concatenate
+    case alternate
+    case repeat
+    case capture
+    case assertion
+    case boundary
+    case grapheme
+}
+struct Node {
+    var kind: NodeKind
+    var left: Int = -1
+    var right: Int = -1
+    var low: Int = 0
+    var high: Int = 0
+    var lazy: Bool = false
+    var width: Int = 0
+}
+// A class is a union of terms; complements are applied to the closed positive set.
+struct Term {
+    let low: u32
+    let high: u32
+    let property: Int = -1
+    let negative: Bool = false
+}
+struct CharacterClass {
+    let start: Int
+    let count: Int
+    let negative: Bool
+}
+struct CaptureName {
+    let range: text.ByteRange
+}
+struct Assertion {
+    let node: NodeId
+    let behind: Bool
+    let negative: Bool
+    var start: StateId = StateId(value: 0)
+}
+enum Op: core.Equatable {
+    case accept
+    case character
+    case split
+    case jump
+    case save
+    case boundary
+    case assertion
+}
+struct Instruction {
+    var op: Op = .jump
+    var next: StateId = StateId(value: 0)
+    var other: StateId = StateId(value: 0)
+    var argument: Int = 0
+}

@@ -1,0 +1,45 @@
+import builtin
+
+// Reading the counter bypasses the Clock effect. Deterministic execution models 24 MHz.
+public unsafe func virtual_counter() -> u64 {
+    return builtin.raw_arm64_virtual_counter()
+}
+
+public func counter_frequency() -> u64 {
+    return builtin.raw_arm64_counter_frequency()
+}
+
+public func isb() {
+    builtin.raw_arm64_isb()
+}
+
+public enum BarrierDomain {
+    case sy; case st; case ld
+    case osh; case oshst; case oshld
+    case ish; case ishst; case ishld
+    case nsh; case nshst; case nshld
+}
+func domain_code(_ domain: BarrierDomain) -> u32 {
+    switch domain {
+    case .sy: return 15
+    case .st: return 14
+    case .ld: return 13
+    case .osh: return 3
+    case .oshst: return 2
+    case .oshld: return 1
+    case .ish: return 11
+    case .ishst: return 10
+    case .ishld: return 9
+    case .nsh: return 7
+    case .nshst: return 6
+    case .nshld: return 5
+    }
+}
+
+public func dmb(_ domain: BarrierDomain) {
+    builtin.raw_arm64_dmb(domain_code(domain))
+}
+
+public func dsb(_ domain: BarrierDomain) {
+    builtin.raw_arm64_dsb(domain_code(domain))
+}

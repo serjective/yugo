@@ -1,0 +1,12 @@
+import builtin
+import core
+
+@target_features(.crc)
+public func crc32<T: core.UnsignedInteger>(_ crc: u32, _ data: T) -> u32 {
+    return builtin.raw_arm64_crc32<T>(crc, data)
+}
+
+@target_features(.crc)
+public func crc32c<T: core.UnsignedInteger>(_ crc: u32, _ data: T) -> u32 {
+    return builtin.raw_arm64_crc32c<T>(crc, data)
+}

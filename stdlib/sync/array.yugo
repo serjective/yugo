@@ -1,0 +1,111 @@
+import builtin
+import core
+
+// The thread-safe immutable array: `core.Array<T>` with an atomically counted buffer, so it
+// is Send and Sync when T is both. It mirrors core.Array member for member; keep the two in
+// step (stdlib/sync/tests/collections.yugo compares them).
+public struct Array<T: ?Owned>: core.ContiguousCollection, core.Iterable, core.ContiguousIterable {
+    public typealias Cursor = Int
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.count() { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    public typealias Element = T
+    private let buffer_: AtomicShared<core.Buffer<T>>
+
+    public func count() -> Int { return self.buffer_.pointee.count() }
+    public func allocator() -> Allocator { return self.buffer_.pointee.allocator() }
+    public func span() -> ReadSpan<T> from self { return self.buffer_.pointee.span() }
+    public func at(_ index: Int) -> Ref<T> from self { return self.buffer_.pointee.at(index) }
+}
+extension Array: core.Equatable where T: core.Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        return self.buffer_.pointee.equals(other.buffer_.pointee)
+    }
+}
+extension Array: core.Hashable where T: core.Hashable {
+    public func hash_into(_ hasher: inout core.Hasher) { self.buffer_.pointee.hash_into(&hasher) }
+}
+extension Array: core.Format where T: core.Format {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return self.buffer_.pointee.format(&sink)
+    }
+}
+
+public func array_from<T, const N: Int>(_ values: [T; N]) -> Array<T> {
+    return freeze<T>(core.buffer_from(consume values))
+}
+public func try_freeze<T: ?Owned>(_ buffer: core.Buffer<T>) -> Result<Array<T>, core.Buffer<T>> from buffer {
+    let allocator = buffer.allocator()
+    switch try_shared<core.Buffer<T>>(consume buffer, allocator: allocator) {
+    case .ok(let owner): return .ok(Array<T>(buffer_: consume owner))
+    case .err(let original): return .err(consume original)
+    }
+}
+public func freeze<T: ?Owned>(_ buffer: core.Buffer<T>) -> Array<T> from buffer {
+    switch try_freeze<T>(consume buffer) {
+    case .ok(let array): return consume array
+    case .err(let original):
+        drop(original)
+        builtin.trap("array freeze allocation failed")
+    }
+}
+public func try_copy_to_buffer<T: Copyable>(_ array: borrowing Array<T>, allocator: borrowing Allocator) -> Optional<core.Buffer<T>> {
+    return core.try_copy_span_to_buffer<T>(array.span(), allocator: allocator)
+}
+public func copy_to_buffer<T: Copyable>(_ array: borrowing Array<T>) -> core.Buffer<T> {
+    let allocator = array.allocator()
+    switch try_copy_to_buffer<T>(array, allocator: allocator) {
+    case .some(let result): return consume result
+    case .none: builtin.trap("array copy allocation failed")
+    }
+}
+
+// Conversions between the families. The `try_` forms keep the allocation and succeed only
+// for the last handle to the array; otherwise they return it unchanged. The `copy_` forms
+// always work and copy the elements. Arrays of views convert only by copying.
+public func try_share_array<T>(_ array: core.Array<T>) -> Result<Array<T>, core.Array<T>> {
+    switch core.take_unique(core.array_owner<T>(consume array)) {
+    case .err(let still_shared): return .err(core.array_of_owner<T>(consume still_shared))
+    case .ok(let only):
+        switch share_unique(consume only) {
+        case .ok(let owner): return .ok(Array<T>(buffer_: consume owner))
+        case .err(_): builtin.trap("sharing a unique owner cannot fail")
+        }
+    }
+}
+public func try_local_array<T>(_ array: Array<T>) -> Result<core.Array<T>, Array<T>> {
+    let owner = array.buffer_
+    drop(array)
+    switch take_unique(consume owner) {
+    case .err(let still_shared): return .err(Array<T>(buffer_: consume still_shared))
+    case .ok(let only):
+        switch core.share_unique(consume only) {
+        case .ok(let local): return .ok(core.array_of_owner<T>(consume local))
+        case .err(_): builtin.trap("sharing a unique owner cannot fail")
+        }
+    }
+}
+// Move when possible, copy when necessary: in place for the last handle (pass a temporary
+// or `consume` the binding), otherwise a copy of the elements.
+public func share_array<T: Copyable>(_ array: core.Array<T>) -> Array<T> {
+    switch try_share_array<T>(consume array) {
+    case .ok(let shared): return consume shared
+    case .err(let local): return copy_array<T>(local)
+    }
+}
+public func local_array<T: Copyable>(_ array: Array<T>) -> core.Array<T> {
+    switch try_local_array<T>(consume array) {
+    case .ok(let local): return consume local
+    case .err(let shared): return copy_local_array<T>(shared)
+    }
+}
+public func copy_array<T: Copyable>(_ array: borrowing core.Array<T>) -> Array<T> {
+    return freeze<T>(core.copy_to_buffer<T>(array))
+}
+public func copy_local_array<T: Copyable>(_ array: borrowing Array<T>) -> core.Array<T> {
+    return core.freeze<T>(copy_to_buffer<T>(array))
+}

@@ -1,0 +1,389 @@
+import core
+import raw
+import builtin
+
+public struct DirectoryCookie {
+    private let stream_: UInt
+    private let value_: UInt
+}
+
+public struct PathInfo: core.Equatable, core.Format {
+    public let size: Int
+    public let modified_seconds: Int
+    public let modified_nanoseconds: Int
+    public let kind: FileKind
+    public let permissions: Int
+}
+public struct DirectoryEntry {
+    public let name: core.Array<u8>
+    // A hint: .other also covers filesystems that do not provide an entry type.
+    public let kind: FileKind
+}
+public protocol DirectoryEntriesBackend {
+    func position() -> Result<UInt, Error> { return .err(unsupported()) }
+    mutating func seek(_ cookie: UInt) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func next(allocator: borrowing Allocator) -> Result<Optional<DirectoryEntry>, Error>
+    mutating func close() -> Result<(), Error>
+}
+public struct DirectoryEntries {
+    private var backend_: Unique<any DirectoryEntriesBackend & Send>
+    private let identity_: UInt
+    public func position() -> Result<DirectoryCookie, Error> {
+        return .ok(DirectoryCookie(stream_: self.identity_, value_: self.backend_.pointee.position()?))
+    }
+    public mutating func seek(_ cookie: DirectoryCookie) -> Result<(), Error> {
+        if cookie.stream_ != self.identity_ { return .err(invalid()) }
+        return self.backend_.pointee.seek(cookie.value_)
+    }
+    public mutating func next(allocator: borrowing Allocator) -> Result<Optional<DirectoryEntry>, Error> {
+        return self.backend_.pointee.next(allocator: allocator)
+    }
+    public mutating func close() -> Result<(), Error> { return self.backend_.pointee.close() }
+}
+public func directory_entries<B: DirectoryEntriesBackend & Send>(_ backend: B) -> DirectoryEntries {
+    let identity = switch next_handle_identity() { case .ok(let value): value; case .err(_): builtin.trap("directory identity exhausted") }
+    return DirectoryEntries(backend_: Unique<any DirectoryEntriesBackend & Send>(core.unique(consume backend)), identity_: identity)
+}
+public func try_directory_entries<B: DirectoryEntriesBackend & Send>(_ backend: B,
+    allocator: borrowing Allocator) -> Result<DirectoryEntries, Error> {
+    switch core.try_unique(consume backend, allocator: allocator) {
+        case .err(let original): drop(original); return .err(allocation())
+        case .ok(let owner): return .ok(DirectoryEntries(backend_: Unique<any DirectoryEntriesBackend & Send>(consume owner), identity_: next_handle_identity()?))
+    }
+}
+// A directory is an owned authority. Paths are relative to it, unless absolute. Traversal
+// through .. and symbolic links is permitted: a directory handle is not a sandbox.
+public protocol DirectoryBackend {
+    func pin(_ name: borrowing EntryName) -> Result<PinnedEntry, Error> { return .err(unsupported()) }
+    func directory_entry(_ name: borrowing EntryName, allocator: borrowing Allocator) -> Result<Directory, Error> { return .err(unsupported()) }
+    func entry_metadata(_ name: borrowing EntryName) -> Result<FileMetadata, Error> {
+        return .err(unsupported())
+    }
+    func metadata() -> Result<FileMetadata, Error> { return .err(unsupported()) }
+    func filesystem_info() -> Result<FilesystemInfo, Error> { return .err(unsupported()) }
+    func sync() -> Result<(), Error> { return .err(unsupported()) }
+    func rename_to(_ source: ReadSpan<u8>, directory: borrowing Directory, destination: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> { return .err(unsupported()) }
+    func rename_to_exclusive(_ source: ReadSpan<u8>, directory: borrowing Directory,
+        destination: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        return .err(unsupported())
+    }
+    unsafe func native_descriptor() -> Result<Int, Error> { return .err(unsupported()) }
+    func open(_ path: ReadSpan<u8>, options: OpenOptions, allocator: borrowing Allocator) -> Result<File, Error>
+    func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error>
+    func entries() -> Result<DirectoryEntries, Error>
+    func info(_ path: ReadSpan<u8>, follow_links: Bool, allocator: borrowing Allocator) -> Result<PathInfo, Error>
+    func create_directory(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error>
+    func remove(_ path: ReadSpan<u8>, directory: Bool, allocator: borrowing Allocator) -> Result<(), Error>
+    func rename(_ source: ReadSpan<u8>, to: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error>
+    func create_symlink(_ target: ReadSpan<u8>, at: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error>
+    func read_symlink(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error>
+    func set_permissions(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error>
+    mutating func close() -> Result<(), Error>
+}
+public struct Directory {
+    private var backend_: Unique<any DirectoryBackend & Send & Sync>
+    public func pin(_ name: borrowing EntryName) -> Result<PinnedEntry, Error> { return self.backend_.pointee.pin(name) }
+    public func directory_entry(_ name: borrowing EntryName, allocator: borrowing Allocator) -> Result<Directory, Error> { return self.backend_.pointee.directory_entry(name, allocator: allocator) }
+    public func entry_metadata(_ name: borrowing EntryName) -> Result<FileMetadata, Error> {
+        return self.backend_.pointee.entry_metadata(name)
+    }
+    public func metadata() -> Result<FileMetadata, Error> { return self.backend_.pointee.metadata() }
+    public func filesystem_info() -> Result<FilesystemInfo, Error> { return self.backend_.pointee.filesystem_info() }
+    public func sync() -> Result<(), Error> { return self.backend_.pointee.sync() }
+    public func open_entry(_ name: borrowing EntryName, options: OpenOptions, allocator: borrowing Allocator) -> Result<File, Error> {
+        let checked = OpenOptions(access: options.access, creation: options.creation, append: options.append,
+            truncate: options.truncate, nonblocking: options.nonblocking, no_follow: true, permissions: options.permissions)
+        return self.open(name.bytes(), options: checked, allocator: allocator)
+    }
+    public func rename_entry(_ source: borrowing EntryName, to directory: borrowing Directory,
+        name destination: borrowing EntryName, no_replace: Bool = false,
+        allocator: borrowing Allocator) -> Result<(), Error> {
+        if no_replace {
+            return self.backend_.pointee.rename_to_exclusive(source.bytes(), directory: directory,
+                destination: destination.bytes(), allocator: allocator)
+        }
+        return self.backend_.pointee.rename_to(source.bytes(), directory: directory, destination: destination.bytes(), allocator: allocator)
+    }
+    public func open(_ path: ReadSpan<u8>, options: OpenOptions, allocator: borrowing Allocator) -> Result<File, Error> {
+        return self.backend_.pointee.open(path, options: options, allocator: allocator)
+    }
+    public func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error> {
+        return self.backend_.pointee.directory(path, allocator: allocator)
+    }
+    public func entries() -> Result<DirectoryEntries, Error> { return self.backend_.pointee.entries() }
+    public func info(_ path: ReadSpan<u8>, follow_links: Bool = false, allocator: borrowing Allocator) -> Result<PathInfo, Error> {
+        if !follow_links && path.count > 1 && path[path.count - 1] == 47 { return .err(invalid()) }
+        return self.backend_.pointee.info(path, follow_links: follow_links, allocator: allocator)
+    }
+    public func create_directory(_ path: ReadSpan<u8>, permissions: Int = 511, allocator: borrowing Allocator) -> Result<(), Error> {
+        return self.backend_.pointee.create_directory(path, permissions: permissions, allocator: allocator)
+    }
+    public func remove(_ path: ReadSpan<u8>, directory: Bool = false, allocator: borrowing Allocator) -> Result<(), Error> {
+        if !mutation_path(path) { return .err(invalid()) }
+        return self.backend_.pointee.remove(path, directory: directory, allocator: allocator)
+    }
+    public func rename(_ source: ReadSpan<u8>, to: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        if !mutation_path(source) || !mutation_path(to) { return .err(invalid()) }
+        return self.backend_.pointee.rename(source, to: to, allocator: allocator)
+    }
+    public func create_symlink(_ target: ReadSpan<u8>, at: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        return self.backend_.pointee.create_symlink(target, at: at, allocator: allocator)
+    }
+    public func read_symlink(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+        if path.count > 0 && path[path.count - 1] == 47 { return .err(invalid()) }
+        return self.backend_.pointee.read_symlink(path, allocator: allocator)
+    }
+    public func set_permissions(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error> {
+        return self.backend_.pointee.set_permissions(path, permissions: permissions, allocator: allocator)
+    }
+    public mutating func close() -> Result<(), Error> { return self.backend_.pointee.close() }
+}
+public func directory<B: DirectoryBackend & Send & Sync>(_ backend: B) -> Directory {
+    return Directory(backend_: Unique<any DirectoryBackend & Send & Sync>(core.unique(consume backend)))
+}
+public func try_directory<B: DirectoryBackend & Send & Sync>(_ backend: B,
+    allocator: borrowing Allocator) -> Result<Directory, Error> {
+    switch core.try_unique(consume backend, allocator: allocator) {
+        case .err(let original): drop(original); return .err(allocation())
+        case .ok(let owner): return .ok(Directory(backend_: Unique<any DirectoryBackend & Send & Sync>(consume owner)))
+    }
+}
+
+@repr("C") struct NativePathInfo {
+    var size: Int; var seconds: Int; var nanoseconds: i32
+    var kind: i32; var permissions: i32; var reserved: i32
+}
+@repr("C") struct NativeDirectoryEntry { var name: [u8; 256]; var count: i32; var kind: i32 }
+@extern("C") unsafe func _yugo_sys_open_at(_ directory: Int, _ path: *u8, _ access: i32, _ creation: i32, _ flags: i32, _ permissions: i32) -> Int
+@extern("C") unsafe func _yugo_sys_directory_open(_ directory: Int, _ path: *u8) -> Int
+@extern("C") unsafe func _yugo_sys_directory_entries(_ directory: Int) -> Int
+@extern("C") unsafe func _yugo_sys_directory_next(_ iterator: Int, _ entry: *mut NativeDirectoryEntry) -> i32
+@extern("C") unsafe func _yugo_sys_directory_close(_ iterator: Int) -> i32
+@extern("C") unsafe func _yugo_sys_path_info(_ directory: Int, _ path: *u8, _ follow: i32, _ info: *mut NativePathInfo) -> i32
+@extern("C") unsafe func _yugo_sys_mkdir(_ directory: Int, _ path: *u8, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_remove(_ directory: Int, _ path: *u8, _ is_directory: i32) -> i32
+@extern("C") unsafe func _yugo_sys_rename(_ from: Int, _ source: *u8, _ to: Int, _ destination: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_rename_exclusive(_ from: Int, _ source: *u8, _ to: Int, _ destination: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_symlink(_ target: *u8, _ directory: Int, _ path: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_readlink(_ directory: Int, _ path: *u8, _ bytes: *mut Void, _ capacity: Int) -> Int
+@extern("C") unsafe func _yugo_sys_chmod(_ directory: Int, _ path: *u8, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_cwd(_ bytes: *mut Void, _ capacity: Int) -> Int
+@extern("C") unsafe func _yugo_sys_chdir(_ path: *u8) -> i32
+
+func terminated_path(_ path: ReadSpan<u8>, _ allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+    if path.count >= 4096 { return .err(Error(kind: .overflow, native_code: 0)) }
+    for byte in path { if byte == 0 { return .err(invalid()) } }
+    switch core.try_buffer<u8>(capacity: path.count + 1, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var bytes):
+            if !core.try_append_bytes(&bytes, path) { return .err(allocation()) }
+            bytes.append(0)
+            return .ok(freeze_result(consume bytes)?)
+    }
+}
+func decoded_kind(_ value: i32) -> FileKind {
+    if value == 1 { return .regular }
+    if value == 2 { return .directory }
+    if value == 3 { return .symbolic_link }
+    if value == 4 { return .socket }
+    return .other
+}
+func closed_directory() -> Error { return Error(kind: .bad_descriptor, native_code: 0) }
+func mutation_path(_ path: ReadSpan<u8>) -> Bool {
+    if path.count == 0 || path[path.count - 1] == 47 { return false }
+    var start = 0
+    for i in 0..<path.count { if path[i] == 47 { start = i + 1 } }
+    let count = path.count - start
+    return !(count == 1 && path[start] == 46) && !(count == 2 && path[start] == 46 && path[start + 1] == 46)
+}
+func native_directory(_ base: Int, _ path: ReadSpan<u8>, _ allocator: borrowing Allocator) -> Result<Directory, Error> {
+    let terminated = terminated_path(path, allocator)?
+    let bytes = terminated.span()
+    unsafe {
+        let descriptor = amount(_yugo_sys_directory_open(base, &bytes[0]))?
+        return try_directory(NativeDirectory(descriptor: descriptor), allocator: core.allocator())
+    }
+}
+struct NativeDirectory: DirectoryBackend {
+    var descriptor: Int
+    unsafe func native_descriptor() -> Result<Int, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return .ok(self.descriptor)
+    }
+    func pin(_ name: borrowing EntryName) -> Result<PinnedEntry, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return native_entry(self.descriptor, name)
+    }
+    func directory_entry(_ name: borrowing EntryName, allocator: borrowing Allocator) -> Result<Directory, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return native_entry_directory(self.descriptor, name, allocator)
+    }
+    func entry_metadata(_ name: borrowing EntryName) -> Result<FileMetadata, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return native_entry_metadata(self.descriptor, name)
+    }
+    func metadata() -> Result<FileMetadata, Error> { return native_metadata(self.descriptor) }
+    func filesystem_info() -> Result<FilesystemInfo, Error> { return native_filesystem_info(self.descriptor) }
+    func sync() -> Result<(), Error> { unsafe { return sync(self.descriptor) } }
+    func rename_to(_ source: ReadSpan<u8>, directory: borrowing Directory, destination: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        unsafe {
+            let target = directory.backend_.pointee.native_descriptor()?
+            return self.rename_at(source, target, destination, no_replace: false, allocator: allocator)
+        }
+    }
+    func rename_to_exclusive(_ source: ReadSpan<u8>, directory: borrowing Directory,
+        destination: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        unsafe {
+            let target = directory.backend_.pointee.native_descriptor()?
+            return self.rename_at(source, target, destination, no_replace: true, allocator: allocator)
+        }
+    }
+    func rename_at(_ source: ReadSpan<u8>, _ target: Int, _ destination: ReadSpan<u8>,
+        no_replace: Bool, allocator: borrowing Allocator) -> Result<(), Error> {
+        let first = terminated_path(source, allocator)?
+        let second = terminated_path(destination, allocator)?
+        let a = first.span(); let b = second.span()
+        unsafe {
+            if no_replace {
+                return status(_yugo_sys_rename_exclusive(self.descriptor, &a[0], target, &b[0]))
+            }
+            return status(_yugo_sys_rename(self.descriptor, &a[0], target, &b[0]))
+        }
+    }
+    deinit { if self.descriptor >= 0 { unsafe { _ = close(self.descriptor) } } }
+    func open(_ path: ReadSpan<u8>, options: OpenOptions, allocator: borrowing Allocator) -> Result<File, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        if !options.is_valid() { return .err(invalid()) }
+        if options.no_follow && path.count > 1 && path[path.count - 1] == 47 { return .err(invalid()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        var access: i32 = 0
+        switch options.access { case .read: access = 0; case .write: access = 1; case .read_write: access = 2 }
+        var creation: i32 = 0
+        switch options.creation { case .existing: creation = 0; case .create: creation = 1; case .create_new: creation = 2 }
+        var flags: i32 = 0
+        if options.append { flags += 1 }
+        if options.truncate { flags += 2 }
+        if options.nonblocking { flags += 4 }
+        if options.no_follow { flags += 8 }
+        var owner = file_owner()?
+        unsafe {
+            owner.pointee.descriptor = amount(_yugo_sys_open_at(self.descriptor, &bytes[0], access, creation, flags,
+                i32(options.permissions)))?
+        }
+        return .ok(owned_file(consume owner))
+    }
+    func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return native_directory(self.descriptor, path, allocator)
+    }
+    func entries() -> Result<DirectoryEntries, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        unsafe {
+            let iterator = amount(_yugo_sys_directory_entries(self.descriptor))?
+            return try_directory_entries(NativeDirectoryEntries(iterator: iterator), allocator: core.allocator())
+        }
+    }
+    func info(_ path: ReadSpan<u8>, follow_links: Bool, allocator: borrowing Allocator) -> Result<PathInfo, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        var info = NativePathInfo(size: 0, seconds: 0, nanoseconds: 0, kind: 0, permissions: 0, reserved: 0)
+        var follow: i32 = 0
+        if follow_links { follow = 1 }
+        unsafe { status(_yugo_sys_path_info(self.descriptor, &bytes[0], follow, &info))? }
+        return .ok(PathInfo(size: info.size, modified_seconds: info.seconds,
+            modified_nanoseconds: Int(info.nanoseconds), kind: decoded_kind(info.kind), permissions: Int(info.permissions)))
+    }
+    func create_directory(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        if permissions < 0 || permissions > 511 { return .err(invalid()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        unsafe { return status(_yugo_sys_mkdir(self.descriptor, &bytes[0], i32(permissions))) }
+    }
+    func remove(_ path: ReadSpan<u8>, directory: Bool, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        var flag: i32 = 0
+        if directory { flag = 1 }
+        unsafe { return status(_yugo_sys_remove(self.descriptor, &bytes[0], flag)) }
+    }
+    func rename(_ source: ReadSpan<u8>, to: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        return self.rename_at(source, self.descriptor, to, no_replace: false, allocator: allocator)
+    }
+    func create_symlink(_ target: ReadSpan<u8>, at: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        let first = terminated_path(target, allocator)?
+        let second = terminated_path(at, allocator)?
+        let a = first.span()
+        let b = second.span()
+        unsafe { return status(_yugo_sys_symlink(&a[0], self.descriptor, &b[0])) }
+    }
+    func read_symlink(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        var output: [u8; 4096] = [0; 4096]
+        var count = 0
+        unsafe { count = amount(_yugo_sys_readlink(self.descriptor, &bytes[0], raw.erase(&output[0]), 4096))? }
+        if count >= 4096 { return .err(Error(kind: .overflow, native_code: 0)) }
+        return copy_path_bytes(core.read_span(output), count, allocator)
+    }
+    func set_permissions(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        if permissions < 0 || permissions > 511 { return .err(invalid()) }
+        let terminated = terminated_path(path, allocator)?
+        let bytes = terminated.span()
+        unsafe { return status(_yugo_sys_chmod(self.descriptor, &bytes[0], i32(permissions))) }
+    }
+    mutating func close() -> Result<(), Error> {
+        if self.descriptor < 0 { return .err(closed_directory()) }
+        let descriptor = self.descriptor
+        self.descriptor = -1
+        unsafe { return close(descriptor) }
+    }
+}
+func copy_path_bytes(_ bytes: ReadSpan<u8>, _ count: Int, _ allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+    if count < 0 || count > bytes.count { return .err(invalid()) }
+    switch core.try_buffer<u8>(capacity: count, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var copy):
+            for i in 0..<count { copy.append(bytes[i]) }
+            return .ok(freeze_result(consume copy)?)
+    }
+}
+struct NativeDirectoryEntries: DirectoryEntriesBackend {
+    var iterator: Int
+    func position() -> Result<UInt, Error> {
+        if self.iterator < 0 { return .err(closed_directory()) }
+        var cookie: UInt = 0
+        unsafe { status(_yugo_sys_directory_position(self.iterator, &cookie))? }
+        return .ok(cookie)
+    }
+    mutating func seek(_ cookie: UInt) -> Result<(), Error> {
+        if self.iterator < 0 { return .err(closed_directory()) }
+        unsafe { return status(_yugo_sys_directory_seek(self.iterator, cookie)) }
+    }
+    deinit { if self.iterator >= 0 { unsafe { _ = _yugo_sys_directory_close(self.iterator) } } }
+    mutating func next(allocator: borrowing Allocator) -> Result<Optional<DirectoryEntry>, Error> {
+        if self.iterator < 0 { return .err(closed_directory()) }
+        var entry = NativeDirectoryEntry(name: [0; 256], count: 0, kind: 0)
+        var code: i32 = 0
+        unsafe { code = _yugo_sys_directory_next(self.iterator, &entry) }
+        if code < 0 { return .err(native_error(-Int(code))) }
+        if code == 0 { return .ok(.none) }
+        let name = copy_path_bytes(core.read_span(entry.name), Int(entry.count), allocator)?
+        return .ok(.some(DirectoryEntry(name: consume name, kind: decoded_kind(entry.kind))))
+    }
+    mutating func close() -> Result<(), Error> {
+        if self.iterator < 0 { return .err(closed_directory()) }
+        let iterator = self.iterator
+        self.iterator = -1
+        unsafe { return status(_yugo_sys_directory_close(iterator)) }
+    }
+}

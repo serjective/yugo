@@ -1,0 +1,262 @@
+import builtin
+import core
+import io
+import system
+import text
+
+public func expect_equal<T: core.Equatable & core.Format>(_ left: borrowing T, _ right: borrowing T) {
+    if left.equals(right) {
+        return
+    }
+    var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+    message.text("expect_equal failed: left ")
+    message.value(left)
+    message.text(", right ")
+    message.value(right)
+    message.fail()
+}
+public func expect_not_equal<T: core.Equatable & core.Format>(_ left: borrowing T, _ right: borrowing T) {
+    if !left.equals(right) {
+        return
+    }
+    var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+    message.text("expect_not_equal failed: both are ")
+    message.value(left)
+    message.fail()
+}
+public func fail(_ message: StaticString) -> Never {
+    builtin.trap(message)
+}
+public func expect_true(_ condition: Bool, _ message: StaticString) {
+    if !condition {
+        var failure = Message(buffer: [0; 1024], used: 0, truncated: false)
+        failure.text("expect_true failed: ")
+        failure.text(message)
+        failure.fail()
+    }
+}
+public func expect_false(_ condition: Bool, _ message: StaticString) {
+    if condition {
+        var failure = Message(buffer: [0; 1024], used: 0, truncated: false)
+        failure.text("expect_false failed: ")
+        failure.text(message)
+        failure.fail()
+    }
+}
+public func expect_some<T: ?Owned>(_ value: T?) -> T from value {
+    switch consume value {
+        case .some(let wrapped):
+            return consume wrapped
+        case .none:
+            builtin.trap("expect_some failed: the value is .none")
+    }
+}
+public func expect_none<T: ?Owned>(_ value: borrowing T?) {
+    switch borrow value {
+        case .none:
+            return
+        case .some(let wrapped):
+            var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+            message.text("expect_none failed: the value is .some(")
+            message.describe(wrapped.pointee)
+            message.text(")")
+            message.fail()
+    }
+}
+public func expect_ok<T: ?Owned, E: ?Owned>(_ result: Result<T, E>) -> T from result {
+    switch consume result {
+        case .ok(let value):
+            return consume value
+        case .err(let error):
+            var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+            message.text("expect_ok failed: the result is .err(")
+            message.describe(error)
+            message.text(")")
+            message.fail()
+    }
+}
+public func expect_err<T: ?Owned, E: ?Owned>(_ result: Result<T, E>) -> E from result {
+    switch consume result {
+        case .err(let error):
+            return consume error
+        case .ok(let value):
+            var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+            message.text("expect_err failed: the result is .ok(")
+            message.describe(value)
+            message.text(")")
+            message.fail()
+    }
+}
+public func expect_near(_ left: f64, _ right: f64, tolerance: f64) {
+    var difference = left - right
+    if difference < 0.0 {
+        difference = -difference
+    }
+    if difference <= tolerance {
+        return
+    }
+    var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+    message.text("expect_near failed: left ")
+    message.value(left)
+    message.text(", right ")
+    message.value(right)
+    message.text(", tolerance ")
+    message.value(tolerance)
+    message.fail()
+}
+public func expect_less<T: core.Comparable & core.Format>(_ left: borrowing T, _ right: borrowing T) {
+    switch left.compare(right) {
+        case .less:
+            return
+        case .equal, .greater:
+            var message = Message(buffer: [0; 1024], used: 0, truncated: false)
+            message.text("expect_less failed: left ")
+            message.value(left)
+            message.text(" is not less than right ")
+            message.value(right)
+            message.fail()
+    }
+}
+public func scratch_path(_ name: StaticString) -> text.String {
+    let key: StaticString = "YUGO_TEST_DIRECTORY="
+    let prefix = core.string_bytes(key)
+    // The runner's own channel, not the test's Environment: read directly (unsafe forwarding).
+    var entries: Result<core.Array<core.Array<u8>>, system.Error> = .err(system.Error(kind: .unavailable, native_code: 0))
+    unsafe { entries = system.os_environment().variables(allocator: core.system_allocator()) }
+    switch consume entries {
+        case .err(_):
+            builtin.trap("scratch_path could not read the environment")
+        case .ok(let entries):
+            for entry in borrow entries {
+                let bytes = entry.pointee.span()
+                if !starts_with(bytes, prefix) {
+                    continue
+                }
+                let directory = bytes[prefix.count...]
+                switch scratch_join(directory, name) {
+                    case .ok(let path):
+                        return path
+                    case .err(_):
+                        builtin.trap("scratch_path could not build the path")
+                }
+            }
+            builtin.trap("scratch_path needs the test directory: run tests through yugoc --test")
+    }
+}
+func scratch_join(_ directory: ReadSpan<u8>, _ name: StaticString) -> Result<text.String, text.Error> {
+    var path = text.mutable_string(capacity: directory.count + 1 + core.string_bytes(name).count)?
+    path.append(text.validate(directory)?)?
+    path.append_literal("/")?
+    path.append_literal(name)?
+    return text.share(consume path)
+}
+func starts_with(_ bytes: ReadSpan<u8>, _ prefix: ReadSpan<u8>) -> Bool {
+    if bytes.count < prefix.count {
+        return false
+    }
+    for i in 0..<prefix.count {
+        if bytes[i] != prefix[i] {
+            return false
+        }
+    }
+    return true
+}
+
+struct Message: core.Sink {
+    var buffer: [u8; 1024]
+    var used: Int
+    var truncated: Bool
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        for i in 0..<bytes.count {
+            if self.used == 1021 {
+                self.truncated = true
+                return .ok(())
+            }
+            self.buffer[self.used] = bytes[i]
+            self.used += 1
+        }
+        return .ok(())
+    }
+    mutating func text(_ text: StaticString) {
+        let _ = self.put(core.string_bytes(text))
+    }
+    mutating func value<T: ?Owned & core.Format>(_ value: borrowing T) {
+        let sink = MutRef<any core.Sink>(inout self)
+        let _ = value.format(&sink.pointee)
+    }
+    mutating func describe<T: ?Owned>(_ value: borrowing T) {
+        const if #conforms(T, core.Format) {
+            self.value(value)
+        } else {
+            self.text("a value of type ")
+            self.text(#type_name(T))
+        }
+    }
+    mutating func fail() -> Never {
+        if self.truncated {
+            self.buffer[1021] = 46
+            self.buffer[1022] = 46
+            self.buffer[1023] = 46
+            self.used = 1024
+        }
+        let count = self.used
+        builtin.trap_bytes(builtin.slice_read<u8>(core.read_span<u8, 1024>(self.buffer), 0, count))
+    }
+}
+
+func runner_report<E>(_ result: Result<(), E>) -> Int {
+    switch consume result {
+        case .ok(_):
+            return 0
+        case .err(let failure):
+            const if #conforms(E, core.Format) {
+                io.eprint_line(consume failure)
+            } else {
+                drop(failure)
+                io.eprint_line("a value of type \(#type_name(E))")
+            }
+            return 102
+    }
+}
+
+func runner_selected() -> Int {
+    let key: StaticString = "YUGO_TEST_INDEX="
+    let prefix = core.string_bytes(key)
+    // The runner's own channel, not the test's Environment: read directly (unsafe forwarding).
+    var entries: Result<core.Array<core.Array<u8>>, system.Error> = .err(system.Error(kind: .unavailable, native_code: 0))
+    unsafe { entries = system.os_environment().variables(allocator: core.system_allocator()) }
+    switch consume entries {
+        case .err(_):
+            return -1
+        case .ok(let entries):
+            for entry in borrow entries {
+                let bytes = entry.pointee.span()
+                if bytes.count <= prefix.count {
+                    continue
+                }
+                var matches = true
+                for i in 0..<prefix.count {
+                    if bytes[i] != prefix[i] {
+                        matches = false
+                    }
+                }
+                if !matches {
+                    continue
+                }
+                var index = 0
+                for i in prefix.count..<bytes.count {
+                    let digit = Int(bytes[i]) - 48
+                    if digit < 0 || digit > 9 || index > 100000000 {
+                        return -1
+                    }
+                    index = index * 10 + digit
+                }
+                return index
+            }
+            return -1
+    }
+}
+
+func runner_unknown() -> Int {
+    builtin.trap("no test selected: run test binaries through yugoc --test")
+}

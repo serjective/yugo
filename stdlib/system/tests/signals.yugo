@@ -1,0 +1,72 @@
+import core
+import system
+import sync
+import task
+import test
+
+struct AnkaraSignals: system.SignalBackend {
+    var polls: Int
+    var closed: Bool = false
+    mutating func poll() -> Result<system.SignalSet, system.Error> {
+        if self.closed { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        self.polls += 1
+        if self.polls == 2 { return .ok(system.no_signals().including(.user1).including(.window_changed)) }
+        return .ok(system.no_signals())
+    }
+    mutating func close() -> Result<(), system.Error> { self.closed = true; return .ok(()) }
+}
+@test func belgrade_signal_notifications_are_coalesced_and_waits_are_bounded() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    provide system.Clock = clock {
+        var signals = test.expect_ok(system.signal_subscription(AnkaraSignals(polls: 0), allocator: core.allocator()))
+        let pending = test.expect_ok(signals.wait(timeout_nanoseconds: 67000000))
+        test.expect_true(pending.contains(.user1) && pending.contains(.window_changed), "requested notifications")
+        test.expect_false(pending.contains(.interrupt), "unselected notification absent")
+        test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 10000000)
+        test.expect_equal(test.expect_err(signals.wait(timeout_nanoseconds: 67)).kind, system.ErrorKind.timed_out)
+        test.expect_equal(test.expect_err(signals.wait(timeout_nanoseconds: -1)).kind, system.ErrorKind.invalid)
+        test.expect_ok(signals.close())
+        test.expect_equal(test.expect_err(signals.poll()).kind, system.ErrorKind.bad_descriptor)
+    }
+}
+struct SamsunSignalTimer {
+    let send: sync.Sender<()>
+    let receive: sync.Receiver<()>
+    let clock: test.ManualClock
+}
+struct SamsunTimerBackend: system.ReactorBackend {
+    let state: sync.Shared<SamsunSignalTimer>
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> { return .ok(()) }
+    func remove(descriptor: Int) -> Result<(), system.Error> { return .ok(()) }
+    func wake() -> Result<(), system.Error> { _ = self.state.pointee.send.send(()); return .ok(()) }
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+        switch self.state.pointee.receive.recv_timeout(nanoseconds: timeout_nanoseconds) {
+            case .some(_): output[0] = system.ReactorEvent(token: 0, events: 0, error: 0); return .ok(1)
+            case .none:
+                if timeout_nanoseconds < 1000000000 { self.state.pointee.clock.advance(seconds: 0, nanoseconds: timeout_nanoseconds) }
+                return .ok(0)
+        }
+    }
+}
+@test func izmir_signal_wait_parks_on_scripted_reactor_timers() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let (send, receive) = sync.unbounded_channel<()>()
+    let state = sync.shared(SamsunSignalTimer(send: consume send, receive: consume receive, clock: clock))
+    provide system.Clock = clock {
+        let reactor = test.expect_ok(system.reactor_from_backend(SamsunTimerBackend(state: state), capacity: 67, allocator: core.allocator()))
+        var signals = test.expect_ok(system.signal_subscription(AnkaraSignals(polls: 0), allocator: core.allocator()))
+        provide system.Io = borrow reactor {
+            let pending = test.expect_ok(task.block_on(signals.wait_async(timeout_nanoseconds: 67000000)))
+            test.expect_true(pending.contains(.user1), "signal after one timer")
+            test.expect_equal(test.expect_ok(clock.monotonic()).nanoseconds, 10000000)
+            test.expect_equal(test.expect_err(task.block_on(signals.wait_async(timeout_nanoseconds: 67))).kind, system.ErrorKind.timed_out)
+        }
+        reactor.shutdown()
+    }
+}
+@test func mostar_signal_sets_deduplicate_without_native_signal_numbers() {
+    let selected: [system.Signal; 3] = [.user1, .hangup, .user1]
+    let value = system.signal_set(core.read_span(selected))
+    test.expect_true(value.contains(.user1) && value.contains(.hangup), "set contains selected signals")
+    test.expect_false(value.is_empty() || value.contains(.user2), "set excludes other signals")
+}

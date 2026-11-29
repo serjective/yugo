@@ -1,0 +1,30 @@
+import builtin
+
+// Copying a descriptor never copies, retains, or extends the lifetime of elements.
+public struct Span<T> {
+    public let pointer: *T
+    public let count: Int
+    public func at(_ index: Int) -> *T {
+        if index < 0 || index >= self.count { builtin.trap("raw.Span index out of bounds") }
+        return offset_const<T>(self.pointer, by: index)
+    }
+    public func unchecked(_ index: Int) -> *T { return offset_const<T>(self.pointer, by: index) }
+    public func subspan(_ start: Int, count: Int) -> Span<T> {
+        if start < 0 || count < 0 || start > self.count || count > self.count - start { builtin.trap("raw.Span range out of bounds") }
+        return Span<T>(pointer: offset_const<T>(self.pointer, by: start), count: count)
+    }
+}
+public struct MutSpan<T> {
+    public let pointer: *mut T
+    public let count: Int
+    public func at(_ index: Int) -> *mut T {
+        if index < 0 || index >= self.count { builtin.trap("raw.MutSpan index out of bounds") }
+        return offset<T>(self.pointer, by: index)
+    }
+    public func unchecked(_ index: Int) -> *mut T { return offset<T>(self.pointer, by: index) }
+    public func read_only() -> Span<T> { return Span<T>(pointer: as_const<T>(self.pointer), count: self.count) }
+    public func subspan(_ start: Int, count: Int) -> MutSpan<T> {
+        if start < 0 || count < 0 || start > self.count || count > self.count - start { builtin.trap("raw.MutSpan range out of bounds") }
+        return MutSpan<T>(pointer: offset<T>(self.pointer, by: start), count: count)
+    }
+}

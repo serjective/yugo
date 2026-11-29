@@ -1,0 +1,384 @@
+import core
+import sync
+
+@requires_async
+@repr("C") public struct ReactorEvent {
+    public var token: u64
+    public var events: u32
+    public var error: i32
+}
+@requires_async
+public struct IoReadiness {
+    public let readable: Bool
+    public let writable: Bool
+    public let hangup: Bool
+    public let error: Bool
+}
+// Backend control runs under the registration lock and must not reenter the
+// reactor. Invoke and destroy user wakers outside the lock.
+@requires_async
+public protocol ReactorBackend {
+    func scripted() -> Bool { return false }
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), Error>
+    func remove(descriptor: Int) -> Result<(), Error>
+    func wake() -> Result<(), Error>
+    func poll(_ events: WriteSpan<ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, Error>
+}
+@extern("C") unsafe func _yugo_sys_reactor_open() -> Int
+@extern("C") unsafe func _yugo_sys_reactor_control(_ handle: Int, _ operation: i32, _ descriptor: Int, _ events: i32, _ token: u64) -> i32
+@extern("C") unsafe func _yugo_sys_reactor_wait(_ handle: Int, _ output: *mut ReactorEvent, _ capacity: i32, _ timeout: Int) -> i32
+@extern("C") unsafe func _yugo_sys_reactor_close(_ handle: Int) -> i32
+struct NativeReactor: ReactorBackend {
+    let handle: sync.Atomic<Int>
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), Error> {
+        unsafe { return status(_yugo_sys_reactor_control(self.handle.load(ordering: .acquiring), 1, descriptor, i32(events), token)) }
+    }
+    func remove(descriptor: Int) -> Result<(), Error> {
+        unsafe { return status(_yugo_sys_reactor_control(self.handle.load(ordering: .acquiring), 2, descriptor, 0, 0)) }
+    }
+    func wake() -> Result<(), Error> {
+        unsafe { return status(_yugo_sys_reactor_control(self.handle.load(ordering: .acquiring), 3, -1, 0, 0)) }
+    }
+    func poll(_ events: WriteSpan<ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, Error> {
+        if events.count < 1 || events.count > 64 || timeout_nanoseconds < 0 || timeout_nanoseconds > 1000000000 { return .err(invalid()) }
+        unsafe { return amount(Int(_yugo_sys_reactor_wait(self.handle.load(ordering: .acquiring), &events[0], i32(events.count), timeout_nanoseconds))) }
+    }
+    deinit {
+        let handle = self.handle.load(ordering: .relaxed)
+        if handle >= 0 { unsafe { _ = _yugo_sys_reactor_close(handle) } }
+    }
+}
+struct IoSlot {
+    var generation: Int = 0
+    // 0 free, 1 waiting, 2 ready, 3 timeout, 4 closed, 5 queue/clock failure.
+    var state: Int = 0
+    var descriptor: Int = -1
+    var deadline: Int = 0
+    var bits: u32 = 0
+    var failure: Error = Error(kind: .invalid, native_code: 0)
+    var waker: Optional<core.Waker>
+}
+struct IoState { var slots: core.Buffer<IoSlot>; var next: Int; var closed: Bool }
+struct IoCore {
+    let queue: sync.Shared<any ReactorBackend & Send & Sync>
+    let clock: sync.Shared<any Clock & Send & Sync>
+    let state: sync.Lock<IoState>
+    let worker: sync.Lock<Optional<Thread<()>>>
+    func now() -> Result<Int, Error> {
+        let time = self.clock.pointee.monotonic()?
+        if time.seconds < 0 || time.nanoseconds < 0 || time.nanoseconds >= 1000000000 { return .err(invalid()) }
+        if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 { return .err(Error(kind: .overflow, native_code: 0)) }
+        return .ok(time.seconds * 1000000000 + time.nanoseconds)
+    }
+    func stop() {
+        self.state.with { [] state in state.closed = true }
+        _ = self.queue.pointee.wake()
+    }
+    func reserve(descriptor: Int, events: Int, deadline: Int) -> Result<u64, Error> {
+        return self.state.with { [queue = self.queue, descriptor, events, deadline] (state) -> Result<u64, Error> in
+            if state.closed { return .err(Error(kind: .cancelled, native_code: 0)) }
+            let count = state.slots.count()
+            for offset in 0..<count {
+                let index = (state.next + offset) % count
+                let slot = state.slots.at_mut(index)
+                if slot.pointee.state != 0 || slot.pointee.generation >= 9007199254740991 { continue }
+                slot.pointee.generation += 1
+                let token = u64(slot.pointee.generation * 1024 + index)
+                if descriptor >= 0 { queue.pointee.arm(descriptor: descriptor, events: events, token: token)? }
+                slot.pointee.state = 1
+                slot.pointee.descriptor = descriptor
+                slot.pointee.deadline = deadline
+                slot.pointee.bits = 0
+                slot.pointee.waker = .none
+                state.next = (index + 1) % count
+                return .ok(token)
+            }
+            return .err(Error(kind: .resource_exhausted, native_code: 0))
+        }
+    }
+    func cancel(_ token: u64) {
+        let previous = self.state.with { [queue = self.queue, token] (state) -> Optional<core.Waker> in
+            let index = Int(token % 1024)
+            if index >= state.slots.count() { return .none }
+            let slot = state.slots.at_mut(index)
+            if slot.pointee.state == 0 || u64(slot.pointee.generation) != token / 1024 { return .none }
+            if slot.pointee.descriptor >= 0 { _ = queue.pointee.remove(descriptor: slot.pointee.descriptor) }
+            slot.pointee.state = 0
+            slot.pointee.descriptor = -1
+            return core.replace(&slot.pointee.waker, .none)
+        }
+        drop(previous)
+        _ = self.queue.pointee.wake()
+    }
+    func poll(_ token: u64, context: borrowing core.Context) -> core.Poll<Result<IoReadiness, Error>> {
+        let (polled, previous) = self.state.with { [queue = self.queue, token, waker = context.waker] (state) -> (core.Poll<Result<IoReadiness, Error>>, Optional<core.Waker>) in
+            let index = Int(token % 1024)
+            if token == 0 || index >= state.slots.count() { return (.ready(.err(invalid())), .none) }
+            let slot = state.slots.at_mut(index)
+            if slot.pointee.state == 0 || u64(slot.pointee.generation) != token / 1024 { return (.ready(.err(invalid())), .none) }
+            if state.closed && slot.pointee.state == 1 { slot.pointee.state = 4 }
+            if slot.pointee.state == 1 { return (.pending, core.replace(&slot.pointee.waker, .some(waker))) }
+            var result: Result<IoReadiness, Error> = .err(slot.pointee.failure)
+            if slot.pointee.state == 2 {
+                let bits = slot.pointee.bits
+                result = .ok(IoReadiness(readable: (bits & 1) != 0, writable: (bits & 2) != 0, hangup: (bits & 4) != 0, error: (bits & 8) != 0))
+            } else if slot.pointee.state == 3 { result = .err(Error(kind: .timed_out, native_code: 0)) }
+            else if slot.pointee.state == 4 { result = .err(Error(kind: .cancelled, native_code: 0)) }
+            if slot.pointee.descriptor >= 0 { _ = queue.pointee.remove(descriptor: slot.pointee.descriptor) }
+            slot.pointee.descriptor = -1
+            slot.pointee.state = 0
+            return (.ready(result), core.replace(&slot.pointee.waker, .none))
+        }
+        drop(previous)
+        return polled
+    }
+    func prepare(_ events: ReadSpan<ReactorEvent>, failure: Optional<Error>, now: Int,
+        wakers: WriteSpan<Optional<core.Waker>>) -> (Int, Int) {
+        return self.state.with { [queue = self.queue, events, failure, now, wakers = consume wakers] state in
+            var failed = failure
+            for event in events {
+                if event.token == 0 {
+                    if event.events != 0 || event.error != 0 { failed = .some(invalid()) }
+                    continue
+                }
+                if event.token > 9223372036854775807 || event.events == 0 || event.events > 15 || event.error < 0 || event.error > 4095 || (event.error != 0 && (event.events & 8) == 0) { failed = .some(invalid()) }
+            }
+            // Validate the whole batch before publishing any readiness. Kqueue
+            // can report read and write separately for the same registration.
+            if case .none = failed {
+                for event in events {
+                    if event.token == 0 { continue }
+                    let index = Int(event.token % 1024)
+                    if index >= state.slots.count() { continue }
+                    let slot = state.slots.at_mut(index)
+                    if (slot.pointee.state != 1 && slot.pointee.state != 2) || u64(slot.pointee.generation) != event.token / 1024 { continue }
+                    slot.pointee.state = 2
+                    slot.pointee.bits |= event.events
+                }
+            }
+            if case .some(_) = failed { state.closed = true }
+            var count = 0
+            var timeout = 1000000000
+            for index in 0..<state.slots.count() {
+                let slot = state.slots.at_mut(index)
+                if slot.pointee.state == 0 { continue }
+                if state.closed && slot.pointee.state == 1 { slot.pointee.state = 4 }
+                if case .some(let error) = failed {
+                    if slot.pointee.state == 4 { slot.pointee.state = 5; slot.pointee.failure = error }
+                }
+                if slot.pointee.state == 1 {
+                    if slot.pointee.deadline <= now { slot.pointee.state = 3 }
+                    else if slot.pointee.deadline - now < timeout { timeout = slot.pointee.deadline - now }
+                }
+                if slot.pointee.state != 1 {
+                    if slot.pointee.descriptor >= 0 {
+                        _ = queue.pointee.remove(descriptor: slot.pointee.descriptor)
+                        slot.pointee.descriptor = -1
+                    }
+                    switch core.replace(&slot.pointee.waker, .none) {
+                        case .none: {}
+                        case .some(let waker): wakers[count] = .some(waker); count += 1
+                    }
+                }
+            }
+            if state.closed { timeout = -1 }
+            return (timeout, count)
+        }
+    }
+}
+// The worker retains only IoCore. User handles and pending registrations retain
+// this separate lease; its final drop stops the worker instead of making a cycle.
+struct IoLease {
+    let core: sync.Shared<IoCore>
+    deinit { self.core.pointee.stop() }
+}
+@requires_async
+public effect Io: Sync {
+    func reactor() -> Result<IoReactor, Error>
+    func share() -> sync.Shared<any Io & Send & Sync>
+}
+@requires_async
+public struct IoReactor: Io {
+    private let lease_: sync.Shared<IoLease>
+    public func reactor() -> Result<IoReactor, Error> { return .ok(self) }
+    public func share() -> sync.Shared<any Io & Send & Sync> {
+        return sync.Shared<any Io & Send & Sync>(sync.shared(self))
+    }
+    public func clock() -> sync.Shared<any Clock & Send & Sync> { return self.lease_.pointee.core.pointee.clock }
+    public func watch_scripted(_ descriptor: Int, readable: Bool, writable: Bool,
+        deadline: Int) -> Result<IoReady, Error> {
+        if !self.lease_.pointee.core.pointee.queue.pointee.scripted() { return .err(unsupported()) }
+        var events = 0
+        if readable { events += 1 }; if writable { events += 2 }
+        if descriptor < 3 || descriptor > 2147483647 || events == 0 || deadline < 0 { return .err(invalid()) }
+        return self.register(descriptor: descriptor, events: events, deadline: deadline)
+    }
+    public func close() { self.lease_.pointee.core.pointee.stop() }
+    // Never join from this service's waker callback; use nonblocking close there.
+    // Concurrent shutdown callers must serialize the join.
+    public func shutdown() {
+        self.close()
+        self.lease_.pointee.core.pointee.worker.with { [] worker in
+            switch core.replace(&worker, .none) { case .some(let thread): core.join(consume thread); case .none: {} }
+        }
+    }
+    public func capacity() -> Int { return self.lease_.pointee.core.pointee.state.with { [] state in state.slots.count() } }
+    public func pending() -> Int {
+        return self.lease_.pointee.core.pointee.state.with { [] state in
+            var count = 0
+            for slot in state.slots.span() { if slot.state != 0 { count += 1 } }
+            return count
+        }
+    }
+    public func now() -> Result<Int, Error> { return self.lease_.pointee.core.pointee.now() }
+    public func deadline(timeout_nanoseconds: Int) -> Result<Int, Error> {
+        if timeout_nanoseconds < 0 { return .err(invalid()) }
+        let now = self.now()?
+        if timeout_nanoseconds > 9223372036854775807 - now { return .err(Error(kind: .overflow, native_code: 0)) }
+        return .ok(now + timeout_nanoseconds)
+    }
+    // The descriptor must stay open, with exclusive registration on this queue,
+    // until the returned future is completed or dropped. Safe IO wrappers retain
+    // the corresponding owner borrow for that entire interval.
+    public unsafe func watch_descriptor(_ descriptor: Int, readable: Bool, writable: Bool,
+        deadline: Int) -> Result<IoReady, Error> {
+        var events = 0
+        if readable { events += 1 }; if writable { events += 2 }
+        if descriptor < 3 || descriptor > 2147483647 || events == 0 || deadline < 0 { return .err(invalid()) }
+        return self.register(descriptor: descriptor, events: events, deadline: deadline)
+    }
+    public func at(_ deadline: Int) -> Result<IoReady, Error> {
+        if deadline < 0 { return .err(invalid()) }
+        return self.register(descriptor: -1, events: 0, deadline: deadline)
+    }
+    func register(descriptor: Int, events: Int, deadline: Int) -> Result<IoReady, Error> {
+        let core = self.lease_.pointee.core
+        let token = core.pointee.reserve(descriptor: descriptor, events: events, deadline: deadline)?
+        switch core.pointee.queue.pointee.wake() {
+            case .err(let error): core.pointee.cancel(token); return .err(error)
+            case .ok(()): {}
+        }
+        return .ok(IoReady(lease_: self.lease_, token_: token))
+    }
+    public async func delay_async(nanoseconds: Int) -> Result<(), Error> {
+        let deadline = self.deadline(timeout_nanoseconds: nanoseconds)?
+        let ready = self.at(deadline)?
+        switch await consume ready {
+            case .ok(_): return .ok(())
+            case .err(let error): if error.kind == .timed_out { return .ok(()) }; return .err(error)
+        }
+    }
+}
+@requires_async
+public struct IoReady: core.Future {
+    public typealias Output = Result<IoReadiness, Error>
+    private let lease_: sync.Shared<IoLease>
+    private var token_: u64
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Result<IoReadiness, Error>> {
+        let result = self.lease_.pointee.core.pointee.poll(self.token_, context: context)
+        switch result { case .pending: {}; case .ready(_): self.token_ = 0 }
+        return result
+    }
+    deinit { if self.token_ != 0 { self.lease_.pointee.core.pointee.cancel(self.token_) } }
+}
+struct IoWorker { let core: sync.Shared<IoCore>; var events: core.Buffer<ReactorEvent>; var wakers: core.Buffer<Optional<core.Waker>> }
+func serve_io(_ input: IoWorker) -> () {
+    var worker = consume input
+    var count = 0
+    var failure: Optional<Error> = .none
+    while true {
+        var now = 0
+        switch worker.core.pointee.now() { case .ok(let time): now = time; case .err(let error): failure = .some(error) }
+        let events = worker.events.span()
+        let (timeout, waking) = worker.core.pointee.prepare(events[0..<count], failure: failure, now: now, wakers: worker.wakers.mutable_span())
+        for i in 0..<waking {
+            switch core.replace(&worker.wakers.at_mut(i).pointee, .none) { case .some(let waker): waker.wake(); case .none: {} }
+        }
+        if timeout < 0 { break }
+        count = 0
+        switch worker.core.pointee.queue.pointee.poll(worker.events.mutable_span(), timeout_nanoseconds: timeout) {
+            case .ok(let received): if received < 0 || received > 64 { failure = .some(invalid()) } else { count = received }
+            case .err(let error): if error.kind != .interrupted { failure = .some(error) }
+        }
+    }
+    return ()
+}
+func start_reactor(_ queue: sync.Shared<any ReactorBackend & Send & Sync>, capacity: Int,
+    allocator: borrowing Allocator) -> Result<IoReactor, Error> uses Clock {
+    if capacity < 1 || capacity > 1024 { return .err(invalid()) }
+    guard case .some(var slots) = core.try_buffer<IoSlot>(capacity: capacity, allocator: allocator) else { return .err(allocation()) }
+    guard case .some(var events) = core.try_buffer<ReactorEvent>(capacity: 64, allocator: allocator) else { return .err(allocation()) }
+    guard case .some(var wakers) = core.try_buffer<Optional<core.Waker>>(capacity: capacity, allocator: allocator) else { return .err(allocation()) }
+    for _ in 0..<capacity { slots.append(IoSlot(waker: .none)); wakers.append(.none) }
+    for _ in 0..<64 { events.append(ReactorEvent(token: 0, events: 0, error: 0)) }
+    let state: sync.Shared<IoCore> = switch sync.try_shared(IoCore(queue: queue, clock: Clock.share(), state: sync.lock(IoState(slots: consume slots, next: 0, closed: false)), worker: sync.lock<Optional<Thread<()>>>(.none)), allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let core): consume core
+    }
+    let lease: sync.Shared<IoLease> = switch sync.try_shared(IoLease(core: state), allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let lease): consume lease
+    }
+    switch core.try_spawn<IoWorker, ()>(serve_io, IoWorker(core: state, events: consume events, wakers: consume wakers)) {
+        case .err(_): return .err(Error(kind: .resource_exhausted, native_code: 0))
+        case .ok(let thread): state.pointee.worker.with { [thread = consume thread] slot in slot = .some(consume thread) }
+    }
+    return .ok(IoReactor(lease_: consume lease))
+}
+@requires_async
+public func reactor_from_backend<B: ReactorBackend & Send & Sync>(_ backend: B, capacity: Int = 1024,
+    allocator: borrowing Allocator) -> Result<IoReactor, Error> uses Clock {
+    if capacity < 1 || capacity > 1024 { return .err(invalid()) }
+    let queue = switch sync.try_shared(consume backend, allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let queue): consume queue
+    }
+    return start_reactor(sync.Shared<any ReactorBackend & Send & Sync>(queue), capacity: capacity, allocator: allocator)
+}
+@requires_async
+public func reactor(capacity: Int = 1024, allocator: borrowing Allocator) -> Result<IoReactor, Error> uses Clock {
+    if capacity < 1 || capacity > 1024 { return .err(invalid()) }
+    let queue = switch sync.try_shared(NativeReactor(handle: sync.atomic(Int(-1))), allocator: allocator) {
+        case .err(_): return .err(allocation()); case .ok(let queue): consume queue
+    }
+    var handle = -1
+    unsafe { handle = amount(_yugo_sys_reactor_open())? }
+    queue.pointee.handle.store(handle, ordering: .releasing)
+    return start_reactor(sync.Shared<any ReactorBackend & Send & Sync>(queue), capacity: capacity, allocator: allocator)
+}
+// The process reactor must use the system allocator, never a contextual arena.
+// Retain startup failure so later waits cannot silently select another service.
+let os_reactor_: sync.OnceCell<Result<IoReactor, Error>> = sync.once_cell<Result<IoReactor, Error>>()
+func start_os_reactor() -> Result<IoReactor, Error> {
+    provide Clock = default_clock() {
+        return reactor(capacity: 1024, allocator: core.system_allocator())
+    }
+}
+struct OsIo: Io {
+    func reactor() -> Result<IoReactor, Error> {
+        let started = os_reactor_.get_or_init { [] in start_os_reactor() }
+        return started.pointee
+    }
+    func share() -> sync.Shared<any Io & Send & Sync> {
+        return sync.Shared<any Io & Send & Sync>(sync.shared(OsIo()))
+    }
+}
+@default_handler(Io) func default_io() -> sync.Shared<any Io & Send & Sync> {
+    return sync.Shared<any Io & Send & Sync>(sync.shared(OsIo()))
+}
+// Deadlines use the reactor's clock; task.sleep instead reads the raw clock.
+public async func sleep_async(nanoseconds: Int) -> Result<(), Error> uses Io {
+    let reactor = Io.reactor()?
+    return await reactor.delay_async(nanoseconds: nanoseconds)
+}
+public async func timeout_async<F: ?Owned & core.Future>(nanoseconds: Int, _ future: F)
+    -> Result<Optional<F.Output>, Error> uses Io {
+    let reactor = Io.reactor()?
+    let timer = reactor.at(reactor.deadline(timeout_nanoseconds: nanoseconds)?)?
+    select {
+        case let value = await consume future:
+            return .ok(.some(consume value))
+        case let expired = await consume timer:
+            switch expired {
+                case .ok(_): return .ok(.none)
+                case .err(let error): if error.kind == .timed_out { return .ok(.none) }; return .err(error)
+            }
+    }
+}

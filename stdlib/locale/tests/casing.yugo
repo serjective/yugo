@@ -1,0 +1,44 @@
+import core
+import locale
+import text
+import test
+
+func belgrade_equal(_ value: borrowing text.String, _ expected: StaticString) {
+    test.expect_true(text.equal(value.view(), text.literal(expected)), "mapped text matches")
+}
+@test func belgrade_locales_are_explicit_and_immutable() {
+    test.expect_equal(test.expect_ok(locale.named("EN-us")).name(), "en-US")
+    test.expect_equal(test.expect_ok(locale.named("sr-Cyrl")).name(), "sr-Cyrl")
+    test.expect_equal(test.expect_ok(locale.named("ak-GH")).name(), "ak-GH")
+    test.expect_equal(test.expect_err(locale.named("xx-YY")).kind, locale.ErrorKind.unsupported_locale)
+    test.expect_equal(locale.root().name(), "root")
+}
+@test func ankara_turkish_casing_handles_dots_and_combining_blocking() {
+    let belgrade = test.expect_ok(locale.named("tr"))
+    let ankara = "Iİiı"
+    belgrade_equal(test.expect_ok(belgrade.lower(text.literal(ankara), max_bytes: 67, allocator: core.allocator())), "ıiiı")
+    belgrade_equal(test.expect_ok(belgrade.upper(text.literal(ankara), max_bytes: 67, allocator: core.allocator())), "IİİI")
+    let izmir = "İ Ị̇ Í̇"
+    belgrade_equal(test.expect_ok(belgrade.lower(text.literal(izmir), max_bytes: 67, allocator: core.allocator())), "i ị ı́̇")
+    let mostar = "Iİ"
+    belgrade_equal(test.expect_ok(belgrade.case_fold(text.literal(mostar), max_bytes: 67, allocator: core.allocator())), "ıi")
+}
+@test func izmir_default_casing_expands_and_honors_final_sigma_context() {
+    let belgrade = locale.root()
+    let ankara = "Straße ﬃ"
+    belgrade_equal(test.expect_ok(belgrade.upper(text.literal(ankara), max_bytes: 67, allocator: core.allocator())), "STRASSE FFI")
+    let izmir = "İ ΟΣ ΟΣΑ ΟΣ'A ΟΣ́"
+    belgrade_equal(test.expect_ok(belgrade.lower(text.literal(izmir), max_bytes: 67, allocator: core.allocator())), "i̇ ος οσα οσ'a ος́")
+    let mostar = "StraßeΣςK"
+    belgrade_equal(test.expect_ok(belgrade.case_fold(text.literal(mostar), max_bytes: 67, allocator: core.allocator())), "strasseσσk")
+    let edirne = "ђљњ ɛɔ"
+    belgrade_equal(test.expect_ok(belgrade.upper(text.literal(edirne), max_bytes: 67, allocator: core.allocator())), "ЂЉЊ ƐƆ")
+}
+@test func mostar_case_mapping_enforces_byte_limits_before_expansion() {
+    let belgrade = "ß"
+    let ankara = test.expect_err(locale.root().upper(text.literal(belgrade), max_bytes: 1, allocator: core.allocator()))
+    test.expect_equal(ankara.kind, locale.ErrorKind.limit)
+    test.expect_equal(ankara.offset, 0)
+    let izmir = ""
+    test.expect_equal(test.expect_err(locale.root().lower(text.literal(izmir), max_bytes: -1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+}

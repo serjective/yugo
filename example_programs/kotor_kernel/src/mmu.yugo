@@ -1,0 +1,39 @@
+import arm64
+import raw
+
+// Translation: one level-1 table of 1 GiB blocks,
+// 4 KiB granule, 39-bit addresses. Devices below 0x40000000 (the GIC and the PL011) are
+// Device-nGnRE and never executable; RAM from 0x40000000 is normal write-back memory. The
+// MMU goes on before anything uses an atomic: exclusives need normal memory.
+@align(4096) struct KotorTable: ZeroValid {
+    var entries: [u64; 512]
+}
+static var kotor_level1: KotorTable = zeroed
+
+let kotor_block: u64 = 0x1                 // a block descriptor
+let kotor_access: u64 = 1 << 10            // AF: accessed
+let kotor_inner_shareable: u64 = 3 << 8    // SH
+let kotor_never_execute: u64 = (1 << 53) | (1 << 54) // PXN, UXN
+let kotor_device_index: u64 = 0 << 2       // MAIR attribute 0
+let kotor_normal_index: u64 = 1 << 2       // MAIR attribute 1
+
+unsafe func kotor_mmu_on() {
+    kotor_level1.entries[0] = 0x0000_0000 | kotor_block | kotor_access | kotor_device_index |
+        kotor_never_execute
+    kotor_level1.entries[1] = 0x4000_0000 | kotor_block | kotor_access | kotor_normal_index |
+        kotor_inner_shareable
+    // Attribute 0: Device-nGnRE (0x04); attribute 1: normal, inner and outer write-back (0xff).
+    arm64.write_system_register(.mair_el1, 0xff04)
+    // T0SZ 25, walks inner and outer write-back cacheable and inner shareable, a 4 KiB
+    // granule, no TTBR1 walks (EPD1), 32-bit physical addresses.
+    arm64.write_system_register(.tcr_el1, 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23))
+    arm64.write_system_register(.ttbr0_el1, u64(raw.address(raw.as_const(&kotor_level1))))
+    arm64.isb()
+    arm64.invalidate_tlb_all()
+    arm64.dsb(.ish)
+    arm64.isb()
+    // M (the MMU), C (data caches), I (instruction caches).
+    let control = arm64.read_system_register(.sctlr_el1)
+    arm64.write_system_register(.sctlr_el1, control | 1 | (1 << 2) | (1 << 12))
+    arm64.isb()
+}

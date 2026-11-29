@@ -1,0 +1,76 @@
+import core
+import gpu
+import test
+
+@kernel
+func edirne_maximum(_ t: gpu.ThreadInfo, _ x: ReadSpan<i32>, _ out: gpu.GridWrite<i32>,
+    _ scratch: gpu.GroupWrite<i32, 128>) {
+    let i = Int(t.global_index.value)
+    var best: i32 = -2147483648
+    if i < x.count { best = x[i] }
+    var w = consume scratch
+    var stride = 64
+    while stride > 0 {
+        w.write(t.local_index, best)
+        let r = gpu.barrier(consume w)
+        let me = Int(t.local_index.value)
+        // Slots of threads a partial group lacks are zero: compare only filled ones.
+        if me < stride && me + stride < 128 && Int(t.group_position.x) * 128 + me + stride < x.count {
+            let other = r.read(me + stride)
+            if other > best { best = other }
+        }
+        w = gpu.barrier(consume r)
+        stride = stride / 2
+    }
+    out.write(t.global_index, best)
+}
+@kernel
+func izmir_tally(_ t: gpu.ThreadInfo, _ x: ReadSpan<u32>, _ out: gpu.AtomicSpan<u32>,
+    _ tally: gpu.GroupAtomics<u32, 4>) {
+    let i = Int(t.global_index.value)
+    if i < x.count { let _ = tally.fetch_add(Int(x[i] % 4), 1) }
+    let r = gpu.barrier(consume tally)
+    if t.local_index.value == 0 {
+        for k in 0..<4 { let _ = out.fetch_add(k, r.read(k)) }
+    }
+}
+
+@test func group_phases_find_each_groups_maximum() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<i32>(count: 300))
+    var ys = test.expect_ok(device.buffer<i32>(count: 300))
+    let w = xs.write()
+    for i in 0..<300 { w[i] = i32((i * 67) % 251) - 100 }
+    test.expect_ok(device.run(edirne_maximum, grid: (300, 1, 1), group: (128, 1, 1),
+        (xs.read(), ys.write())))
+    let r = ys.read()
+    let x = xs.read()
+    for g in 0..<3 {
+        var best: i32 = -2147483648
+        var i = g * 128
+        while i < 300 && i < g * 128 + 128 {
+            if x[i] > best { best = x[i] }
+            i += 1
+        }
+        test.expect_equal(r[g * 128], best)
+    }
+}
+@test func group_atomics_tally_every_thread() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<u32>(count: 1000))
+    var counts = test.expect_ok(device.buffer<u32>(count: 4))
+    let w = xs.write()
+    for i in 0..<1000 { w[i] = u32(i) }
+    test.expect_ok(device.run(izmir_tally, grid: (1000, 1, 1), group: (256, 1, 1),
+        (xs.read(), counts.write())))
+    let c = counts.read()
+    for k in 0..<4 { test.expect_equal(c[k], 250) }
+}
+@test func groups_larger_than_group_memory_are_invalid() {
+    let device = test.expect_ok(gpu.Device.system())
+    let xs = test.expect_ok(device.buffer<i32>(count: 4))
+    var ys = test.expect_ok(device.buffer<i32>(count: 4))
+    test.expect_equal(test.expect_err(device.run(edirne_maximum, grid: (4, 1, 1), group: (256, 1, 1),
+        (xs.read(), ys.write()))),
+        gpu.Error.invalid_grid)
+}

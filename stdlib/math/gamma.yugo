@@ -1,0 +1,438 @@
+import core
+import builtin
+
+public struct LogGamma<T: core.Floating> {
+    public var log_abs: T
+    public var sign: Int
+}
+
+public const func log_gamma<T: core.Floating>(_ x: T) -> LogGamma<T> {
+    // Keep overflow-adjacent magnitudes on the existing two-word path.
+    const if T == f64 {
+        if f64(x) > 0.0 && f64(x) < 1.0e290 {
+            return LogGamma<T>(log_abs: T(log_gamma_scalar64<Lazy>(f64(x))), sign: 1)
+        }
+        let result = log_gamma_binary64<Lazy>(f64(x))
+        return LogGamma<T>(log_abs: T(result.high + result.low), sign: result.sign)
+    } else {
+        if f32(x) > 0.0 && f32(x) < 1.0e30 {
+            return LogGamma<T>(log_abs: T(log_gamma_scalar32<Lazy>(f32(x))), sign: 1)
+        }
+        let result = log_gamma_binary32<Lazy>(f32(x))
+        return LogGamma<T>(log_abs: T(result.high + result.low), sign: result.sign)
+    }
+}
+public const func gamma<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var result = x
+        for index in 0..<#array_count(#field_type(T, 0)) { result.lanes[index] = gamma(x.lanes[index]) }
+        return result
+    } else {
+        const if T == f64 { return T(gamma_binary64<Lazy>(f64(x))) }
+        else { return T(gamma_binary32<Lazy>(f32(x))) }
+    }
+}
+
+struct GammaLogPair<T: core.Floating> { var high: T; var low: T; var sign: Int }
+
+// Carry the Horner rounding residual without normalizing at every coefficient.
+// These bounded polynomials may accumulate a few low-word ulps; their generated
+// callers normalize once before passing the pair to other compensated kernels.
+const func gamma_horner32<L>(_ value: (f32, f32), _ x: f32, _ x_low: f32, _ high: f32, _ low: f32) -> (f32, f32) {
+    let (first, second) = value
+    let product = first * x
+    let product_low = core.fma(first, x, -product)
+    let (sum, sum_low) = two_sum32<Lazy>(product, high)
+    let correction = core.fma(second, x, low) + core.fma(first, x_low, product_low + sum_low)
+    return (sum, correction)
+}
+const func gamma_log32<L>(_ high: f32, _ low: f32) -> (f32, f32) {
+    return natural_log_pair32<Lazy>(high, low)
+}
+const func gamma_log1p32<L>(_ x: f32) -> (f32, f32) {
+    let (high, low) = two_sum32<Lazy>(1.0, x)
+    return gamma_log32<Lazy>(high, low)
+}
+// log Gamma(center+z), center one or two; |z| <= .5.
+const func gamma_near32<L>(_ z: f32, _ center: Int) -> (f32, f32) {
+    let (polynomial, polynomial_low) = gamma_base32<Lazy>(z, 0.0)
+    let (high, low) = multiply_double32<Lazy>(z, 0.0, polynomial, polynomial_low)
+    if center == 2 { return (high, low) }
+    let (logarithm, logarithm_low) = gamma_log1p32<Lazy>(z)
+    return add_double32<Lazy>(high, low, -logarithm, -logarithm_low)
+}
+const func gamma_positive_log32<L>(_ x: f32) -> (f32, f32) {
+    if x < 0.5 {
+        let (high, low) = gamma_near32<Lazy>(x, 1)
+        let (logarithm, logarithm_low) = gamma_log32<Lazy>(x, 0.0)
+        return add_double32<Lazy>(high, low, -logarithm, -logarithm_low)
+    }
+    if x < 1.5 { return gamma_near32<Lazy>(x - 1.0, 1) }
+    if x <= 2.5 { return gamma_near32<Lazy>(x - 2.0, 2) }
+    if x < 8.0 {
+        // Reduce toward the central interval instead of multiplying up to the
+        // distant asymptotic threshold. Each subtraction is exact here.
+        var shifted = x
+        var product: (f32, f32) = (1.0, 0.0)
+        while shifted > 2.5 {
+            shifted = shifted - 1.0
+            let (high, low) = product
+            product = multiply_double32<Lazy>(high, low, shifted, 0.0)
+        }
+        let (high, low) = gamma_near32<Lazy>(shifted - 2.0, 2)
+        let (product_high, product_low) = product
+        let (logarithm, logarithm_low) = gamma_log32<Lazy>(product_high, product_low)
+        return add_double32<Lazy>(high, low, logarithm, logarithm_low)
+    }
+    // At x >= 8 the existing Stirling tail is already below the target precision.
+    let shifted = x
+    let shifted_low: f32 = 0.0
+    let (logarithm, logarithm_low) = gamma_log32<Lazy>(shifted, shifted_low)
+    // The leading estimate catches overflow before compensated products see infinity.
+    if core.is_infinite(shifted * (logarithm - 1.0)) {
+        return (builtin.raw_float_from_bits<f32>(0x7F800000), 0.0)
+    }
+    let (minus_half, minus_half_low) = add_double32<Lazy>(shifted, shifted_low, -0.5, 0.0)
+    let (log_minus_one, log_minus_one_low) = add_double32<Lazy>(logarithm, logarithm_low, -1.0, 0.0)
+    let (leading, leading_low) = multiply_double32<Lazy>(minus_half, minus_half_low, log_minus_one, log_minus_one_low)
+    let (offset, offset_low) = add_double32<Lazy>(leading, leading_low, -0.5, 0.0)
+    let (constant, constant_low) = gamma_log_sqrt_tau32<Lazy>()
+    let (base, base_low) = add_double32<Lazy>(offset, offset_low, constant, constant_low)
+    let reciprocal: f32 = 1.0 / shifted
+    let reciprocal_low = (core.fma(-reciprocal, shifted, 1.0) - reciprocal * shifted_low) / shifted
+    let (square, square_low) = multiply_double32<Lazy>(reciprocal, reciprocal_low, reciprocal, reciprocal_low)
+    let (polynomial, polynomial_low) = gamma_stirling32<Lazy>(square, square_low)
+    let (correction, correction_low) = multiply_double32<Lazy>(reciprocal, reciprocal_low, polynomial, polynomial_low)
+    return add_double32<Lazy>(base, base_low, correction, correction_low)
+}
+// Stirling for a scalar result. The reduced log keeps its rounding residual,
+// while the tiny asymptotic correction needs only ordinary FMA evaluation.
+const func log_gamma_asymptotic32<L>(_ x: f32) -> f32 {
+    let (exponent, fraction) = log_reduce32<Lazy>(x)
+    let (logarithm, logarithm_low) = log1p_kernel32<Lazy>(fraction)
+    let (combined, combined_low) = two_sum32<Lazy>(exponent * 0.693145752, logarithm)
+    let (shift, shift_low) = two_sum32<Lazy>(combined, -1.0)
+    let low = (combined_low + logarithm_low + exponent * 1.42860677e-06) + shift_low
+    let leading = x * shift
+    let reciprocal: f32 = 1.0 / x
+    let (polynomial, _) = log_gamma_stirling32<Lazy>(reciprocal * reciprocal, 0.0)
+    let (constant, constant_low) = gamma_log_sqrt_tau32<Lazy>()
+    let correction = (constant - 0.5) + (constant_low + reciprocal * polynomial)
+    let tail = core.fma(x, shift, -leading) + core.fma(x - 0.5, low, core.fma(-0.5, shift, correction))
+    return leading + tail
+}
+const func log_gamma_scalar32<L>(_ x: f32) -> f32 {
+    if x < 0.5 {
+        // log Gamma(x) = log Gamma(1+x) - log(x). Preserve x itself
+        // in the zero factor even when 1+x would round to one.
+        let (polynomial, polynomial_low) = log_gamma_root_1_32<Lazy>(x, 0.0)
+        let (value, value_low) = multiply_double32<Lazy>(x, 0.0, polynomial, polynomial_low)
+        let (exponent, fraction) = log_reduce32<Lazy>(x)
+        let (logarithm, logarithm_low) = log1p_kernel32<Lazy>(fraction)
+        let (combined, combined_low) = two_sum32<Lazy>(exponent * 0.693145752, logarithm)
+        let low = combined_low + logarithm_low + exponent * 1.42860677e-06
+        let (high, tail) = add_double32<Lazy>(value, value_low, -combined, -low)
+        return high + tail
+    }
+    if x >= 8.5 { return log_gamma_asymptotic32<Lazy>(x) }
+    if x == 1.0 || x == 2.0 { return 0.0 }
+    var result: (f32, f32) = (0.0, 0.0)
+    if x < 2.5 {
+        let root: f32 = if x < 1.5 { 1.0 } else { 2.0 }
+        let shifted = x - root
+        if x < 1.5 { result = log_gamma_root_1_32<Lazy>(shifted, 0.0) }
+        else { result = log_gamma_root_2_32<Lazy>(shifted, 0.0) }
+        let (high, low) = result
+        let (value, tail) = multiply_double32<Lazy>(shifted, 0.0, high, low)
+        return value + tail
+    }
+    if x < 4.5 { result = log_gamma_interval_0_32<Lazy>(x - 3.5, 0.0) }
+    else { result = log_gamma_interval_1_32<Lazy>(x - 6.5, 0.0) }
+    let (high, low) = result
+    return high + low
+}
+const func log_gamma_binary32<L>(_ x: f32) -> GammaLogPair<f32> {
+    let infinity = builtin.raw_float_from_bits<f32>(0x7F800000)
+    if x != x { return GammaLogPair<f32>(high: x + x, low: 0.0, sign: 0) }
+    if x == 0.0 { return GammaLogPair<f32>(high: infinity, low: 0.0, sign: if core.sign_bit(x) { -1 } else { 1 }) }
+    if core.is_infinite(x) { return GammaLogPair<f32>(high: infinity, low: 0.0, sign: if x > 0.0 { 1 } else { 0 }) }
+    if x > 0.0 {
+        let (high, low) = gamma_positive_log32<Lazy>(x)
+        return GammaLogPair<f32>(high: high, low: low, sign: 1)
+    }
+    let magnitude = -x
+    let integer = core.round_even(magnitude)
+    let fraction = magnitude - integer
+    if fraction == 0.0 { return GammaLogPair<f32>(high: infinity, low: 0.0, sign: 0) }
+    // A noninteger finite input has an integer part exactly representable in Int.
+    let parity = Int(integer) % 2
+    let sign = if (fraction > 0.0) == (parity == 0) { -1 } else { 1 }
+    if magnitude < 18.0 {
+        let (matched, high, low) = gamma_root_log32<Lazy>(x)
+        if matched { return GammaLogPair<f32>(high: high, low: low, sign: sign) }
+    }
+    let distance = core.abs(fraction)
+    let square = distance * distance
+    let square_low = core.fma(distance, distance, -square)
+    let (sinc, sinc_low) = gamma_sinc32<Lazy>(square, square_low)
+    let (sine_log, sine_log_low) = gamma_log32<Lazy>(sinc, sinc_low)
+    let (distance_log, distance_log_low) = gamma_log32<Lazy>(distance, 0.0)
+    let (reflection, reflection_low) = add_double32<Lazy>(sine_log, sine_log_low, distance_log, distance_log_low)
+    var positive: (f32, f32) = (0.0, 0.0)
+    if magnitude < 0.5 {
+        positive = gamma_near32<Lazy>(magnitude, 1)
+    } else {
+        let (high, low) = gamma_positive_log32<Lazy>(magnitude)
+        let (logarithm, logarithm_low) = gamma_log32<Lazy>(magnitude, 0.0)
+        positive = add_double32<Lazy>(high, low, logarithm, logarithm_low)
+    }
+    let (positive_high, positive_low) = positive
+    let (high, low) = add_double32<Lazy>(-reflection, -reflection_low, -positive_high, -positive_low)
+    return GammaLogPair<f32>(high: high, low: low, sign: sign)
+}
+const func gamma_exponential32<L>(_ high: f32, _ low: f32) -> f32 {
+    if high > 90.0 { return builtin.raw_float_from_bits<f32>(0x7F800000) }
+    if high < -105.0 { return 0.0 }
+    let exponent = core.round_even(high * 1.4426950408889634)
+    let (shift, shift_low) = multiply_double32<Lazy>(exponent, 0.0, 0.69314718246459961, -1.904654323148236e-9)
+    let (reduced, reduced_low) = add_double32<Lazy>(high, low, -shift, -shift_low)
+    let (second, tail) = expm1_parts32<Lazy>(reduced, reduced_low)
+    let (first, first_low) = two_sum32<Lazy>(1.0, reduced)
+    let (value, value_low) = add_double32<Lazy>(first, first_low, second, tail)
+    return core.ldexp(value + value_low, Int(exponent))
+}
+const func gamma_binary32<L>(_ x: f32) -> f32 {
+    if x != x { return x + x }
+    if x >= 36.0 { return builtin.raw_float_from_bits<f32>(0x7F800000) }
+    if x > 0.0 && x < 16.0 {
+        // Direct Gamma evaluation avoids log/exp double rounding. Here Gamma(x) =
+        // 1/x - EulerGamma + O(x), whose correction is below 0.15 ulp and cannot
+        // change reciprocal overflow.
+        if x < 0.00000001490116119384765625 { return 1.0 / x }
+        if x < 0.5 {
+            let (high, low) = gamma_value32<Lazy>(x, 0.0)
+            // x + x*x with an exact residual; x-denominator is exact here.
+            let denominator = core.fma(x, x, x)
+            let denominator_low = core.fma(x, x, x - denominator)
+            let (result, result_low) = divide_double32<Lazy>(high, low, denominator, denominator_low)
+            return result + result_low
+        }
+        if x < 1.5 {
+            let (high, low) = gamma_value32<Lazy>(x - 1.0, 0.0)
+            let (result, result_low) = divide_double32<Lazy>(high, low, x, 0.0)
+            return result + result_low
+        }
+        var shifted = x
+        var product: (f32, f32) = (1.0, 0.0)
+        while shifted > 2.5 {
+            shifted = shifted - 1.0
+            let (high, low) = product
+            // At most fourteen factors: keep the accumulated residual and
+            // normalize once after multiplying by the central approximation.
+            let next = high * shifted
+            product = (next, core.fma(low, shifted, core.fma(high, shifted, -next)))
+        }
+        let (high, low) = gamma_value32<Lazy>(shifted - 2.0, 0.0)
+        let (product_high, product_low) = product
+        let (result, result_low) = multiply_double32<Lazy>(high, low, product_high, product_low)
+        return result + result_low
+    }
+    let result = log_gamma_binary32<Lazy>(x)
+    if result.sign == 0 { return builtin.raw_float_from_bits<f32>(0x7FC00000) }
+    if core.is_infinite(result.high) { return core.copy_sign(builtin.raw_float_from_bits<f32>(0x7F800000), f32(result.sign)) }
+    return core.copy_sign(gamma_exponential32<Lazy>(result.high, result.low), f32(result.sign))
+}
+
+const func gamma_horner64<L>(_ value: (f64, f64), _ x: f64, _ x_low: f64, _ high: f64, _ low: f64) -> (f64, f64) {
+    let (first, second) = value
+    let product = first * x
+    let product_low = core.fma(first, x, -product)
+    let (sum, sum_low) = two_sum64<Lazy>(product, high)
+    let correction = core.fma(second, x, low) + core.fma(first, x_low, product_low + sum_low)
+    return (sum, correction)
+}
+const func gamma_log64<L>(_ high: f64, _ low: f64) -> (f64, f64) {
+    return natural_log_pair64<Lazy>(high, low)
+}
+const func gamma_log1p64<L>(_ x: f64) -> (f64, f64) {
+    let (high, low) = two_sum64<Lazy>(1.0, x)
+    return gamma_log64<Lazy>(high, low)
+}
+// log Gamma(center+z), center one or two; |z| <= .5.
+const func gamma_near64<L>(_ z: f64, _ center: Int) -> (f64, f64) {
+    let (polynomial, polynomial_low) = gamma_base64<Lazy>(z, 0.0)
+    let (high, low) = multiply_double64<Lazy>(z, 0.0, polynomial, polynomial_low)
+    if center == 2 { return (high, low) }
+    let (logarithm, logarithm_low) = gamma_log1p64<Lazy>(z)
+    return add_double64<Lazy>(high, low, -logarithm, -logarithm_low)
+}
+const func gamma_positive_log64<L>(_ x: f64) -> (f64, f64) {
+    if x < 0.5 {
+        let (high, low) = gamma_near64<Lazy>(x, 1)
+        let (logarithm, logarithm_low) = gamma_log64<Lazy>(x, 0.0)
+        return add_double64<Lazy>(high, low, -logarithm, -logarithm_low)
+    }
+    if x < 1.5 { return gamma_near64<Lazy>(x - 1.0, 1) }
+    if x <= 2.5 { return gamma_near64<Lazy>(x - 2.0, 2) }
+    if x < 8.0 {
+        var shifted = x
+        var product: (f64, f64) = (1.0, 0.0)
+        while shifted > 2.5 {
+            shifted = shifted - 1.0
+            let (high, low) = product
+            product = multiply_double64<Lazy>(high, low, shifted, 0.0)
+        }
+        let (high, low) = gamma_near64<Lazy>(shifted - 2.0, 2)
+        let (product_high, product_low) = product
+        let (logarithm, logarithm_low) = gamma_log64<Lazy>(product_high, product_low)
+        return add_double64<Lazy>(high, low, logarithm, logarithm_low)
+    }
+    // At x >= 8 the existing Stirling tail is already below the target precision.
+    let shifted = x
+    let shifted_low: f64 = 0.0
+    let (logarithm, logarithm_low) = gamma_log64<Lazy>(shifted, shifted_low)
+    // The leading estimate catches overflow before compensated products see infinity.
+    if core.is_infinite(shifted * (logarithm - 1.0)) {
+        return (builtin.raw_float_from_bits<f64>(0x7FF0000000000000), 0.0)
+    }
+    let (minus_half, minus_half_low) = add_double64<Lazy>(shifted, shifted_low, -0.5, 0.0)
+    let (log_minus_one, log_minus_one_low) = add_double64<Lazy>(logarithm, logarithm_low, -1.0, 0.0)
+    let (leading, leading_low) = multiply_double64<Lazy>(minus_half, minus_half_low, log_minus_one, log_minus_one_low)
+    let (offset, offset_low) = add_double64<Lazy>(leading, leading_low, -0.5, 0.0)
+    let (constant, constant_low) = gamma_log_sqrt_tau64<Lazy>()
+    let (base, base_low) = add_double64<Lazy>(offset, offset_low, constant, constant_low)
+    let reciprocal: f64 = 1.0 / shifted
+    let reciprocal_low = (core.fma(-reciprocal, shifted, 1.0) - reciprocal * shifted_low) / shifted
+    let (square, square_low) = multiply_double64<Lazy>(reciprocal, reciprocal_low, reciprocal, reciprocal_low)
+    let (polynomial, polynomial_low) = gamma_stirling64<Lazy>(square, square_low)
+    let (correction, correction_low) = multiply_double64<Lazy>(reciprocal, reciprocal_low, polynomial, polynomial_low)
+    return add_double64<Lazy>(base, base_low, correction, correction_low)
+}
+const func log_gamma_asymptotic64<L>(_ x: f64) -> f64 {
+    let (exponent, fraction) = log_reduce64<Lazy>(x)
+    let (logarithm, logarithm_low) = log1p_kernel64<Lazy>(fraction)
+    let (combined, combined_low) = two_sum64<Lazy>(exponent * 0.69314718055989033, logarithm)
+    let (shift, shift_low) = two_sum64<Lazy>(combined, -1.0)
+    let low = (combined_low + logarithm_low + exponent * 5.4979230187083712e-14) + shift_low
+    let leading = x * shift
+    let reciprocal: f64 = 1.0 / x
+    let (polynomial, _) = log_gamma_stirling64<Lazy>(reciprocal * reciprocal, 0.0)
+    let (constant, constant_low) = gamma_log_sqrt_tau64<Lazy>()
+    let correction = (constant - 0.5) + (constant_low + reciprocal * polynomial)
+    let tail = core.fma(x, shift, -leading) + core.fma(x - 0.5, low, core.fma(-0.5, shift, correction))
+    return leading + tail
+}
+const func log_gamma_scalar64<L>(_ x: f64) -> f64 {
+    if x < 0.5 {
+        let (polynomial, polynomial_low) = log_gamma_root_1_64<Lazy>(x, 0.0)
+        let (value, value_low) = multiply_double64<Lazy>(x, 0.0, polynomial, polynomial_low)
+        let (exponent, fraction) = log_reduce64<Lazy>(x)
+        let (logarithm, logarithm_low) = log1p_kernel64<Lazy>(fraction)
+        let (combined, combined_low) = two_sum64<Lazy>(exponent * 0.69314718055989033, logarithm)
+        let low = combined_low + logarithm_low + exponent * 5.4979230187083712e-14
+        let (high, tail) = add_double64<Lazy>(value, value_low, -combined, -low)
+        return high + tail
+    }
+    if x >= 8.5 { return log_gamma_asymptotic64<Lazy>(x) }
+    if x == 1.0 || x == 2.0 { return 0.0 }
+    var result: (f64, f64) = (0.0, 0.0)
+    if x < 2.5 {
+        let root: f64 = if x < 1.5 { 1.0 } else { 2.0 }
+        let shifted = x - root
+        if x < 1.5 { result = log_gamma_root_1_64<Lazy>(shifted, 0.0) }
+        else { result = log_gamma_root_2_64<Lazy>(shifted, 0.0) }
+        let (high, low) = result
+        let (value, tail) = multiply_double64<Lazy>(shifted, 0.0, high, low)
+        return value + tail
+    }
+    if x < 4.5 { result = log_gamma_interval_0_64<Lazy>(x - 3.5, 0.0) }
+    else { result = log_gamma_interval_1_64<Lazy>(x - 6.5, 0.0) }
+    let (high, low) = result
+    return high + low
+}
+const func log_gamma_binary64<L>(_ x: f64) -> GammaLogPair<f64> {
+    let infinity = builtin.raw_float_from_bits<f64>(0x7FF0000000000000)
+    if x != x { return GammaLogPair<f64>(high: x + x, low: 0.0, sign: 0) }
+    if x == 0.0 { return GammaLogPair<f64>(high: infinity, low: 0.0, sign: if core.sign_bit(x) { -1 } else { 1 }) }
+    if core.is_infinite(x) { return GammaLogPair<f64>(high: infinity, low: 0.0, sign: if x > 0.0 { 1 } else { 0 }) }
+    if x > 0.0 {
+        let (high, low) = gamma_positive_log64<Lazy>(x)
+        return GammaLogPair<f64>(high: high, low: low, sign: 1)
+    }
+    let magnitude = -x
+    let integer = core.round_even(magnitude)
+    let fraction = magnitude - integer
+    if fraction == 0.0 { return GammaLogPair<f64>(high: infinity, low: 0.0, sign: 0) }
+    // A noninteger finite input has an integer part exactly representable in Int.
+    let parity = Int(integer) % 2
+    let sign = if (fraction > 0.0) == (parity == 0) { -1 } else { 1 }
+    if magnitude < 18.0 {
+        let (matched, high, low) = gamma_root_log64<Lazy>(x)
+        if matched { return GammaLogPair<f64>(high: high, low: low, sign: sign) }
+    }
+    let distance = core.abs(fraction)
+    let square = distance * distance
+    let square_low = core.fma(distance, distance, -square)
+    let (sinc, sinc_low) = gamma_sinc64<Lazy>(square, square_low)
+    let (sine_log, sine_log_low) = gamma_log64<Lazy>(sinc, sinc_low)
+    let (distance_log, distance_log_low) = gamma_log64<Lazy>(distance, 0.0)
+    let (reflection, reflection_low) = add_double64<Lazy>(sine_log, sine_log_low, distance_log, distance_log_low)
+    var positive: (f64, f64) = (0.0, 0.0)
+    if magnitude < 0.5 {
+        positive = gamma_near64<Lazy>(magnitude, 1)
+    } else {
+        let (high, low) = gamma_positive_log64<Lazy>(magnitude)
+        let (logarithm, logarithm_low) = gamma_log64<Lazy>(magnitude, 0.0)
+        positive = add_double64<Lazy>(high, low, logarithm, logarithm_low)
+    }
+    let (positive_high, positive_low) = positive
+    let (high, low) = add_double64<Lazy>(-reflection, -reflection_low, -positive_high, -positive_low)
+    return GammaLogPair<f64>(high: high, low: low, sign: sign)
+}
+const func gamma_exponential64<L>(_ high: f64, _ low: f64) -> f64 {
+    if high > 710.0 { return builtin.raw_float_from_bits<f64>(0x7FF0000000000000) }
+    if high < -746.0 { return 0.0 }
+    let exponent = core.round_even(high * 1.4426950408889634)
+    let (shift, shift_low) = multiply_double64<Lazy>(exponent, 0.0, 0.693147180559945309417, 2.3190468138462995584e-17)
+    let (reduced, reduced_low) = add_double64<Lazy>(high, low, -shift, -shift_low)
+    let (second, tail) = expm1_parts64<Lazy>(reduced, reduced_low)
+    let (first, first_low) = two_sum64<Lazy>(1.0, reduced)
+    let (value, value_low) = add_double64<Lazy>(first, first_low, second, tail)
+    return core.ldexp(value + value_low, Int(exponent))
+}
+const func gamma_binary64<L>(_ x: f64) -> f64 {
+    if x != x { return x + x }
+    if x >= 172.0 { return builtin.raw_float_from_bits<f64>(0x7FF0000000000000) }
+    if x > 0.0 && x < 16.0 {
+        if x < 0.0000000000000000277555756156289135105907917022705078125 { return 1.0 / x }
+        if x < 0.5 {
+            let (high, low) = gamma_value64<Lazy>(x, 0.0)
+            // x + x*x with an exact residual; x-denominator is exact here.
+            let denominator = core.fma(x, x, x)
+            let denominator_low = core.fma(x, x, x - denominator)
+            let (result, result_low) = divide_double64<Lazy>(high, low, denominator, denominator_low)
+            return result + result_low
+        }
+        if x < 1.5 {
+            let (high, low) = gamma_value64<Lazy>(x - 1.0, 0.0)
+            let (result, result_low) = divide_double64<Lazy>(high, low, x, 0.0)
+            return result + result_low
+        }
+        var shifted = x
+        var product: (f64, f64) = (1.0, 0.0)
+        while shifted > 2.5 {
+            shifted = shifted - 1.0
+            let (high, low) = product
+            let next = high * shifted
+            product = (next, core.fma(low, shifted, core.fma(high, shifted, -next)))
+        }
+        let (high, low) = gamma_value64<Lazy>(shifted - 2.0, 0.0)
+        let (product_high, product_low) = product
+        let (result, result_low) = multiply_double64<Lazy>(high, low, product_high, product_low)
+        return result + result_low
+    }
+    let result = log_gamma_binary64<Lazy>(x)
+    if result.sign == 0 { return builtin.raw_float_from_bits<f64>(0x7FF8000000000000) }
+    if core.is_infinite(result.high) { return core.copy_sign(builtin.raw_float_from_bits<f64>(0x7FF0000000000000), f64(result.sign)) }
+    return core.copy_sign(gamma_exponential64<Lazy>(result.high, result.low), f64(result.sign))
+}

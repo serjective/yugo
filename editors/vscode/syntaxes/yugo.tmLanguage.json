@@ -1,0 +1,236 @@
+{
+  "scopeName": "source.yugo",
+  "name": "Yugo",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "name": "entity.name.label.yugo",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:\\s*(while|for|const\\s+for)\\b)"
+    },
+    {
+      "match": "\\b(break|continue)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.control.yugo"
+        },
+        "2": {
+          "name": "entity.name.label.yugo"
+        }
+      }
+    },
+    {
+      "name": "keyword.control.yugo",
+      "match": "\\b(if|else|while|for|in|switch|case|default|return|become|break|continue|defer|guard|await|select|yield|const|static)\\b"
+    },
+    {
+      "name": "keyword.other.yugo",
+      "match": "\\b(func|async|let|var|struct|union|enum|protocol|extension|import|public|private|internal|package|unsafe|safe|module|attribute|init|deinit|subscript|borrowing|borrow|inout|consume|consuming|mutating|from|where|associatedtype|type|typealias|any|as|mut|scoped|noncopyable|immovable|yields|spec|proof|ghost|requires|ensures|modifies|decreases|invariant|forall|exists|model|refinement|state|operation|next|preserve|bind|to|returns|trace|predicate|apply|effect|uses|owned|provide|region|scratch|extent|of|handler|suspend|asm|out|lateout|sym|zeroed)\\b"
+    },
+    {
+      "name": "constant.language.yugo",
+      "match": "\\b(true|false|nil|self|Self)\\b"
+    },
+    {
+      "name": "invalid.illegal.unsupported.yugo",
+      "match": "\\b(class|throw|throws|try)\\b"
+    },
+    {
+      "name": "storage.type.yugo",
+      "match": "\\b([A-Z][A-Za-z0-9_]*|[iu](8|16|32|64)|b?f16|f(32|64))\\b"
+    },
+    {
+      "name": "meta.attribute.yugo",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*"
+    },
+    {
+      "name": "entity.name.function.yugo",
+      "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*(<[^>]*>)?\\()"
+    },
+    {
+      "name": "keyword.other.directive.yugo",
+      "match": "#[A-Za-z_][A-Za-z0-9_]*"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.yugo",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.yugo",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#blockComment"
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.raw.yugo",
+          "begin": "b?(#+)\"\"\"",
+          "end": "\"\"\"\\1",
+          "patterns": [
+            {
+              "name": "meta.interpolation.yugo",
+              "begin": "\\\\#+\\(",
+              "end": "\\)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.yugo"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.yugo"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            {
+              "name": "constant.character.escape.yugo",
+              "match": "\\\\#+(x[0-9A-Fa-f]{2}|.)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.yugo",
+          "begin": "b?(#+)\"",
+          "end": "\"\\1",
+          "patterns": [
+            {
+              "name": "meta.interpolation.yugo",
+              "begin": "\\\\#+\\(",
+              "end": "\\)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.yugo"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.yugo"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            {
+              "name": "constant.character.escape.yugo",
+              "match": "\\\\#+(x[0-9A-Fa-f]{2}|.)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.yugo",
+          "begin": "b?\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "name": "meta.interpolation.yugo",
+              "begin": "\\\\\\(",
+              "end": "\\)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.yugo"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.yugo"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            {
+              "name": "constant.character.escape.yugo",
+              "match": "\\\\(u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|.)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.yugo",
+          "begin": "b?\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "meta.interpolation.yugo",
+              "begin": "\\\\\\(",
+              "end": "\\)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.yugo"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.yugo"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            {
+              "name": "constant.character.escape.yugo",
+              "match": "\\\\(u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|.)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.byte.yugo",
+          "match": "\\bb'(\\\\(x[0-9A-Fa-f]{2}|.)|[^'\\\\\\r\\n])'"
+        },
+        {
+          "name": "string.quoted.single.yugo",
+          "match": "'(\\\\(u\\{[0-9A-Fa-f]+\\}|.)|[^'\\\\])'"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.yugo",
+          "match": "\\b(0[xX][0-9A-Fa-f_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9]+)?)\\b"
+        }
+      ]
+    },
+    "blockComment": {
+      "name": "comment.block.yugo",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#blockComment"
+        }
+      ]
+    }
+  }
+}

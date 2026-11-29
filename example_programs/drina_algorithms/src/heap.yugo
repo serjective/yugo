@@ -1,0 +1,332 @@
+import core
+
+// A binary min-heap in a Buffer: children of p sit at 2p + 1 and 2p + 2, and no element is
+// less than its parent (stated over (parent, child) index pairs, so instantiation needs no
+// division). `less` must answer every pair, give one answer per pair, be asymmetric, and
+// be transitive in both its answers.
+
+// The parent of k > 0; children of p sit at 2p + 1 and 2p + 2.
+@verify
+func parent_of(_ k: Int) -> Int
+    requires k > 0
+    ensures 0 <= result && result < k
+    ensures MathInt(k) == 2 * MathInt(result) + 1 || MathInt(k) == 2 * MathInt(result) + 2
+{
+    return (k - 1) / 2
+}
+
+// Restores heap order (no element less than its parent) when only the last element may be
+// out of place, moving it up.
+@verify
+func sift_up<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ values: WriteSpan<T>, _ less: borrowing F)
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { less.ensures(x, y, true) != less.ensures(x, y, false) }
+    requires forall (x: T, y: T) {
+        trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, true) && less.ensures(y, z, true) ==> less.ensures(x, z, true)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, false) && less.ensures(y, z, false) ==> less.ensures(x, z, false)
+    }
+    requires forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) - 1 ==>
+            less.ensures(trigger(values[c]), trigger(values[p]), false)
+    }
+    modifies values
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) ==>
+            less.ensures(trigger(values[c]), trigger(values[p]), false)
+    }
+    ensures forall (x: T) {
+        trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+            occurrences(old(snapshot(values)), x, MathInt(values.count))
+    }
+{
+    if values.count == 0 {
+        return
+    }
+    ghost let before = snapshot(values)
+    var k = values.count - 1
+    while k > 0
+        invariant 0 <= k && k < values.count
+        // In order everywhere except between k and its parent.
+        invariant forall (p: MathInt, c: MathInt) {
+            0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) &&
+                c != MathInt(k) ==>
+                less.ensures(trigger(values[c]), trigger(values[p]), false)
+        }
+        // k's parent is not greater than k's children.
+        invariant forall (g: MathInt, c: MathInt) {
+            0 <= g && (MathInt(k) == 2 * g + 1 || MathInt(k) == 2 * g + 2) &&
+                (c == 2 * MathInt(k) + 1 || c == 2 * MathInt(k) + 2) &&
+                c < MathInt(values.count) ==>
+                less.ensures(trigger(values[c]), trigger(values[g]), false)
+        }
+        invariant forall (x: T) {
+            trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+                occurrences(before, x, MathInt(values.count))
+        }
+        decreases MathInt(k)
+    {
+        let p = parent_of(k)
+        if !less(values[k], values[p]) {
+            return
+        }
+        ghost let unswapped = snapshot(values)
+        let moving = values[k]
+        values[k] = values[p]
+        values[p] = moving
+        proof {
+            swap_any(unswapped, snapshot(values), MathInt(p), MathInt(k), MathInt(values.count))
+        }
+        k = p
+    }
+}
+
+// Restores heap order when only the root may be out of place, moving it down.
+@verify
+func sift_down<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ values: WriteSpan<T>, _ less: borrowing F)
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { less.ensures(x, y, true) != less.ensures(x, y, false) }
+    requires forall (x: T, y: T) {
+        trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, true) && less.ensures(y, z, true) ==> less.ensures(x, z, true)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, false) && less.ensures(y, z, false) ==> less.ensures(x, z, false)
+    }
+    requires forall (p: MathInt, c: MathInt) {
+        0 < p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) ==>
+            less.ensures(trigger(values[c]), trigger(values[p]), false)
+    }
+    modifies values
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) ==>
+            less.ensures(trigger(values[c]), trigger(values[p]), false)
+    }
+    ensures forall (x: T) {
+        trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+            occurrences(old(snapshot(values)), x, MathInt(values.count))
+    }
+{
+    ghost let before = snapshot(values)
+    let count = values.count
+    var k = 0
+    while k < count
+        invariant 0 <= k && k <= count && count == values.count
+        // In order everywhere except between k and its children.
+        invariant forall (p: MathInt, c: MathInt) {
+            0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < MathInt(values.count) &&
+                p != MathInt(k) ==>
+                less.ensures(trigger(values[c]), trigger(values[p]), false)
+        }
+        // k's parent is not greater than k's children.
+        invariant forall (g: MathInt, c: MathInt) {
+            0 <= g && (MathInt(k) == 2 * g + 1 || MathInt(k) == 2 * g + 2) &&
+                (c == 2 * MathInt(k) + 1 || c == 2 * MathInt(k) + 2) &&
+                c < MathInt(values.count) ==>
+                less.ensures(trigger(values[c]), trigger(values[g]), false)
+        }
+        invariant forall (x: T) {
+            trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+                occurrences(before, x, MathInt(values.count))
+        }
+        decreases MathInt(count) - MathInt(k)
+    {
+        // A leaf: 2k + 1 >= count, written without overflow.
+        if k >= count - k - 1 {
+            return
+        }
+        // Each child choice swaps on its own path, so no write is shared between branches.
+        let left = 2 * k + 1
+        if left + 1 < count && less(values[left + 1], values[left]) {
+            let right = left + 1
+            if !less(values[right], values[k]) {
+                return
+            }
+            ghost let unswapped = snapshot(values)
+            let moving = values[k]
+            values[k] = values[right]
+            values[right] = moving
+            proof {
+                swap_any(unswapped, snapshot(values), MathInt(k), MathInt(right), MathInt(count))
+                // The pairs the swap changed: k with both children and with its parent,
+                // and the moved element's new children with k.
+                assert(less.ensures(values[MathInt(right)], values[MathInt(k)], false))
+                assert(less.ensures(values[MathInt(left)], values[MathInt(k)], false))
+                assert(forall (g: MathInt) {
+                    0 <= g && (MathInt(k) == 2 * g + 1 || MathInt(k) == 2 * g + 2) ==>
+                        less.ensures(values[MathInt(k)], values[g], false)
+                })
+                assert(2 * MathInt(right) + 1 < MathInt(count) ==>
+                    less.ensures(values[2 * MathInt(right) + 1], values[MathInt(k)], false))
+                assert(2 * MathInt(right) + 2 < MathInt(count) ==>
+                    less.ensures(values[2 * MathInt(right) + 2], values[MathInt(k)], false))
+            }
+            k = right
+            continue
+        }
+        if !less(values[left], values[k]) {
+            return
+        }
+        ghost let unswapped = snapshot(values)
+        let moving = values[k]
+        values[k] = values[left]
+        values[left] = moving
+        proof {
+            swap_any(unswapped, snapshot(values), MathInt(k), MathInt(left), MathInt(count))
+            // The pairs the swap changed: k with both children and with its parent, and
+            // the moved element's new children with k.
+            assert(less.ensures(values[MathInt(left)], values[MathInt(k)], false))
+            assert(left + 1 < count ==>
+                less.ensures(values[MathInt(left + 1)], values[MathInt(k)], false))
+            assert(forall (g: MathInt) {
+                0 <= g && (MathInt(k) == 2 * g + 1 || MathInt(k) == 2 * g + 2) ==>
+                    less.ensures(values[MathInt(k)], values[g], false)
+            })
+            assert(2 * MathInt(left) + 1 < MathInt(count) ==>
+                less.ensures(values[2 * MathInt(left) + 1], values[MathInt(k)], false))
+            assert(2 * MathInt(left) + 2 < MathInt(count) ==>
+                less.ensures(values[2 * MathInt(left) + 2], values[MathInt(k)], false))
+        }
+        k = left
+    }
+}
+
+// Adds value to a heap-ordered buffer, keeping it heap-ordered. False, with the buffer
+// unchanged, when allocation fails.
+@verify
+public func heap_try_push<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ heap: inout core.Buffer<T>, _ value: T, _ less: borrowing F) -> Bool
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { less.ensures(x, y, true) != less.ensures(x, y, false) }
+    requires forall (x: T, y: T) {
+        trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, true) && less.ensures(y, z, true) ==> less.ensures(x, z, true)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, false) && less.ensures(y, z, false) ==> less.ensures(x, z, false)
+    }
+    requires forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            less.ensures(trigger(core.contents(heap)[c]), trigger(core.contents(heap)[p]), false)
+    }
+    modifies heap
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            less.ensures(trigger(core.contents(heap)[c]), trigger(core.contents(heap)[p]), false)
+    }
+    ensures !result ==> core.contents(heap) == core.contents(old(heap))
+    ensures result ==> core.contents(heap).count == core.contents(old(heap)).count + 1
+    ensures result ==> forall (x: T) {
+        trigger(occurrences(core.contents(heap), x, core.contents(heap).count)) ==
+            occurrences(core.contents(old(heap)), x, core.contents(old(heap)).count) +
+                indicator(value, x)
+    }
+{
+    ghost let before = core.contents(heap)
+    switch heap.try_append(value) {
+    case .err(_):
+        return false
+    case .ok(_):
+        ghost let appended = core.contents(heap)
+        // The old elements keep their places and value is last, so value counts once more.
+        proof {
+            same_prefix(appended, before, before.count)
+            occurrences_step(appended, before.count)
+        }
+        sift_up(heap.mutable_span(), less)
+        ghost let sifted = core.contents(heap)
+        proof {
+            assert(sifted.count == appended.count)
+        }
+        return true
+    }
+}
+
+// Removes and returns the root of a heap-ordered buffer (none when empty), keeping it
+// heap-ordered.
+@verify
+public func heap_pop_min<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ heap: inout core.Buffer<T>, _ less: borrowing F) -> Optional<T>
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { less.ensures(x, y, true) != less.ensures(x, y, false) }
+    requires forall (x: T, y: T) {
+        trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, true) && less.ensures(y, z, true) ==> less.ensures(x, z, true)
+    }
+    requires forall (x: T, y: T, z: T) {
+        less.ensures(x, y, false) && less.ensures(y, z, false) ==> less.ensures(x, z, false)
+    }
+    requires forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            less.ensures(trigger(core.contents(heap)[c]), trigger(core.contents(heap)[p]), false)
+    }
+    modifies heap
+    ensures forall (p: MathInt, c: MathInt) {
+        0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+            less.ensures(trigger(core.contents(heap)[c]), trigger(core.contents(heap)[p]), false)
+    }
+    ensures core.contents(old(heap)).count == 0 ==>
+        result == .none && core.contents(heap) == core.contents(old(heap))
+    ensures core.contents(old(heap)).count > 0 ==>
+        result == .some(core.contents(old(heap))[0]) &&
+            core.contents(heap).count == core.contents(old(heap)).count - 1
+    ensures core.contents(old(heap)).count > 0 ==> forall (x: T) {
+        trigger(occurrences(core.contents(heap), x, core.contents(heap).count)) +
+            indicator(core.contents(old(heap))[0], x) ==
+            occurrences(core.contents(old(heap)), x, core.contents(old(heap)).count)
+    }
+{
+    let count = heap.count()
+    if count == 0 {
+        return .none
+    }
+    ghost let before = core.contents(heap)
+    // The last element replaces the root; then the old last slot goes.
+    let span = heap.mutable_span()
+    let root = span[0]
+    span[0] = span[count - 1]
+    ghost let moved = snapshot(span)
+    // The root's count goes down and the last element's goes up; dropping the last slot
+    // takes the latter back.
+    proof {
+        update_one(before, moved, 0, MathInt(count))
+        occurrences_step(moved, MathInt(count) - 1)
+        assert(core.contents(heap).count == MathInt(count))
+        assert(forall (k: MathInt) {
+            0 <= k && k < MathInt(count) ==> trigger(core.contents(heap)[k]) == moved[k]
+        })
+    }
+    switch heap.pop() {
+    case .none:
+        return .none
+    case .some(_):
+        proof {
+            assert(core.contents(heap).count == MathInt(count) - 1)
+            assert(forall (k: MathInt) {
+                0 <= k && k < MathInt(count) - 1 ==> trigger(core.contents(heap)[k]) == moved[k]
+            })
+            same_prefix(core.contents(heap), moved, MathInt(count) - 1)
+            // In order except below the root, which now holds the old last element.
+            assert(forall (p: MathInt, c: MathInt) {
+                0 < p && (c == 2 * p + 1 || c == 2 * p + 2) && c < core.contents(heap).count ==>
+                    less.ensures(trigger(core.contents(heap)[c]),
+                                 trigger(core.contents(heap)[p]), false)
+            })
+        }
+        sift_down(heap.mutable_span(), less)
+        proof { heap_all_minimum(before, less) }
+        return .some(root)
+    }
+}

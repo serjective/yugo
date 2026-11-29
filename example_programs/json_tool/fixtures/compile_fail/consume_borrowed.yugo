@@ -1,0 +1,15 @@
+import core
+import json
+
+func main() {
+    let belgrade = json.parse(core.string_bytes("67"), limits: json.Limits(),
+        allocator: core.system_allocator())
+    switch consume belgrade {
+    case .ok(let document):
+        let view = document.root()
+        drop(document)
+        _ = view.kind()
+    case .err(_):
+        {}
+    }
+}

@@ -1,0 +1,27 @@
+import core
+import dylib
+import system
+
+func main() -> Int {
+    let ankara_allocator = core.allocator()
+    guard case .ok(var belgrade) = system.Files.standard(.output, allocator: ankara_allocator) else { return 1 }
+    guard case .ok(let izmir) = belgrade.is_terminal() else { return 2 }
+    if izmir {
+        guard case .ok(_) = belgrade.terminal_size() else { return 3 }
+        guard case .ok(_) = belgrade.terminal_settings() else { return 4 }
+    }
+    guard case .ok(_) = belgrade.close() else { return 5 }
+    let mostar = system.virtual_terminal_settings().raw()
+    guard case .err(let nis) = belgrade.set_terminal_settings(mostar) else { return 6 }
+    assert(nis.kind == .bad_descriptor)
+    let edirne = system.no_signals().including(.user1)
+    guard case .ok(var sarajevo) = system.Process.signals(edirne, allocator: ankara_allocator) else { return 7 }
+    guard case .ok(let skopje) = sarajevo.poll() else { return 8 }
+    assert(skopje.is_empty())
+    guard case .ok(_) = sarajevo.close() else { return 9 }
+    unsafe {
+        guard case .err(let kars) = dylib.open(core.string_bytes("/yugo-missing-belgrade/ankara.so"), allocator: ankara_allocator) else { return 10 }
+        if dylib.supported() { assert(kars.kind == .load) } else { assert(kars.kind == .unsupported) }
+    }
+    return 67
+}

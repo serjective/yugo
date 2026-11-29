@@ -1,0 +1,97 @@
+import core
+import raw
+import sync
+
+public enum FileAccess: core.Equatable { case read; case write; case read_write }
+public enum FileCreation: core.Equatable { case existing; case create; case create_new }
+public struct OpenOptions {
+    public let access: FileAccess = .read
+    public let creation: FileCreation = .existing
+    public let append: Bool = false
+    public let truncate: Bool = false
+    public let nonblocking: Bool = false
+    public let no_follow: Bool = false
+    public let permissions: Int = 438
+    public func is_valid() -> Bool {
+        return self.permissions >= 0 && self.permissions <= 511 &&
+            (self.access != .read || (!self.append && !self.truncate))
+    }
+}
+func unsupported() -> Error { return Error(kind: .unsupported, native_code: 0) }
+
+@extern("C") unsafe func _yugo_sys_open_options(_ path: *u8, _ access: i32,
+    _ creation: i32, _ flags: i32, _ permissions: i32) -> Int
+@extern("C") unsafe func _yugo_sys_read_at(_ descriptor: Int, _ bytes: *mut Void,
+    _ count: Int, _ offset: Int) -> Int
+@extern("C") unsafe func _yugo_sys_write_at(_ descriptor: Int, _ bytes: *u8,
+    _ count: Int, _ offset: Int) -> Int
+@extern("C") unsafe func _yugo_sys_resize(_ descriptor: Int, _ size: Int) -> i32
+
+public unsafe func open_with(_ path: ReadSpan<u8>, options: OpenOptions,
+    allocator: borrowing Allocator) -> Result<Int, Error> {
+    if !options.is_valid() || path.count == 9223372036854775807 { return .err(invalid()) }
+    if options.no_follow && path.count > 1 && path[path.count - 1] == 47 { return .err(invalid()) }
+    for byte in path { if byte == 0 { return .err(invalid()) } }
+    var access: i32 = 0
+    switch options.access { case .read: access = 0; case .write: access = 1; case .read_write: access = 2 }
+    var creation: i32 = 0
+    switch options.creation { case .existing: creation = 0; case .create: creation = 1; case .create_new: creation = 2 }
+    var flags: i32 = 0
+    if options.append { flags += 1 }
+    if options.truncate { flags += 2 }
+    if options.nonblocking { flags += 4 }
+    if options.no_follow { flags += 8 }
+    switch core.try_buffer<u8>(capacity: path.count + 1, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var terminated):
+            if !core.try_append_bytes(&terminated, path) { return .err(allocation()) }
+            terminated.append(0)
+            let bytes = terminated.span()
+            return amount(_yugo_sys_open_options(&bytes[0], access, creation, flags, i32(options.permissions)))
+    }
+}
+public unsafe func read_at(_ descriptor: Int, _ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+    if offset < 0 { return .err(invalid()) }
+    var pointer: *mut Void = nil
+    if destination.count != 0 { pointer = raw.erase(&destination[0]) }
+    return amount(_yugo_sys_read_at(descriptor, pointer, destination.count, offset))
+}
+public unsafe func write_at(_ descriptor: Int, _ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+    if offset < 0 { return .err(invalid()) }
+    var pointer: *u8 = nil
+    if source.count != 0 { pointer = &source[0] }
+    return amount(_yugo_sys_write_at(descriptor, pointer, source.count, offset))
+}
+public unsafe func resize(_ descriptor: Int, size: Int) -> Result<(), Error> {
+    if size < 0 { return .err(invalid()) }
+    return status(_yugo_sys_resize(descriptor, size))
+}
+
+// Array ownership has its own allocation even when the buffer has spare capacity.
+// The thread-safe forms, for values a Command keeps: commands are handed to other threads.
+func sync_freeze_result<T>(_ buffer: core.Buffer<T>) -> Result<sync.Array<T>, Error> {
+    switch sync.try_freeze(consume buffer) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(allocation())
+    }
+}
+func sync_copy_bytes(_ bytes: ReadSpan<u8>, _ allocator: borrowing Allocator) -> Result<sync.Array<u8>, Error> {
+    switch core.try_copy_span_to_buffer<u8>(bytes, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(let copy): return .ok(sync_freeze_result(consume copy)?)
+    }
+}
+func sync_copy_byte_lists(_ lists: ReadSpan<core.Array<u8>>, _ allocator: borrowing Allocator) -> Result<sync.Array<sync.Array<u8>>, Error> {
+    switch core.try_buffer<sync.Array<u8>>(capacity: lists.count, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var copies):
+            for list in lists { copies.append(sync_copy_bytes(list.span(), allocator)?) }
+            return .ok(sync_freeze_result(consume copies)?)
+    }
+}
+func freeze_result<T>(_ buffer: core.Buffer<T>) -> Result<core.Array<T>, Error> {
+    switch core.try_freeze(consume buffer) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(allocation())
+    }
+}

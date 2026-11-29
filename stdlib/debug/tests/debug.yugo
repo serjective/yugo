@@ -1,0 +1,24 @@
+import debug
+import test
+
+struct Pazar {
+    let tezge: Int
+    let otvoren: Bool
+}
+
+@test func breakpoints_and_traces_are_harmless_without_a_debugger() {
+    debug.breakpoint()
+    debug.trace("Kazandžiluk")
+    debug.trace("")
+    test.expect_equal(67, 67)
+}
+@test func dump_accepts_every_kind_of_value() {
+    debug.dump(67)
+    debug.dump(u8(255))
+    debug.dump(true)
+    let grad: StaticString = "Baščaršija"
+    debug.dump(grad)
+    debug.dump((6, 7))
+    debug.dump(Pazar(tezge: 67, otvoren: true))
+    debug.dump(6.7)
+}

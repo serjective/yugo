@@ -1,0 +1,125 @@
+import core
+import text
+
+enum CaseOperation { case lower; case upper; case fold }
+struct CaseProperty { let combining: Int; let cased: Bool; let ignorable: Bool }
+func case_property(_ scalar: u32) -> CaseProperty {
+    let table = case_properties()
+    let data = core.static_bytes(table)
+    var low = 0
+    var high = data.count / 10
+    while low < high {
+        let middle = low + (high - low) / 2
+        if data_word(data, middle * 10 + 4) < Int(scalar) { low = middle + 1 } else { high = middle }
+    }
+    if low == data.count / 10 || data_word(data, low * 10) > Int(scalar) {
+        return CaseProperty(combining: 0, cased: false, ignorable: false)
+    }
+    let flags = data[low * 10 + 9]
+    return CaseProperty(combining: Int(data[low * 10 + 8]), cased: (flags & 1) != 0, ignorable: (flags & 2) != 0)
+}
+func following_cased(_ input: text.View, _ start: Int) -> Result<Bool, Error> {
+    var offset = start
+    while offset < text.byte_count(input) {
+        let (scalar, next) = next_scalar(input, offset)?
+        let property = case_property(scalar)
+        if !property.ignorable { return .ok(property.cased) }
+        offset = next
+    }
+    return .ok(false)
+}
+func before_dot(_ input: text.View, _ start: Int) -> Result<Bool, Error> {
+    var offset = start
+    while offset < text.byte_count(input) {
+        let (scalar, next) = next_scalar(input, offset)?
+        if scalar == 0x307 { return .ok(true) }
+        let property = case_property(scalar)
+        if property.combining == 0 || property.combining == 230 { return .ok(false) }
+        offset = next
+    }
+    return .ok(false)
+}
+func append_case(_ output: inout text.MutableString, _ scalar: u32, _ operation: CaseOperation,
+    _ limit: Int, _ offset: Int) -> Result<(), Error> {
+    if scalar < 0x80 {
+        var mapped = scalar
+        switch operation {
+            case .upper: if scalar >= 0x61 && scalar <= 0x7A { mapped -= 32 }
+            case _: if scalar >= 0x41 && scalar <= 0x5A { mapped += 32 }
+        }
+        return append_scalar(&output, mapped, limit, offset)
+    }
+    let table = switch operation { case .lower: case_lower_table(); case .upper: case_upper_table(); case .fold: case_fold_table() }
+    let data = core.static_bytes(table)
+    var low = 0
+    var high = data.count / 9
+    while low < high {
+        let middle = low + (high - low) / 2
+        if data_word(data, middle * 9) < Int(scalar) { low = middle + 1 } else { high = middle }
+    }
+    if low == data.count / 9 || data_word(data, low * 9) != Int(scalar) {
+        return append_scalar(&output, scalar, limit, offset)
+    }
+    let pool = case_scalars()
+    let values = core.static_bytes(pool)
+    let start = data_word(data, low * 9 + 4)
+    let count = Int(data[low * 9 + 8])
+    for index in 0..<count {
+        append_scalar(&output, u32(data_word(values, (start + index) * 4)), limit, offset)?
+    }
+    return .ok(())
+}
+func map_case(_ input: text.View, _ locale: Int, _ operation: CaseOperation, _ limit: Int,
+    _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    if limit < 0 { return .err(Error(kind: .limit, offset: 0)) }
+    var capacity = text.byte_count(input)
+    if capacity > limit { capacity = limit }
+    var output = switch text.make_mutable(capacity: capacity, allocator: allocator) {
+        case .ok(let value): consume value
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+    var offset = 0
+    var preceded_cased = false
+    var after_i = false
+    while offset < text.byte_count(input) {
+        let (scalar, next) = next_scalar(input, offset)?
+        let property = switch operation {
+            case .lower: case_property(scalar)
+            case _: CaseProperty(combining: 0, cased: false, ignorable: false)
+        }
+        var handled = false
+        if locale == locale_tr {
+            switch operation {
+                case .upper:
+                    if scalar == 0x69 { append_scalar(&output, 0x130, limit, offset)?; handled = true }
+                case .lower:
+                    if scalar == 0x130 { append_scalar(&output, 0x69, limit, offset)?; handled = true }
+                    else if scalar == 0x49 {
+                        let dotted = before_dot(input, next)?
+                        append_scalar(&output, if dotted { 0x69 } else { 0x131 }, limit, offset)?
+                        handled = true
+                    } else if scalar == 0x307 && after_i { handled = true }
+                case .fold:
+                    if scalar == 0x49 { append_scalar(&output, 0x131, limit, offset)?; handled = true }
+                    else if scalar == 0x130 { append_scalar(&output, 0x69, limit, offset)?; handled = true }
+            }
+        }
+        switch operation {
+            case .lower:
+                if !handled && scalar == 0x3A3 && preceded_cased && !(following_cased(input, next)?) {
+                    append_scalar(&output, 0x3C2, limit, offset)?
+                    handled = true
+                }
+            case _: {}
+        }
+        if !handled { append_case(&output, scalar, operation, limit, offset)? }
+        if !property.ignorable { preceded_cased = property.cased }
+        if scalar == 0x49 { after_i = true }
+        else if property.combining == 0 || property.combining == 230 { after_i = false }
+        offset = next
+    }
+    switch text.share(consume output) {
+        case .ok(let result): return .ok(consume result)
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+}

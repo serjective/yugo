@@ -1,0 +1,88 @@
+import core
+
+public enum Resource: core.Equatable, core.Format {
+    case cpu_seconds
+    case address_space_bytes
+    case open_files
+    case file_size_bytes
+    case core_dump_bytes
+}
+public enum LimitValue: core.Equatable, core.Format {
+    case unlimited
+    case finite(UInt)
+}
+public struct ResourceLimits: core.Equatable, core.Format {
+    public let soft: LimitValue
+    public let hard: LimitValue
+    public func is_valid() -> Bool {
+        switch self.hard {
+            case .unlimited:
+                return true
+            case .finite(let hard):
+                switch self.soft {
+                    case .unlimited:
+                        return false
+                    case .finite(let soft):
+                        return soft <= hard
+                }
+        }
+    }
+}
+@repr("C") struct NativeResourceLimits {
+    var soft: UInt
+    var hard: UInt
+    var soft_unlimited: i32
+    var hard_unlimited: i32
+}
+@extern("C") unsafe func _yugo_sys_resource_limit(
+    _ resource: i32,
+    _ setting: i32,
+    _ value: *mut NativeResourceLimits
+) -> i32
+func resource_code(_ resource: Resource) -> i32 {
+    switch resource {
+        case .cpu_seconds:
+            return 0
+        case .address_space_bytes:
+            return 1
+        case .open_files:
+            return 2
+        case .file_size_bytes:
+            return 3
+        case .core_dump_bytes:
+            return 4
+    }
+}
+func native_resource_limit(_ resource: Resource) -> Result<ResourceLimits, Error> {
+    var value = NativeResourceLimits(soft: 0, hard: 0, soft_unlimited: 0, hard_unlimited: 0)
+    unsafe {
+        status(_yugo_sys_resource_limit(resource_code(resource), 0, &value))?
+    }
+    let soft: LimitValue = if value.soft_unlimited !=
+        0 { .unlimited } else { .finite(value.soft) }
+    let hard: LimitValue = if value.hard_unlimited !=
+        0 { .unlimited } else { .finite(value.hard) }
+    return .ok(ResourceLimits(soft: soft, hard: hard))
+}
+func native_set_resource_limit(_ resource: Resource, _ limits: ResourceLimits) -> Result<(),
+    Error> {
+    if !limits.is_valid() {
+        return .err(invalid())
+    }
+    var value = NativeResourceLimits(soft: 0, hard: 0, soft_unlimited: 0, hard_unlimited: 0)
+    switch limits.soft {
+        case .unlimited:
+            value.soft_unlimited = 1
+        case .finite(let soft):
+            value.soft = soft
+    }
+    switch limits.hard {
+        case .unlimited:
+            value.hard_unlimited = 1
+        case .finite(let hard):
+            value.hard = hard
+    }
+    unsafe {
+        return status(_yugo_sys_resource_limit(resource_code(resource), 1, &value))
+    }
+}

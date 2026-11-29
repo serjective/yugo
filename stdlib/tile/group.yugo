@@ -1,0 +1,118 @@
+import builtin
+import core
+import gpu
+import simd
+
+// Stride padding spreads column accesses across memory banks.
+public noncopyable struct GroupTile<T: core.Floating, const Rows: Int, const Columns: Int,
+    const Stride: Int>: gpu.GroupPhase {
+    public typealias Next = GroupTileRead<T, Rows, Columns, Stride>
+    let base: *mut T
+    public func copy(from matrix: ReadSpan<T>, rows: Int, columns: Int, row: Int, column: Int,
+        local: gpu.LocalIndex) {
+        if rows < 0 || columns < 0 || rows * columns > matrix.count {
+            builtin.trap("the matrix is larger than its span")
+        }
+        let size = builtin.raw_size<T>()
+        let width = if size >= 16 { 1 } else { 16 / size }
+        let per_row = (Columns + width - 1) / width
+        let chunks = Rows * per_row
+        let step = Int(local.count)
+        let step_rows = step / per_row
+        let step_chunks = step - step_rows * per_row
+        var q = Int(local.value)
+        var r = q / per_row
+        var chunk = q - r * per_row
+        let inside = row >= 0 && column >= 0 && row + Rows <= rows && column + Columns <= columns &&
+            per_row * width == Columns
+        unsafe {
+            let source = builtin.raw_span_base<T>(matrix)
+            let wide = inside && width * size == 16 && columns % width == 0 &&
+                column % width == 0 && Stride % width == 0 &&
+                builtin.raw_gpu_aligned<T>(source, 16)
+            // Inside the matrix, a chunk's offset in it, (row + r) columns + column + first,
+            // steps without multiplying. The block lies in the span (checked above), so these
+            // wrapping operations are exact wherever they are used.
+            let start = row &* columns &+ column
+            var offset = r &* columns &+ chunk * width
+            let step_offset = step_rows &* columns &+ step_chunks * width
+            let wrap_offset = columns &- per_row * width
+            while q < chunks {
+                let first = chunk * width
+                let to = builtin.raw_offset<T>(self.base, r * Stride + first)
+                if wide {
+                    let from = builtin.raw_offset_const<T>(source, start &+ offset)
+                    builtin.raw_replace<simd.Vector<u32, 4>>(
+                        builtin.raw_cast<T, simd.Vector<u32, 4>>(to),
+                        builtin.raw_read_copy<simd.Vector<u32, 4>>(
+                            builtin.raw_cast_const<T, simd.Vector<u32, 4>>(from)))
+                } else if inside {
+                    let from = builtin.raw_offset_const<T>(source, start &+ offset)
+                    for e in 0..<width {
+                        builtin.raw_replace<T>(builtin.raw_offset<T>(to, e),
+                            builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(from, e)))
+                    }
+                } else {
+                    let sr = row + r
+                    var e = 0
+                    while e < width && first + e < Columns {
+                        let sc = column + first + e
+                        var value: T = 0
+                        if sr >= 0 && sr < rows && sc >= 0 && sc < columns {
+                            value = builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(source, sr * columns + sc))
+                        }
+                        builtin.raw_replace<T>(builtin.raw_offset<T>(to, e), value)
+                        e += 1
+                    }
+                }
+                q += step
+                r += step_rows
+                chunk += step_chunks
+                offset = offset &+ step_offset
+                if chunk >= per_row {
+                    chunk -= per_row
+                    r += 1
+                    offset = offset &+ wrap_offset
+                }
+            }
+        }
+    }
+    public func copy_rows(from matrix: borrowing Matrix<T>, rows: Int, row: Int, column: Int,
+        local: gpu.LocalIndex) {
+        self.copy(from: matrix.span, rows: rows, columns: matrix.columns, row: row,
+            column: column, local: local)
+    }
+    public static func advance(_ phase: GroupTile<T, Rows, Columns, Stride>) -> GroupTileRead<T, Rows, Columns, Stride> {
+        unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+        return GroupTileRead<T, Rows, Columns, Stride>(base: phase.base)
+    }
+}
+public noncopyable struct GroupTileRead<T: core.Floating, const Rows: Int, const Columns: Int,
+    const Stride: Int>: gpu.GroupPhase {
+    public typealias Next = GroupTile<T, Rows, Columns, Stride>
+    let base: *mut T
+    public func element(_ row: Int, _ column: Int) -> T {
+        if row < 0 || row >= Rows || column < 0 || column >= Columns {
+            builtin.trap("group tile index out of bounds")
+        }
+        unsafe {
+            return builtin.raw_read_copy<T>(builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, row * Stride + column)))
+        }
+    }
+    public func load<Role>(row: Int, column: Int, transposed: Bool = false) -> Fragment<T, Role> {
+        if row < 0 || column < 0 || row + side > Rows || column + side > Columns {
+            builtin.trap("fragment block out of bounds")
+        }
+        unsafe { return self.load_unchecked<Role>(row, column, transposed) }
+    }
+    // The block at (row, column) without a bounds check: callers check whole tiles once, so
+    // their loads have no early exits between them (matrix loads cannot move across those).
+    unsafe func load_unchecked<Role>(_ row: Int, _ column: Int, _ transposed: Bool) -> Fragment<T, Role> {
+        let base = builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, row * Stride + column))
+        return builtin.raw_gpu_matrix_load<Fragment<T, Role>, T>(base, Stride, transposed)
+    }
+    public static func advance(_ phase: GroupTileRead<T, Rows, Columns, Stride>) -> GroupTile<T, Rows, Columns, Stride> {
+        unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(phase.base)) }
+        return GroupTile<T, Rows, Columns, Stride>(base: phase.base)
+    }
+}

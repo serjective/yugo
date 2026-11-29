@@ -1,0 +1,326 @@
+import builtin
+
+public struct FormatError: Equatable, Format { public let code: Int }
+public protocol Sink {
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), FormatError>
+}
+public protocol Format: ?Owned, ?Movable {
+    func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        const if #is_tuple(Self) {
+            // Not derived_format(self): that calls this method for a conforming tuple.
+            put_text("(", &sink)?
+            const for f in 0..<#field_count(Self) {
+                const if f > 0 { put_text(", ", &sink)? }
+                derived_format(#field(self, f), &sink)?
+            }
+            return put_text(")", &sink)
+        } else {
+            const if #is_fixed_array(Self) {
+                put_text("[", &sink)?
+                for i in 0..<#array_count(Self) {
+                    if i > 0 { put_text(", ", &sink)? }
+                    derived_format(self[i], &sink)?
+                }
+                return put_text("]", &sink)
+            } else {
+                const if #is_enum(Self) {
+                    put_text(".", &sink)?
+                    put_text(#case_name(of: self), &sink)?
+                    const for c in 0..<#case_count(Self) {
+                        const if #case_payload_count(Self, c) > 0 {
+                            if let payload = #case_payload(of: self, c) {
+                                put_text("(", &sink)?
+                                const for f in 0..<#case_payload_count(Self, c) {
+                                    const if f > 0 { put_text(", ", &sink)? }
+                                    if string_bytes(#case_payload_label(Self, c, f)).count > 0 {
+                                        put_text(#case_payload_label(Self, c, f), &sink)?
+                                        put_text(": ", &sink)?
+                                    }
+                                    derived_format(#field(payload.pointee, f), &sink)?
+                                }
+                                put_text(")", &sink)?
+                            }
+                        }
+                    }
+                    return .ok(())
+                } else {
+                    put_type_name(#type_name(Self), &sink)?
+                    put_text("(", &sink)?
+                    const for f in 0..<#field_count(Self) {
+                        const if f > 0 { put_text(", ", &sink)? }
+                        put_text(#field_name(Self, f), &sink)?
+                        put_text(": ", &sink)?
+                        derived_format(#field(self, f), &sink)?
+                    }
+                    return put_text(")", &sink)
+                }
+            }
+        }
+    }
+}
+
+// Writes a static string; the parameter gives the literal stable storage.
+func put_text(_ text: StaticString, _ sink: inout any Sink) -> Result<(), FormatError> {
+    return sink.put(string_bytes(text))
+}
+
+func format_i8(_ value: borrowing i8, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_i16(_ value: borrowing i16, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_i32(_ value: borrowing i32, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_int(_ value: borrowing Int, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_u8(_ value: borrowing u8, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_u16(_ value: borrowing u16, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_u32(_ value: borrowing u32, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_uint(_ value: borrowing UInt, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_bool(_ value: borrowing Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+    if value { return put_text("true", &sink) }
+    return put_text("false", &sink)
+}
+func format_char(_ value: borrowing Char, _ sink: inout any Sink) -> Result<(), FormatError> {
+    var encoded: [u8; 4] = [0; 4]
+    let count = encode_scalar(u32(value), &encoded)
+    return sink.put(builtin.slice_read<u8>(read_span<u8, 4>(encoded), 0, count))
+}
+func format_string(_ value: borrowing StaticString, _ sink: inout any Sink) -> Result<(), FormatError> {
+    return sink.put(string_bytes(value))
+}
+
+func encode_scalar(_ value: u32, _ output: inout [u8; 4]) -> Int {
+    if value < 0x80 {
+        output[0] = u8(value)
+        return 1
+    }
+    if value < 0x800 {
+        output[0] = u8((value >> 6) | 0xC0)
+        output[1] = u8((value & 0x3F) | 0x80)
+        return 2
+    }
+    if value < 0x10000 {
+        output[0] = u8((value >> 12) | 0xE0)
+        output[1] = u8(((value >> 6) & 0x3F) | 0x80)
+        output[2] = u8((value & 0x3F) | 0x80)
+        return 3
+    }
+    output[0] = u8((value >> 18) | 0xF0)
+    output[1] = u8(((value >> 12) & 0x3F) | 0x80)
+    output[2] = u8(((value >> 6) & 0x3F) | 0x80)
+    output[3] = u8((value & 0x3F) | 0x80)
+    return 4
+}
+
+func integer_bits<T: Integer>(_ value: T) -> UInt {
+    return UInt(truncating: value) & (UInt.max_value >> UInt(64 - T.bit_width))
+}
+
+// The buffer holds every binary digit or every decimal digit plus sign. Constant
+// division and shifts avoid trapping arithmetic in integer formatting.
+func put_digits(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+    var digits: [u8; 64] = [0; 64]
+    let cursor = integer_text(magnitude, negative, radix, upper, &digits)
+    unsafe {
+        let base = builtin.raw_cast_const<[u8; 64], u8>(builtin.raw_as_const<[u8; 64]>(&digits))
+        return sink.put(builtin.raw_read_span<u8>(builtin.raw_offset_const<u8>(base, cursor), 64 &- cursor))
+    }
+}
+
+// Keep this reference-free so borrow analysis need not explore its branches.
+func integer_text(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: Bool, _ digits: inout [u8; 64]) -> Int {
+    var cursor = 64
+    var remaining = magnitude
+    if radix == 10 {
+        while true {
+            cursor &-= 1
+            digits[cursor & 63] = u8(truncating: remaining % 10) &+ 48
+            remaining /= 10
+            if remaining == 0 {
+                break
+            }
+        }
+        if negative {
+            cursor &-= 1
+            digits[cursor & 63] = 45
+        }
+        return cursor
+    }
+    let shift: UInt = if radix == 2 { 1 } else if radix == 8 { 3 } else { 4 }
+    let mask = (UInt(1) << (shift & 7)) &- 1
+    while true {
+        let digit = u8(truncating: remaining & mask)
+        cursor &-= 1
+        if digit < 10 {
+            digits[cursor & 63] = digit &+ 48
+        } else if upper {
+            digits[cursor & 63] = digit &+ 55
+        } else {
+            digits[cursor & 63] = digit &+ 87
+        }
+        remaining = remaining >> (shift & 7)
+        if remaining == 0 {
+            break
+        }
+    }
+    return cursor
+}
+
+// Negate the sign-extended bit pattern to obtain the magnitude, including MIN.
+func format_integer<T: Integer>(_ value: T, _ radix: UInt, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+    if radix != 10 { return put_digits(integer_bits(value), false, radix, upper, &sink) }
+    if value < 0 { return put_digits(0 &- UInt(truncating: value), true, 10, false, &sink) }
+    return put_digits(UInt(truncating: value), false, 10, false, &sink)
+}
+
+public struct Radix<T: Integer>: Format {
+    let value: T
+    let radix: UInt
+    let upper: Bool
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        return format_integer(self.value, self.radix, self.upper, &sink)
+    }
+}
+public func hex<T: Integer>(_ value: T) -> Radix<T> { return Radix<T>(value: value, radix: 16, upper: false) }
+public func upper_hex<T: Integer>(_ value: T) -> Radix<T> { return Radix<T>(value: value, radix: 16, upper: true) }
+public func octal<T: Integer>(_ value: T) -> Radix<T> { return Radix<T>(value: value, radix: 8, upper: false) }
+public func binary<T: Integer>(_ value: T) -> Radix<T> { return Radix<T>(value: value, radix: 2, upper: false) }
+
+public enum Alignment: Equatable, Format { case left; case right; case center }
+
+struct ScalarCount: Sink {
+    var count: Int
+    mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), FormatError> {
+        for i in 0..<bytes.count {
+            if (bytes[i] & 0xC0) != 0x80 { self.count += 1 }
+        }
+        return .ok(())
+    }
+}
+
+func put_fill(_ fill: Char, _ count: Int, _ sink: inout any Sink) -> Result<(), FormatError> {
+    var encoded: [u8; 4] = [0; 4]
+    let length = encode_scalar(u32(fill), &encoded)
+    for _ in 0..<count {
+        sink.put(builtin.slice_read<u8>(read_span<u8, 4>(encoded), 0, length))?
+    }
+    return .ok(())
+}
+
+// Formatting happens twice, first to measure and then to write.
+public struct Padded<F: Format>: Format {
+    let value: F
+    let width: Int
+    let fill: Char
+    let alignment: Alignment
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        var counter = ScalarCount(count: 0)
+        let measured = MutRef<any Sink>(inout counter)
+        self.value.format(&measured.pointee)?
+        var padding = self.width - counter.count
+        if padding < 0 { padding = 0 }
+        var before = 0
+        switch self.alignment {
+            case .right: before = padding
+            case .center: before = padding / 2
+            case .left: before = 0
+        }
+        put_fill(self.fill, before, &sink)?
+        self.value.format(&sink)?
+        return put_fill(self.fill, padding - before, &sink)
+    }
+}
+public func padded<F: Format>(_ value: F, width: Int, fill: Char, alignment: Alignment) -> Padded<F> {
+    return Padded<F>(value: consume value, width: width, fill: fill, alignment: alignment)
+}
+
+public struct Fixed<T: Floating>: Format {
+    let value: T
+    let digits: Int
+    let scientific: Bool
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        return format_rounded(f64(self.value), self.digits, self.scientific, &sink)
+    }
+}
+public func fixed<T: Floating>(_ value: T, digits: Int) -> Fixed<T> {
+    return Fixed<T>(value: value, digits: digits, scientific: false)
+}
+public func scientific<T: Floating>(_ value: T, digits: Int) -> Fixed<T> {
+    return Fixed<T>(value: value, digits: digits, scientific: true)
+}
+
+func format_rounded(_ value: f64, _ requested: Int, _ scientific: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bits = UInt(bit_pattern(value))
+    let negative = (bits >> 63) != 0
+    if ((bits >> 52) & 0x7FF) == 0x7FF { return write_special(negative, (bits & 0xF_FFFF_FFFF_FFFF) == 0, &sink) }
+    // An exact f64 has at most 767 significant digits and 1074 decimals: rounding further
+    // keeps every digit, and the digits past them are zeros.
+    let digits = clamp(requested, lower: 0, upper: 1 << 20)
+    var decimal = empty_decimal()
+    rounded_digits(&decimal, bits, min(digits, 1100), scientific)
+    if negative { put_text("-", &sink)? }
+    if scientific { return put_scientific(decimal, digits, &sink) }
+    return put_fixed(decimal, digits, &sink)
+}
+
+func put_scientific(_ decimal: borrowing Decimal, _ digits: Int, _ sink: inout any Sink) -> Result<(), FormatError> {
+    put_digit_run(decimal, 0, 1, &sink)?
+    if digits > 0 {
+        put_text(".", &sink)?
+        put_digit_run(decimal, 1, digits, &sink)?
+    }
+    put_text("e", &sink)?
+    // A trimmed zero has point 0.
+    return format_integer(decimal.point - min(decimal.count, 1), 10, false, &sink)
+}
+
+func put_fixed(_ decimal: borrowing Decimal, _ digits: Int, _ sink: inout any Sink) -> Result<(), FormatError> {
+    if decimal.point <= 0 || decimal.count == 0 {
+        put_text("0", &sink)?
+    } else {
+        put_digit_run(decimal, 0, decimal.point, &sink)?
+    }
+    if digits == 0 { return .ok(()) }
+    put_text(".", &sink)?
+    return put_digit_run(decimal, decimal.point, digits, &sink)
+}
+
+func rounded_digits(_ decimal: inout Decimal, _ bits: UInt, _ digits: Int, _ scientific: Bool) {
+    let mantissa = bits & 0xF_FFFF_FFFF_FFFF
+    let exponent = Int((bits >> 52) & 0x7FF)
+    decimal.negative = (bits >> 63) != 0
+    if exponent == 0 {
+        assign_decimal(&decimal, mantissa)
+        shift_decimal(&decimal, -1074)
+    } else {
+        assign_decimal(&decimal, mantissa | (UInt(1) << 52))
+        shift_decimal(&decimal, exponent - 1075)
+    }
+    var kept = digits + 1
+    if !scientific { kept = decimal.point + digits }
+    round_decimal(&decimal, kept)
+    for i in 0..<decimal.count { decimal.digits[i] = decimal.digits[i] + 48 }
+}
+
+func put_digit_run(_ decimal: borrowing Decimal, _ start: Int, _ length: Int, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let end = start + length
+    var position = start
+    if position < 0 {
+        let zeros = min(end, 0) - position
+        put_zeros(zeros, &sink)?
+        position += zeros
+    }
+    if position < decimal.count && position < end {
+        let stop = min(end, decimal.count)
+        sink.put(builtin.slice_read<u8>(read_span<u8, 800>(decimal.digits), position, stop - position))?
+        position = stop
+    }
+    return put_zeros(end - position, &sink)
+}
+
+func put_zeros(_ count: Int, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let zeros: StaticString = "0000000000000000"
+    var remaining = count
+    while remaining > 0 {
+        let chunk = min(remaining, 16)
+        sink.put(builtin.slice_read<u8>(string_bytes(zeros), 0, chunk))?
+        remaining -= chunk
+    }
+    return .ok(())
+}

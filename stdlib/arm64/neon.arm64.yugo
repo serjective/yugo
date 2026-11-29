@@ -1,0 +1,78 @@
+import builtin
+import core
+import simd
+
+@target_features(.dotprod)
+public func sdot<const N: Int>(_ acc: simd.Vector<i32, N>, _ a: simd.Vector<i8, N * 4>,
+    _ b: simd.Vector<i8, N * 4>) -> simd.Vector<i32, N> {
+    return builtin.raw_arm64_sdot<simd.Vector<i32, N>, simd.Vector<i8, N * 4>>(acc, a, b)
+}
+
+@target_features(.dotprod)
+public func udot<const N: Int>(_ acc: simd.Vector<u32, N>, _ a: simd.Vector<u8, N * 4>,
+    _ b: simd.Vector<u8, N * 4>) -> simd.Vector<u32, N> {
+    return builtin.raw_arm64_udot<simd.Vector<u32, N>, simd.Vector<u8, N * 4>>(acc, a, b)
+}
+
+@target_features(.i8mm)
+public func usdot<const N: Int>(_ acc: simd.Vector<i32, N>, _ a: simd.Vector<u8, N * 4>,
+    _ b: simd.Vector<i8, N * 4>) -> simd.Vector<i32, N> {
+    return builtin.raw_arm64_usdot<simd.Vector<i32, N>, simd.Vector<u8, N * 4>>(
+        acc, a, unsigned_bits(a, b))
+}
+
+// SMMLA: acc (2 x 2 i32, row-major) plus a (2 x 8 i8, row-major) times b's transpose
+// (b also 2 x 8, so result[i][j] adds row i of a times row j of b).
+@target_features(.i8mm)
+public func smmla(_ acc: simd.Vector<i32, 4>, _ a: simd.Vector<i8, 16>,
+    _ b: simd.Vector<i8, 16>) -> simd.Vector<i32, 4> {
+    return builtin.raw_arm64_smmla<simd.Vector<i32, 4>, simd.Vector<i8, 16>>(acc, a, b)
+}
+
+@target_features(.i8mm)
+public func ummla(_ acc: simd.Vector<u32, 4>, _ a: simd.Vector<u8, 16>,
+    _ b: simd.Vector<u8, 16>) -> simd.Vector<u32, 4> {
+    return builtin.raw_arm64_ummla<simd.Vector<u32, 4>, simd.Vector<u8, 16>>(acc, a, b)
+}
+
+@target_features(.i8mm)
+public func usmmla(_ acc: simd.Vector<i32, 4>, _ a: simd.Vector<u8, 16>,
+    _ b: simd.Vector<i8, 16>) -> simd.Vector<i32, 4> {
+    return builtin.raw_arm64_usmmla<simd.Vector<i32, 4>, simd.Vector<u8, 16>>(
+        acc, a, unsigned_bits(a, b))
+}
+
+func unsigned_bits<const M: Int>(_ shape: simd.Vector<u8, M>,
+    _ b: simd.Vector<i8, M>) -> simd.Vector<u8, M> {
+    var bits = shape
+    for i in 0..<M { bits.lanes[i] = u8(truncating: b.lanes[i]) }
+    return bits
+}
+
+// TBL: lane i is table's lane indices[i], or 0 for an index of 16 or more.
+public func tbl<const N: Int>(_ table: simd.Vector<u8, 16>,
+    _ indices: simd.Vector<u8, N>) -> simd.Vector<u8, N> {
+    return builtin.raw_arm64_tbl<simd.Vector<u8, N>, simd.Vector<u8, 16>>(table, indices)
+}
+
+// TBX: tbl, but an index of 16 or more keeps fallback's lane.
+public func tbx<const N: Int>(_ fallback: simd.Vector<u8, N>, _ table: simd.Vector<u8, 16>,
+    _ indices: simd.Vector<u8, N>) -> simd.Vector<u8, N> {
+    return builtin.raw_arm64_tbx<simd.Vector<u8, N>, simd.Vector<u8, 16>>(fallback, table,
+        indices)
+}
+
+// SQRDMULH: the high half of 2ab, rounded to nearest, for i16 or i32 lanes; only
+// MIN times MIN saturates (to MAX).
+public func sqrdmulh<T: core.SignedInteger, const N: Int>(_ a: simd.Vector<T, N>,
+    _ b: simd.Vector<T, N>) -> simd.Vector<T, N> {
+    return builtin.raw_arm64_sqrdmulh<simd.Vector<T, N>>(a, b)
+}
+
+public func frecpe<T: core.Real>(_ x: T) -> T {
+    return builtin.raw_arm64_frecpe<T>(x)
+}
+
+public func frsqrte<T: core.Real>(_ x: T) -> T {
+    return builtin.raw_arm64_frsqrte<T>(x)
+}

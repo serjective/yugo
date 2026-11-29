@@ -1,0 +1,334 @@
+import core
+import builtin
+
+@simd
+public struct Vector<T: core.VectorElement, const N: Int> {
+    public var lanes: [T; N]
+    public typealias Scalar = T
+    public typealias Element = T
+}
+
+// Lane-wise arithmetic for generic code. Each witness is an explicit lane loop: `self + other`
+// would call the witness again.
+extension Vector: core.Add where T: core.Numeric {
+    public func add(_ other: borrowing Self) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] + other.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.Subtract where T: core.Numeric {
+    public func subtract(_ other: borrowing Self) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] - other.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.Multiply where T: core.Numeric {
+    public func multiply(_ other: borrowing Self) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] * other.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.Divide where T: core.Numeric {
+    public func divide(_ other: borrowing Self) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] / other.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.Remainder where T: core.Integer {
+    public func remainder(_ other: borrowing Self) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] % other.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.Negate where T: core.Numeric {
+    public func negate() -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = -self.lanes[i] }
+        return r
+    }
+}
+extension Vector: core.MultiplyScalar where T: core.Numeric {
+    public func multiply_scalar(_ scalar: borrowing T) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] * scalar }
+        return r
+    }
+}
+extension Vector: core.DivideScalar where T: core.Numeric {
+    public func divide_scalar(_ scalar: borrowing T) -> Self {
+        var r = self
+        for i in 0..<N { r.lanes[i] = self.lanes[i] / scalar }
+        return r
+    }
+}
+extension Vector: core.Equatable where T: core.Equatable {}
+extension Vector: core.Hashable where T: core.Hashable {}
+extension Vector: core.Format where T: core.Format {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        return self.lanes.format(&sink)
+    }
+}
+extension Vector: core.Real where T: core.Floating {}
+
+public const func lane_count<T: core.VectorElement, const N: Int>(_ v: Vector<T, N>) -> Int {
+    return N
+}
+
+public const func lanes_equal<T: core.Numeric, const N: Int>(_ a: Vector<T, N>,
+    _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] == b.lanes[i] }
+    return r
+}
+public const func lanes_not_equal<T: core.Numeric, const N: Int>(
+    _ a: Vector<T, N>, _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] != b.lanes[i] }
+    return r
+}
+public const func lanes_less<T: core.Numeric, const N: Int>(_ a: Vector<T, N>,
+    _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] < b.lanes[i] }
+    return r
+}
+public const func lanes_less_equal<T: core.Numeric, const N: Int>(
+    _ a: Vector<T, N>, _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] <= b.lanes[i] }
+    return r
+}
+public const func lanes_greater<T: core.Numeric, const N: Int>(
+    _ a: Vector<T, N>, _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] > b.lanes[i] }
+    return r
+}
+public const func lanes_greater_equal<T: core.Numeric, const N: Int>(
+    _ a: Vector<T, N>, _ b: Vector<T, N>) -> Vector<Bool, N> {
+    var r: Vector<Bool, N> = [false; N]
+    for i in 0..<N { r.lanes[i] = a.lanes[i] >= b.lanes[i] }
+    return r
+}
+
+public const func select<T: core.VectorElement, const N: Int>(
+    _ mask: Vector<Bool, N>, _ a: Vector<T, N>, _ b: Vector<T, N>) -> Vector<T, N> {
+    var r = b
+    for i in 0..<N {
+        r.lanes[i] = if mask.lanes[i] { a.lanes[i] } else { b.lanes[i] }
+    }
+    return r
+}
+public const func any_lane<const N: Int>(_ mask: Vector<Bool, N>) -> Bool {
+    for i in 0..<N {
+        if mask.lanes[i] { return true }
+    }
+    return false
+}
+public const func all_lanes<const N: Int>(_ mask: Vector<Bool, N>) -> Bool {
+    for i in 0..<N {
+        if !mask.lanes[i] { return false }
+    }
+    return true
+}
+public func lane_bits<const N: Int>(_ mask: Vector<Bool, N>) -> UInt {
+    return builtin.raw_lane_bits(mask)
+}
+public func first_true_lane<const N: Int>(_ mask: Vector<Bool, N>) -> Int {
+    return core.trailing_zeros(lane_bits(mask) | (UInt(1) << UInt(N)))
+}
+
+public func load<T: core.Numeric, const N: Int>(_ values: ReadSpan<T>, at start: Int) -> Vector<T, N> {
+    let window = values[start..<start + N]
+    var r: Vector<T, N> = [window[0]; N]
+    for i in 0..<N { r.lanes[i] = window[i] }
+    return r
+}
+public func store<T: core.Numeric, const N: Int>(_ vector: Vector<T, N>, into values: WriteSpan<T>,
+    at start: Int) {
+    let window = inout values[start..<start + N]
+    for i in 0..<N { window[i] = vector.lanes[i] }
+}
+
+public const func lanes_min<T: core.Numeric, const N: Int>(_ a: Vector<T, N>,
+    _ b: Vector<T, N>) -> Vector<T, N> {
+    var r = a
+    for i in 0..<N {
+        r.lanes[i] = if b.lanes[i] < a.lanes[i] { b.lanes[i] } else { a.lanes[i] }
+    }
+    return r
+}
+public const func lanes_max<T: core.Numeric, const N: Int>(_ a: Vector<T, N>,
+    _ b: Vector<T, N>) -> Vector<T, N> {
+    var r = a
+    for i in 0..<N {
+        r.lanes[i] = if b.lanes[i] > a.lanes[i] { b.lanes[i] } else { a.lanes[i] }
+    }
+    return r
+}
+public const func lanes_clamp<T: core.Numeric, const N: Int>(
+    _ v: Vector<T, N>, lower: Vector<T, N>, upper: Vector<T, N>) -> Vector<T, N> {
+    return lanes_min(lanes_max(v, lower), upper)
+}
+
+public const func sum_lanes<T: core.Numeric, const N: Int>(_ v: Vector<T, N>) -> T {
+    var s = v.lanes[0]
+    for i in 1..<N { s = s + v.lanes[i] }
+    return s
+}
+public const func min_lane<T: core.Numeric, const N: Int>(_ v: Vector<T, N>) -> T {
+    var s = v.lanes[0]
+    for i in 1..<N {
+        if v.lanes[i] < s { s = v.lanes[i] }
+    }
+    return s
+}
+public const func max_lane<T: core.Numeric, const N: Int>(_ v: Vector<T, N>) -> T {
+    var s = v.lanes[0]
+    for i in 1..<N {
+        if v.lanes[i] > s { s = v.lanes[i] }
+    }
+    return s
+}
+
+// Add products in lane order without fma so every target computes the same bits.
+public const func dot<T: core.Numeric, const N: Int>(_ a: Vector<T, N>, _ b: Vector<T, N>) -> T {
+    var s = a.lanes[0] * b.lanes[0]
+    for i in 1..<N { s = s + a.lanes[i] * b.lanes[i] }
+    return s
+}
+public const func cross<T: core.Numeric>(_ a: Vector<T, 3>, _ b: Vector<T, 3>) -> Vector<T, 3> {
+    return [a.lanes[1] * b.lanes[2] - a.lanes[2] * b.lanes[1],
+        a.lanes[2] * b.lanes[0] - a.lanes[0] * b.lanes[2],
+        a.lanes[0] * b.lanes[1] - a.lanes[1] * b.lanes[0]]
+}
+public const func length<T: core.Floating, const N: Int>(_ v: Vector<T, N>) -> T {
+    return core.sqrt(dot(v, v))
+}
+public const func normalize<T: core.Floating, const N: Int>(_ v: Vector<T, N>) -> Vector<T, N> {
+    let l = length(v)
+    var r = v
+    for i in 0..<N { r.lanes[i] = v.lanes[i] / l }
+    return r
+}
+public const func mix<T: core.Floating, const N: Int>(_ a: Vector<T, N>, _ b: Vector<T, N>,
+    _ t: T) -> Vector<T, N> {
+    var r = a
+    for i in 0..<N { r.lanes[i] = a.lanes[i] + (b.lanes[i] - a.lanes[i]) * t }
+    return r
+}
+
+public struct Matrix<T: core.Floating, const Columns: Int, const Rows: Int> {
+    public var columns: [Vector<T, Rows>; Columns]
+    public typealias Scalar = T
+    public static func identity() -> Self {
+        let zero: T = 0.0
+        var r = Self(columns: [[zero; Rows]; Columns])
+        for c in 0..<Columns {
+            if c < Rows { r.columns[c].lanes[c] = 1.0 }
+        }
+        return r
+    }
+    public func column(_ index: Int) -> Vector<T, Rows> {
+        return self.columns[index]
+    }
+    public func row(_ index: Int) -> Vector<T, Columns> {
+        var r: Vector<T, Columns> = [self.columns[0].lanes[index]; Columns]
+        for c in 1..<Columns { r.lanes[c] = self.columns[c].lanes[index] }
+        return r
+    }
+    public func transposed() -> Matrix<T, Rows, Columns> {
+        var r = Matrix<T, Rows, Columns>(columns: [self.row(0); Rows])
+        for j in 1..<Rows { r.columns[j] = self.row(j) }
+        return r
+    }
+    public func apply(_ v: Vector<T, Columns>) -> Vector<T, Rows> {
+        return matrix_apply(self, v)
+    }
+    public func multiply<const Inner: Int>(_ other: Matrix<T, Inner, Columns>) -> Matrix<T, Inner, Rows> {
+        return matrix_product(self, other)
+    }
+}
+
+// Add products in lane order without fma so every target computes the same bits.
+public const func matrix_apply<T: core.Floating, const Columns: Int, const Rows: Int>(
+    _ m: Matrix<T, Columns, Rows>, _ v: Vector<T, Columns>) -> Vector<T, Rows> {
+    var r = m.columns[0]
+    for j in 0..<Rows { r.lanes[j] = m.columns[0].lanes[j] * v.lanes[0] }
+    for k in 1..<Columns {
+        for j in 0..<Rows { r.lanes[j] = r.lanes[j] + m.columns[k].lanes[j] * v.lanes[k] }
+    }
+    return r
+}
+public const func row_apply<T: core.Floating, const Columns: Int, const Rows: Int>(
+    _ v: Vector<T, Rows>, _ m: Matrix<T, Columns, Rows>) -> Vector<T, Columns> {
+    var r: Vector<T, Columns> = [dot(v, m.columns[0]); Columns]
+    for c in 1..<Columns { r.lanes[c] = dot(v, m.columns[c]) }
+    return r
+}
+public const func matrix_product<T: core.Floating, const Inner: Int, const Rows: Int,
+    const Columns: Int>(_ a: Matrix<T, Inner, Rows>,
+        _ b: Matrix<T, Columns, Inner>)
+    -> Matrix<T, Columns, Rows> {
+    var r = Matrix<T, Columns, Rows>(columns: [matrix_apply(a, b.columns[0]); Columns])
+    for c in 1..<Columns { r.columns[c] = matrix_apply(a, b.columns[c]) }
+    return r
+}
+
+extension Matrix: core.Add {
+    public func add(_ other: borrowing Self) -> Self {
+        var r = self
+        for c in 0..<Columns {
+            for j in 0..<Rows { r.columns[c].lanes[j] = self.columns[c].lanes[j] + other.columns[c].lanes[j] }
+        }
+        return r
+    }
+}
+extension Matrix: core.Subtract {
+    public func subtract(_ other: borrowing Self) -> Self {
+        var r = self
+        for c in 0..<Columns {
+            for j in 0..<Rows { r.columns[c].lanes[j] = self.columns[c].lanes[j] - other.columns[c].lanes[j] }
+        }
+        return r
+    }
+}
+extension Matrix: core.Negate {
+    public func negate() -> Self {
+        var r = self
+        for c in 0..<Columns {
+            for j in 0..<Rows { r.columns[c].lanes[j] = -self.columns[c].lanes[j] }
+        }
+        return r
+    }
+}
+extension Matrix: core.MultiplyScalar {
+    public func multiply_scalar(_ scalar: borrowing T) -> Self {
+        var r = self
+        for c in 0..<Columns {
+            for j in 0..<Rows { r.columns[c].lanes[j] = self.columns[c].lanes[j] * scalar }
+        }
+        return r
+    }
+}
+extension Matrix: core.DivideScalar {
+    public func divide_scalar(_ scalar: borrowing T) -> Self {
+        var r = self
+        for c in 0..<Columns {
+            for j in 0..<Rows { r.columns[c].lanes[j] = self.columns[c].lanes[j] / scalar }
+        }
+        return r
+    }
+}
+extension Matrix: core.Format where T: core.Format {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> {
+        var rows: [Vector<T, Columns>; Rows] = [self.row(0); Rows]
+        for j in 1..<Rows { rows[j] = self.row(j) }
+        return rows.format(&sink)
+    }
+}

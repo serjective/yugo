@@ -1,0 +1,45 @@
+import core
+
+public func test_malformed(_ sample: Int, _ allocator: borrowing Allocator) {
+    let range = Range(start: 67, end: 68)
+    var program = Program(code: core.buffer<Instruction>(capacity: 8),
+        constants: core.buffer<Int>(capacity: 1), local_count: 1)
+    program.constants.append(67)
+    if sample == 1 { program.code.append(Instruction(op: .result, range: range)) }
+    if sample == 2 { program.code.append(Instruction(op: .constant(1), range: range)) }
+    if sample == 3 { program.code.append(Instruction(op: .load(-1), range: range)) }
+    if sample == 4 { program.code.append(Instruction(op: .store(0), range: range)) }
+    if sample == 5 { program.code.append(Instruction(op: .jump(-1), range: range)) }
+    if sample == 6 { program.code.append(Instruction(op: .jump(1), range: range)) }
+    if sample == 7 { program.code.append(Instruction(op: .jump_false(1), range: range)) }
+    if sample == 8 { program.code.append(Instruction(op: .load(0), range: range)) }
+    if sample == 9 { program.code.append(Instruction(op: .add, range: range)) }
+    if sample == 10 {
+        program.code.append(Instruction(op: .constant(0), range: range))
+        program.code.append(Instruction(op: .constant(0), range: range))
+        program.code.append(Instruction(op: .result, range: range))
+    }
+    if sample == 11 { program.code.append(Instruction(op: .constant(0), range: range)) }
+    if sample == 12 {
+        program.local_count = 257
+        program.code.append(Instruction(op: .result, range: range))
+    }
+    if sample == 13 {
+        program.code.append(Instruction(op: .constant(0), range: range))
+        program.code.append(Instruction(op: .jump(0), range: range))
+    }
+    if sample == 14 { program.code.append(Instruction(op: .jump(0), range: range)) }
+    if sample == 15 { program.code.append(Instruction(op: .negate, range: range)) }
+    if sample == 16 { program.code.append(Instruction(op: .jump_false(0), range: range)) }
+    switch run(program, fuel: 10000, allocator: allocator) {
+    case .ok(let unexpected): assert(false)
+    case .err(let error):
+        if sample == 13 { assert(error.code == 2005) }
+        else {
+            if sample == 14 { assert(error.code == 2003) }
+            else { assert(error.code == 2004) }
+        }
+        if sample == 0 || sample == 11 || sample == 12 { assert(error.range.start == 0) }
+        else { assert(error.range.start == 67 && error.range.end == 68) }
+    }
+}

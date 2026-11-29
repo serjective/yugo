@@ -1,0 +1,145 @@
+import core
+import gpu
+import task
+import test
+
+@kernel
+func sofia_double(_ t: gpu.ThreadInfo, _ x: ReadSpan<i32>, _ y: gpu.GridWrite<i32>) {
+    let i = t.global_index
+    if Int(i.value) < y.count() { y.write(i, x[Int(i.value)] * 2) }
+}
+@kernel
+func plovdiv_add(_ t: gpu.ThreadInfo, _ x: ReadSpan<i32>, _ y: gpu.GridWrite<i32>) {
+    let i = t.global_index
+    if Int(i.value) < y.count() { y.write(i, x[Int(i.value)] + 67) }
+}
+
+@test func batched_kernels_see_earlier_writes() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<i32>(count: 300))
+    var ys = test.expect_ok(device.buffer<i32>(count: 300))
+    var zs = test.expect_ok(device.buffer<i32>(count: 300))
+    let w = xs.write()
+    for i in 0..<300 { w[i] = i32(i) }
+    let pending = device.submit({ [x = borrow xs, y = inout ys, z = inout zs] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(sofia_double, grid: (300, 1, 1), group: (64, 1, 1), (x.pointee.read(), y.pointee.write()))
+        batch.run(plovdiv_add, grid: (300, 1, 1), group: (64, 1, 1), (y.pointee.read(), z.pointee.write()))
+        batch.run(sofia_double, grid: (300, 1, 1), group: (64, 1, 1), (z.pointee.read(), y.pointee.write()))
+    })
+    test.expect_equal(xs.read()[299], 299)
+    test.expect_ok(gpu.wait(consume pending))
+    test.expect_equal(zs.read()[10], 87)
+    test.expect_equal(ys.read()[299], (598 + 67) * 2)
+}
+@test func a_failed_batch_runs_nothing() {
+    let device = test.expect_ok(gpu.Device.system())
+    let xs = test.expect_ok(device.buffer<i32>(count: 4))
+    var ys = test.expect_ok(device.buffer<i32>(count: 4))
+    let pending = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(plovdiv_add, grid: (4, 1, 1), group: (4, 1, 1), (x.pointee.read(), y.pointee.write()))
+        batch.run(plovdiv_add, grid: (-4, 1, 1), group: (4, 1, 1), (x.pointee.read(), y.pointee.write()))
+    })
+    test.expect_equal(test.expect_err(gpu.wait(consume pending)), gpu.Error.invalid_grid)
+    test.expect_equal(ys.read()[0], 0)
+}
+@test func dropping_a_pending_submission_waits() {
+    let device = test.expect_ok(gpu.Device.system())
+    let xs = test.expect_ok(device.buffer<i32>(count: 4))
+    var ys = test.expect_ok(device.buffer<i32>(count: 4))
+    if xs.count() == 4 {
+        let _pending = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+            batch.run(plovdiv_add, grid: (4, 1, 1), group: (4, 1, 1), (x.pointee.read(), y.pointee.write()))
+        })
+    }
+    test.expect_equal(ys.read()[3], 67)
+    let polled = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(sofia_double, grid: (4, 1, 1), group: (4, 1, 1), (x.pointee.read(), y.pointee.write()))
+    })
+    while !gpu.is_finished(polled) {}
+    test.expect_ok(gpu.wait(consume polled))
+    test.expect_equal(ys.read()[3], 0)
+}
+@test func queues_run_their_submissions() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<i32>(count: 8))
+    var ys = test.expect_ok(device.buffer<i32>(count: 8))
+    var zs = test.expect_ok(device.buffer<i32>(count: 8))
+    let w = xs.write()
+    for i in 0..<8 { w[i] = i32(i) }
+    let first = test.expect_ok(device.queue())
+    let second = test.expect_ok(device.queue())
+    let a = first.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(sofia_double, grid: (8, 1, 1), group: (8, 1, 1), (x.pointee.read(), y.pointee.write()))
+    })
+    let b = second.submit({ [x = borrow xs, z = inout zs] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(plovdiv_add, grid: (8, 1, 1), group: (8, 1, 1), (x.pointee.read(), z.pointee.write()))
+    })
+    drop(first)
+    test.expect_ok(gpu.wait(consume a))
+    test.expect_ok(gpu.wait(consume b))
+    test.expect_equal(ys.read()[7], 14)
+    test.expect_equal(zs.read()[7], 74)
+}
+@test func collectives_across_pass_boundaries() {
+    let device = test.expect_ok(gpu.Device.system())
+    let counts = [1, 255, 256, 257, 2048, 2049]
+    for k in 0..<6 {
+        let count = counts[k]
+        var xs = test.expect_ok(device.buffer<u32>(count: count))
+        let w = xs.write()
+        for i in 0..<count { w[i] = u32((i * 67) % 13) }
+        let x = xs.read()
+        var expected: u32 = 0
+        for i in 0..<count { expected += x[i] }
+        test.expect_equal(test.expect_ok(gpu.sum(device, xs.read())), expected)
+        var scanned = test.expect_ok(device.buffer<u32>(count: count))
+        test.expect_ok(gpu.exclusive_scan(device, xs.read(), scanned.write()))
+        var running: u32 = 0
+        let s = scanned.read()
+        for i in 0..<count {
+            test.expect_equal(s[i], running)
+            running += x[i]
+        }
+    }
+}
+
+async func pazar(_ device: gpu.Device, _ seed: i32) -> i32 {
+    var xs = test.expect_ok(device.buffer<i32>(count: 64))
+    var ys = test.expect_ok(device.buffer<i32>(count: 64))
+    let w = xs.write()
+    for i in 0..<64 { w[i] = seed + i32(i) }
+    await task.yield_now()
+    let pending = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(plovdiv_add, grid: (64, 1, 1), group: (64, 1, 1), (x.pointee.read(), y.pointee.write()))
+    })
+    await task.yield_now()
+    test.expect_ok(gpu.wait(consume pending))
+    return ys.read()[63] - seed - 63
+}
+func first_element(_ buffer: gpu.DeviceBuffer<i32>) -> i32 {
+    return buffer.read()[0]
+}
+@test func buffers_and_submissions_move_between_threads() {
+    let device = test.expect_ok(gpu.Device.system())
+    let pool = task.executor(threads: 2)
+    let a = pool.spawn(pazar(device, 1000))
+    let b = pool.spawn(pazar(device, 2000))
+    test.expect_equal(test.expect_some(task.block_on(consume a)), 67)
+    test.expect_equal(test.expect_some(task.block_on(consume b)), 67)
+    var one = test.expect_ok(device.buffer<i32>(count: 1))
+    one.write()[0] = 67
+    let thread = core.spawn<gpu.DeviceBuffer<i32>, i32>(first_element, consume one)
+    test.expect_equal(core.join(consume thread), 67)
+}
+@test func submissions_are_awaited() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<i32>(count: 8))
+    var ys = test.expect_ok(device.buffer<i32>(count: 8))
+    let w = xs.write()
+    for i in 0..<8 { w[i] = i32(i) }
+    let pending = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(plovdiv_add, grid: (8, 1, 1), group: (8, 1, 1), (x.pointee.read(), y.pointee.write()))
+    })
+    test.expect_ok(task.block_on(gpu.finished(consume pending)))
+    test.expect_equal(ys.read()[0], 67)
+}

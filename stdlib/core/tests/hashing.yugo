@@ -1,0 +1,126 @@
+import core
+import test
+
+func referentno_sjeme() -> core.HashSeed {
+    return core.HashSeed(low: 0x0706_0504_0302_0100, high: 0x0F0E_0D0C_0B0A_0908)
+}
+
+@test func hasher_matches_the_reference_vectors() {
+    var h = core.hasher(referentno_sjeme())
+    test.expect_equal(h.finish(), UInt(0x726F_DB47_DD0E_0E31))
+    h.write_byte(0)
+    test.expect_equal(h.finish(), UInt(0x74F8_39C5_93DC_67FD))
+    h.write_byte(1)
+    test.expect_equal(h.finish(), UInt(0x0D6C_8009_D9A9_4F5A))
+    test.expect_equal(h.finish(), UInt(0x0D6C_8009_D9A9_4F5A))
+}
+@test func write_bytes_matches_single_bytes() {
+    var jedan = core.hasher(referentno_sjeme())
+    for i in 0..<12 {
+        jedan.write_byte(u8(i))
+    }
+    let bajtovi = [u8(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    var svi = core.hasher(referentno_sjeme())
+    svi.write_bytes(core.read_span(bajtovi))
+    test.expect_equal(jedan.finish(), svi.finish())
+}
+@test func write_bytes_matches_bytes_at_every_split() {
+    var bajtovi = core.buffer<u8>(capacity: 67)
+    for i in 0..<67 {
+        bajtovi.append(u8((i &* 37) & 0xFF))
+    }
+    for length in 0...67 {
+        var jedan = core.hasher(referentno_sjeme())
+        for i in 0..<length {
+            jedan.write_byte(bajtovi[i])
+        }
+        let expected = jedan.finish()
+        for split in 0...length {
+            var podijeljen = core.hasher(referentno_sjeme())
+            for i in 0..<split {
+                podijeljen.write_byte(bajtovi[i])
+            }
+            podijeljen.write_bytes(bajtovi[split..<length])
+            test.expect_equal(podijeljen.finish(), expected)
+        }
+    }
+}
+@test func combine_uint_writes_eight_little_endian_bytes() {
+    var rijec = core.hasher(referentno_sjeme())
+    rijec.combine_uint(0x0706_0504_0302_0100)
+    rijec.write_byte(67)
+    var bajtovi = core.hasher(referentno_sjeme())
+    for i in 0..<8 {
+        bajtovi.write_byte(u8(i))
+    }
+    bajtovi.write_byte(67)
+    test.expect_equal(rijec.finish(), bajtovi.finish())
+    var dvije = core.hasher(referentno_sjeme())
+    dvije.combine_uint(0x0706_0504_0302_0100)
+    dvije.combine_uint(67)
+    var rucne = core.hasher(referentno_sjeme())
+    for i in 0..<8 {
+        rucne.write_byte(u8(i))
+    }
+    rucne.combine_uint(67)
+    test.expect_equal(dvije.finish(), rucne.finish())
+    var pomaknuto = core.hasher(referentno_sjeme())
+    pomaknuto.write_byte(67)
+    pomaknuto.combine_uint(0x0706_0504_0302_0100)
+    var rucno = core.hasher(referentno_sjeme())
+    rucno.write_byte(67)
+    for i in 0..<8 {
+        rucno.write_byte(u8(i))
+    }
+    test.expect_equal(pomaknuto.finish(), rucno.finish())
+}
+@test func combine_bytes_frames_with_the_length() {
+    let ab: StaticString = "ab"
+    let c: StaticString = "c"
+    let a: StaticString = "a"
+    let bc: StaticString = "bc"
+    var prvi = core.hasher(referentno_sjeme())
+    prvi.combine_bytes(core.string_bytes(ab))
+    prvi.combine_bytes(core.string_bytes(c))
+    var drugi = core.hasher(referentno_sjeme())
+    drugi.combine_bytes(core.string_bytes(a))
+    drugi.combine_bytes(core.string_bytes(bc))
+    test.expect_not_equal(prvi.finish(), drugi.finish())
+    var ruka = core.hasher(referentno_sjeme())
+    ruka.combine_uint(2)
+    ruka.write_bytes(core.string_bytes(ab))
+    var okvir = core.hasher(referentno_sjeme())
+    okvir.combine_bytes(core.string_bytes(ab))
+    test.expect_equal(okvir.finish(), ruka.finish())
+}
+@test func hash_value_depends_on_the_seed_and_key() {
+    let sjeme = core.HashSeed(low: 67, high: 7)
+    test.expect_equal(core.hash_value(67, seed: sjeme), core.hash_value(67, seed: sjeme))
+    test.expect_not_equal(core.hash_value(67, seed: sjeme), core.hash_value(68, seed: sjeme))
+    let drugo = core.HashSeed(low: 7, high: 67)
+    test.expect_not_equal(core.hash_value(67, seed: sjeme), core.hash_value(67, seed: drugo))
+    let grad: StaticString = "Edirne"
+    test.expect_equal(core.hash_value(grad, seed: sjeme), core.hash_value(grad, seed: sjeme))
+}
+@test func one_word_hashes_depend_on_the_word_and_the_seed() {
+    let sjeme = referentno_sjeme()
+    let drugo = core.HashSeed(low: 67, high: 7)
+    var vidjeno = core.hash_set<UInt>(capacity: 0)
+    for rijec in 0..<256 {
+        var prvi = core.hasher(sjeme)
+        prvi.combine_uint(UInt(rijec))
+        var drugi = core.hasher(sjeme)
+        drugi.combine_uint(UInt(rijec))
+        let vrijednost = prvi.finish()
+        test.expect_equal(vrijednost, drugi.finish())
+        var tudji = core.hasher(drugo)
+        tudji.combine_uint(UInt(rijec))
+        test.expect_true(vrijednost != tudji.finish(), "the seed changes the hash")
+        test.expect_true(vidjeno.insert(vrijednost), "nearby words hash apart")
+    }
+    var bajtovi = core.hasher(sjeme)
+    for i in 0..<8 { bajtovi.write_byte(0) }
+    var rijec = core.hasher(sjeme)
+    rijec.combine_uint(0)
+    test.expect_true(rijec.finish() != bajtovi.finish(), "one word is not SipHash of its bytes")
+}

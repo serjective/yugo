@@ -1,0 +1,112 @@
+import bare
+import core
+import sync
+import test
+
+static let razbijeno: sync.Atomic<Int> = sync.atomic(0)
+
+struct Kamen {
+    let broj: Int
+    deinit {
+        _ = razbijeno.fetch_add(1, ordering: .relaxed)
+    }
+}
+
+@test func fixed_vector_holds_up_to_its_capacity() {
+    var brojevi = bare.FixedVector<Int, 4>.empty()
+    for i in 0..<4 {
+        test.expect_ok(brojevi.push(i * 20))
+    }
+    test.expect_true(brojevi.is_full(), "four of four")
+    test.expect_equal(test.expect_err(brojevi.push(67)), 67)
+    brojevi[1] = 7
+    var zbir = 0
+    for broj in brojevi {
+        zbir += broj
+    }
+    test.expect_equal(zbir, 0 + 7 + 40 + 60)
+    test.expect_equal(brojevi.pop() ?? 0, 60)
+    test.expect_equal(brojevi.swap_remove(at: 0), 0)
+    test.expect_equal(brojevi[0], 40)
+    test.expect_equal(brojevi.span().count, 2)
+    test.expect_equal(brojevi.capacity(), 4)
+}
+func kamenje() {
+    var kamenje = bare.FixedVector<Kamen, 3>.empty()
+    for i in 0..<3 {
+        _ = kamenje.push(Kamen(broj: i))
+    }
+    let skinut = test.expect_some(kamenje.pop())
+    test.expect_equal(skinut.broj, 2)
+    test.expect_equal(razbijeno.load(ordering: .relaxed), 0)
+}
+@test func fixed_vector_destroys_only_live_elements() {
+    kamenje()
+    test.expect_equal(razbijeno.load(ordering: .relaxed), 3)
+}
+@test func ring_buffer_wraps_around() {
+    var red = bare.RingBuffer<Int, 3>.empty()
+    for i in 1...3 {
+        test.expect_ok(red.push_back(i))
+    }
+    test.expect_equal(test.expect_err(red.push_back(4)), 4)
+    test.expect_equal(red.pop_front() ?? 0, 1)
+    test.expect_ok(red.push_back(4))
+    test.expect_equal(test.expect_some(red.front()).pointee, 2)
+    var zbir = 0
+    while let broj = red.pop_front() {
+        zbir = zbir * 10 + broj
+    }
+    test.expect_equal(zbir, 234)
+    test.expect_true(red.is_empty(), "drained")
+}
+func red_kamenja() {
+    var red = bare.RingBuffer<Kamen, 2>.empty()
+    _ = red.push_back(Kamen(broj: 1))
+    _ = red.push_back(Kamen(broj: 2))
+    let prvi = test.expect_some(red.pop_front())
+    test.expect_equal(prvi.broj, 1)
+    _ = red.push_back(Kamen(broj: 3))
+}
+@test func ring_buffer_destroys_only_live_elements() {
+    red_kamenja()
+    test.expect_equal(razbijeno.load(ordering: .relaxed), 3)
+}
+func jednako(_ left: ReadSpan<u8>, _ right: ReadSpan<u8>) -> Bool {
+    if left.count != right.count {
+        return false
+    }
+    for i in 0..<left.count {
+        if left[i] != right[i] {
+            return false
+        }
+    }
+    return true
+}
+@test func fixed_string_formats_values() {
+    var red = bare.FixedString<32>.empty()
+    test.expect_true(red.append("x="), "fits")
+    test.expect_true(red.write(67), "fits")
+    test.expect_true(red.append(" "), "fits")
+    test.expect_true(red.write(-5), "fits")
+    test.expect_true(red.append(" "), "fits")
+    test.expect_true(red.write(core.hex(255)), "fits")
+    test.expect_true(red.append(" "), "fits")
+    test.expect_true(red.write(core.padded(7, width: 3, fill: '0', alignment: .right)), "fits")
+    test.expect_true(jednako(red.bytes(), core.string_bytes("x=67 -5 ff 007")), "the text")
+    test.expect_false(red.overflowed(), "nothing cut")
+    red.clear()
+    test.expect_equal(red.count(), 0)
+}
+@test func fixed_string_cuts_at_a_character_boundary() {
+    var kratko = bare.FixedString<3>.empty()
+    test.expect_false(kratko.append("ačć"), "five bytes into three")
+    test.expect_equal(kratko.count(), 3)
+    test.expect_true(jednako(kratko.bytes(), core.string_bytes("ač")), "the kept text")
+    test.expect_true(kratko.overflowed(), "cut")
+    var usko = bare.FixedString<2>.empty()
+    _ = usko.append("a")
+    test.expect_false(usko.append("č"), "two bytes into one")
+    test.expect_equal(usko.count(), 1)
+    test.expect_false(usko.write(67), "full")
+}

@@ -1,0 +1,9 @@
+[package]
+name = "balkan"
+version = "0.1.0"
+[build]
+script = "build.yugo"
+[preset.release]
+profile = "release"
+[source-dependencies.upstream]
+path = "upstream"

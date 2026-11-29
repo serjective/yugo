@@ -1,0 +1,165 @@
+@extern("C") unsafe func _yugo_sys_child_terminate_group(_ handle: Int, _ force: i32) -> i32
+import core
+
+@repr("C") struct NativeChildSpawn { var handle: Int; var input: Int; var output: Int; var error: Int }
+@repr("C") struct NativeChildStatus { var kind: i32; var code: i32; var core_dumped: i32; var reserved: i32 }
+@extern("C") unsafe func _yugo_sys_child_spawn(_ request: *u8, _ size: Int, _ output: *mut NativeChildSpawn) -> i32
+@extern("C") unsafe func _yugo_sys_child_wait(_ handle: Int, _ blocking: i32, _ output: *mut NativeChildStatus) -> i32
+@extern("C") unsafe func _yugo_sys_child_terminate(_ handle: Int, _ force: i32) -> i32
+@extern("C") unsafe func _yugo_sys_child_release(_ handle: Int) -> i32
+@extern("C") unsafe func _yugo_sys_pipe_nonblocking(_ descriptor: Int) -> i32
+@extern("C") unsafe func _yugo_sys_child_poll(_ input: Int, _ output: Int, _ error: Int, _ timeout: Int) -> i32
+
+func command_mode(_ mode: Stdio) -> Int {
+    switch mode { case .inherit: return 0; case .null: return 1; case .pipe: return 2 }
+}
+func command_word(_ bytes: inout core.Buffer<u8>, _ value: Int) {
+    var remaining = value
+    for _ in 0..<4 { bytes.append(u8(remaining % 256)); remaining /= 256 }
+}
+func command_string(_ bytes: inout core.Buffer<u8>, _ value: ReadSpan<u8>) {
+    for byte in value { bytes.append(byte) }
+    bytes.append(0)
+}
+func spawn_native(_ command: borrowing Command, allocator: borrowing Allocator) -> Result<Child, Error> {
+    validate_command(command)?
+    var directory_size = 0
+    switch command.directory { case .none: {}; case .some(let directory): directory_size = directory.count() + 1 }
+    var size = 36 + command.program.count() + 1 + directory_size
+    for argument in command.arguments.span() { size += argument.count() + 1 }
+    for variable in command.environment.span() { size += variable.count() + 1 }
+    guard case .some(var bytes) = core.try_buffer<u8>(capacity: size, allocator: allocator) else { return .err(allocation()) }
+    command_word(&bytes, 2)
+    command_word(&bytes, command.arguments.count())
+    command_word(&bytes, command.environment.count())
+    command_word(&bytes, command_mode(command.stdin))
+    command_word(&bytes, command_mode(command.stdout))
+    command_word(&bytes, command_mode(command.stderr))
+    command_word(&bytes, command.program.count() + 1)
+    command_word(&bytes, directory_size)
+    command_word(&bytes, if command.new_process_group { 1 } else { 0 })
+    command_string(&bytes, command.program.span())
+    switch command.directory { case .none: {}; case .some(let directory): command_string(&bytes, directory.span()) }
+    for argument in command.arguments.span() { command_string(&bytes, argument.span()) }
+    for variable in command.environment.span() { command_string(&bytes, variable.span()) }
+    switch core.try_unique(NativeChild(handle: -1, input: -1, output: -1, error: -1,
+        capturing: false), allocator: allocator) {
+        case .err(_): return .err(allocation())
+        case .ok(var owner):
+            var output = NativeChildSpawn(handle: -1, input: -1, output: -1, error: -1)
+            let request = bytes.span()
+            unsafe { status(_yugo_sys_child_spawn(&request[0], size, &output))? }
+            owner.pointee.handle = output.handle
+            owner.pointee.input = output.input
+            owner.pointee.output = output.output
+            owner.pointee.error = output.error
+            return .ok(child_from_owner(Unique<any ChildBackend & Send>(consume owner)))
+    }
+}
+struct NativeChild: ChildBackend {
+    mutating func terminate_group(force: Bool) -> Result<(), Error> {
+        let mode: i32 = if force { 1 } else { 0 }
+        unsafe { return status(_yugo_sys_child_terminate_group(self.handle, mode)) }
+    }
+    var handle: Int
+    var input: Int
+    var output: Int
+    var error: Int
+    var capturing: Bool
+    deinit {
+        unsafe {
+            if self.input >= 0 { _ = close(self.input) }
+            if self.output >= 0 { _ = close(self.output) }
+            if self.error >= 0 { _ = close(self.error) }
+            if self.handle >= 0 { _ = _yugo_sys_child_release(self.handle) }
+        }
+    }
+    mutating func wait() -> Result<ExitStatus, Error> {
+        let result = self.wait_status(blocking: true)?
+        switch result { case .some(let status): return .ok(status); case .none: return .err(invalid()) }
+    }
+    mutating func try_wait() -> Result<Optional<ExitStatus>, Error> { return self.wait_status(blocking: false) }
+    func wait_status(blocking: Bool) -> Result<Optional<ExitStatus>, Error> {
+        var output = NativeChildStatus(kind: 0, code: 0, core_dumped: 0, reserved: 0)
+        var mode: i32 = 0
+        if blocking { mode = 1 }
+        var result: i32 = 0
+        unsafe { result = _yugo_sys_child_wait(self.handle, mode, &output) }
+        if result < 0 { return .err(native_error(-Int(result))) }
+        if result == 0 { return .ok(.none) }
+        var kind: ExitKind = .exited
+        if output.kind == 1 { kind = .signaled }
+        return .ok(.some(ExitStatus(kind: kind, code: Int(output.code), core_dumped: output.core_dumped != 0)))
+    }
+    mutating func terminate(force: Bool) -> Result<(), Error> {
+        var mode: i32 = 0
+        if force { mode = 1 }
+        unsafe { return status(_yugo_sys_child_terminate(self.handle, mode)) }
+    }
+    mutating func take_stdin() -> Result<File, Error> {
+        if self.input < 0 { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        let descriptor = self.input
+        let pipe = try_adopt_child_pipe(descriptor)?
+        self.input = -1
+        return .ok(consume pipe)
+    }
+    mutating func take_stdout() -> Result<File, Error> {
+        if self.output < 0 { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        let descriptor = self.output
+        let pipe = try_adopt_child_pipe(descriptor)?
+        self.output = -1
+        return .ok(consume pipe)
+    }
+    mutating func take_stderr() -> Result<File, Error> {
+        if self.error < 0 { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        let descriptor = self.error
+        let pipe = try_adopt_child_pipe(descriptor)?
+        self.error = -1
+        return .ok(consume pipe)
+    }
+    mutating func prepare_capture() -> Result<(), Error> {
+        if self.capturing || self.input < 0 || self.output < 0 || self.error < 0 { return .err(invalid()) }
+        unsafe {
+            status(_yugo_sys_pipe_nonblocking(self.input))?
+            status(_yugo_sys_pipe_nonblocking(self.output))?
+            status(_yugo_sys_pipe_nonblocking(self.error))?
+        }
+        self.capturing = true
+        return .ok(())
+    }
+    mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, Error> {
+        if !self.capturing { return .err(invalid()) }
+        unsafe { return write(self.input, bytes) }
+    }
+    mutating func close_input() -> Result<(), Error> {
+        if self.input < 0 { return .ok(()) }
+        let descriptor = self.input
+        self.input = -1
+        unsafe { return close(descriptor) }
+    }
+    mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool) -> Result<Int, Error> {
+        if !self.capturing { return .err(invalid()) }
+        // An empty destination is not evidence of EOF and must not close a pipe.
+        if bytes.count == 0 { return .ok(0) }
+        var descriptor = self.output
+        if error { descriptor = self.error }
+        if descriptor < 0 { return .ok(0) }
+        var count = 0
+        unsafe { count = read(descriptor, consume bytes)? }
+        if count == 0 {
+            if error { self.error = -1 } else { self.output = -1 }
+            unsafe { close(descriptor)? }
+        }
+        return .ok(count)
+    }
+    mutating func close_output(error: Bool) -> Result<(), Error> {
+        var descriptor = self.output
+        if error { descriptor = self.error; self.error = -1 } else { self.output = -1 }
+        if descriptor < 0 { return .ok(()) }
+        unsafe { return close(descriptor) }
+    }
+    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error> {
+        if !self.capturing { return .err(invalid()) }
+        unsafe { return status(_yugo_sys_child_poll(self.input, self.output, self.error, timeout_nanoseconds)) }
+    }
+}

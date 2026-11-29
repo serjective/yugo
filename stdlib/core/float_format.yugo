@@ -1,0 +1,466 @@
+import builtin
+
+struct ShortestDecimal {
+    let digits: UInt
+    let exponent: Int
+}
+
+public const func bit_pattern(_ value: f64) -> u64 {
+    return builtin.raw_float_bits<f64>(value)
+}
+public const func bit_pattern32(_ value: f32) -> u32 {
+    return u32(builtin.raw_float_bits<f32>(value))
+}
+public const func f64_from_bits(_ bits: u64) -> f64 {
+    return builtin.raw_float_from_bits<f64>(bits)
+}
+public const func f32_from_bits(_ bits: u32) -> f32 {
+    return builtin.raw_float_from_bits<f32>(UInt(bits))
+}
+public const func bit_pattern_f16(_ value: f16) -> u16 {
+    return u16(builtin.raw_float_bits<f16>(value))
+}
+public const func f16_from_bits(_ bits: u16) -> f16 {
+    return builtin.raw_float_from_bits<f16>(UInt(bits))
+}
+public const func bit_pattern_bf16(_ value: bf16) -> u16 {
+    return u16(builtin.raw_float_bits<bf16>(value))
+}
+public const func bf16_from_bits(_ bits: u16) -> bf16 {
+    return builtin.raw_float_from_bits<bf16>(UInt(bits))
+}
+
+func table_word(_ table: StaticBytes, _ index: Int) -> UInt {
+    let bytes = static_bytes(table)
+    let at = index * 8
+    let low = UInt(bytes[at]) | (UInt(bytes[at + 1]) << 8) | (UInt(bytes[at + 2]) << 16) | (UInt(bytes[at + 3]) << 24)
+    let high = UInt(bytes[at + 4]) | (UInt(bytes[at + 5]) << 8) | (UInt(bytes[at + 6]) << 16) | (UInt(bytes[at + 7]) << 24)
+    return low | (high << 32)
+}
+
+func multiply_wide(_ a: UInt, _ b: UInt) -> (UInt, UInt) {
+    let a_low = a & 0xFFFF_FFFF
+    let a_high = a >> 32
+    let b_low = b & 0xFFFF_FFFF
+    let b_high = b >> 32
+    let low = a_low * b_low
+    let first = a_high * b_low
+    let second = a_low * b_high
+    let cross = (low >> 32) + (first & 0xFFFF_FFFF) + (second & 0xFFFF_FFFF)
+    return ((cross << 32) | (low & 0xFFFF_FFFF), a_high * b_high + (first >> 32) + (second >> 32) + (cross >> 32))
+}
+
+// (m * (high * 2^64 + low)) >> shift, for 64 < shift < 128.
+func multiply_shift64(_ m: UInt, _ low: UInt, _ high: UInt, _ shift: Int) -> UInt {
+    let (_, low_product_high) = multiply_wide(m, low)
+    let (high_product_low, high_product_high) = multiply_wide(m, high)
+    let middle = low_product_high &+ high_product_low
+    var top = high_product_high
+    if middle < low_product_high { top += 1 }
+    let distance = UInt(shift - 64)
+    return (middle >> distance) | (top << (64 - distance))
+}
+
+func pow5_bits(_ e: Int) -> Int { return ((e * 1217359) >> 19) + 1 }
+func log10_pow2(_ e: Int) -> Int { return (e * 78913) >> 18 }
+func log10_pow5(_ e: Int) -> Int { return (e * 732923) >> 20 }
+
+func pow5_factor(_ value: UInt) -> Int {
+    var remaining = value
+    var count = 0
+    while remaining % 5 == 0 {
+        remaining /= 5
+        count += 1
+    }
+    return count
+}
+func multiple_of_power_of5(_ value: UInt, _ power: Int) -> Bool { return pow5_factor(value) >= power }
+func multiple_of_power_of2(_ value: UInt, _ power: Int) -> Bool {
+    return (value & ((UInt(1) << UInt(power)) - 1)) == 0
+}
+
+func shortest64(_ ieee_mantissa: UInt, _ ieee_exponent: Int) -> ShortestDecimal {
+    var e2 = 0
+    var m2: UInt = 0
+    if ieee_exponent == 0 {
+        e2 = 1 - 1023 - 52 - 2
+        m2 = ieee_mantissa
+    } else {
+        e2 = ieee_exponent - 1023 - 52 - 2
+        m2 = (UInt(1) << 52) | ieee_mantissa
+    }
+    let accept_bounds = (m2 & 1) == 0
+    let mv = m2 * 4
+    var mm_shift: UInt = 0
+    if ieee_mantissa != 0 || ieee_exponent <= 1 { mm_shift = 1 }
+    var vr: UInt = 0
+    var vp: UInt = 0
+    var vm: UInt = 0
+    var e10 = 0
+    var vm_is_trailing_zeros = false
+    var vr_is_trailing_zeros = false
+    if e2 >= 0 {
+        var q = log10_pow2(e2)
+        if e2 > 3 { q -= 1 }
+        e10 = q
+        let k = 125 + pow5_bits(q) - 1
+        let shift = -e2 + q + k
+        let table = ryu_double_pow5_inv_split()
+        let low = table_word(table, 2 * q)
+        let high = table_word(table, 2 * q + 1)
+        vr = multiply_shift64(m2 * 4, low, high, shift)
+        vp = multiply_shift64(m2 * 4 + 2, low, high, shift)
+        vm = multiply_shift64(m2 * 4 - 1 - mm_shift, low, high, shift)
+        if q <= 21 {
+            if mv % 5 == 0 {
+                vr_is_trailing_zeros = multiple_of_power_of5(mv, q)
+            } else if accept_bounds {
+                vm_is_trailing_zeros = multiple_of_power_of5(mv - 1 - mm_shift, q)
+            } else if multiple_of_power_of5(mv + 2, q) {
+                vp -= 1
+            }
+        }
+    } else {
+        var q = log10_pow5(-e2)
+        if -e2 > 1 { q -= 1 }
+        e10 = q + e2
+        let i = -e2 - q
+        let k = pow5_bits(i) - 125
+        let shift = q - k
+        let table = ryu_double_pow5_split()
+        let low = table_word(table, 2 * i)
+        let high = table_word(table, 2 * i + 1)
+        vr = multiply_shift64(m2 * 4, low, high, shift)
+        vp = multiply_shift64(m2 * 4 + 2, low, high, shift)
+        vm = multiply_shift64(m2 * 4 - 1 - mm_shift, low, high, shift)
+        if q <= 1 {
+            vr_is_trailing_zeros = true
+            if accept_bounds {
+                vm_is_trailing_zeros = mm_shift == 1
+            } else {
+                vp -= 1
+            }
+        } else if q < 63 {
+            vr_is_trailing_zeros = multiple_of_power_of2(mv, q)
+        }
+    }
+    var removed = 0
+    var last_removed_digit: UInt = 0
+    var output: UInt = 0
+    if vm_is_trailing_zeros || vr_is_trailing_zeros {
+        while vp / 10 > vm / 10 {
+            vm_is_trailing_zeros = vm_is_trailing_zeros && vm % 10 == 0
+            vr_is_trailing_zeros = vr_is_trailing_zeros && last_removed_digit == 0
+            last_removed_digit = vr % 10
+            vr /= 10
+            vp /= 10
+            vm /= 10
+            removed += 1
+        }
+        if vm_is_trailing_zeros {
+            while vm % 10 == 0 {
+                vr_is_trailing_zeros = vr_is_trailing_zeros && last_removed_digit == 0
+                last_removed_digit = vr % 10
+                vr /= 10
+                vp /= 10
+                vm /= 10
+                removed += 1
+            }
+        }
+        if vr_is_trailing_zeros && last_removed_digit == 5 && vr % 2 == 0 { last_removed_digit = 4 }
+        output = vr
+        if (vr == vm && (!accept_bounds || !vm_is_trailing_zeros)) || last_removed_digit >= 5 { output += 1 }
+    } else {
+        var round_up = false
+        if vp / 100 > vm / 100 {
+            round_up = vr % 100 >= 50
+            vr /= 100
+            vp /= 100
+            vm /= 100
+            removed += 2
+        }
+        while vp / 10 > vm / 10 {
+            round_up = vr % 10 >= 5
+            vr /= 10
+            vp /= 10
+            vm /= 10
+            removed += 1
+        }
+        output = vr
+        if vr == vm || round_up { output += 1 }
+    }
+    return ShortestDecimal(digits: output, exponent: e10 + removed)
+}
+
+// (m * factor) >> shift for a 32-bit m and 64-bit factor, 32 < shift < 96.
+func multiply_shift32(_ m: UInt, _ factor: UInt, _ shift: Int) -> UInt {
+    let low = m * (factor & 0xFFFF_FFFF)
+    let high = m * (factor >> 32)
+    let sum = (low >> 32) + high
+    return (sum >> UInt(shift - 32)) & 0xFFFF_FFFF
+}
+
+func shortest32(_ ieee_mantissa: UInt, _ ieee_exponent: Int, _ mantissa_bits: Int, _ bias: Int) -> ShortestDecimal {
+    var e2 = 0
+    var m2: UInt = 0
+    if ieee_exponent == 0 {
+        e2 = 1 - bias - mantissa_bits - 2
+        m2 = ieee_mantissa
+    } else {
+        e2 = ieee_exponent - bias - mantissa_bits - 2
+        m2 = (UInt(1) << UInt(mantissa_bits)) | ieee_mantissa
+    }
+    let accept_bounds = (m2 & 1) == 0
+    let mv = m2 * 4
+    let mp = m2 * 4 + 2
+    var mm_shift: UInt = 0
+    if ieee_mantissa != 0 || ieee_exponent <= 1 { mm_shift = 1 }
+    let mm = m2 * 4 - 1 - mm_shift
+    var vr: UInt = 0
+    var vp: UInt = 0
+    var vm: UInt = 0
+    var e10 = 0
+    var vm_is_trailing_zeros = false
+    var vr_is_trailing_zeros = false
+    var last_removed_digit: UInt = 0
+    if e2 >= 0 {
+        let q = log10_pow2(e2)
+        e10 = q
+        let k = 59 + pow5_bits(q) - 1
+        let i = -e2 + q + k
+        let inverse = ryu_float_pow5_inv_split()
+        let factor = table_word(inverse, q)
+        vr = multiply_shift32(mv, factor, i)
+        vp = multiply_shift32(mp, factor, i)
+        vm = multiply_shift32(mm, factor, i)
+        if q != 0 && (vp - 1) / 10 <= vm / 10 {
+            // One removed digit is needed even when the loop below does not run.
+            let l = 59 + pow5_bits(q - 1) - 1
+            last_removed_digit = multiply_shift32(mv, table_word(inverse, q - 1), -e2 + q - 1 + l) % 10
+        }
+        if q <= 9 {
+            if mv % 5 == 0 {
+                vr_is_trailing_zeros = multiple_of_power_of5(mv, q)
+            } else if accept_bounds {
+                vm_is_trailing_zeros = multiple_of_power_of5(mm, q)
+            } else if multiple_of_power_of5(mp, q) {
+                vp -= 1
+            }
+        }
+    } else {
+        let q = log10_pow5(-e2)
+        e10 = q + e2
+        let i = -e2 - q
+        let k = pow5_bits(i) - 61
+        var j = q - k
+        let powers = ryu_float_pow5_split()
+        let factor = table_word(powers, i)
+        vr = multiply_shift32(mv, factor, j)
+        vp = multiply_shift32(mp, factor, j)
+        vm = multiply_shift32(mm, factor, j)
+        // A single-digit vr still needs its next digit because the shortening loop stops immediately.
+        if q != 0 && ((vp - 1) / 10 <= vm / 10 || vr < 10) {
+            j = q - 1 - (pow5_bits(i + 1) - 61)
+            last_removed_digit = multiply_shift32(mv, table_word(powers, i + 1), j) % 10
+        }
+        if q <= 1 {
+            vr_is_trailing_zeros = true
+            if accept_bounds {
+                vm_is_trailing_zeros = mm_shift == 1
+            } else {
+                vp -= 1
+            }
+        } else if q < 31 {
+            vr_is_trailing_zeros = multiple_of_power_of2(mv, q - 1)
+        }
+    }
+    var removed = 0
+    var output: UInt = 0
+    if vm_is_trailing_zeros || vr_is_trailing_zeros {
+        while vp / 10 > vm / 10 {
+            vm_is_trailing_zeros = vm_is_trailing_zeros && vm % 10 == 0
+            vr_is_trailing_zeros = vr_is_trailing_zeros && last_removed_digit == 0
+            last_removed_digit = vr % 10
+            vr /= 10
+            vp /= 10
+            vm /= 10
+            removed += 1
+        }
+        if vm_is_trailing_zeros {
+            while vm % 10 == 0 {
+                vr_is_trailing_zeros = vr_is_trailing_zeros && last_removed_digit == 0
+                last_removed_digit = vr % 10
+                vr /= 10
+                vp /= 10
+                vm /= 10
+                removed += 1
+            }
+        }
+        if vr_is_trailing_zeros && last_removed_digit == 5 && vr % 2 == 0 { last_removed_digit = 4 }
+        output = vr
+        if (vr == vm && (!accept_bounds || !vm_is_trailing_zeros)) || last_removed_digit >= 5 { output += 1 }
+    } else {
+        // A single digit stays: removing another could only give the next power of ten, of
+        // the same length but farther away (bf16's smallest subnormal is 9e-41, not 1e-40).
+        while vp / 10 > vm / 10 && vr >= 10 {
+            last_removed_digit = vr % 10
+            vr /= 10
+            vp /= 10
+            vm /= 10
+            removed += 1
+        }
+        output = vr
+        if vr == vm || last_removed_digit >= 5 { output += 1 }
+        if output == 10 {
+            output = 1
+            removed += 1
+        }
+    }
+    return ShortestDecimal(digits: output, exponent: e10 + removed)
+}
+
+func write_decimal(_ negative: Bool, _ decimal: ShortestDecimal, _ sink: inout any Sink) -> Result<(), FormatError> {
+    var text: [u8; 40] = [0; 40]
+    let used = decimal_text(negative, decimal, &text)
+    return sink.put(builtin.slice_read<u8>(read_span<u8, 40>(text), 0, used))
+}
+
+// Keep this reference-free so borrow analysis need not explore its branches.
+func decimal_text(_ negative: Bool, _ decimal: ShortestDecimal, _ text: inout [u8; 40]) -> Int {
+    var digits: [u8; 20] = [0; 20]
+    var reversed: [u8; 20] = [0; 20]
+    var count = 0
+    var remaining = decimal.digits
+    while remaining > 0 || count == 0 {
+        reversed[count] = u8(remaining % 10) + 48
+        remaining /= 10
+        count += 1
+    }
+    for i in 0..<count { digits[i] = reversed[count - 1 - i] }
+    var used = 0
+    if negative {
+        text[0] = 45
+        used = 1
+    }
+    let point = count + decimal.exponent
+    if point > 0 && point <= 21 {
+        for i in 0..<count {
+            if i == point {
+                text[used] = 46
+                used += 1
+            }
+            text[used] = digits[i]
+            used += 1
+        }
+        if point >= count {
+            for _ in 0..<(point - count) {
+                text[used] = 48
+                used += 1
+            }
+            text[used] = 46
+            text[used + 1] = 48
+            used += 2
+        }
+    } else if point <= 0 && point > -6 {
+        text[used] = 48
+        text[used + 1] = 46
+        used += 2
+        for _ in 0..<(-point) {
+            text[used] = 48
+            used += 1
+        }
+        for i in 0..<count {
+            text[used] = digits[i]
+            used += 1
+        }
+    } else {
+        text[used] = digits[0]
+        used += 1
+        if count > 1 {
+            text[used] = 46
+            used += 1
+            for i in 1..<count {
+                text[used] = digits[i]
+                used += 1
+            }
+        }
+        text[used] = 101
+        used += 1
+        var exponent = point - 1
+        if exponent < 0 {
+            text[used] = 45
+            used += 1
+            exponent = -exponent
+        }
+        var scratch: [u8; 4] = [0; 4]
+        var length = 0
+        while exponent > 0 || length == 0 {
+            scratch[length] = u8(exponent % 10) + 48
+            exponent /= 10
+            length += 1
+        }
+        for i in 0..<length {
+            text[used] = scratch[length - 1 - i]
+            used += 1
+        }
+    }
+    return used
+}
+
+func write_special(_ negative: Bool, _ infinite: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+    if !infinite { return put_text("nan", &sink) }
+    if negative { return put_text("-inf", &sink) }
+    return put_text("inf", &sink)
+}
+
+func format_f64(_ value: borrowing f64, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bits = bit_pattern(value)
+    let negative = (bits >> 63) != 0
+    let mantissa = UInt(bits & 0xF_FFFF_FFFF_FFFF)
+    let exponent = Int((bits >> 52) & 0x7FF)
+    if exponent == 0x7FF { return write_special(negative, mantissa == 0, &sink) }
+    if exponent == 0 && mantissa == 0 {
+        if negative { return put_text("-0.0", &sink) }
+        return put_text("0.0", &sink)
+    }
+    return write_decimal(negative, shortest64(mantissa, exponent), &sink)
+}
+
+func format_f32(_ value: borrowing f32, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bits = bit_pattern32(value)
+    let negative = (bits >> 31) != 0
+    let mantissa = UInt(bits & 0x7F_FFFF)
+    let exponent = Int((bits >> 23) & 0xFF)
+    if exponent == 0xFF { return write_special(negative, mantissa == 0, &sink) }
+    if exponent == 0 && mantissa == 0 {
+        if negative { return put_text("-0.0", &sink) }
+        return put_text("0.0", &sink)
+    }
+    return write_decimal(negative, shortest32(mantissa, exponent, 23, 127), &sink)
+}
+
+func format_f16(_ value: borrowing f16, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bits = bit_pattern_f16(value)
+    let negative = (bits >> 15) != 0
+    let mantissa = UInt(bits & 0x3FF)
+    let exponent = Int((bits >> 10) & 0x1F)
+    if exponent == 0x1F { return write_special(negative, mantissa == 0, &sink) }
+    if exponent == 0 && mantissa == 0 {
+        if negative { return put_text("-0.0", &sink) }
+        return put_text("0.0", &sink)
+    }
+    return write_decimal(negative, shortest32(mantissa, exponent, 10, 15), &sink)
+}
+
+func format_bf16(_ value: borrowing bf16, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bits = bit_pattern_bf16(value)
+    let negative = (bits >> 15) != 0
+    let mantissa = UInt(bits & 0x7F)
+    let exponent = Int((bits >> 7) & 0xFF)
+    if exponent == 0xFF { return write_special(negative, mantissa == 0, &sink) }
+    if exponent == 0 && mantissa == 0 {
+        if negative { return put_text("-0.0", &sink) }
+        return put_text("0.0", &sink)
+    }
+    return write_decimal(negative, shortest32(mantissa, exponent, 7, 127), &sink)
+}

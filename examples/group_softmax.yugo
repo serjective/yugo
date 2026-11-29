@@ -1,0 +1,90 @@
+// Softmax of every row of a matrix as a group program: one group of 8
+// subgroups (256 threads) per row, written over rows of 256 elements, with no thread indices.
+// The compiler expands it into the per-thread code examples/gpu_softmax.yugo writes by hand,
+// in the same order, so both print the same bits.
+//
+// Prints a hash of the output's bits, the largest error against an f64 softmax on the CPU, and
+// whether that is within 4 ulp of each value. Run natively, or with
+// `yugoc --interpret --steps 20000000 examples/group_softmax.yugo` in the GPU simulator.
+import core
+import gpu
+import math
+import tile
+
+const rows = 4
+const columns = 300
+
+@kernel(.group(subgroups: 8))
+func bitola(_ g: gpu.GroupInfo, _ x: tile.Matrix<f32>, _ y: tile.MatrixWrite<f32>) {
+    let negative = core.f32_from_bits(0xff800000)
+    let xr = x.row(Int(g.group_index.value))
+    let width = x.column_count()
+    var high = tile.Row<f32, 256>.filled(negative)
+    var c = 0
+    while c < width {
+        high = high.maximum(xr.load<256>(at: c, padding: negative))
+        c += 256
+    }
+    let m = high.max()
+    var partial = tile.Row<f32, 256>.zeros()
+    c = 0
+    while c < width {
+        partial = partial + xr.load<256>(at: c, padding: negative).subtract_scalar(m).exp()
+        c += 256
+    }
+    let total = partial.sum()
+    c = 0
+    while c < width {
+        y.store_row(xr.load<256>(at: c, padding: negative).subtract_scalar(m).exp() / total, at: c)
+        c += 256
+    }
+}
+
+func input(_ i: Int) -> f32 { return f32((i * 37 + 11) % 97) / 8.0 - 6.0 }
+func check(_ y: ReadSpan<f32>, _ row: Int) -> (f64, Bool) {
+    var high: f64 = -1000000.0
+    for c in 0..<columns { high = core.maximum(high, f64(input(row * columns + c))) }
+    var total: f64 = 0.0
+    for c in 0..<columns { total = total + math.exp(f64(input(row * columns + c)) - high) }
+    var worst: f64 = 0.0
+    var within = true
+    for c in 0..<columns {
+        let exact = math.exp(f64(input(row * columns + c)) - high) / total
+        let error = core.abs(f64(y[row * columns + c]) - exact)
+        if error > worst { worst = error }
+        within = within && error <= 4.0 * 0.000000059604644775390625 * exact * 2.0
+    }
+    return (worst, within)
+}
+
+func ohrid() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var x = device.buffer<f32>(count: rows * columns)?
+    var y = device.buffer<f32>(count: rows * columns)?
+    let w = x.write()
+    for i in 0..<rows * columns { w[i] = input(i) }
+    device.run_groups(bitola, groups: (rows, 1, 1),
+        (tile.Matrix<f32>.of(x.read(), columns: columns),
+            tile.MatrixWrite<f32>.of(y.write(), columns: columns)))?
+    let r = y.read()
+    var hash: u64 = 0
+    for i in 0..<rows * columns { hash = (hash * 31 + u64(core.bit_pattern32(r[i]))) % 1000000007 }
+    var worst: f64 = 0.0
+    var within = true
+    for row in 0..<rows {
+        let (error, ok) = check(r, row)
+        if error > worst { worst = error }
+        within = within && ok
+    }
+    print(hash)
+    print(worst)
+    print(within)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch ohrid() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

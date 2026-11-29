@@ -1,0 +1,406 @@
+import core
+import sync
+
+public struct WaitToken: core.Equatable, core.Format {
+    private let set_: UInt
+    private let value_: u64
+}
+public struct WaitEvent {
+    public var token: WaitToken = WaitToken(set_: 0, value_: 0)
+    public var readable: Bool = false
+    public var writable: Bool = false
+    public var hangup: Bool = false
+    public var error: Bool = false
+    public var timed_out: Bool = false
+}
+public struct WaitWake {
+    private let queue_: sync.Shared<any ReactorBackend & Send & Sync>
+    public func wake() -> Result<(), Error> {
+        return self.queue_.pointee.wake()
+    }
+}
+struct WaitSlot {
+    var generation: u64 = 0
+    // 0 free, 1 armed, 2 pending delivery, 3 delivered (explicit rearm required).
+    var state: Int = 0
+    var descriptor: Int = -1
+    var owned: Bool = false
+    var deadline: Int = 9223372036854775807
+    var bits: u32 = 0
+    var timed_out: Bool = false
+}
+let handle_sequence_: sync.Atomic<UInt> = sync.atomic(UInt(1))
+func next_handle_identity() -> Result<UInt, Error> {
+    while true {
+        let next = handle_sequence_.load(ordering: .relaxed)
+        if next == UInt.max_value {
+            return .err(Error(kind: .resource_exhausted, native_code: 0))
+        }
+        switch handle_sequence_.compare_exchange(
+            expected: next,
+            desired: next + 1,
+            ordering: .relaxed,
+            failure_ordering: .relaxed
+        ) {
+            case .ok(_):
+                return .ok(next)
+            case .err(_):
+                {
+                }
+        }
+    }
+}
+// Duplicate registered descriptors; tokens identify an arm, never a reusable fd number.
+public struct WaitSet {
+    private let id_: UInt
+    private let queue_: sync.Shared<any ReactorBackend & Send & Sync>
+    private let clock_: sync.Shared<any Clock & Send & Sync>
+    private var slots_: core.Buffer<WaitSlot>
+    private var closed_: Bool = false
+    private var delivery_cursor_: Int = 0
+    deinit {
+        _ = self.close()
+    }
+    public func capacity() -> Int {
+        return self.slots_.count()
+    }
+    public func wake_handle() -> WaitWake {
+        return WaitWake(queue_: self.queue_)
+    }
+    public func now() -> Result<Int, Error> {
+        let time = self.clock_.pointee.monotonic()?
+        if time.seconds < 0 || time.nanoseconds < 0 || time.nanoseconds >= 1000000000 {
+            return .err(invalid())
+        }
+        if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 {
+            return .err(Error(kind: .overflow, native_code: 0))
+        }
+        return .ok(time.seconds * 1000000000 + time.nanoseconds)
+    }
+    public func deadline(timeout_nanoseconds: Int) -> Result<Int, Error> {
+        if timeout_nanoseconds < 0 {
+            return .err(invalid())
+        }
+        let now = self.now()?
+        if timeout_nanoseconds > 9223372036854775807 - now {
+            return .err(Error(kind: .overflow, native_code: 0))
+        }
+        return .ok(now + timeout_nanoseconds)
+    }
+    func index(_ token: WaitToken) -> Result<Int, Error> {
+        if self.closed_ {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        let index = Int(token.value_ % 1024)
+        if token.set_ != self.id_ || token.value_ == 0 || index >= self.slots_.count() {
+            return .err(invalid())
+        }
+        if self.slots_[index].state == 0 || self.slots_[index].generation != token.value_ / 1024 {
+            return .err(invalid())
+        }
+        return .ok(index)
+    }
+    mutating func reserve(_ descriptor: Int, owned: Bool, events: Int, deadline: Int)
+        -> Result<WaitToken, Error> {
+        if self.closed_ {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        if deadline < 0 {
+            return .err(invalid())
+        }
+        for index in 0..<self.slots_.count() {
+            let slot = self.slots_.at_mut(index)
+            if slot.pointee.state != 0 || slot.pointee.generation >= 9007199254740991 {
+                continue
+            }
+            let generation = slot.pointee.generation + 1
+            let value = generation * 1024 + u64(index)
+            if descriptor >= 0 {
+                self.queue_.pointee.arm(descriptor: descriptor, events: events, token: value)?
+            }
+            slot.pointee = WaitSlot(
+                generation: generation,
+                state: 1,
+                descriptor: descriptor,
+                owned: owned,
+                deadline: deadline
+            )
+            return .ok(WaitToken(set_: self.id_, value_: value))
+        }
+        return .err(Error(kind: .resource_exhausted, native_code: 0))
+    }
+    // The caller owns descriptor through this call. The registration owns its
+    // duplicate afterward; no borrow survives. Register only pollable resources.
+    public unsafe mutating func register_descriptor(
+        _ descriptor: Int,
+        readable: Bool,
+        writable: Bool,
+        deadline: Int = 9223372036854775807
+    ) -> Result<WaitToken, Error> {
+        if (!readable && !writable) || descriptor < 0 || deadline < 0 {
+            return .err(invalid())
+        }
+        let events = (if readable { 1 } else { 0 }) + (if writable { 2 } else { 0 })
+        let retained = amount(_yugo_sys_descriptor_duplicate(descriptor))?
+        switch self.reserve(retained, owned: true, events: events, deadline: deadline) {
+            case .ok(let token):
+                return .ok(token)
+            case .err(let error):
+                _ = close(retained)
+                return .err(error)
+        }
+    }
+    public mutating func register_scripted(
+        _ descriptor: Int,
+        readable: Bool,
+        writable: Bool,
+        deadline: Int = 9223372036854775807
+    ) -> Result<WaitToken, Error> {
+        if !self.queue_.pointee.scripted() {
+            return .err(unsupported())
+        }
+        if descriptor < 3 || descriptor > 2147483647 || (!readable && !writable) {
+            return .err(invalid())
+        }
+        let events = (if readable { 1 } else { 0 }) + (if writable { 2 } else { 0 })
+        return self.reserve(descriptor, owned: false, events: events, deadline: deadline)
+    }
+    public mutating func at(_ deadline: Int) -> Result<WaitToken, Error> {
+        return self.reserve(-1, owned: false, events: 0, deadline: deadline)
+    }
+    public mutating func rearm(
+        _ token: WaitToken,
+        readable: Bool,
+        writable: Bool,
+        deadline: Int = 9223372036854775807
+    ) -> Result<WaitToken, Error> {
+        let index = self.index(token)?
+        if deadline < 0 {
+            return .err(invalid())
+        }
+        let slot = self.slots_.at_mut(index)
+        if slot.pointee.descriptor >= 0 && !readable && !writable {
+            return .err(invalid())
+        }
+        if slot.pointee.generation >= 9007199254740991 {
+            return .err(Error(kind: .resource_exhausted, native_code: 0))
+        }
+        let generation = slot.pointee.generation + 1
+        let value = generation * 1024 + u64(index)
+        let events = (if readable { 1 } else { 0 }) + (if writable { 2 } else { 0 })
+        if slot.pointee.descriptor >= 0 {
+            self.queue_.pointee.arm(
+                descriptor: slot.pointee.descriptor,
+                events: events,
+                token: value
+            )?
+        }
+        slot.pointee.generation = generation
+        slot.pointee.state = 1
+        slot.pointee.deadline = deadline
+        slot.pointee.bits = 0
+        slot.pointee.timed_out = false
+        return .ok(WaitToken(set_: self.id_, value_: value))
+    }
+    public mutating func remove(_ token: WaitToken) -> Result<(), Error> {
+        let index = self.index(token)?
+        let slot = self.slots_.at_mut(index)
+        let descriptor = slot.pointee.descriptor
+        let owned = slot.pointee.owned
+        slot.pointee.state = 0
+        slot.pointee.descriptor = -1
+        slot.pointee.owned = false
+        var removed: Result<(), Error> = .ok(())
+        if descriptor >= 0 {
+            removed = self.queue_.pointee.remove(descriptor: descriptor)
+        }
+        if owned {
+            unsafe {
+                let closed = close(descriptor)
+                switch removed {
+                    case .ok(_):
+                        return closed
+                    case .err(_):
+                        {
+                        }
+                }
+            }
+        }
+        return removed
+    }
+    public mutating func close() -> Result<(), Error> {
+        if self.closed_ {
+            return .ok(())
+        }
+        var failure: Optional<Error> = .none
+        for index in 0..<self.slots_.count() {
+            if self.slots_[index].state == 0 {
+                continue
+            }
+            let token = WaitToken(
+                set_: self.id_,
+                value_: self.slots_[index].generation * 1024 + u64(index)
+            )
+            switch self.remove(token) {
+                case .ok(_):
+                    {
+                    }
+                case .err(let error):
+                    if case .none = failure {
+                        failure = .some(error)
+                    }
+            }
+        }
+        self.closed_ = true
+        switch failure {
+            case .none:
+                return .ok(())
+            case .some(let error):
+                return .err(error)
+        }
+    }
+    mutating func deliver(_ output: WriteSpan<WaitEvent>, now: Int) -> Int {
+        var count = 0
+        let start = self.delivery_cursor_
+        for distance in 0..<self.slots_.count() {
+            let index = (start + distance) % self.slots_.count()
+            let slot = self.slots_.at_mut(index)
+            if slot.pointee.state == 1 && slot.pointee.deadline <= now {
+                slot.pointee.state = 2
+                slot.pointee.timed_out = true
+            }
+            if slot.pointee.state != 2 || count == output.count {
+                continue
+            }
+            let bits = slot.pointee.bits
+            output[count] = WaitEvent(
+                token: WaitToken(
+                    set_: self.id_,
+                    value_: slot.pointee.generation * 1024 + u64(index)
+                ),
+                readable: (bits & 1) != 0,
+                writable: (bits & 2) != 0,
+                hangup: (bits & 4) != 0,
+                error: (bits & 8) != 0,
+                timed_out: slot.pointee.timed_out
+            )
+            slot.pointee.state = 3
+            self.delivery_cursor_ = (index + 1) % self.slots_.count()
+            count += 1
+        }
+        return count
+    }
+    public mutating func wait(_ output: WriteSpan<WaitEvent>, timeout_nanoseconds: Int)
+        -> Result<Int, Error> {
+        if self.closed_ {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        if output.count < 1 {
+            return .err(invalid())
+        }
+        let deadline = self.deadline(timeout_nanoseconds: timeout_nanoseconds)?
+        var now = self.now()?
+        let pending = self.deliver(inout output[0..<output.count], now: now)
+        if pending > 0 {
+            return .ok(pending)
+        }
+        var events: [ReactorEvent; 64] = [ReactorEvent(token: 0, events: 0, error: 0); 64]
+        while true {
+            var until = deadline
+            for slot in self.slots_.span() {
+                if slot.state == 1 && slot.deadline < until {
+                    until = slot.deadline
+                }
+            }
+            let timeout = if until <= now { 0 } else { core.min(until - now, 1000000000) }
+            let count = self.queue_.pointee.poll(
+                core.write_span(&events),
+                timeout_nanoseconds: timeout
+            )?
+            if count < 0 || count > 64 {
+                return .err(invalid())
+            }
+            var woke = false
+            for i in 0..<count {
+                let event = events[i]
+                if event.token == 0 {
+                    if event.events != 0 || event.error != 0 {
+                        return .err(invalid())
+                    }
+                    woke = true
+                } else if event.token > 9223372036854775807 || event.events == 0 ||
+                    event.events > 15 || event.error < 0 || event.error > 4095 || (
+                        event.error != 0 && (event.events & 8) == 0
+                    ) {
+                    return .err(invalid())
+                }
+            }
+            for i in 0..<count {
+                let event = events[i]
+                if event.token == 0 {
+                    continue
+                }
+                let index = Int(event.token % 1024)
+                if index >= self.slots_.count() {
+                    continue
+                }
+                let slot = self.slots_.at_mut(index)
+                if (slot.pointee.state == 1 || slot.pointee.state == 2) &&
+                    slot.pointee.generation == event.token / 1024 {
+                    slot.pointee.state = 2
+                    slot.pointee.bits |= event.events
+                }
+            }
+            now = self.now()?
+            let delivered = self.deliver(inout output[0..<output.count], now: now)
+            if delivered > 0 || woke || now >= deadline {
+                return .ok(delivered)
+            }
+        }
+    }
+}
+public func wait_set_from_backend<B: ReactorBackend & Send & Sync>(
+    _ backend: B,
+    capacity: Int = 64,
+    allocator: borrowing Allocator
+) -> Result<WaitSet, Error> uses Clock {
+    if capacity < 1 || capacity > 1024 {
+        return .err(invalid())
+    }
+    guard case .some(let slots) = core.try_buffer_repeating(
+        WaitSlot(),
+        count: capacity,
+        allocator: allocator
+    ) else {
+        return .err(allocation())
+    }
+    let queue = switch sync.try_shared(consume backend, allocator: allocator) {
+        case .err(_):
+            return .err(allocation())
+        case .ok(let queue):
+            consume queue
+    }
+    return .ok(
+        WaitSet(
+            id_: next_handle_identity()?,
+            queue_: sync.Shared<any ReactorBackend & Send & Sync>(queue),
+            clock_: Clock.share(),
+            slots_: consume slots
+        )
+    )
+}
+public func wait_set(capacity: Int = 64, allocator: borrowing Allocator) -> Result<WaitSet, Error>
+    uses Clock {
+    if capacity < 1 || capacity > 1024 {
+        return .err(invalid())
+    }
+    var handle = -1
+    unsafe {
+        handle = amount(_yugo_sys_reactor_open())?
+    }
+    return wait_set_from_backend(
+        NativeReactor(handle: sync.atomic(handle)),
+        capacity: capacity,
+        allocator: allocator
+    )
+}

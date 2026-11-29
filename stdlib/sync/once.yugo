@@ -1,0 +1,87 @@
+import builtin
+
+// Once states: 0 incomplete, 1 running, 2 running with waiters, 3 complete.
+// There is no poisoning: a trap in an initializer ends the process.
+func begin_once(_ state: borrowing Atomic<u32>) -> Bool {
+    var current = state.load(ordering: .acquiring)
+    while current != 3 {
+        if current == 0 {
+            switch state.compare_exchange(expected: 0, desired: 1, ordering: .acquiring,
+                failure_ordering: .acquiring) {
+            case .ok(_): return true
+            case .err(let observed): current = observed
+            }
+        } else {
+            if current == 1 {
+                _ = state.compare_exchange(expected: 1, desired: 2, ordering: .relaxed,
+                    failure_ordering: .relaxed)
+            }
+            wait(state, expected: 2, timeout_nanoseconds: -1)
+            current = state.load(ordering: .acquiring)
+        }
+    }
+    return false
+}
+func complete_once(_ state: borrowing Atomic<u32>) {
+    if state.exchange(3, ordering: .releasing) == 2 {
+        wake_all(state)
+    }
+}
+
+public struct Once: ZeroValid {
+    let state: Atomic<u32>
+    public func call<F: ?Owned & CallOnce<() -> ()>>(_ body: F) -> Bool {
+        if !begin_once(self.state) {
+            return false
+        }
+        (consume body)()
+        complete_once(self.state)
+        return true
+    }
+    public func is_completed() -> Bool {
+        return self.state.load(ordering: .acquiring) == 3
+    }
+}
+public func once() -> Once {
+    return Once(state: atomic(u32(0)))
+}
+
+// A value written at most once and then shared read-only. Values must be Send and
+// Sync because every thread with the cell can observe them.
+public struct OnceCell<T: Send & Sync>: ZeroValid {
+    let state: Atomic<u32>
+    let slot: UnsafeCell<Uninit<T>>
+    public func get() -> Optional<Ref<T>> from self {
+        if self.state.load(ordering: .acquiring) != 3 {
+            return .none
+        }
+        unsafe { return .some(builtin.raw_anchored_ref<T, OnceCell<T>>(builtin.raw_as_const<T>(self.slot_pointer()), self)) }
+    }
+    public func set(_ value: T) -> Result<(), T> {
+        if !begin_once(self.state) {
+            return .err(consume value)
+        }
+        unsafe { builtin.raw_initialize<T>(self.slot_pointer(), consume value) }
+        complete_once(self.state)
+        return .ok(())
+    }
+    public func get_or_init<F: ?Owned & CallOnce<() -> T>>(_ make: F) -> Ref<T> from self {
+        if begin_once(self.state) {
+            let value = (consume make)()
+            unsafe { builtin.raw_initialize<T>(self.slot_pointer(), consume value) }
+            complete_once(self.state)
+        }
+        unsafe { return builtin.raw_anchored_ref<T, OnceCell<T>>(builtin.raw_as_const<T>(self.slot_pointer()), self) }
+    }
+    unsafe func slot_pointer() -> *mut T {
+        return builtin.raw_cast<Uninit<T>, T>(builtin.raw_cell_pointer<Uninit<T>>(self.slot))
+    }
+    deinit {
+        if self.state.load(ordering: .acquiring) == 3 {
+            unsafe { builtin.raw_destroy<T>(self.slot_pointer()) }
+        }
+    }
+}
+public func once_cell<T: Send & Sync>() -> OnceCell<T> {
+    return OnceCell<T>(state: atomic(u32(0)), slot: builtin.raw_cell<Uninit<T>>(builtin.raw_uninit<T>()))
+}

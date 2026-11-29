@@ -1,0 +1,173 @@
+import core
+import io
+import json
+import system
+import text
+
+enum Mode: core.Equatable, core.Format {
+    case pretty
+    case compact
+    case check
+}
+
+struct Options {
+    var mode: Mode = .pretty
+    var path_index: Int = 0
+    var help: Bool = false
+}
+
+enum AppError {
+    case usage
+    case environment
+    case io(io.Error)
+    case json(json.Diagnostic, json.Location, Optional<json.Location>)
+    case format(json.WriteError)
+}
+
+func argument_text(_ bytes: ReadSpan<u8>) -> Result<text.View, AppError> from bytes {
+    return core.map_error(text.validate(bytes)) { [] _ in AppError.usage }
+}
+
+func select_mode(_ options: inout Options, _ mode: Mode) -> Result<(), AppError> {
+    if options.mode != .pretty && options.mode != mode {
+        return .err(.usage)
+    }
+    options.mode = mode
+    return .ok(())
+}
+
+// Keep argv indices so no option borrows a temporary text descriptor.
+func parse_arguments(_ arguments: ReadSpan<core.Array<u8>>) -> Result<Options, AppError> {
+    var options = Options()
+    var positional = false
+    var index = 1
+    while index < arguments.count {
+        let bytes = arguments[index].span()
+        let value = argument_text(bytes)?
+        if !positional && text.equal(value, text.literal("--")) {
+            positional = true
+        } else if !positional && text.equal(value, text.literal("--help")) {
+            options.help = true
+        } else if !positional && text.equal(value, text.literal("--compact")) {
+            select_mode(&options, .compact)?
+        } else if !positional && text.equal(value, text.literal("--check")) {
+            select_mode(&options, .check)?
+        } else {
+            if options.path_index != 0 || bytes.count == 0 {
+                return .err(.usage)
+            }
+            if !positional && bytes.count > 1 && bytes[0] == b'-' {
+                return .err(.usage)
+            }
+            for byte in bytes {
+                if byte == b'\0' {
+                    return .err(.usage)
+                }
+            }
+            options.path_index = index
+        }
+        index += 1
+    }
+    return .ok(options)
+}
+
+func print_help() -> Result<(), io.Error> {
+    var out = io.stdout()
+    io.write_literal(&out, "Usage: json_tool [--compact | --check] [FILE|-]\n")?
+    io.write_literal(&out, "       json_tool --help\n\n")?
+    io.write_literal(&out, "Read JSON from FILE or stdin (default); pretty-print with two spaces.\n")?
+    io.write_literal(&out, "  --compact  Emit compact JSON\n")?
+    io.write_literal(&out, "  --check    Validate without writing JSON\n")?
+    io.write_literal(&out, "  --         Treat following argument as a filename\n")?
+    io.write_literal(&out, "Numbers, member order, and duplicate keys are preserved.\n")?
+    io.write_literal(&out, "Limits: 16 MiB input/text, 1000000 values, 128 containers, 64 MiB output.\n")?
+    return out.flush()
+}
+
+func read_input(_ arguments: ReadSpan<core.Array<u8>>, _ options: Options,
+    _ allocator: borrowing Allocator) -> Result<core.Buffer<u8>, AppError>
+    uses system.Files, system.Input {
+    if options.path_index != 0 {
+        let path = argument_text(arguments[options.path_index].span())?
+        if !text.equal(path, text.literal("-")) {
+            return core.map_error(io.read_file(path, max_bytes: json.Limits().input_bytes,
+                allocator: allocator)) { [] problem in AppError.io(problem) }
+        }
+    }
+    var reader = core.map_error(io.buffered_reader(io.stdin(), capacity: 8192,
+        allocator: allocator)) { [] problem in AppError.io(problem) } ?
+    return core.map_error(reader.read_all(max_bytes: json.Limits().input_bytes,
+        allocator: allocator)) { [] problem in AppError.io(problem) }
+}
+
+func located_error(_ problem: json.Diagnostic, _ source: ReadSpan<u8>) -> AppError {
+    var related: Optional<json.Location> = .none
+    if let range = problem.related {
+        related = .some(json.location(source, range.start))
+    }
+    return .json(problem, json.location(source, problem.range.start), related)
+}
+
+func run() -> Result<(), AppError> uses system.Environment, system.Files, system.Input {
+    let allocator = core.system_allocator()
+    let arguments = core.map_error(system.Environment.arguments(allocator: allocator)) { [] _ in
+        AppError.environment
+    } ?
+    let options = parse_arguments(arguments.span())?
+    if options.help {
+        return core.map_error(print_help()) { [] problem in AppError.io(problem) }
+    }
+    let input = read_input(arguments.span(), options, allocator)?
+    let parsed = json.parse(input.span(), limits: json.Limits(), allocator: allocator)
+    let document = core.map_error(consume parsed) { [borrow input] problem in
+        located_error(problem, input.pointee.span())
+    } ?
+    if options.mode == .check {
+        return .ok(())
+    }
+    var writer = core.map_error(io.buffered_writer(io.stdout(), capacity: 8192,
+        allocator: allocator)) { [] problem in AppError.io(problem) } ?
+    core.map_error(json.format(document, to: &writer,
+        options: json.FormatOptions(compact: options.mode == .compact),
+        allocator: allocator)) { [] problem in AppError.format(problem) } ?
+    core.map_error(io.write_literal(&writer, "\n")) { [] problem in AppError.io(problem) } ?
+    return core.map_error(writer.flush()) { [] problem in AppError.io(problem) }
+}
+
+func report(_ error: AppError) -> Int {
+    var err = io.stderr()
+    _ = io.write_literal(&err, "json_tool: ")
+    switch error {
+        case .usage:
+            _ = io.write_literal(&err, "invalid arguments; use --help for usage\n")
+            return 2
+        case .environment:
+            _ = io.write_literal(&err, "could not read process arguments\n")
+        case .io(let problem):
+            _ = io.write_literal(&err, io.message(problem))
+            _ = io.write_literal(&err, "\n")
+        case .format(let problem):
+            _ = io.write_literal(&err, json.write_message(problem))
+            _ = io.write_literal(&err, "\n")
+        case .json(let problem, let location, let related):
+            _ = io.write(&err, "\(location.line):\(location.column): ")
+            _ = io.write_literal(&err, json.code_name(problem.code))
+            _ = io.write_literal(&err, ": ")
+            _ = io.write_literal(&err, json.message(problem))
+            _ = io.write_literal(&err, "\n")
+            if let opening = related {
+                _ = io.write(&err, "json_tool: related location \(opening.line):\(opening.column)\n")
+            }
+    }
+    _ = err.flush()
+    return 1
+}
+
+func main() -> Int {
+    switch run() {
+        case .ok(_):
+            return 0
+        case .err(let problem):
+            return report(problem)
+    }
+}

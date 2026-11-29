@@ -1,0 +1,75 @@
+import core
+import math
+import test
+
+const ohrid: f64 = math.exp2(10.0)
+
+@test func exactly_representable_results_are_exact() {
+    test.expect_near(math.exp(0.0), 1.0, tolerance: 0.0)
+    test.expect_near(math.exp2(-3.0), 0.125, tolerance: 0.0)
+    test.expect_near(math.log2(1024.0), 10.0, tolerance: 0.0)
+    test.expect_near(math.log10(1000000.0), 6.0, tolerance: 0.0)
+    test.expect_near(math.cbrt(-27.0), -3.0, tolerance: 0.0)
+    test.expect_near(math.hypot(3.0, 4.0), 5.0, tolerance: 0.0)
+    test.expect_near(math.pow(9.0, 0.5), 3.0, tolerance: 0.0)
+    test.expect_near(math.pow(-2.0, 3.0), -8.0, tolerance: 0.0)
+    test.expect_equal(core.bit_pattern32(math.pow(f32(2.0), f32(10.0))), u32(0x4480_0000))
+    test.expect_near(ohrid, 1024.0, tolerance: 0.0)
+}
+@test func special_values_follow_annex_f() {
+    let infinity = core.f64_from_bits(u64(0x7FF0_0000_0000_0000))
+    let sign_bit: u64 = 0x8000_0000_0000_0000
+    let negative_zero = core.f64_from_bits(sign_bit)
+    let nan = f64.nan
+    test.expect_true(math.log(0.0) == -infinity, "log(0) is -infinity")
+    test.expect_true(math.log(-1.0).is_nan(), "log(-1) is NaN")
+    test.expect_true(math.exp(-infinity) == 0.0, "exp(-infinity) is 0")
+    test.expect_true(core.sign_bit(math.sin(negative_zero)), "sin(-0) is -0")
+    test.expect_true(core.sign_bit(math.expm1(negative_zero)), "expm1(-0) is -0")
+    test.expect_true(math.sin(infinity).is_nan(), "sin(infinity) is NaN")
+    test.expect_true(math.pow(nan, 0.0) == 1.0, "pow(NaN, 0) is 1")
+    test.expect_true(math.hypot(infinity, nan) == infinity, "hypot(infinity, NaN)")
+    test.expect_true(math.atan2(0.0, negative_zero) == math.atan2(1.0, -1.0) + math.atan(1.0),
+        "atan2(+0, -0) is pi")
+    test.expect_true(math.tanh(100.0) == 1.0, "tanh rounds to 1")
+}
+@test func odd_and_even_functions_are_symmetric() {
+    for k in 1..<67 {
+        let x = f64(k) * 0.37
+        test.expect_equal(core.bit_pattern(math.sin(-x)), core.bit_pattern(-math.sin(x)))
+        test.expect_equal(core.bit_pattern(math.cos(-x)), core.bit_pattern(math.cos(x)))
+        test.expect_equal(core.bit_pattern(math.tan(-x)), core.bit_pattern(-math.tan(x)))
+        test.expect_equal(core.bit_pattern(math.atan(-x)), core.bit_pattern(-math.atan(x)))
+        test.expect_equal(core.bit_pattern(math.sinh(-x)), core.bit_pattern(-math.sinh(x)))
+        test.expect_equal(core.bit_pattern(math.cosh(-x)), core.bit_pattern(math.cosh(x)))
+        test.expect_equal(core.bit_pattern(math.cbrt(-x)), core.bit_pattern(-math.cbrt(x)))
+    }
+}
+@test func identities_hold_within_an_ulp() {
+    for k in 1..<67 {
+        let x = f64(k) * 0.123
+        test.expect_near(math.exp(math.log(x)), x, tolerance: x * 4.5e-16)
+        test.expect_near(math.sin(x) * math.sin(x) + math.cos(x) * math.cos(x), 1.0, tolerance: 4.5e-16)
+        test.expect_near(math.tan(math.atan(x)), x, tolerance: x * 1e-15)
+    }
+}
+@test func fast_functions_are_precise_off_the_gpu() {
+    let x: f32 = 0.67
+    test.expect_equal(core.bit_pattern32(math.fast_exp(x)), core.bit_pattern32(math.exp(x)))
+    test.expect_equal(core.bit_pattern32(math.fast_sin(x)), core.bit_pattern32(math.sin(x)))
+    test.expect_equal(core.bit_pattern32(math.fast_pow(x, x)), core.bit_pattern32(math.pow(x, x)))
+}
+
+@test func sixteen_bit_formats_use_the_binary32_functions() {
+    let zero: f16 = 0.0
+    let ten: f16 = 10.0
+    let tuzla: bf16 = 8.0
+    test.expect_equal(core.bit_pattern_f16(math.exp(zero)), u16(0x3C00))
+    test.expect_equal(core.bit_pattern_f16(math.exp2(ten)), u16(0x6400))
+    test.expect_equal(core.bit_pattern_bf16(math.log2(tuzla)), u16(0x4040))
+    test.expect_equal(core.bit_pattern_bf16(math.cbrt(-tuzla)), u16(0xC000))
+    let half: f16 = 0.5
+    test.expect_equal(core.bit_pattern_f16(math.sin(half)), core.bit_pattern_f16(f16(math.sin(f32(half)))))
+    test.expect_true(core.is_infinite(math.exp(ten * ten)), "exp(100) overflows f16")
+    test.expect_equal(core.bit_pattern_f16(math.fast_exp(half)), core.bit_pattern_f16(math.exp(half)))
+}

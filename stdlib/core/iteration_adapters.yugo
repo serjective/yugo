@@ -1,0 +1,337 @@
+import builtin
+
+public struct Enumerate<I: ?Owned & Iterator>: Iterator {
+    public typealias Element = (Int, I.Element)
+    private var source_: I
+    // The next index. It wraps below zero once Int.max_value has been yielded, so only a later
+    // element traps; counting up from zero, the optimizer sees it never does over a span.
+    private var index_: Int
+    private var exhausted_: Bool
+    public mutating func next() -> Optional<(Int, I.Element)> from self {
+        if self.exhausted_ { return .none }
+        if let value = self.source_.next() {
+            let index = self.index_
+            if index < 0 { builtin.trap("enumeration index exceeds Int.max_value") }
+            self.index_ = index &+ 1
+            return .some((index, consume value))
+        }
+        self.exhausted_ = true
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<(Int, I.Element)>> from self {
+        if self.exhausted_ { return .none }
+        switch self.source_.step() {
+        case .none:
+            self.exhausted_ = true
+            return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)):
+            let index = self.index_
+            if index < 0 { builtin.trap("enumeration index exceeds Int.max_value") }
+            self.index_ = index &+ 1
+            return .some(.some((index, consume value)))
+        }
+    }
+}
+public func enumerate<I: ?Owned & Iterator>(_ source: I) -> Enumerate<I> from source {
+    return Enumerate<I>(source_: consume source, index_: 0, exhausted_: false)
+}
+extension Enumerate: ViewIterator where I: ViewIterator {}
+
+public struct Zip<A: ?Owned & Iterator, B: ?Owned & Iterator>: Iterator {
+    public typealias Element = (A.Element, B.Element)
+    private var left_: A
+    private var right_: B
+    private var exhausted_: Bool
+    public mutating func next() -> Optional<(A.Element, B.Element)> from self {
+        if self.exhausted_ { return .none }
+        if let left = self.left_.next() {
+            if let right = self.right_.next() { return .some((consume left, consume right)) }
+            drop(left)
+        }
+        self.exhausted_ = true
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<(A.Element, B.Element)>> from self {
+        if self.exhausted_ { return .none }
+        switch self.left_.step() {
+        case .none:
+            self.exhausted_ = true
+            return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let left)):
+            if let right = self.right_.next() { return .some(.some((consume left, consume right))) }
+            drop(left)
+            self.exhausted_ = true
+            return .none
+        }
+    }
+}
+public func zip<A: ?Owned & Iterator, B: ?Owned & Iterator>(_ left: A, _ right: B)
+    -> Zip<A, B> from (left_: left, right_: right) {
+    return Zip<A, B>(left_: consume left, right_: consume right, exhausted_: false)
+}
+extension Zip: ViewIterator where A: ViewIterator, B: ViewIterator {}
+
+public struct Map<I: ?Owned & Iterator, U, F: CallMut<(I.Element) -> U>>: Iterator {
+    public typealias Element = U
+    private var source_: I
+    private var transform_: F
+    public mutating func next() -> Optional<U> {
+        if let value = self.source_.next() { return .some(self.transform_(consume value)) }
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<U>> {
+        switch self.source_.step() {
+        case .none: return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)): return .some(.some(self.transform_(consume value)))
+        }
+    }
+}
+public func map_iterator<I: ?Owned & Iterator, U, F: CallMut<(I.Element) -> U>>(_ source: I, _ transform: F)
+    -> Map<I, U, F> from source {
+    return Map<I, U, F>(source_: consume source, transform_: consume transform)
+}
+
+public struct Filter<I: ?Owned & Iterator, F: CallMut<(borrowing I.Element) -> Bool>>: Iterator {
+    public typealias Element = I.Element
+    private var source_: I
+    private var predicate_: F
+    public mutating func next() -> Optional<I.Element> from self {
+        while let value = self.source_.next() {
+            if self.predicate_(value) { return .some(consume value) }
+            drop(value)
+        }
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<I.Element>> from self {
+        switch self.source_.step() {
+        case .none: return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)):
+            if self.predicate_(value) { return .some(.some(consume value)) }
+            drop(value)
+            return .some(.none)
+        }
+    }
+}
+public func filter_iterator<I: ?Owned & Iterator, F: CallMut<(borrowing I.Element) -> Bool>>(_ source: I, _ predicate: F)
+    -> Filter<I, F> from source {
+    return Filter<I, F>(source_: consume source, predicate_: consume predicate)
+}
+
+public struct Take<I: ?Owned & Iterator>: Iterator {
+    public typealias Element = I.Element
+    private var source_: I
+    private var remaining_: Int
+    public mutating func next() -> Optional<I.Element> from self {
+        if self.remaining_ == 0 { return .none }
+        if let value = self.source_.next() {
+            self.remaining_ -= 1
+            return .some(consume value)
+        }
+        self.remaining_ = 0
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<I.Element>> from self {
+        if self.remaining_ == 0 { return .none }
+        switch self.source_.step() {
+        case .none:
+            self.remaining_ = 0
+            return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)):
+            self.remaining_ -= 1
+            return .some(.some(consume value))
+        }
+    }
+}
+public func take_iterator<I: ?Owned & Iterator>(_ source: I, _ count: Int) -> Take<I> from source {
+    if count < 0 { builtin.trap("take count is negative") }
+    return Take<I>(source_: consume source, remaining_: count)
+}
+
+public struct Skip<I: ?Owned & Iterator>: Iterator {
+    public typealias Element = I.Element
+    private var source_: I
+    private var remaining_: Int
+    public mutating func next() -> Optional<I.Element> from self {
+        while self.remaining_ > 0 {
+            guard let value = self.source_.next() else {
+                self.remaining_ = 0
+                return .none
+            }
+            drop(value)
+            self.remaining_ -= 1
+        }
+        return self.source_.next()
+    }
+    public mutating func step() -> Optional<Optional<I.Element>> from self {
+        if self.remaining_ == 0 { return self.source_.step() }
+        switch self.source_.step() {
+        case .none:
+            self.remaining_ = 0
+            return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)):
+            drop(value)
+            self.remaining_ -= 1
+            return .some(.none)
+        }
+    }
+}
+public func skip_iterator<I: ?Owned & Iterator>(_ source: I, _ count: Int) -> Skip<I> from source {
+    if count < 0 { builtin.trap("skip count is negative") }
+    return Skip<I>(source_: consume source, remaining_: count)
+}
+
+public struct TakeWhile<I: ?Owned & Iterator, F: CallMut<(borrowing I.Element) -> Bool>>: Iterator {
+    public typealias Element = I.Element
+    private var source_: I
+    private var predicate_: F
+    private var done_: Bool
+    public mutating func next() -> Optional<I.Element> from self {
+        if self.done_ { return .none }
+        if let value = self.source_.next() {
+            if self.predicate_(value) { return .some(consume value) }
+            drop(value)
+        }
+        self.done_ = true
+        return .none
+    }
+    public mutating func step() -> Optional<Optional<I.Element>> from self {
+        if self.done_ { return .none }
+        switch self.source_.step() {
+        case .none:
+            self.done_ = true
+            return .none
+        case .some(.none): return .some(.none)
+        case .some(.some(let value)):
+            if self.predicate_(value) { return .some(.some(consume value)) }
+            drop(value)
+            self.done_ = true
+            return .none
+        }
+    }
+}
+public func take_while_iterator<I: ?Owned & Iterator, F: CallMut<(borrowing I.Element) -> Bool>>(_ source: I, _ predicate: F)
+    -> TakeWhile<I, F> from source {
+    return TakeWhile<I, F>(source_: consume source, predicate_: consume predicate, done_: false)
+}
+
+public scoped struct CopiedIterator<C: Iterable>: ViewIterator where C.Element: Copyable {
+    public typealias Element = C.Element
+    private let source_: Ref<C>
+    private var cursor_: C.Cursor
+    // Snapshot the span once so its pointer and count stay outside the loop; inline
+    // next() to avoid a call per element.
+    private let view_: Optional<ReadSpan<C.Element>>
+    private var index_: Int
+    @inline(.always)
+    public mutating func next() -> Optional<C.Element> {
+        if let all = self.view_ {
+            if self.index_ >= all.count { return .none }
+            let index = self.index_
+            self.index_ += 1
+            return .some(all[index])
+        }
+        if let value = self.source_.pointee.next(&self.cursor_) { return .some(value.pointee) }
+        return .none
+    }
+}
+public func copy_iterator<C: Iterable>(_ source: borrowing C) -> CopiedIterator<C>
+    from source where C.Element: Copyable {
+    var view: Optional<ReadSpan<C.Element>> = .none
+    const if #conforms(C, ContiguousIterable) {
+        view = .some(source.span())
+    }
+    return CopiedIterator<C>(source_: borrow source, cursor_: source.make_cursor(), view_: view,
+                             index_: 0)
+}
+
+public scoped struct BorrowedIterator<C: Iterable>: ViewIterator {
+    public typealias Element = Ref<C.Element>
+    private let source_: Ref<C>
+    private var cursor_: C.Cursor
+    private let view_: Optional<ReadSpan<C.Element>>
+    private var index_: Int
+    @inline(.always)
+    public mutating func next() -> Optional<Ref<C.Element>> from self {
+        if let all = self.view_ {
+            if self.index_ >= all.count { return .none }
+            let index = self.index_
+            self.index_ += 1
+            return .some(borrow all[index])
+        }
+        return self.source_.pointee.next(&self.cursor_)
+    }
+}
+public func borrow_iterator<C: Iterable>(_ source: borrowing C) -> BorrowedIterator<C> from source {
+    var view: Optional<ReadSpan<C.Element>> = .none
+    const if #conforms(C, ContiguousIterable) {
+        view = .some(source.span())
+    }
+    return BorrowedIterator<C>(source_: borrow source, cursor_: source.make_cursor(), view_: view,
+                               index_: 0)
+}
+
+public scoped struct MutableIterator<C: MutableIterable>: Iterator {
+    public typealias Element = MutRef<C.MutableElement>
+    private let source_: MutRef<C>
+    private var cursor_: C.Cursor
+    public mutating func next() -> Optional<MutRef<C.MutableElement>> from self {
+        return self.source_.pointee.next_mut(&self.cursor_)
+    }
+}
+public func mutable_iterator<C: MutableIterable>(_ source: inout C) -> MutableIterator<C> from source {
+    let cursor = source.make_cursor()
+    return MutableIterator<C>(source_: inout source, cursor_: consume cursor)
+}
+
+public scoped struct CopiedSpanIterator<T: ?Owned>: ViewIterator where T: Copyable {
+    public typealias Element = T
+    private let source_: ReadSpan<T>
+    private var index_: Int
+    public mutating func next() -> Optional<T> from self {
+        if self.index_ == self.source_.count { return .none }
+        let index = self.index_
+        self.index_ += 1
+        return .some(self.source_[index])
+    }
+}
+public func copy_span_iterator<T: ?Owned>(_ source: ReadSpan<T>) -> CopiedSpanIterator<T>
+    from source where T: Copyable {
+    return CopiedSpanIterator<T>(source_: source, index_: 0)
+}
+public scoped struct BorrowedSpanIterator<T: ?Owned>: ViewIterator {
+    public typealias Element = Ref<T>
+    private let source_: ReadSpan<T>
+    private var index_: Int
+    public mutating func next() -> Optional<Ref<T>> from self {
+        if self.index_ == self.source_.count { return .none }
+        let index = self.index_
+        self.index_ += 1
+        return .some(borrow self.source_[index])
+    }
+}
+public func borrow_span_iterator<T: ?Owned>(_ source: ReadSpan<T>) -> BorrowedSpanIterator<T>
+    from source {
+    return BorrowedSpanIterator<T>(source_: source, index_: 0)
+}
+
+public scoped struct MutableSpanIterator<T: ?Owned>: Iterator {
+    public typealias Element = MutRef<T>
+    private let source_: WriteSpan<T>
+    private var index_: Int
+    public mutating func next() -> Optional<MutRef<T>> from self {
+        if self.index_ == self.source_.count { return .none }
+        let index = self.index_
+        self.index_ += 1
+        return .some(inout self.source_[index])
+    }
+}
+public func mutable_span_iterator<T: ?Owned>(_ source: WriteSpan<T>) -> MutableSpanIterator<T>
+    from source {
+    return MutableSpanIterator<T>(source_: consume source, index_: 0)
+}

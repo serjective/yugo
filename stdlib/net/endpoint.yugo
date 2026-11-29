@@ -1,0 +1,91 @@
+import core
+
+public struct Ipv4Endpoint: core.Equatable { public let address: Ipv4Address; public let port: u16 }
+public struct Ipv6Endpoint: core.Equatable {
+    public let address: Ipv6Address
+    public let port: u16
+    public let scope: u32 = 0
+}
+public enum IpEndpoint: core.Equatable {
+    case v4(Ipv4Endpoint)
+    case v6(Ipv6Endpoint)
+    public func format(allocator: borrowing Allocator) -> Optional<core.Array<u8>> {
+        guard case .some(var bytes) = core.try_buffer<u8>(capacity: 64, allocator: allocator) else { return .none }
+        switch self {
+            case .v4(let endpoint):
+                guard case .some(let address) = endpoint.address.format(allocator: allocator) else { return .none }
+                for byte in address.span() { bytes.append(byte) }
+                bytes.append(58)
+                append_decimal(&bytes, Int(endpoint.port))
+            case .v6(let endpoint):
+                guard case .some(let address) = endpoint.address.format(allocator: allocator) else { return .none }
+                bytes.append(91)
+                for byte in address.span() { bytes.append(byte) }
+                if endpoint.scope != 0 { bytes.append(37); append_decimal(&bytes, Int(endpoint.scope)) }
+                bytes.append(93); bytes.append(58)
+                append_decimal(&bytes, Int(endpoint.port))
+        }
+        switch core.try_freeze(consume bytes) { case .ok(let result): return .some(consume result); case .err(_): return .none }
+    }
+}
+func append_decimal(_ bytes: inout core.Buffer<u8>, _ value: Int) {
+    var digits: [u8; 10] = [0; 10]
+    var remaining = value
+    var count = 0
+    while true {
+        digits[count] = u8(remaining % 10 + 48)
+        count += 1
+        remaining /= 10
+        if remaining == 0 { break }
+    }
+    while count > 0 { count -= 1; bytes.append(digits[count]) }
+}
+func endpoint_number(_ bytes: ReadSpan<u8>, start: Int, end: Int, maximum: Int,
+    kind: AddressErrorKind) -> Result<Int, AddressError> {
+    if start == end { return .err(address_error(kind, start)) }
+    var value = 0
+    for i in start..<end {
+        if bytes[i] < 48 || bytes[i] > 57 { return .err(address_error(kind, i)) }
+        let digit = Int(bytes[i] - 48)
+        if value > (maximum - digit) / 10 { return .err(address_error(kind, i)) }
+        value = value * 10 + digit
+    }
+    return .ok(value)
+}
+public func parse_endpoint(_ bytes: ReadSpan<u8>) -> Result<IpEndpoint, AddressError> {
+    if bytes.count == 0 { return .err(address_error(.invalid_port, 0)) }
+    if bytes.count > 64 { return .err(address_error(.too_many_parts, 64)) }
+    if bytes[0] == 91 {
+        var closing = 1
+        var scope_start = -1
+        while closing < bytes.count && bytes[closing] != 93 {
+            if bytes[closing] == 37 {
+                if scope_start >= 0 { return .err(address_error(.invalid_scope, closing)) }
+                scope_start = closing
+            }
+            closing += 1
+        }
+        if closing + 1 >= bytes.count || bytes[closing + 1] != 58 { return .err(address_error(.invalid_port, closing)) }
+        var literal_end = closing
+        var scope = 0
+        if scope_start >= 0 {
+            literal_end = scope_start
+            scope = endpoint_number(bytes, start: scope_start + 1, end: closing, maximum: 4294967295, kind: .invalid_scope)?
+        }
+        let port = endpoint_number(bytes, start: closing + 2, end: bytes.count, maximum: 65535, kind: .invalid_port)?
+        guard case .some(let literal) = core.slice_read(bytes, start: 1, count: literal_end - 1) else { return .err(address_error(.invalid_compression, 1)) }
+        switch parse_ipv6(literal) {
+            case .err(let error): return .err(address_error(error.kind, error.offset + 1))
+            case .ok(let address): return .ok(.v6(Ipv6Endpoint(address: address, port: u16(port), scope: u32(scope))))
+        }
+    }
+    var separator = 0
+    while separator < bytes.count && bytes[separator] != 58 { separator += 1 }
+    if separator == bytes.count { return .err(address_error(.invalid_port, separator)) }
+    let port = endpoint_number(bytes, start: separator + 1, end: bytes.count, maximum: 65535, kind: .invalid_port)?
+    guard case .some(let literal) = core.slice_read(bytes, start: 0, count: separator) else { return .err(address_error(.invalid_number, 0)) }
+    switch parse_ipv4(literal) {
+        case .err(let error): return .err(error)
+        case .ok(let address): return .ok(.v4(Ipv4Endpoint(address: address, port: u16(port))))
+    }
+}

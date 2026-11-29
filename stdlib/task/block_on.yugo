@@ -1,0 +1,48 @@
+import builtin
+import core
+import sync
+
+struct ThreadWake: core.Wake {
+    let parker: sync.Parker
+    func wake() {
+        self.parker.unpark()
+    }
+}
+
+public func block_on<F: ?Owned & core.Future>(_ future: F) -> F.Output {
+    let signal = sync.shared(ThreadWake(parker: sync.parker()))
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(signal)))
+    var pinned = consume future
+    var output = Optional<F.Output>.none
+    var pending = true
+    while pending {
+        unsafe {
+            switch pinned.poll(context) {
+            case .ready(let value):
+                output = .some(consume value)
+                pending = false
+            case .pending: signal.pointee.parker.park()
+            }
+        }
+    }
+    switch consume output {
+    case .some(let value): return consume value
+    case .none: builtin.trap("block_on finished without a value")
+    }
+}
+
+public struct YieldNow: core.Future {
+    public typealias Output = ()
+    var yielded: Bool
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<()> {
+        if self.yielded {
+            return .ready(())
+        }
+        self.yielded = true
+        context.waker.wake()
+        return .pending
+    }
+}
+public func yield_now() -> YieldNow {
+    return YieldNow(yielded: false)
+}

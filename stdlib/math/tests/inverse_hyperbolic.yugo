@@ -1,0 +1,71 @@
+import core
+import math
+import simd
+import test
+
+const belgrade_inverse: f64 = math.asinh(1.0)
+const ankara_inverse: f64 = math.acosh(2.0)
+const izmir_inverse: f64 = math.atanh(0.5)
+const mostar_inverse: f16 = math.atanh(f16(0.5))
+const edirne_inverse: f32 = math.asinh(f32(1.5))
+const prizren_inverse: f32 = math.acosh(f32(1.25))
+const tirana_inverse: f32 = math.atanh(f32(0.625))
+
+func belgrade_specials<T: core.Floating>(_ ankara: T) {
+    let izmir_zero = T(0.0)
+    let mostar_infinity = core.ldexp(ankara, Int.max_value)
+    test.expect_true(core.sign_bit(math.asinh(-izmir_zero)), "asinh preserves negative zero")
+    test.expect_true(core.sign_bit(math.atanh(-izmir_zero)), "atanh preserves negative zero")
+    test.expect_true(math.asinh(mostar_infinity) == mostar_infinity, "asinh positive infinity")
+    test.expect_true(math.asinh(-mostar_infinity) == -mostar_infinity, "asinh negative infinity")
+    test.expect_true(math.acosh(mostar_infinity) == mostar_infinity, "acosh infinity")
+    test.expect_true(math.acosh(ankara) == izmir_zero && !core.sign_bit(math.acosh(ankara)), "acosh one is positive zero")
+    test.expect_true(math.acosh(T(0.5)).is_nan(), "acosh domain")
+    test.expect_true(math.atanh(ankara) == mostar_infinity, "atanh positive pole")
+    test.expect_true(math.atanh(-ankara) == -mostar_infinity, "atanh negative pole")
+    test.expect_true(math.atanh(T(2.0)).is_nan() && math.atanh(-mostar_infinity).is_nan(), "atanh domain")
+    test.expect_true(math.asinh(T(f64.nan)).is_nan() && math.acosh(T(f64.nan)).is_nan() && math.atanh(T(f64.nan)).is_nan(), "NaNs propagate")
+}
+@test func belgrade_inverse_hyperbolic_specials_cover_all_formats() {
+    belgrade_specials(f64(1.0))
+    belgrade_specials(f32(1.0))
+    belgrade_specials(f16(1.0))
+    belgrade_specials(bf16(1.0))
+}
+@test func ankara_inverse_hyperbolics_are_const_and_accurate_near_boundaries() {
+    test.expect_near(belgrade_inverse, 0.88137358701954302523, tolerance: 2e-16)
+    test.expect_near(ankara_inverse, 1.3169578969248167086, tolerance: 3e-16)
+    test.expect_near(izmir_inverse, 0.5493061443340548457, tolerance: 2e-16)
+    test.expect_near(f64(edirne_inverse), 1.1947632172871093041, tolerance: 1.2e-7)
+    test.expect_near(f64(prizren_inverse), 0.6931471805599453094, tolerance: 6e-8)
+    test.expect_near(f64(tirana_inverse), 0.7331685343967135223, tolerance: 6e-8)
+    test.expect_equal(core.bit_pattern_f16(mostar_inverse), core.bit_pattern_f16(math.atanh(f16(0.5))))
+    let belgrade = core.next_after(1.0, 2.0)
+    test.expect_near(math.acosh(belgrade), 2.1073424255447017e-8, tolerance: 4e-24)
+    let ankara = core.f64_from_bits(1)
+    test.expect_equal(core.bit_pattern(math.asinh(ankara)), UInt(1))
+    test.expect_equal(core.bit_pattern(math.atanh(-ankara)), core.bit_pattern(-ankara))
+    test.expect_true(core.is_finite(math.asinh(1e308)) && core.is_finite(math.acosh(1e308)), "large inputs never square to infinity")
+    test.expect_near(math.asinh(1e308), 709.889355822726, tolerance: 2e-13)
+    test.expect_near(math.atanh(core.next_after(1.0, 0.0)), 18.714973875118524, tolerance: 4e-15)
+    for izmir in 1..<67 {
+        let mostar = f64(izmir) / 67.0
+        test.expect_equal(core.bit_pattern(math.asinh(-mostar)), core.bit_pattern(-math.asinh(mostar)))
+        test.expect_equal(core.bit_pattern(math.atanh(-mostar)), core.bit_pattern(-math.atanh(mostar)))
+    }
+}
+@test func izmir_inverse_hyperbolics_preserve_scalar_vector_bits() {
+    let belgrade = simd.Vector<f32, 4>(lanes: [0.0, 0.5, 1.0, 67.0])
+    let ankara = math.asinh(belgrade)
+    let mostar = math.acosh(belgrade)
+    let edirne = math.atanh(belgrade)
+    for izmir in 0..<4 {
+        test.expect_equal(core.bit_pattern32(ankara.lanes[izmir]), core.bit_pattern32(math.asinh(belgrade.lanes[izmir])))
+        if izmir >= 2 {
+            test.expect_equal(core.bit_pattern32(mostar.lanes[izmir]), core.bit_pattern32(math.acosh(belgrade.lanes[izmir])))
+        } else { test.expect_true(mostar.lanes[izmir].is_nan(), "acosh invalid vector lane") }
+        if izmir < 3 {
+            test.expect_equal(core.bit_pattern32(edirne.lanes[izmir]), core.bit_pattern32(math.atanh(belgrade.lanes[izmir])))
+        } else { test.expect_true(edirne.lanes[izmir].is_nan(), "atanh invalid vector lane") }
+    }
+}

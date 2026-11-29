@@ -1,0 +1,131 @@
+import bits
+import core
+
+@repr("C")
+public struct ExceptionFrame {
+    public var x: [u64; 31]
+    // The interrupted stack pointer: SP_EL0 for an exception from EL0 or from EL1 running on
+    // SP_EL0 (slots 0-3 and 8-15), otherwise the EL1 stack above the frame. Not restored.
+    public var sp: u64
+    // Where the exception returns (ELR_EL1): the faulting instruction for aborts and `brk`,
+    // the next one after `svc`.
+    public var elr: u64
+    public var spsr: u64
+    public var esr: u64
+    public var far: u64
+    public var slot: u64
+    var reserved_: u64
+
+    @no_trap @no_alloc
+    public func kind() -> ExceptionKind {
+        switch self.slot & 3 {
+            case 0: return .synchronous
+            case 1: return .irq
+            case 2: return .fiq
+            default: return .serror
+        }
+    }
+    @no_trap @no_alloc
+    public func origin() -> ExceptionOrigin {
+        switch self.slot >> 2 {
+            case 0: return .current_sp0
+            case 1: return .current_spx
+            case 2: return .lower_aarch64
+            default: return .lower_aarch32
+        }
+    }
+    @no_trap @no_alloc
+    public func exception_class() -> ExceptionClass {
+        return ExceptionClass.of(self.esr)
+    }
+    @no_trap @no_alloc
+    public func syndrome() -> u32 {
+        return u32(truncating: EsrSyndrome.get(self.esr))
+    }
+    @no_trap @no_alloc
+    public func immediate() -> u16 {
+        return u16(truncating: EsrImmediate.get(self.esr))
+    }
+    @no_trap @no_alloc
+    public func is_write() -> Bool {
+        return EsrWrite.get(self.esr) != 0
+    }
+    @no_trap @no_alloc
+    public func fault_status() -> u8 {
+        return u8(truncating: EsrFaultStatus.get(self.esr))
+    }
+}
+
+// The frame's layout is the vector table's: a change here must change its assembly.
+func frame_layout() {
+    const if #size_of(ExceptionFrame) != 304 || #field_offset(ExceptionFrame, 1) != 248 ||
+        #field_offset(ExceptionFrame, 2) != 256 || #field_offset(ExceptionFrame, 3) != 264 ||
+        #field_offset(ExceptionFrame, 4) != 272 || #field_offset(ExceptionFrame, 5) != 280 ||
+        #field_offset(ExceptionFrame, 6) != 288 {
+        #error("arm64.ExceptionFrame no longer matches the vector table's assembly")
+    }
+}
+
+typealias EsrClass = bits.Field<26, 6>
+typealias EsrSyndrome = bits.Field<0, 25>
+typealias EsrImmediate = bits.Field<0, 16>
+typealias EsrWrite = bits.Field<6, 1>
+typealias EsrFaultStatus = bits.Field<0, 6>
+
+public enum ExceptionKind: core.Equatable, core.Format { case synchronous; case irq; case fiq; case serror }
+public enum ExceptionOrigin: core.Equatable, core.Format {
+    case current_sp0
+    case current_spx
+    case lower_aarch64
+    case lower_aarch32
+}
+
+public enum ExceptionClass: core.Equatable, core.Format {
+    case unknown
+    case trapped_wait
+    case fp_access
+    case branch_target
+    case illegal_state
+    case supervisor_call
+    case hypervisor_call
+    case secure_monitor_call
+    case system_instruction
+    case pointer_authentication
+    case instruction_abort_lower
+    case instruction_abort
+    case pc_alignment
+    case data_abort_lower
+    case data_abort
+    case sp_alignment
+    case fp_exception
+    case serror
+    case breakpoint
+    case other(u8)
+
+    @no_trap @no_alloc
+    public static func of(_ esr: u64) -> ExceptionClass {
+        let code = u8(truncating: EsrClass.get(esr))
+        switch code {
+            case 0x00: return .unknown
+            case 0x01: return .trapped_wait
+            case 0x07: return .fp_access
+            case 0x0D: return .branch_target
+            case 0x0E: return .illegal_state
+            case 0x15: return .supervisor_call
+            case 0x16: return .hypervisor_call
+            case 0x17: return .secure_monitor_call
+            case 0x18: return .system_instruction
+            case 0x1C: return .pointer_authentication
+            case 0x20: return .instruction_abort_lower
+            case 0x21: return .instruction_abort
+            case 0x22: return .pc_alignment
+            case 0x24: return .data_abort_lower
+            case 0x25: return .data_abort
+            case 0x26: return .sp_alignment
+            case 0x2C: return .fp_exception
+            case 0x2F: return .serror
+            case 0x3C: return .breakpoint
+            default: return .other(code)
+        }
+    }
+}

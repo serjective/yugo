@@ -1,0 +1,118 @@
+// Vardar-8: an 8-bit accumulator CPU whose instructions are verified against the relations in
+// model.yugo. A and B are data registers; MUL writes the 16-bit product to B:A.
+struct Cpu {
+    var a: u8
+    var b: u8
+    var carry: Bool
+    var zero: Bool
+    var pc: u16
+}
+
+enum Instruction {
+    case adc(u8)
+    case mask(u8)
+    case lsr
+    case mul
+    case inc
+    case jmp(u16)
+}
+
+spec func carry_in(_ carry: Bool) -> MathInt {
+    if carry { return 1 }
+    return 0
+}
+
+spec func pow2(_ n: MathInt) -> MathInt decreases n {
+    if n <= 0 { return 1 }
+    return 2 * pow2(n - 1)
+}
+
+spec func shr(_ b: MathInt, _ n: MathInt) -> MathInt decreases n {
+    if n <= 0 { return b }
+    return shr(b / 2, n - 1)
+}
+
+spec func bit_value(_ b: MathInt, _ n: MathInt) -> MathInt { return shr(b, n) % 2 }
+
+// The manual's definition of MUL: in cycle k, if bit k of B is set, A shifted left by k is
+// added to the product.
+spec func partial_product(_ a: MathInt, _ b: MathInt, _ n: MathInt) -> MathInt decreases n {
+    if n <= 0 { return 0 }
+    return partial_product(a, b, n - 1) + bit_value(b, n - 1) * a * pow2(n - 1)
+}
+
+// After n cycles the partial product plus the shifted-out remainder of B, scaled back, is
+// the full product. Z3 cannot prove this induction over nonlinear recursive
+// specifications, even with Yugo's recursive-lemma scaffolding; Lean and HOL4 prove it.
+@proof(lean: "../proofs/Vardar.lean", hol4: "../proofs/VardarScript.sml")
+proof func shift_add(_ a: MathInt, _ b: MathInt, _ n: MathInt)
+    requires 0 <= b && 0 <= n
+    ensures partial_product(a, b, n) + a * pow2(n) * shr(b, n) == a * b
+    ensures 0 <= shr(b, n) && shr(b, n) * pow2(n) <= b
+
+// MUL as implemented (one multiply) agrees with the manual's eight cycles. Without the
+// shift_add call Z3 reports `unknown`.
+proof func byte_product(_ a: u8, _ b: u8)
+    ensures partial_product(MathInt(a), MathInt(b), 8) == MathInt(a) * MathInt(b)
+{
+    shift_add(MathInt(a), MathInt(b), 8)
+    assert(pow2(8) == 256)
+    assert(shr(MathInt(b), 8) == 0)
+}
+
+func adc(_ cpu: inout Cpu, _ operand: u8) {
+    var carry: u16 = 0
+    if cpu.carry { carry = 1 }
+    let sum = u16(cpu.a) + u16(operand) + carry
+    proof { assert(MathInt(sum & 0xFF) == MathInt(sum) % 256) }
+    cpu.a = u8(sum & 0xFF)
+    cpu.carry = (sum >> 8) != 0
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 2
+}
+
+func mask(_ cpu: inout Cpu, _ operand: u8) {
+    cpu.a = cpu.a & operand
+    cpu.carry = false
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 2
+}
+
+func lsr(_ cpu: inout Cpu) {
+    cpu.carry = cpu.a % 2 == 1
+    cpu.a = cpu.a / 2
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+// MUL: B:A = A × B with one host multiply; byte_product relates it to the manual.
+func mul(_ cpu: inout Cpu) {
+    let product = u16(cpu.a) * u16(cpu.b)
+    cpu.a = u8(product & 0xFF)
+    cpu.b = u8(product >> 8)
+    cpu.zero = product == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+func inc(_ cpu: inout Cpu) {
+    cpu.a = cpu.a &+ 1
+    cpu.zero = cpu.a == 0
+    cpu.pc = cpu.pc &+ 1
+}
+
+func jmp(_ cpu: inout Cpu, _ target: u16) {
+    cpu.pc = target
+}
+
+// One instruction. model.yugo supplies the complete architectural relation; the
+// Lean refinement proof also compares the step with an independent reference.
+func step(_ cpu: inout Cpu, _ instruction: Instruction) {
+    switch instruction {
+    case .adc(let operand): adc(&cpu, operand)
+    case .mask(let operand): mask(&cpu, operand)
+    case .lsr: lsr(&cpu)
+    case .mul: mul(&cpu)
+    case .inc: inc(&cpu)
+    case .jmp(let target): jmp(&cpu, target)
+    }
+}

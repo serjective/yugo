@@ -1,0 +1,27 @@
+# Sum 1..100, then return 67 if the result is correct.
+push 0
+store 0
+push 100
+store 1
+:loop
+load 0
+load 1
+add
+store 0
+load 1
+push 1
+sub
+dup
+store 1
+jzero done
+jump loop
+:done
+load 0
+push 5050
+sub
+jzero correct
+push 0
+ret
+:correct
+push 67
+ret

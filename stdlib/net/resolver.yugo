@@ -1,0 +1,265 @@
+import core
+import sync
+import system
+
+public effect Resolver: Sync {
+    func lookup(_ name: ReadSpan<u8>, family: AddressPreference, allocator: borrowing Allocator) -> Result<core.Array<IpAddress>, ResolveError>
+    func share() -> sync.Shared<any Resolver & Send & Sync>
+}
+struct DnsAnswer {
+    let addresses: sync.Array<IpAddress>
+    let failure: Optional<ResolveErrorKind>
+    let ttl_seconds: Int
+}
+struct DnsCacheEntry { let name: DnsName; let kind: DnsQuestionType; let answer: DnsAnswer; let created: Int; let expires: Int }
+struct DnsCache { var entries: core.Buffer<DnsCacheEntry>; var next: Int }
+public struct PortableResolver: Resolver {
+    private let config_: DnsConfig
+    private let network_: sync.Shared<any Network & Send & Sync>
+    private let clock_: sync.Shared<any system.Clock & Send & Sync>
+    private let entropy_: sync.Shared<sync.Lock<Unique<any system.Entropy & Send>>>
+    private let cache_: sync.Shared<sync.Lock<DnsCache>>
+    public func share() -> sync.Shared<any Resolver & Send & Sync> { return sync.Shared<any Resolver & Send & Sync>(sync.shared(self)) }
+    public func clear_cache() {
+        self.cache_.pointee.with { [] cache in cache.entries.clear(); cache.next = 0 }
+    }
+    public func lookup(_ bytes: ReadSpan<u8>, family: AddressPreference = .both, allocator: borrowing Allocator) -> Result<core.Array<IpAddress>, ResolveError> {
+        var DnsPrepared(name: prepared, addresses: addresses) = dns_prepare(bytes, config: self.config_, family: family, allocator: allocator)?
+        let name: DnsName = switch prepared {
+            case .none: return .ok(dns_freeze_local(consume addresses)?);
+            case .some(let name): name
+        }
+        provide Network = self.network_ {
+            provide system.Clock = self.clock_ {
+                let now = dns_now()?
+                if self.config_.timeout_nanoseconds > 9223372036854775807 - now { return .err(dns_error(.invalid_config, 0)) }
+                let deadline = now + self.config_.timeout_nanoseconds
+                var failure = dns_error(.no_addresses, 0)
+                for kind in [DnsQuestionType.a, DnsQuestionType.aaaa] {
+                    if family == .ipv4 && kind == .aaaa { continue }
+                    if family == .ipv6 && kind == .a { continue }
+                    switch self.lookup_kind(name, kind: kind, deadline: deadline, allocator: allocator) {
+                        case .err(let error):
+                            if error.kind == .allocation { return .err(error) }
+                            failure = error
+                        case .ok(let answer):
+                            switch answer.failure { case .none: {}; case .some(let kind): failure = dns_error(kind, 0) }
+                            for address in answer.addresses.span() { dns_add_address(&addresses, address)? }
+                    }
+                }
+                if addresses.count() == 0 { return .err(failure) }
+                return .ok(dns_freeze_local(consume addresses)?)
+            }
+        }
+    }
+    func lookup_kind(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
+        let started = dns_now()?
+        switch self.cached(name, kind: kind, now: started) { case .some(let answer): return .ok(answer); case .none: {} }
+        let answer = self.fetch(name, kind: kind, deadline: deadline, allocator: allocator)?
+        self.cache(name, kind: kind, answer: answer, started: started)
+        return .ok(answer)
+    }
+    func cached(_ name: borrowing DnsName, kind: DnsQuestionType, now: Int) -> Optional<DnsAnswer> {
+        return self.cache_.pointee.with { [name, kind, now] (cache) -> Optional<DnsAnswer> in
+            for entry in cache.entries.span() {
+                if entry.kind == kind && now >= entry.created && now < entry.expires && entry.name.equals(name) { return .some(entry.answer) }
+            }
+            return .none
+        }
+    }
+    func cache(_ name: borrowing DnsName, kind: DnsQuestionType, answer: borrowing DnsAnswer, started: Int) {
+        var ttl = answer.ttl_seconds
+        if ttl > self.config_.maximum_ttl_seconds { ttl = self.config_.maximum_ttl_seconds }
+        if ttl > 0 && self.config_.cache_capacity > 0 && ttl <= (9223372036854775807 - started) / 1000000000 {
+            let entry = DnsCacheEntry(name: name, kind: kind, answer: answer, created: started, expires: started + ttl * 1000000000)
+            self.cache_.pointee.with { [entry, capacity = self.config_.cache_capacity] cache in
+                for i in 0..<cache.entries.count() {
+                    if cache.entries[i].kind == entry.kind && cache.entries[i].name.equals(entry.name) {
+                        cache.entries.at_mut(i).pointee = entry
+                        return
+                    }
+                }
+                if cache.entries.count() < capacity { cache.entries.append(entry) }
+                else { cache.entries.at_mut(cache.next).pointee = entry; cache.next = (cache.next + 1) % capacity }
+            }
+        }
+    }
+    func transaction_id() -> Result<u16, ResolveError> {
+        var bytes: [u8; 2] = [0; 2]
+        let filled = self.entropy_.pointee.with { [destination = core.write_span(&bytes)] entropy in entropy.pointee.fill(consume destination) }
+        switch filled { case .err(let error): return .err(dns_transport(error)); case .ok(()): {} }
+        return .ok(u16(Int(bytes[0]) * 256 + Int(bytes[1])))
+    }
+    func exchange(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+        if self.config_.servers.count() == 0 { return .err(dns_error(.invalid_config, 0)) }
+        var failure = dns_error(.server_failure, 0)
+        for _ in 0..<self.config_.attempts {
+            for server in self.config_.servers.span() {
+                let now = dns_now()?
+                if now >= deadline { return .err(dns_transport(net_error(.timed_out))) }
+                let remaining = deadline - now
+                var attempt_deadline = deadline
+                if self.config_.attempt_timeout_nanoseconds < remaining { attempt_deadline = now + self.config_.attempt_timeout_nanoseconds }
+                let id = self.transaction_id()?
+                switch dns_udp(server, name: name, kind: kind, id: id, deadline: attempt_deadline, allocator: allocator) {
+                    case .ok(let reply): return .ok(reply)
+                    case .err(let error):
+                        if error.kind == .allocation || error.kind == .invalid_config { return .err(error) }
+                        switch error.native { case .some(let native): if native.kind == .cancelled { return .err(error) }; case .none: {} }
+                        failure = error
+                }
+            }
+        }
+        return .err(failure)
+    }
+    func fetch(_ initial: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
+        var chase = dns_chase(initial, allocator: allocator)?
+        for _ in 0..<9 {
+            let queried = chase.current
+            let reply = self.exchange(queried, kind: kind, deadline: deadline, allocator: allocator)?
+            switch chase.accept(reply, queried: queried, kind: kind, allocator: allocator)? {
+                case .some(let answer): return .ok(answer)
+                case .none: {}
+            }
+        }
+        return .err(dns_error(.alias_limit, 0))
+    }
+    async func lookup_async_inner(_ bytes: ReadSpan<u8>, family: AddressPreference,
+        reactor: borrowing system.IoReactor,
+        allocator: borrowing Allocator) -> Result<core.Array<IpAddress>, ResolveError> {
+        var DnsPrepared(name: prepared, addresses: addresses) = dns_prepare(bytes, config: self.config_, family: family, allocator: allocator)?
+        let name: DnsName = switch prepared {
+            case .none: return .ok(dns_freeze_local(consume addresses)?);
+            case .some(let name): name
+        }
+        provide Network = self.network_ {
+            provide system.Clock = self.clock_ {
+                let now = dns_now()?
+                if self.config_.timeout_nanoseconds > 9223372036854775807 - now { return .err(dns_error(.invalid_config, 0)) }
+                let deadline = now + self.config_.timeout_nanoseconds
+                var failure = dns_error(.no_addresses, 0)
+                for kind in [DnsQuestionType.a, DnsQuestionType.aaaa] {
+                    if family == .ipv4 && kind == .aaaa { continue }
+                    if family == .ipv6 && kind == .a { continue }
+                    switch await self.lookup_kind_async(name, kind: kind, deadline: deadline, reactor: reactor, allocator: allocator) {
+                        case .err(let error):
+                            if error.kind == .allocation { return .err(error) }
+                            failure = error
+                        case .ok(let answer):
+                            switch answer.failure { case .none: {}; case .some(let kind): failure = dns_error(kind, 0) }
+                            for address in answer.addresses.span() { dns_add_address(&addresses, address)? }
+                    }
+                }
+                if addresses.count() == 0 { return .err(failure) }
+                return .ok(dns_freeze_local(consume addresses)?)
+            }
+        }
+    }
+    async func lookup_kind_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int,
+        reactor: borrowing system.IoReactor,
+        allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
+        let started = dns_now()?
+        switch self.cached(name, kind: kind, now: started) { case .some(let answer): return .ok(answer); case .none: {} }
+        var chase = dns_chase(name, allocator: allocator)?
+        for _ in 0..<9 {
+            let queried = chase.current
+            let reply = (await self.exchange_async(queried, kind: kind, deadline: deadline, reactor: reactor, allocator: allocator))?
+            switch chase.accept(reply, queried: queried, kind: kind, allocator: allocator)? {
+                case .some(let answer):
+                    self.cache(name, kind: kind, answer: answer, started: started)
+                    return .ok(answer)
+                case .none: {}
+            }
+        }
+        return .err(dns_error(.alias_limit, 0))
+    }
+    async func exchange_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int,
+        reactor: borrowing system.IoReactor,
+        allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+        if self.config_.servers.count() == 0 { return .err(dns_error(.invalid_config, 0)) }
+        var failure = dns_error(.server_failure, 0)
+        for _ in 0..<self.config_.attempts {
+            for server in self.config_.servers.span() {
+                let now = dns_now()?
+                if now >= deadline { return .err(dns_transport(net_error(.timed_out))) }
+                let remaining = deadline - now
+                var attempt_deadline = deadline
+                if self.config_.attempt_timeout_nanoseconds < remaining { attempt_deadline = now + self.config_.attempt_timeout_nanoseconds }
+                let id = self.transaction_id()?
+                switch await dns_udp_async(server, name: name, kind: kind, id: id, deadline: attempt_deadline, reactor: reactor, allocator: allocator) {
+                    case .ok(let reply): return .ok(reply)
+                    case .err(let error):
+                        if error.kind == .allocation || error.kind == .invalid_config { return .err(error) }
+                        switch error.native { case .some(let native): if native.kind == .cancelled { return .err(error) }; case .none: {} }
+                        failure = error
+                }
+            }
+        }
+        return .err(failure)
+    }
+}
+
+// Use the reactor's retained clock so DNS deadlines, cache timestamps, and reactor
+// timers share one clock domain.
+@requires_async
+public struct AsyncResolver: Resolver {
+    private let resolver_: PortableResolver
+    private let reactor_: system.IoReactor
+    public func share() -> sync.Shared<any Resolver & Send & Sync> { return sync.Shared<any Resolver & Send & Sync>(sync.shared(self)) }
+    public async func lookup_async(_ name: ReadSpan<u8>, family: AddressPreference = .both,
+        allocator: borrowing Allocator) -> Result<core.Array<IpAddress>, ResolveError> {
+        return await self.resolver_.lookup_async_inner(name, family: family, reactor: self.reactor_, allocator: allocator)
+    }
+    public func lookup(_ name: ReadSpan<u8>, family: AddressPreference = .both,
+        allocator: borrowing Allocator) -> Result<core.Array<IpAddress>, ResolveError> {
+        return self.resolver_.lookup(name, family: family, allocator: allocator)
+    }
+    public func clear_cache() { self.resolver_.clear_cache() }
+}
+@requires_async
+public func async_resolver(_ config: DnsConfig,
+    allocator: borrowing Allocator) -> Result<AsyncResolver, ResolveError> uses Network, system.Entropy, system.Io {
+    let reactor = switch system.Io.reactor() {
+        case .ok(let reactor): reactor
+        case .err(let error): return .err(dns_transport(error))
+    }
+    provide system.Clock = reactor.clock() {
+        let resolver = portable_resolver(consume config, allocator: allocator)?
+        return .ok(AsyncResolver(resolver_: resolver, reactor_: reactor))
+    }
+}
+@requires_async
+public func system_async_resolver(allocator: borrowing Allocator)
+    -> Result<AsyncResolver, ResolveError> uses Network, system.Entropy, system.Files, system.Io {
+    let config = discover_dns_config(allocator: allocator)?
+    return async_resolver(consume config, allocator: allocator)
+}
+func dns_family_matches(_ address: IpAddress, _ family: AddressPreference) -> Bool {
+    switch address { case .v4(_): return family != .ipv6; case .v6(_): return family != .ipv4 }
+}
+func dns_kind_matches(_ address: IpAddress, _ kind: DnsQuestionType) -> Bool {
+    switch address { case .v4(_): return kind == .a; case .v6(_): return kind == .aaaa }
+}
+func dns_add_address(_ addresses: inout core.Buffer<IpAddress>, _ address: IpAddress) -> Result<(), ResolveError> {
+    for previous in addresses.span() { if previous == address { return .ok(()) } }
+    if addresses.count() >= 64 { return .err(dns_error(.malformed_response, 0)) }
+    addresses.append(address)
+    return .ok(())
+}
+public func portable_resolver(_ config: DnsConfig, allocator: borrowing Allocator) -> Result<PortableResolver, ResolveError> uses Network, system.Clock, system.Entropy {
+    if !dns_valid_config(config) { return .err(dns_error(.invalid_config, 0)) }
+    guard case .some(let entries) = core.try_buffer<DnsCacheEntry>(capacity: config.cache_capacity, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    let cache: sync.Shared<sync.Lock<DnsCache>> = switch sync.try_shared(sync.lock(DnsCache(entries: consume entries, next: 0)), allocator: allocator) {
+        case .err(_): return .err(dns_error(.allocation, 0))
+        case .ok(let cache): consume cache
+    }
+    let entropy: sync.Shared<sync.Lock<Unique<any system.Entropy & Send>>> = switch sync.try_shared(sync.lock(system.Entropy.split()), allocator: allocator) {
+        case .err(_): return .err(dns_error(.allocation, 0))
+        case .ok(let entropy): consume entropy
+    }
+    return .ok(PortableResolver(config_: consume config, network_: Network.share(), clock_: system.Clock.share(), entropy_: consume entropy, cache_: consume cache))
+}
+public func system_resolver(allocator: borrowing Allocator) -> Result<PortableResolver, ResolveError> uses Network, system.Clock, system.Entropy, system.Files {
+    let config = discover_dns_config(allocator: allocator)?
+    return portable_resolver(consume config, allocator: allocator)
+}

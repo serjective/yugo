@@ -1,0 +1,82 @@
+import core
+import sync
+
+// Box tasks so taking one out of its slot never moves the polled future.
+protocol LocalTask {
+    mutating func step(_ context: borrowing core.Context) -> Bool
+}
+struct LocalFuture<F: core.Future>: LocalTask {
+    let handlers: core.Contextual
+    var future: F
+    mutating func step(_ context: borrowing core.Context) -> Bool {
+        let previous = core.enter_contextual(self.handlers)
+        defer { core.leave_contextual(previous) }
+        unsafe {
+            switch self.future.poll(context) {
+            case .ready(_): return true
+            case .pending: return false
+            }
+        }
+    }
+}
+struct LocalQueue {
+    let ready: sync.Lock<core.Deque<Int>>
+    let parker: sync.Parker
+    func push(_ id: Int) {
+        self.ready.with { [id] ids in ids.push_back(id) }
+        self.parker.unpark()
+    }
+    func pop() -> Optional<Int> {
+        return self.ready.with { [] ids in ids.pop_front() }
+    }
+}
+struct LocalWake: core.Wake {
+    let id: Int
+    let queue: sync.Shared<LocalQueue>
+    func wake() {
+        self.queue.pointee.push(self.id)
+    }
+}
+
+public struct LocalExecutor {
+    var tasks: core.Buffer<Optional<Unique<any LocalTask>>>
+    var wakers: core.Buffer<core.Waker>
+    let queue: sync.Shared<LocalQueue>
+    var live: Int
+    public mutating func spawn<F: core.Future>(_ future: F) {
+        let id = self.tasks.count()
+        let task = LocalFuture<F>(handlers: core.capture_contextual(), future: consume future)
+        let boxed = Unique<any LocalTask>(core.unique(consume task))
+        self.tasks.append(.some(consume boxed))
+        self.wakers.append(core.waker(sync.Shared<any core.Wake & Send & Sync>(
+            sync.shared(LocalWake(id: id, queue: self.queue)))))
+        self.live += 1
+        self.queue.pointee.push(id)
+    }
+    public mutating func run() {
+        while self.live > 0 {
+            switch self.queue.pointee.pop() {
+            case .some(let id):
+                let slot = self.tasks.at_mut(id)
+                switch core.replace(&slot.pointee, .none) {
+                case .some(let task):
+                    let context = core.context(self.wakers.at(id).pointee)
+                    var running = consume task
+                    if running.pointee.step(context) {
+                        self.live -= 1
+                    } else {
+                        self.tasks.at_mut(id).pointee = .some(consume running)
+                    }
+                case .none: {}
+                }
+            case .none: self.queue.pointee.parker.park()
+            }
+        }
+    }
+}
+public func local_executor() -> LocalExecutor {
+    let queue = LocalQueue(ready: sync.lock(core.deque<Int>(capacity: 4)), parker: sync.parker())
+    return LocalExecutor(tasks: core.buffer<Optional<Unique<any LocalTask>>>(capacity: 4),
+        wakers: core.buffer<core.Waker>(capacity: 4),
+        queue: sync.shared(consume queue), live: 0)
+}

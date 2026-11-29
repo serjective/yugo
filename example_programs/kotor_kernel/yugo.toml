@@ -1,0 +1,15 @@
+[package]
+name = "kotor_kernel"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+description = "A bare-metal arm64 kernel for QEMU virt: MMU, GICv3, timer interrupts"
+
+[build]
+target = "arm64-none"
+linker-script = "kernel.ld"
+strict-align = true
+
+[run]
+runner = ["qemu-system-aarch64", "-machine", "virt-8.1,gic-version=3", "-cpu", "cortex-a72",
+          "-nographic", "-semihosting", "-monitor", "none", "-kernel", "{image}"]

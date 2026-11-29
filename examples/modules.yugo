@@ -1,0 +1,7 @@
+import core
+
+func main() -> Int {
+    let value = core.clamp(67, lower: 0, upper: 100)
+    print(value)
+    return value
+}

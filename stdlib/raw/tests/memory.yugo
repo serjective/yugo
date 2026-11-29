@@ -1,0 +1,140 @@
+import core
+import raw
+import test
+
+struct Tacka {
+    let x: i32
+    let y: i64
+}
+noncopyable struct Zvono {
+    let ton: Int
+}
+
+@test func layout_queries_describe_types() {
+    test.expect_equal(raw.size_of<u8>(), 1)
+    test.expect_equal(raw.size_of<Int>(), 8)
+    test.expect_equal(raw.alignment_of<i32>(), 4)
+    test.expect_equal(raw.size_of<Tacka>(), 16)
+    test.expect_equal(raw.alignment_of<Tacka>(), 8)
+    test.expect_equal(raw.stride_of<Tacka>(), 16)
+    test.expect_equal(raw.stride_of<(u8, u16)>(), 4)
+}
+@test func allocate_initialize_and_take() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let blok = test.expect_some(raw.allocate<Zvono>(count: 2, allocator: sistem))
+        raw.initialize<Zvono>(blok, to: Zvono(ton: 60))
+        raw.initialize<Zvono>(raw.offset<Zvono>(blok, by: 1), to: Zvono(ton: 7))
+        let prvo = raw.take<Zvono>(blok)
+        raw.replace<Zvono>(raw.offset<Zvono>(blok, by: 1), with: Zvono(ton: 67))
+        let drugo = raw.take<Zvono>(raw.offset<Zvono>(blok, by: 1))
+        test.expect_equal(prvo.ton + drugo.ton, 127)
+        raw.deallocate<Zvono>(blok, count: 2, allocator: sistem)
+    }
+}
+@test func read_copy_and_destroy() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let blok = test.expect_some(raw.allocate<Int>(count: 1, allocator: sistem))
+        raw.initialize<Int>(blok, to: 67)
+        test.expect_equal(raw.read_copy<Int>(raw.as_const<Int>(blok)), 67)
+        raw.destroy<Int>(blok)
+        raw.deallocate<Int>(blok, count: 1, allocator: sistem)
+    }
+}
+@test func allocation_rejects_impossible_requests() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        test.expect_none(raw.allocate<Int>(count: -1, allocator: sistem))
+        test.expect_none(raw.allocate<Int>(count: Int.max_value, allocator: sistem))
+        test.expect_none(raw.allocate_bytes(size: 8, alignment: 3, allocator: sistem))
+        test.expect_none(raw.allocate_bytes(size: -1, alignment: 8, allocator: sistem))
+        let nula = test.expect_some(raw.allocate_bytes(size: 0, alignment: 1, allocator: sistem))
+        raw.deallocate_bytes(nula, size: 0, alignment: 1, allocator: sistem)
+    }
+}
+@test func byte_operations_fill_copy_and_move() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let bajtovi = test.expect_some(raw.allocate_bytes(size: 8, alignment: 1, allocator: sistem))
+        raw.fill_bytes(bajtovi, with: 67, count: 8)
+        test.expect_equal(raw.offset<u8>(bajtovi, by: 7).pointee, u8(67))
+        let izvor = raw.string_bytes("Galata")
+        raw.copy_bytes(bajtovi, from: izvor, count: raw.string_count("Galata"))
+        test.expect_equal(raw.offset<u8>(bajtovi, by: 0).pointee, u8(71))
+        raw.move_bytes(raw.offset<u8>(bajtovi, by: 1), from: raw.as_const<u8>(bajtovi), count: 6)
+        test.expect_equal(raw.offset<u8>(bajtovi, by: 1).pointee, u8(71))
+        test.expect_equal(raw.offset<u8>(bajtovi, by: 6).pointee, u8(97))
+        raw.deallocate_bytes(bajtovi, size: 8, alignment: 1, allocator: sistem)
+    }
+}
+@test func element_copies_and_moves() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let izvor = test.expect_some(raw.allocate<Int>(count: 3, allocator: sistem))
+        let cilj = test.expect_some(raw.allocate<Int>(count: 3, allocator: sistem))
+        for i in 0..<3 {
+            raw.initialize<Int>(raw.offset<Int>(izvor, by: i), to: 60 + i * 7 / 2)
+        }
+        raw.copy_elements<Int>(cilj, from: raw.as_const<Int>(izvor), count: 3)
+        test.expect_equal(raw.offset<Int>(cilj, by: 2).pointee, 67)
+        let treci = test.expect_some(raw.allocate<Int>(count: 3, allocator: sistem))
+        raw.copy_initialize<Int>(treci, from: raw.as_const<Int>(izvor), count: 3)
+        test.expect_equal(raw.offset<Int>(treci, by: 0).pointee, 60)
+        let zvona = test.expect_some(raw.allocate<Zvono>(count: 2, allocator: sistem))
+        let premjesteno = test.expect_some(raw.allocate<Zvono>(count: 2, allocator: sistem))
+        raw.initialize<Zvono>(zvona, to: Zvono(ton: 6))
+        raw.initialize<Zvono>(raw.offset<Zvono>(zvona, by: 1), to: Zvono(ton: 7))
+        raw.move_initialize<Zvono>(premjesteno, from: zvona, count: 2)
+        let a = raw.take<Zvono>(premjesteno)
+        let b = raw.take<Zvono>(raw.offset<Zvono>(premjesteno, by: 1))
+        test.expect_equal(a.ton * 10 + b.ton, 67)
+        raw.deallocate<Int>(izvor, count: 3, allocator: sistem)
+        raw.deallocate<Int>(cilj, count: 3, allocator: sistem)
+        raw.deallocate<Int>(treci, count: 3, allocator: sistem)
+        raw.deallocate<Zvono>(zvona, count: 2, allocator: sistem)
+        raw.deallocate<Zvono>(premjesteno, count: 2, allocator: sistem)
+    }
+}
+@test func casts_and_unaligned_access() {
+    let sistem = raw.system_allocator()
+    unsafe {
+        let bajtovi = test.expect_some(raw.allocate_bytes(size: 16, alignment: 8, allocator: sistem))
+        raw.fill_bytes(bajtovi, with: 0, count: 16)
+        raw.write_unaligned<u32>(raw.cast<u8, u32>(raw.offset<u8>(bajtovi, by: 1)), value: u32(0x4300_0000))
+        test.expect_equal(raw.read_unaligned<u32>(raw.cast_const<u8, u32>(raw.as_const<u8>(raw.offset<u8>(bajtovi, by: 1)))),
+            u32(0x4300_0000))
+        test.expect_equal(raw.offset<u8>(bajtovi, by: 4).pointee, u8(0x43))
+        let prazno = raw.erase<u8>(bajtovi)
+        test.expect_equal(raw.from_void<u8>(prazno).pointee, u8(0))
+        test.expect_equal(raw.offset_const<u8>(raw.as_const<u8>(bajtovi), by: 4).pointee, u8(0x43))
+        raw.deallocate_bytes(bajtovi, size: 16, alignment: 8, allocator: sistem)
+    }
+}
+@test func uninit_and_zeroed_storage() {
+    var prostor = raw.uninit<Tacka>()
+    unsafe {
+        raw.initialize<Tacka>(raw.uninit_pointer<Tacka>(&prostor), to: Tacka(x: 6, y: 7))
+        let tacka = raw.assume_init<Tacka>(consume prostor)
+        test.expect_equal(Int(tacka.x) * 10 + tacka.y, 67)
+        let nule = raw.assume_init<Int>(raw.zeroed<Int>())
+        test.expect_equal(nule, 0)
+    }
+}
+@test func manual_storage_suppresses_automatic_destruction() {
+    var cuvano = raw.manual(Zvono(ton: 60))
+    unsafe {
+        raw.manual_pointer<Zvono>(&cuvano).pointee = Zvono(ton: 67)
+    }
+    let natrag = raw.take_manual(consume cuvano)
+    test.expect_equal(natrag.ton, 67)
+    raw.destroy_manual(raw.manual(Zvono(ton: 1)))
+}
+@test func static_strings_expose_their_bytes() {
+    unsafe {
+        let pokazivac = raw.c_string("Kas")
+        test.expect_equal(pokazivac.pointee, u8(75))
+        test.expect_equal(raw.offset_const<u8>(pokazivac, by: 3).pointee, u8(0))
+    }
+    test.expect_equal(raw.string_count("Kaş"), 4)
+}

@@ -1,0 +1,12 @@
+import core
+
+func edirne(_ cells: WriteSpan<u8>, with byte: u8) {
+    cells[0] = byte
+    cells[1] = byte
+}
+
+func fill_right(_ cells: inout [u8; 4], with byte: u8) -> u8 {
+    let (left, right) = core.split_write(core.write_span(&cells), at: 2)
+    edirne(consume right, with: byte)
+    return left[0]
+}

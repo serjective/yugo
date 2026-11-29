@@ -1,0 +1,68 @@
+import builtin
+
+public func system_allocator() -> Allocator { return builtin.system_allocator() }
+
+// Success takes ownership of context. Failure leaves context with the caller.
+// Callbacks must be thread-safe and valid until the final dependent allocation.
+public unsafe func make_allocator(
+    _ context: *mut Void,
+    allocate: unsafe (*mut Void, UInt, UInt) -> *mut Void,
+    deallocate: unsafe (*mut Void, *mut Void, UInt, UInt) -> Void,
+    destroy: unsafe (*mut Void) -> Void
+) -> Optional<Allocator> {
+    unsafe { return builtin.make_allocator(context, allocate, deallocate, destroy) }
+}
+
+@verify
+public func try_shared<T: ?Owned>(_ value: T, allocator: borrowing Allocator) -> Result<Shared<T>, T> from value
+    ensures !succeeded(result) ==> result == .err(value)
+    ensures succeeded(result) ==> exists (owner: Shared<T>) {
+        result == .ok(owner) && owner.pointee == value
+    }
+{
+    return builtin.try_shared<T>(consume value, allocator)
+}
+public func try_unique<T: ?Owned>(_ value: T, allocator: borrowing Allocator) -> Result<Unique<T>, T> from value {
+    return builtin.try_unique<T>(consume value, allocator)
+}
+public func shared<T>(_ value: T) -> Shared<T> {
+    let current = allocator()
+    switch builtin.try_shared<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("shared allocation failed")
+    }
+}
+// For core's own cross-thread handles (context slots, wakers). Core cannot import sync,
+// which publishes the same operation as `sync.shared`.
+func atomic_shared<T>(_ value: T) -> AtomicShared<T> {
+    let current = allocator()
+    switch builtin.atomic_try_shared<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("shared allocation failed")
+    }
+}
+public func unique<T>(_ value: T) -> Unique<T> {
+    let current = allocator()
+    switch builtin.try_unique<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("unique allocation failed")
+    }
+}
+public func downgrade<T: ?Sized>(_ owner: borrowing Shared<T>) -> Weak<T> {
+    return builtin.downgrade<T>(owner)
+}
+public func upgrade<T: ?Sized>(_ owner: borrowing Weak<T>) -> Optional<Shared<T>> {
+    return builtin.upgrade<T>(owner)
+}
+public func share_unique<T: ?Sized>(_ owner: Unique<T>) -> Result<Shared<T>, Unique<T>> {
+    return builtin.share_unique<T>(consume owner)
+}
+public func take_unique<T: ?Sized>(_ owner: Shared<T>) -> Result<Unique<T>, Shared<T>> {
+    return builtin.take_unique<T>(consume owner)
+}

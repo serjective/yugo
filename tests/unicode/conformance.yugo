@@ -1,0 +1,94 @@
+import core
+import text
+import unicode
+import builtin
+
+func read16(_ data: ReadSpan<u8>, _ offset: inout Int) -> Int {
+    let value = Int(data[offset]) + Int(data[offset + 1]) * 256
+    offset += 2
+    return value
+}
+func read_text(_ data: ReadSpan<u8>, _ offset: inout Int) -> text.View from data {
+    let size = read16(data, &offset)
+    let start = offset
+    offset += size
+    switch text.validate(builtin.slice_read<u8>(data, start, size)) {
+    case .ok(let text): return text
+    case .err(let error): builtin.trap("invalid conformance fixture")
+    }
+}
+func check_form(_ input: text.View, _ expected: text.View, _ form: unicode.Normalization, _ allocator: borrowing Allocator) -> Result<Bool, text.Error> {
+    let actual = unicode.normalize(input, form: form, max_bytes: 4096, allocator: allocator)?
+    return .ok(text.equal(actual.view(), expected))
+}
+func normalization(_ allocator: borrowing Allocator) -> Result<Int, text.Error> {
+    let corpus = normalization_corpus()
+    let data = core.static_bytes(corpus)
+    var offset = 0
+    var row = 0
+    while offset < data.count {
+        let a = read_text(data, &offset)
+        let b = read_text(data, &offset)
+        let c = read_text(data, &offset)
+        let d = read_text(data, &offset)
+        let e = read_text(data, &offset)
+        let inputs = [a, b, c, d, e]
+        for i in 0..<5 {
+            var canonical = false
+            if i < 3 { canonical = check_form(inputs[i], b, .nfc, allocator)? && check_form(inputs[i], c, .nfd, allocator)? }
+            else { canonical = check_form(inputs[i], d, .nfc, allocator)? && check_form(inputs[i], e, .nfd, allocator)? }
+            if !canonical || !check_form(inputs[i], d, .nfkc, allocator)? || !check_form(inputs[i], e, .nfkd, allocator)? {
+                print(row); print(i); return .ok(1)
+            }
+        }
+        row += 1
+    }
+    return .ok(0)
+}
+func graphemes(_ allocator: borrowing Allocator) -> Result<Int, text.Error> {
+    let corpus = grapheme_corpus()
+    let data = core.static_bytes(corpus)
+    var offset = 0
+    var row = 0
+    while offset < data.count {
+        let input = read_text(data, &offset)
+        let count = read16(data, &offset)
+        if unicode.grapheme_count(input) != count { print(row); return .ok(2) }
+        let string = text.share(text.copy(input, allocator: allocator)?)?
+        var iterator = unicode.graphemes(string)
+        var end = 0
+        for i in 0..<count {
+            let expected = read16(data, &offset)
+            switch iterator.next() {
+            case .none: print(row); return .ok(3)
+            case .some(let view): end += text.byte_count(view); if end != expected { print(row); return .ok(4) }
+            }
+        }
+        switch iterator.next() { case .none: {}; case .some(let view): return .ok(5) }
+        row += 1
+    }
+    return .ok(0)
+}
+func folding(_ allocator: borrowing Allocator) -> Result<Int, text.Error> {
+    let corpus = folding_corpus()
+    let data = core.static_bytes(corpus)
+    var offset = 0
+    var row = 0
+    while offset < data.count {
+        let input = read_text(data, &offset)
+        let expected = read_text(data, &offset)
+        let folded = unicode.case_fold(input, max_bytes: 4096, allocator: allocator)?
+        if !text.equal(folded.view(), expected) { print(row); return .ok(6) }
+        row += 1
+    }
+    return .ok(0)
+}
+func run() -> Result<Int, text.Error> {
+    let allocator = core.system_allocator()
+    let n = normalization(allocator)?
+    if n != 0 { return .ok(n) }
+    let g = graphemes(allocator)?
+    if g != 0 { return .ok(g) }
+    return folding(allocator)
+}
+func main() -> Int { switch run() { case .ok(let value): return value; case .err(let error): print(error.offset); return 7 } }

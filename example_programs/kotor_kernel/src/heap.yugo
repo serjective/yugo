@@ -1,0 +1,30 @@
+import bare
+import sync
+
+// A bump heap over a zeroed static arena for bare's owners. Blocks are
+// never reused; its atomic cursor needs the MMU on (exclusives need normal memory).
+@align(16) struct KotorArena: ZeroValid {
+    var bytes: [u8; 65536]
+}
+static var kotor_arena: KotorArena = zeroed
+static let kotor_cursor: sync.Atomic<UInt> = sync.atomic(UInt(0))
+struct KotorHeap: bare.Heap {
+    typealias Flags = ()
+    safe static func allocate(size: UInt, alignment: UInt, flags: ()) -> *mut u8 {
+        unsafe {
+            while true {
+                let current = kotor_cursor.load(ordering: .relaxed)
+                let start = (current + alignment - 1) & ~(alignment - 1)
+                if start > 65536 || size > 65536 - start {
+                    return nil
+                }
+                switch kotor_cursor.compare_exchange(expected: current, desired: start + size,
+                    ordering: .relaxed, failure_ordering: .relaxed) {
+                    case .ok(_): return &kotor_arena.bytes[Int(start)]
+                    case .err(_): {}
+                }
+            }
+        }
+    }
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {}
+}

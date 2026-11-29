@@ -1,0 +1,114 @@
+unsafe module
+import builtin
+
+// Plain callbacks plus a nonretaining context. The caller controls its lifetime.
+public struct AllocatorRef {
+    public let context: *mut Void
+    public let allocate: unsafe (*mut Void, UInt, UInt) -> *mut Void
+    public let deallocate: unsafe (*mut Void, *mut Void, UInt, UInt) -> Void
+}
+func system_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    return builtin.raw_system_allocate(size, alignment)
+}
+func system_deallocate(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    builtin.raw_system_deallocate(pointer, size, alignment)
+}
+public safe func system_allocator() -> AllocatorRef {
+    return AllocatorRef(context: nil, allocate: system_allocate, deallocate: system_deallocate)
+}
+public safe func size_of<T: ?Movable>() -> Int { return builtin.raw_size<T>() }
+public safe func alignment_of<T: ?Movable>() -> Int { return builtin.raw_alignment<T>() }
+public safe func stride_of<T: ?Movable>() -> Int { return builtin.raw_stride<T>() }
+public func cast<T: ?Movable & ?Sized & Thin, U: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut U { return builtin.raw_cast<T, U>(pointer) }
+public func cast_const<T: ?Movable & ?Sized & Thin, U: ?Movable & ?Sized & Thin>(_ pointer: *T) -> *U { return builtin.raw_cast_const<T, U>(pointer) }
+public safe func erase<T: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut Void { return builtin.raw_erase<T>(pointer) }
+public func from_void<T: ?Movable & ?Sized & Thin>(_ pointer: *mut Void) -> *mut T { return builtin.raw_from_void<T>(pointer) }
+public safe func as_const<T: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *T { return builtin.raw_as_const<T>(pointer) }
+public func offset<T: ?Movable>(_ pointer: *mut T, by delta: Int) -> *mut T { return builtin.raw_offset<T>(pointer, delta) }
+public func offset_const<T: ?Movable>(_ pointer: *T, by delta: Int) -> *T { return builtin.raw_offset_const<T>(pointer, delta) }
+public func with_address<T: ?Movable>(_ pointer: *mut T, _ address: UInt) -> *mut T { return builtin.raw_with_address<T>(pointer, address) }
+public func with_address_const<T: ?Movable>(_ pointer: *T, _ address: UInt) -> *T { return builtin.raw_with_address_const<T>(pointer, address) }
+public func byte_offset<T: ?Movable>(_ pointer: *mut T, by bytes: Int) -> *mut T { return builtin.raw_byte_offset<T>(pointer, bytes) }
+public func byte_offset_const<T: ?Movable>(_ pointer: *T, by bytes: Int) -> *T { return builtin.raw_byte_offset_const<T>(pointer, bytes) }
+public func distance<T: ?Movable>(_ pointer: *T, from origin: *T) -> Int { return builtin.raw_distance<T>(pointer, origin) }
+// One naturally aligned access the compiler keeps exactly as written, for memory-mapped
+// registers and memory other agents change. Relaxed: barriers order it for other observers.
+public func volatile_load<T: AtomicValue>(_ pointer: *T) -> T { return builtin.raw_volatile_load<T>(pointer) }
+public func volatile_store<T: AtomicValue>(_ pointer: *mut T, _ value: T) { builtin.raw_volatile_store<T>(pointer, value) }
+public func initialize<T>(_ pointer: *mut T, to value: T) { builtin.raw_initialize<T>(pointer, consume value) }
+public func read_copy<T: Copyable>(_ pointer: *T) -> T { return builtin.raw_read_copy<T>(pointer) }
+// An immovable T may be taken only while nothing relies on its old address.
+public func take<T: ?Movable>(_ pointer: *mut T) -> T { return builtin.raw_take<T>(pointer) }
+public func replace<T>(_ pointer: *mut T, with value: T) { builtin.raw_replace<T>(pointer, consume value) }
+public func destroy<T: ?Movable>(_ pointer: *mut T) { builtin.raw_destroy<T>(pointer) }
+public safe func uninit<T>() -> Uninit<T> { return builtin.raw_uninit<T>() }
+public safe func zeroed<T>() -> Uninit<T> { return builtin.raw_zeroed<T>() }
+public func uninit_pointer<T>(_ storage: inout Uninit<T>) -> *mut T { return builtin.raw_uninit_pointer<T>(&storage) }
+public func assume_init<T>(_ storage: Uninit<T>) -> T { return builtin.raw_assume_init<T>(consume storage) }
+// Foreign code must have initialized the out storage; this assertion emits no code.
+public func assume_initialized<T: ?Movable>(_ storage: out T) { builtin.raw_assume_initialized<T>(out storage) }
+public safe func zero_value<T: ZeroValid>() -> T {
+    unsafe { return builtin.raw_assume_init<T>(builtin.raw_zeroed<T>()) }
+}
+public safe func read_value<T: AnyBitsValid>(_ bytes: ReadSpan<u8>, at offset: Int) -> T {
+    let size = builtin.raw_size<T>()
+    if offset < 0 || offset > bytes.count - size {
+        builtin.trap("read_value outside its byte span")
+    }
+    unsafe {
+        let first = builtin.raw_offset_const<u8>(builtin.raw_span_base<u8>(bytes), offset)
+        return builtin.raw_read_unaligned<T>(builtin.raw_cast_const<u8, T>(first))
+    }
+}
+public safe func manual<T>(_ value: T) -> Manual<T> { return builtin.raw_manual<T>(consume value) }
+public func manual_pointer<T>(_ storage: inout Manual<T>) -> *mut T { return builtin.raw_manual_pointer<T>(&storage) }
+public safe func take_manual<T>(_ storage: Manual<T>) -> T { return builtin.raw_manual_take<T>(consume storage) }
+public safe func destroy_manual<T>(_ storage: Manual<T>) { builtin.raw_manual_destroy<T>(consume storage) }
+public safe func string_bytes(_ string: StaticString) -> *u8 { return builtin.raw_string_bytes(string) }
+public safe func string_count(_ string: StaticString) -> Int { return builtin.raw_string_count(string) }
+// StaticString storage is immutable and includes a trailing zero. Embedded zero
+// bytes remain present; the caller chooses whether that suits its C API.
+public safe func c_string(_ string: StaticString) -> *u8 { return builtin.raw_string_bytes(string) }
+public func read_unaligned<T: BitwiseCopyable>(_ pointer: *T) -> T { return builtin.raw_read_unaligned<T>(pointer) }
+public func write_unaligned<T: BitwiseCopyable>(_ pointer: *mut T, value: T) { builtin.raw_write_unaligned<T>(pointer, value) }
+public func fill_bytes(_ pointer: *mut u8, with byte: u8, count: Int) { builtin.raw_fill_bytes(pointer, byte, count) }
+public func copy_bytes(_ destination: *mut u8, from source: *u8, count: Int) { builtin.raw_copy_bytes(destination, source, count) }
+public func move_bytes(_ destination: *mut u8, from source: *u8, count: Int) { builtin.raw_move_bytes(destination, source, count) }
+
+public func allocate_bytes(size: Int, alignment: Int, allocator: AllocatorRef) -> Optional<*mut u8> {
+    if size < 0 || alignment <= 0 { return .none }
+    if (alignment & (alignment - 1)) != 0 { return .none }
+    var physical = size
+    if physical == 0 { physical = 1 }
+    let pointer = allocator.allocate(allocator.context, UInt(physical), UInt(alignment))
+    if pointer == nil { return .none }
+    return .some(from_void<u8>(pointer))
+}
+public func deallocate_bytes(_ pointer: *mut u8, size: Int, alignment: Int, allocator: AllocatorRef) {
+    if pointer == nil { return }
+    var physical = size
+    if physical == 0 { physical = 1 }
+    allocator.deallocate(allocator.context, erase<u8>(pointer), UInt(physical), UInt(alignment))
+}
+public func allocate<T: ?Movable>(count: Int, allocator: AllocatorRef) -> Optional<*mut T> {
+    let stride = stride_of<T>()
+    if count < 0 { return .none }
+    if stride != 0 && count > 9223372036854775807 / stride { return .none }
+    switch allocate_bytes(size: count * stride, alignment: alignment_of<T>(), allocator: allocator) {
+    case .none: return .none
+    case .some(let pointer): return .some(cast<u8, T>(pointer))
+    }
+}
+public func deallocate<T: ?Movable>(_ pointer: *mut T, count: Int, allocator: AllocatorRef) {
+    deallocate_bytes(cast<T, u8>(pointer), size: count * stride_of<T>(), alignment: alignment_of<T>(), allocator: allocator)
+}
+public func copy_elements<T: BitwiseCopyable>(_ destination: *mut T, from source: *T, count: Int) {
+    copy_bytes(cast<T, u8>(destination), from: cast_const<T, u8>(source), count: count * stride_of<T>())
+}
+public func copy_initialize<T: Copyable>(_ destination: *mut T, from source: *T, count: Int) {
+    for i in 0..<count { initialize<T>(offset<T>(destination, by: i), to: read_copy<T>(offset_const<T>(source, by: i))) }
+}
+// The source and destination ranges must not overlap. Each source becomes uninitialized.
+public func move_initialize<T>(_ destination: *mut T, from source: *mut T, count: Int) {
+    for i in 0..<count { initialize<T>(offset<T>(destination, by: i), to: take<T>(offset<T>(source, by: i))) }
+}

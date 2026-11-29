@@ -1,0 +1,205 @@
+import builtin
+
+public struct Deque<T: ?Owned>: MutableIndexedCollection, MutableIterable, ConsumingIterable {
+    public typealias Element = T
+    public typealias MutableElement = T
+    public typealias Cursor = Int
+    public typealias OwnedIterator = DequeIterator<T>
+    public static func into_iter(_ value: Self) -> DequeIterator<T> from value {
+        return DequeIterator<T>(deque_: consume value)
+    }
+    private var slots_: Buffer<Uninit<T>>
+    private var head_: Int
+    private var size_: Int
+    public func count() -> Int { return self.size_ }
+    public func capacity() -> Int { return self.slots_.count() }
+    public func allocator() -> Allocator { return self.slots_.allocator() }
+    private func physical(_ index: Int) -> Int {
+        let tail = self.capacity() - self.head_
+        if index >= tail { return index - tail }
+        return self.head_ + index
+    }
+    public func at(_ index: Int) -> Ref<T> from self {
+        if index < 0 || index >= self.size_ { builtin.trap("deque index out of bounds") }
+        let physical = self.physical(index)
+        unsafe {
+            let pointer = collection_read_slot<T>(self.slots_, physical)
+            return builtin.raw_anchored_ref<T, Self>(pointer, self)
+        }
+    }
+    public mutating func at_mut(_ index: Int) -> MutRef<T> from self {
+        if index < 0 || index >= self.size_ { builtin.trap("deque index out of bounds") }
+        let physical = self.physical(index)
+        unsafe {
+            let pointer = collection_write_slot<T>(&self.slots_, physical)
+            return builtin.raw_anchored_mut_ref<T, Self>(pointer, &self)
+        }
+    }
+    public func front() -> Optional<Ref<T>> from self {
+        if self.size_ == 0 { return .none }
+        return .some(self.at(0))
+    }
+    public func back() -> Optional<Ref<T>> from self {
+        if self.size_ == 0 { return .none }
+        return .some(self.at(self.size_ - 1))
+    }
+    public mutating func front_mut() -> Optional<MutRef<T>> from self {
+        if self.size_ == 0 { return .none }
+        return .some(self.at_mut(0))
+    }
+    public mutating func back_mut() -> Optional<MutRef<T>> from self {
+        if self.size_ == 0 { return .none }
+        let last = self.size_ - 1
+        return .some(self.at_mut(last))
+    }
+    public mutating func try_reserve(capacity: Int) -> Bool {
+        if capacity < 0 { return false }
+        if capacity <= self.capacity() { return true }
+        let allocator = self.allocator()
+        switch try_collection_slots<T>(capacity, allocator) {
+        case .none: return false
+        case .some(var replacement):
+            for index in 0..<self.size_ {
+                let physical = self.physical(index)
+                unsafe {
+                    let source = collection_write_slot<T>(&self.slots_, physical)
+                    let target = collection_write_slot<T>(&replacement, index)
+                    builtin.raw_initialize<T>(target, builtin.raw_take<T>(source))
+                }
+            }
+            self.slots_ = consume replacement
+            self.head_ = 0
+            return true
+        }
+    }
+    public mutating func reserve(capacity: Int) {
+        if !self.try_reserve(capacity: capacity) { builtin.trap("deque growth failed") }
+    }
+    private mutating func grow() -> Bool {
+        if self.size_ < self.capacity() { return true }
+        var next = 4
+        if self.size_ > 0 {
+            if self.size_ > 4611686018427387903 { return false }
+            next = self.size_ * 2
+        }
+        return self.try_reserve(capacity: next)
+    }
+    public mutating func try_push_back(_ value: T) -> Result<(), T> from value {
+        if !self.grow() { return .err(consume value) }
+        let index = self.physical(self.size_)
+        unsafe { builtin.raw_initialize<T>(collection_write_slot<T>(&self.slots_, index), consume value) }
+        self.size_ += 1
+        return .ok(())
+    }
+    public mutating func try_push_front(_ value: T) -> Result<(), T> from value {
+        if !self.grow() { return .err(consume value) }
+        if self.head_ == 0 { self.head_ = self.capacity() }
+        self.head_ -= 1
+        let index = self.head_
+        unsafe { builtin.raw_initialize<T>(collection_write_slot<T>(&self.slots_, index), consume value) }
+        self.size_ += 1
+        return .ok(())
+    }
+    public mutating func push_back(_ value: T) {
+        switch self.try_push_back(consume value) {
+        case .ok(_): return
+        case .err(let original): drop(original); builtin.trap("deque insertion failed")
+        }
+    }
+    public mutating func push_front(_ value: T) {
+        switch self.try_push_front(consume value) {
+        case .ok(_): return
+        case .err(let original): drop(original); builtin.trap("deque insertion failed")
+        }
+    }
+    public mutating func pop_front() -> Optional<T> from self {
+        if self.size_ == 0 { return .none }
+        let index = self.head_
+        self.head_ += 1
+        if self.head_ == self.capacity() { self.head_ = 0 }
+        self.size_ -= 1
+        unsafe {
+            let slot = collection_write_slot<T>(&self.slots_, index)
+            return .some(builtin.raw_anchored_take<T, Self>(slot, &self))
+        }
+    }
+    public mutating func pop_back() -> Optional<T> from self {
+        if self.size_ == 0 { return .none }
+        self.size_ -= 1
+        let index = self.physical(self.size_)
+        unsafe {
+            let slot = collection_write_slot<T>(&self.slots_, index)
+            return .some(builtin.raw_anchored_take<T, Self>(slot, &self))
+        }
+    }
+    public mutating func clear() {
+        while self.size_ > 0 { let value = self.pop_back(); drop(value) }
+        self.head_ = 0
+    }
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.size_ { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    public mutating func next_mut(_ cursor: inout Int) -> Optional<MutRef<T>> from self {
+        if cursor < 0 || cursor >= self.size_ { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at_mut(index))
+    }
+    deinit { self.clear() }
+}
+public func try_deque<T: ?Owned>(capacity: Int, allocator: borrowing Allocator) -> Optional<Deque<T>> from () {
+    switch try_collection_slots<T>(capacity, allocator) {
+    case .none: return .none
+    case .some(let slots): return .some(Deque<T>(slots_: consume slots, head_: 0, size_: 0))
+    }
+}
+public func deque_from<T, const N: Int>(_ values: [T; N]) -> Deque<T> {
+    var result = deque<T>(capacity: N)
+    for value in consume values {
+        result.push_back(consume value)
+    }
+    return consume result
+}
+public func deque<T: ?Owned>(capacity: Int) -> Deque<T> from () {
+    let current = allocator()
+    switch try_deque<T>(capacity: capacity, allocator: current) {
+    case .none: builtin.trap("deque allocation failed")
+    case .some(let result): return consume result
+    }
+}
+
+public struct DequeIterator<T: ?Owned>: Iterator {
+    public typealias Element = T
+    private var deque_: Deque<T>
+    public mutating func next() -> Optional<T> from self { return self.deque_.pop_front() }
+}
+
+extension Deque: Equatable where T: Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        if self.size_ != other.size_ { return false }
+        for i in 0..<self.size_ {
+            if !self.at(i).pointee.equals(other.at(i).pointee) { return false }
+        }
+        return true
+    }
+}
+extension Deque: Hashable where T: Hashable {
+    public func hash_into(_ hasher: inout Hasher) {
+        hasher.combine_uint(UInt(self.size_))
+        for i in 0..<self.size_ { self.at(i).pointee.hash_into(&hasher) }
+    }
+}
+extension Deque: Format where T: Format {
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        put_text("[", &sink)?
+        for i in 0..<self.size_ {
+            if i > 0 { put_text(", ", &sink)? }
+            self.at(i).pointee.format(&sink)?
+        }
+        return put_text("]", &sink)
+    }
+}

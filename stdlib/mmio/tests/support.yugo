@@ -1,0 +1,23 @@
+import mmio
+import test
+
+func plovdiv() -> mmio.Block<mmio.Recorder> {
+    unsafe { return mmio.Block<mmio.Recorder>.at(mmio.VirtAddr(value: 0x4300_0000), size: 0x100) }
+}
+func expect_loaded(_ index: Int, _ width: Int, _ address: UInt, _ value: u64) {
+    test.expect_equal(mmio.Recorder.transfer(index), mmio.Transfer.load(width, at: address, value: value))
+}
+func expect_stored(_ index: Int, _ width: Int, _ address: UInt, _ value: u64) {
+    test.expect_equal(mmio.Recorder.transfer(index), mmio.Transfer.store(width, at: address, value: value))
+}
+func same_text(_ left: ReadSpan<u8>, _ right: ReadSpan<u8>) -> Bool {
+    if left.count != right.count {
+        return false
+    }
+    for i in 0..<left.count {
+        if left[i] != right[i] {
+            return false
+        }
+    }
+    return true
+}

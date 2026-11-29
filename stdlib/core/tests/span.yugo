@@ -1,0 +1,54 @@
+import core
+import test
+
+@test func read_span_views_a_fixed_array() {
+    let gradovi = [60, 7, 67]
+    let pogled = core.read_span(gradovi)
+    test.expect_equal(pogled.count, 3)
+    test.expect_equal(pogled[0] + pogled[1], pogled[2])
+}
+@test func write_span_changes_the_array() {
+    var mostovi = [0, 0, 0]
+    let pogled = core.write_span(&mostovi)
+    pogled[1] = 67
+    test.expect_equal(mostovi[1], 67)
+}
+@test func split_write_gives_two_disjoint_halves() {
+    var vrijednosti = [1, 2, 3, 4, 5]
+    let (lijevo, desno) = core.split_write(core.write_span(&vrijednosti), at: 2)
+    test.expect_equal(lijevo.count, 2)
+    test.expect_equal(desno.count, 3)
+    lijevo[0] = 60
+    desno[0] = 7
+    desno[2] = 67
+    test.expect_equal(vrijednosti[0], 60)
+    test.expect_equal(vrijednosti[2], 7)
+    test.expect_equal(vrijednosti[4], 67)
+}
+@test func split_write_accepts_both_ends() {
+    var vrijednosti = [6, 7]
+    let (prazno, sve) = core.split_write(core.write_span(&vrijednosti), at: 0)
+    test.expect_equal(prazno.count, 0)
+    test.expect_equal(sve.count, 2)
+    let (opet, nista) = core.split_write(consume sve, at: 2)
+    test.expect_equal(opet.count, 2)
+    test.expect_equal(nista.count, 0)
+}
+@test func read_only_keeps_the_contents() {
+    var vrijednosti = [67, 68]
+    let pogled = core.read_only(core.write_span(&vrijednosti))
+    test.expect_equal(pogled.count, 2)
+    test.expect_equal(pogled[0], 67)
+}
+@test(traps: "out of bounds") func span_indexing_is_checked() {
+    let gradovi = [60, 7, 67]
+    let pogled = core.read_span(gradovi)
+    let i = 3
+    print(pogled[i])
+}
+@test(traps: "") func split_write_rejects_an_index_past_the_end() {
+    var vrijednosti = [6, 7]
+    let i = 3
+    let (lijevo, desno) = core.split_write(core.write_span(&vrijednosti), at: i)
+    print(lijevo.count + desno.count)
+}

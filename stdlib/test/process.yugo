@@ -1,0 +1,346 @@
+import core
+import sync
+import system
+
+// Use the same ManualClock for process and clock handlers.
+public struct ChildScript {
+    public let command: system.Command
+    public let stdout: sync.Array<u8>
+    public let stderr: sync.Array<u8>
+    public var expected_input: Optional<sync.Array<u8>>
+    public var status: system.ExitStatus
+    public var spawn_error: Optional<system.Error> = .none
+    public var duration_nanoseconds: Int = 0
+    public var io_chunk: Int = 4096
+    public var wait_for_input_close: Bool = false
+}
+public func child_script(command: system.Command, stdout: ReadSpan<u8>, stderr: ReadSpan<u8>,
+    status: system.ExitStatus) -> ChildScript {
+    return ChildScript(command: consume command, stdout: copy_bytes(stdout), stderr: copy_bytes(stderr),
+        expected_input: .none, status: status)
+}
+public struct ChildRecord {
+    public let input: sync.Array<u8>
+    public let status: Optional<system.ExitStatus>
+    public let terminated: Bool
+    public let released: Bool
+}
+struct ScriptChildState {
+    let script: ChildScript
+    let descriptor_base: Int
+    let input_budget: sync.Shared<sync.Lock<Int>>
+    var input: core.Buffer<u8>
+    var stdout_offset: Int
+    var stderr_offset: Int
+    var input_closed: Bool
+    var output_closed: Bool
+    var error_closed: Bool
+    var status: Optional<system.ExitStatus>
+    var terminated: Bool
+    var released: Bool
+    let deadline: Int
+    mutating func refresh(_ now: Int) {
+        switch self.status { case .some(_): return; case .none: {} }
+        if now >= self.deadline && (!self.script.wait_for_input_close || self.input_closed) {
+            self.status = .some(self.script.status)
+        }
+    }
+    mutating func write(_ bytes: ReadSpan<u8>, now: Int) -> Result<Int, system.Error> {
+        if self.input_closed { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        self.refresh(now)
+        switch self.status {
+            case .some(_): return .err(system.Error(kind: .broken_pipe, native_code: 0))
+            case .none: {}
+        }
+        var count = bytes.count
+        if count > self.script.io_chunk { count = self.script.io_chunk }
+        let reserved = self.input_budget.pointee.with { [count] used in
+            if count > 67108864 - used { return false }
+            used += count
+            return true
+        }
+        if !reserved { return .err(system.Error(kind: .resource_exhausted, native_code: 0)) }
+        if !self.input.try_reserve(capacity: self.input.count() + count) {
+            self.input_budget.pointee.with { [count] used in used -= count }
+            return .err(system.Error(kind: .allocation, native_code: 0))
+        }
+        for i in 0..<count { self.input.append(bytes[i]) }
+        return .ok(count)
+    }
+    mutating func read(_ bytes: WriteSpan<u8>, error: Bool, now: Int) -> Result<Int, system.Error> {
+        self.refresh(now)
+        var position = self.stdout_offset
+        var closed = self.output_closed
+        var source = self.script.stdout
+        if error { position = self.stderr_offset; closed = self.error_closed; source = self.script.stderr }
+        if closed || bytes.count == 0 { return .ok(0) }
+        var count = source.count() - position
+        if count > bytes.count { count = bytes.count }
+        if count > self.script.io_chunk { count = self.script.io_chunk }
+        if count == 0 {
+            switch self.status {
+                case .none: return .err(system.Error(kind: .would_block, native_code: 0))
+                case .some(_):
+                    if error { self.error_closed = true } else { self.output_closed = true }
+                    return .ok(0)
+            }
+        }
+        for i in 0..<count { bytes[i] = source[position + i] }
+        if error { self.stderr_offset += count } else { self.stdout_offset += count }
+        return .ok(count)
+    }
+    mutating func result(_ now: Int) -> Result<Optional<system.ExitStatus>, system.Error> {
+        self.refresh(now)
+        switch self.status {
+            case .none: return .ok(.none)
+            case .some(let result):
+                if !self.terminated {
+                    switch self.script.expected_input {
+                        case .none: {}
+                        case .some(let expected): if !same_bytes(expected.span(), self.input.span()) { return .err(invalid()) }
+                    }
+                }
+                return .ok(.some(result))
+        }
+    }
+}
+struct ScriptPipe: system.FileBackend {
+    let state: sync.Shared<sync.Lock<ScriptChildState>>
+    let clock: ManualClock
+    let stream: Int
+    var open: Bool
+    mutating func prepare_async() -> Result<(), system.Error> {
+        if !self.open { return .err(self.refused()) }
+        return .ok(())
+    }
+    unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
+        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        if !self.open { return .err(self.refused()) }
+        let descriptor = self.state.pointee.with { [stream = self.stream] state in state.descriptor_base + stream }
+        return reactor.watch_scripted(descriptor, readable: readable, writable: writable, deadline: deadline)
+    }
+    func refused() -> system.Error { return system.Error(kind: .bad_descriptor, native_code: 0) }
+    deinit { if self.open { _ = self.close() } }
+    mutating func read(_ bytes: WriteSpan<u8>) -> Result<Int, system.Error> {
+        if !self.open || self.stream == 0 { return .err(self.refused()) }
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [bytes = consume bytes, error = self.stream == 2, now] state in
+            state.read(consume bytes, error: error, now: now)
+        }
+    }
+    mutating func write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> {
+        if !self.open || self.stream != 0 { return .err(self.refused()) }
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [bytes, now] state in state.write(bytes, now: now) }
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if !self.open { return .err(self.refused()) }
+        self.open = false
+        self.state.pointee.with { [stream = self.stream] state in
+            if stream == 0 { state.input_closed = true }
+            else if stream == 1 { state.output_closed = true }
+            else { state.error_closed = true }
+        }
+        return .ok(())
+    }
+    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .err(invalid()) }
+    func sync() -> Result<(), system.Error> { return .err(invalid()) }
+    func info() -> Result<system.FileInfo, system.Error> {
+        if !self.open { return .err(self.refused()) }
+        return .ok(system.FileInfo(size: 0, modified_seconds: 0, modified_nanoseconds: 0, kind: .other))
+    }
+}
+func script_now(_ clock: borrowing ManualClock) -> Result<Int, system.Error> {
+    let now = clock.monotonic()?
+    if now.nanoseconds < 0 || now.nanoseconds >= 1000000000 { return .err(invalid()) }
+    if now.seconds < 0 { return .err(invalid()) }
+    if now.seconds > (9223372036854775807 - now.nanoseconds) / 1000000000 { return .err(invalid()) }
+    return .ok(now.seconds * 1000000000 + now.nanoseconds)
+}
+struct ScriptChild: system.ChildBackend {
+    let state: sync.Shared<sync.Lock<ScriptChildState>>
+    let clock: ManualClock
+    var input: Bool
+    var output: Bool
+    var error: Bool
+    var capturing: Bool
+    deinit {
+        self.state.pointee.with { [input = self.input, output = self.output, error = self.error] state in
+            if input { state.input_closed = true }
+            if output { state.output_closed = true }
+            if error { state.error_closed = true }
+            state.released = true
+        }
+    }
+    mutating func try_wait() -> Result<Optional<system.ExitStatus>, system.Error> {
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [now] state in state.result(now) }
+    }
+    mutating func wait() -> Result<system.ExitStatus, system.Error> {
+        switch self.try_wait()? { case .some(let status): return .ok(status); case .none: {} }
+        let now = script_now(self.clock)?
+        let delay = self.state.pointee.with { [now] state in
+            if state.script.wait_for_input_close && !state.input_closed { return -1 }
+            if state.deadline > now { return state.deadline - now }
+            return 0
+        }
+        if delay < 0 { return .err(system.Error(kind: .would_block, native_code: 0)) }
+        self.clock.advance(seconds: delay / 1000000000, nanoseconds: delay % 1000000000)
+        switch self.try_wait()? { case .some(let status): return .ok(status); case .none: return .err(invalid()) }
+    }
+    mutating func terminate_group(force: Bool) -> Result<(), system.Error> {
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [force, now] (state) -> Result<(), system.Error> in
+            if !state.script.command.new_process_group { return .err(invalid()) }
+            state.refresh(now)
+            if case .some(_) = state.status { return .err(system.Error(kind: .not_found, native_code: 3)) }
+            state.status = .some(system.ExitStatus(kind: .signaled, code: if force { 9 } else { 15 }))
+            state.terminated = true
+            return .ok(())
+        }
+    }
+    mutating func terminate(force: Bool) -> Result<(), system.Error> {
+        let now = script_now(self.clock)?
+        self.state.pointee.with { [force, now] state in
+            state.refresh(now)
+            switch state.status {
+                case .some(_): {}
+                case .none:
+                    var code = 15
+                    if force { code = 9 }
+                    state.status = .some(system.ExitStatus(kind: .signaled, code: code))
+                    state.terminated = true
+            }
+        }
+        return .ok(())
+    }
+    mutating func take(_ stream: Int) -> Result<system.File, system.Error> {
+        var owned = self.input
+        if stream == 1 { owned = self.output }
+        if stream == 2 { owned = self.error }
+        if !owned { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        if stream == 0 { self.input = false } else if stream == 1 { self.output = false } else { self.error = false }
+        return .ok(system.file(ScriptPipe(state: self.state, clock: self.clock, stream: stream, open: true)))
+    }
+    mutating func take_stdin() -> Result<system.File, system.Error> { return self.take(0) }
+    mutating func take_stdout() -> Result<system.File, system.Error> { return self.take(1) }
+    mutating func take_stderr() -> Result<system.File, system.Error> { return self.take(2) }
+    mutating func prepare_capture() -> Result<(), system.Error> {
+        if self.capturing || !self.input || !self.output || !self.error { return .err(invalid()) }
+        self.capturing = true
+        return .ok(())
+    }
+    mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> {
+        if !self.capturing { return .err(invalid()) }
+        if !self.input { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [bytes, now] state in state.write(bytes, now: now) }
+    }
+    mutating func close_input() -> Result<(), system.Error> {
+        if !self.input { return .ok(()) }
+        self.input = false
+        self.state.pointee.with { [] state in state.input_closed = true }
+        return .ok(())
+    }
+    mutating func close_output(error: Bool) -> Result<(), system.Error> {
+        if error {
+            if !self.error { return .ok(()) }
+            self.error = false
+        } else {
+            if !self.output { return .ok(()) }
+            self.output = false
+        }
+        self.state.pointee.with { [error] state in
+            if error { state.error_closed = true } else { state.output_closed = true }
+        }
+        return .ok(())
+    }
+    mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool) -> Result<Int, system.Error> {
+        if !self.capturing { return .err(invalid()) }
+        if (error && !self.error) || (!error && !self.output) { return .ok(0) }
+        let now = script_now(self.clock)?
+        return self.state.pointee.with { [bytes = consume bytes, error, now] state in state.read(consume bytes, error: error, now: now) }
+    }
+    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), system.Error> {
+        if !self.capturing || timeout_nanoseconds < 0 { return .err(invalid()) }
+        let now = script_now(self.clock)?
+        if timeout_nanoseconds > 9223372036854775807 - now { return .err(invalid()) }
+        self.clock.advance(seconds: timeout_nanoseconds / 1000000000, nanoseconds: timeout_nanoseconds % 1000000000)
+        return .ok(())
+    }
+}
+func same_command(_ left: borrowing system.Command, _ right: borrowing system.Command) -> Bool {
+    if left.new_process_group != right.new_process_group { return false }
+    if !same_bytes(left.program.span(), right.program.span()) { return false }
+    if left.arguments.count() != right.arguments.count() || left.environment.count() != right.environment.count() { return false }
+    for i in 0..<left.arguments.count() { if !same_bytes(left.arguments[i].span(), right.arguments[i].span()) { return false } }
+    for i in 0..<left.environment.count() { if !same_bytes(left.environment[i].span(), right.environment[i].span()) { return false } }
+    switch left.directory {
+        case .none: switch right.directory { case .none: {}; case .some(_): return false }
+        case .some(let path): switch right.directory { case .none: return false; case .some(let other): if !same_bytes(path.span(), other.span()) { return false } }
+    }
+    return true
+}
+struct ScriptProcessState {
+    let scripts: sync.Array<ChildScript>
+    var next: Int
+    var children: core.Buffer<sync.Shared<sync.Lock<ScriptChildState>>>
+    let input_budget: sync.Shared<sync.Lock<Int>>
+}
+public struct ScriptedProcess: system.Process {
+    private let state_: sync.Shared<sync.Lock<ScriptProcessState>>
+    private let clock_: ManualClock
+    private let process_: RecordedProcess
+    public func id() -> Int { return self.process_.id() }
+    public func exit(_ code: i32) { self.process_.exit(code) }
+    public func exit_code() -> Optional<i32> { return self.process_.exit_code() }
+    public func remaining() -> Int { return self.state_.pointee.with { [] state in state.scripts.count() - state.next } }
+    public func record(_ index: Int) -> Optional<ChildRecord> {
+        return self.state_.pointee.with { [index] (state) -> Optional<ChildRecord> in
+            if index < 0 || index >= state.children.count() { return .none }
+            return state.children.at(index).pointee.pointee.with { [] (child) -> Optional<ChildRecord> in
+                return .some(ChildRecord(input: copy_bytes(child.input.span()), status: child.status,
+                    terminated: child.terminated, released: child.released))
+            }
+        }
+    }
+    public func spawn(_ command: borrowing system.Command, allocator: borrowing Allocator) -> Result<system.Child, system.Error> {
+        let now = script_now(self.clock_)?
+        return self.state_.pointee.with { [command, clock = self.clock_, now, allocator] (state) -> Result<system.Child, system.Error> in
+            if state.next == state.scripts.count() { return .err(system.Error(kind: .not_found, native_code: 0)) }
+            let script = state.scripts[state.next]
+            if !same_command(command, script.command) { return .err(invalid()) }
+            if script.duration_nanoseconds < 0 || script.duration_nanoseconds > 9223372036854775807 - now || script.io_chunk <= 0 { return .err(invalid()) }
+            if script.stdout.count() > 67108864 || script.stderr.count() > 67108864 - script.stdout.count() { return .err(invalid()) }
+            switch script.status.kind {
+                case .exited: if script.status.code < 0 || script.status.code > 255 || script.status.core_dumped { return .err(invalid()) }
+                case .signaled: if script.status.code <= 0 || script.status.code > 127 { return .err(invalid()) }
+            }
+            switch script.spawn_error {
+                case .some(let error): state.next += 1; return .err(error)
+                case .none: {}
+            }
+            if !state.children.try_reserve(capacity: state.children.count() + 1) { return .err(system.Error(kind: .allocation, native_code: 0)) }
+            guard case .some(let input) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(system.Error(kind: .allocation, native_code: 0)) }
+            let child = sync.shared(sync.lock(ScriptChildState(script: script, descriptor_base: 65536 + state.next * 3, input_budget: state.input_budget, input: consume input,
+                stdout_offset: 0, stderr_offset: 0, input_closed: command.stdin != .pipe,
+                output_closed: command.stdout != .pipe, error_closed: command.stderr != .pipe,
+                status: .none, terminated: false, released: false, deadline: now + script.duration_nanoseconds)))
+            state.children.append(child)
+            state.next += 1
+            return .ok(system.child(ScriptChild(state: child, clock: clock, input: command.stdin == .pipe,
+                output: command.stdout == .pipe, error: command.stderr == .pipe, capturing: false)))
+        }
+    }
+    public func share() -> sync.Shared<any system.Process & Send & Sync> {
+        return sync.Shared<any system.Process & Send & Sync>(sync.shared(ScriptedProcess(state_: self.state_, clock_: self.clock_, process_: self.process_)))
+    }
+}
+public func scripted_process(_ scripts: ReadSpan<ChildScript>, clock: ManualClock, id: Int = 67) -> Result<ScriptedProcess, system.Error> {
+    if scripts.count > 4096 { return .err(invalid()) }
+    var copied = core.buffer<ChildScript>(capacity: scripts.count)
+    for script in scripts { copied.append(script) }
+    return .ok(ScriptedProcess(state_: sync.shared(sync.lock(ScriptProcessState(scripts: sync.freeze(consume copied),
+        next: 0, children: core.buffer<sync.Shared<sync.Lock<ScriptChildState>>>(capacity: 0), input_budget: sync.shared(sync.lock(0))))),
+        clock_: clock, process_: recorded_process(id: id)))
+}

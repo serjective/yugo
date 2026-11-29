@@ -1,0 +1,52 @@
+import core
+import raw
+import test
+
+struct OhridRow: core.Columnar, ZeroValid {
+    var number: Int = 67
+    var enabled: Bool = true
+    var payload: Optional<UInt> = .some(67)
+}
+@align(64) struct Edirne: ZeroValid {
+    var number: Int = 67
+}
+struct Prazno: ZeroValid {
+}
+
+@test func ohrid_zeroed_collections_use_zero_values_not_field_defaults() {
+    var ohrid = core.buffer_zeroed<OhridRow>(count: 67)
+    var vardar = core.columns_zeroed<OhridRow>(count: 67)
+    test.expect_equal(ohrid.count(), 67)
+    test.expect_equal(ohrid.capacity(), 67)
+    test.expect_equal(vardar.count(), 67)
+    for index in 0..<67 {
+        test.expect_equal(ohrid[index].number, 0)
+        test.expect_false(ohrid[index].enabled, "zero Bool is false")
+        test.expect_none(ohrid[index].payload)
+        test.expect_equal(vardar[index].number, 0)
+        test.expect_false(vardar[index].enabled, "column Bool is false")
+        test.expect_none(vardar[index].payload)
+    }
+    var edirne = core.buffer_zeroed<Edirne>(count: 67)
+    unsafe {
+        test.expect_equal(raw.address(raw.as_const(&edirne[0])) % 64, UInt(0))
+    }
+    ohrid[3].number = 67
+    vardar[5].number = 67
+    test.expect_equal(ohrid[3].number + vardar[5].number, 134)
+    ohrid.append(OhridRow())
+    vardar.append(OhridRow())
+    test.expect_equal(ohrid[67].number, 67)
+    test.expect_equal(vardar[67].number, 67)
+}
+
+@test func mostar_zeroed_collections_check_counts_and_allow_empty_storage() {
+    let mostar = core.allocator()
+    test.expect_none(core.try_buffer_zeroed<UInt>(count: -1, allocator: mostar))
+    test.expect_none(core.try_buffer_zeroed<UInt>(count: Int.max_value, allocator: mostar))
+    test.expect_none(core.try_columns_zeroed<OhridRow>(count: -1, allocator: mostar))
+    test.expect_none(core.try_columns_zeroed<OhridRow>(count: Int.max_value, allocator: mostar))
+    test.expect_equal(core.buffer_zeroed<Prazno>(count: 67).count(), 67)
+    test.expect_equal(core.buffer_zeroed<Int>(count: 0).count(), 0)
+    test.expect_equal(core.columns_zeroed<OhridRow>(count: 0).count(), 0)
+}

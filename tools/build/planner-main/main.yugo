@@ -1,0 +1,7 @@
+import build
+
+func main() -> Int {
+    var b = build.builder()
+    plan(&b)
+    return b.finish()
+}

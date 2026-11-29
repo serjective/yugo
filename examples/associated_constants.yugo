@@ -1,0 +1,13 @@
+// Type-level values, inherited defaults, and generic array shapes.
+protocol BalkanLayout {
+    const width: Int
+    const padding: Int = 7
+    const stride: Int = Self.width + Self.padding
+}
+struct Bursa: BalkanLayout { const width = 60 }
+struct Saray<L: BalkanLayout> { let bytes: [u8; L.stride] }
+func clear<L: BalkanLayout>() -> [u8; L.stride] { return [u8(0); L.stride] }
+func main() -> Int {
+    let saray = Saray<Bursa>(bytes: clear<Bursa>())
+    return Bursa.stride + Int(saray.bytes[0])
+}

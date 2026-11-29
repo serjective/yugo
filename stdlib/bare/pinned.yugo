@@ -1,0 +1,81 @@
+import builtin
+
+public struct PinnedBox<T: ?Movable, A: Heap> {
+    private var pointer_: *mut T
+    public safe static func try_new<F: ?Owned & CallOnce<(out T) -> ()>>(
+        flags: A.Flags, _ build: F) -> Result<PinnedBox<T, A>, AllocError> {
+        switch allocate_array<T, A>(1, flags: flags) {
+            case .none:
+                return .err(AllocError())
+            case .some(let pointer):
+                unsafe { (consume build)(out pointer.pointee) }
+                return .ok(PinnedBox<T, A>(pointer_: pointer))
+        }
+    }
+    public safe static func try_init<E, F: ?Owned & CallOnce<(out T) -> Result<(), E>>>(
+        flags: A.Flags, _ build: F) -> Result<PinnedBox<T, A>, PinError<E>> {
+        switch allocate_array<T, A>(1, flags: flags) {
+            case .none:
+                return .err(.allocation(AllocError()))
+            case .some(let pointer):
+                var failure: Optional<E> = .none
+                unsafe {
+                    switch (consume build)(out pointer.pointee) {
+                        case .ok(_): {}
+                        case .err(let error): failure = .some(consume error)
+                    }
+                }
+                switch consume failure {
+                    case .none:
+                        return .ok(PinnedBox<T, A>(pointer_: pointer))
+                    case .some(let error):
+                        unsafe { deallocate_array<T, A>(pointer, 1) }
+                        return .err(.failed(consume error))
+                }
+        }
+    }
+    @no_alloc public safe func get() -> Ref<T> from self {
+        unsafe {
+            return builtin.raw_anchored_ref<T, PinnedBox<T, A>>(
+                builtin.raw_as_const<T>(self.pointer_), self)
+        }
+    }
+    @no_alloc public safe mutating func get_mut() -> MutRef<T> from self {
+        unsafe {
+            return builtin.raw_anchored_mut_ref<T, PinnedBox<T, A>>(self.pointer_, &self)
+        }
+    }
+    // The value's address, stable until the box is dropped: for C code that keeps it, and
+    // raw field pointers. Writing through it must not move the value out.
+    @no_alloc public unsafe func pointer() -> *mut T {
+        return self.pointer_
+    }
+    // The value's address, which keeps the value and its block: nothing destroys them until
+    // `from_raw` makes a box again (or the program leaks them).
+    @no_alloc public safe consuming func into_raw() -> *mut T {
+        let pointer = self.pointer_
+        // Manual storage, never destroyed: the box is forgotten without its deinit.
+        var forgotten = builtin.raw_uninit<PinnedBox<T, A>>()
+        unsafe {
+            builtin.raw_initialize<PinnedBox<T, A>>(
+                builtin.raw_uninit_pointer<PinnedBox<T, A>>(&forgotten), consume self)
+        }
+        return pointer
+    }
+    // The box `into_raw` gave up `pointer` from, with the same T and A.
+    @no_alloc public unsafe static func from_raw(_ pointer: *mut T) -> PinnedBox<T, A> {
+        return PinnedBox<T, A>(pointer_: pointer)
+    }
+    deinit {
+        unsafe {
+            builtin.raw_destroy<T>(self.pointer_)
+            deallocate_array<T, A>(self.pointer_, 1)
+        }
+    }
+}
+public enum PinError<E> {
+    case allocation(AllocError)
+    case failed(E)
+}
+unsafe extension PinnedBox: Send where T: Send {}
+unsafe extension PinnedBox: Sync where T: Sync {}

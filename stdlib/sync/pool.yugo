@@ -1,0 +1,106 @@
+import builtin
+import core
+
+public struct ThreadPool {
+    let jobs: Sender<Unique<any CallOnce<() -> ()> & Send>>
+    var workers: core.Buffer<Thread<()>>
+    public func execute<F: CallOnce<() -> ()> & Send>(_ job: F) {
+        let boxed = Unique<any CallOnce<() -> ()> & Send>(core.unique(consume job))
+        switch self.jobs.send(consume boxed) {
+        case .ok(_): {}
+        case .err(_): builtin.trap("thread pool no longer accepts jobs")
+        }
+    }
+    public func threads() -> Int {
+        return self.workers.count()
+    }
+    deinit {
+        self.jobs.close()
+        var joining = true
+        while joining {
+            switch self.workers.pop() {
+            case .some(let worker): core.join(consume worker)
+            case .none: joining = false
+            }
+        }
+    }
+}
+func run_jobs(_ jobs: Receiver<Unique<any CallOnce<() -> ()> & Send>>) -> () {
+    var open = true
+    while open {
+        switch jobs.recv() {
+        case .some(let job): (consume job)()
+        case .none: open = false
+        }
+    }
+    return ()
+}
+public func thread_pool(threads: Int) -> ThreadPool {
+    var count = threads
+    if count < 1 {
+        count = 1
+    }
+    let (sender, receiver) = unbounded_channel<Unique<any CallOnce<() -> ()> & Send>>()
+    var workers = core.buffer<Thread<()>>(capacity: count)
+    for _ in 0..<count {
+        workers.append(core.spawn<Receiver<Unique<any CallOnce<() -> ()> & Send>>, ()>(
+            run_jobs, receiver.clone()))
+    }
+    return ThreadPool(jobs: consume sender, workers: consume workers)
+}
+
+public func parallel_for<T: Send, F: ?Owned & Call<(WriteSpan<T>, Int) -> ()> & Sync>(
+    _ data: WriteSpan<T>, grain: Int, threads: Int = 0, _ body: borrowing F
+) {
+    let count = data.count
+    if count == 0 { return }
+    var size = grain
+    if size < 1 { size = 1 }
+    let total = (count - 1) / size + 1
+    var workers = threads
+    if workers < 1 { workers = available_parallelism() }
+    if workers > total { workers = total }
+    // Each chunk index is claimed once, so the spans built from the first element are
+    // disjoint and inside `data`, which stays exclusively borrowed until every worker joins.
+    unsafe {
+        let first: *mut T = &data[0]
+        let chunks = ParallelChunks<T>(first: atomic(first), next: atomic(0), count: count,
+            grain: size, total: total)
+        run_workers<T, F>(chunks, workers - 1, body)
+    }
+}
+struct ParallelChunks<T> {
+    let first: Atomic<*mut T>
+    let next: Atomic<Int>
+    let count: Int
+    let grain: Int
+    let total: Int
+}
+func run_workers<T: Send, F: ?Owned & Call<(WriteSpan<T>, Int) -> ()> & Sync>(
+    _ chunks: borrowing ParallelChunks<T>, _ others: Int, _ body: borrowing F
+) {
+    if others == 0 {
+        run_chunks<T, F>(chunks, body)
+        return
+    }
+    let worker = core.scoped_spawn { [c = borrow chunks, f = borrow body] in
+        run_chunks<T, F>(c.pointee, f.pointee)
+    }
+    run_workers<T, F>(chunks, others - 1, body)
+    core.join_scoped(consume worker)
+}
+func run_chunks<T: Send, F: ?Owned & Call<(WriteSpan<T>, Int) -> ()> & Sync>(
+    _ chunks: borrowing ParallelChunks<T>, _ body: borrowing F
+) {
+    while true {
+        let index = chunks.next.fetch_add(1, ordering: .relaxed)
+        if index >= chunks.total { return }
+        let start = index * chunks.grain
+        var length = chunks.grain
+        if length > chunks.count - start { length = chunks.count - start }
+        unsafe {
+            let first = builtin.raw_offset<T>(chunks.first.load(ordering: .relaxed), start)
+            body(builtin.raw_write_span<T>(first, length), start)
+        }
+    }
+}

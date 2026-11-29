@@ -1,0 +1,140 @@
+import core
+import raw
+
+public enum StandardStream { case input; case output; case error }
+public enum TerminalApply { case now; case drain; case flush_input }
+public struct TerminalSize: core.Equatable, core.Format {
+    public let rows: Int; public let columns: Int
+    public let x_pixels: Int; public let y_pixels: Int
+}
+@repr("C") struct NativeTerminalSize { var rows: u16; var columns: u16; var x_pixels: u16; var y_pixels: u16 }
+@repr("C") struct NativeTerminalSettings {
+    var input: u64; var output: u64; var control: u64; var local: u64
+    var input_speed: u64; var output_speed: u64; var characters: [u8; 32]
+    var line: u32; var count: u32; var platform: u32; var reserved: u32
+}
+@extern("C") unsafe func _yugo_sys_standard_file(_ stream: i32) -> Int
+@extern("C") unsafe func _yugo_sys_terminal_is(_ descriptor: Int) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_size(_ descriptor: Int, _ output: *mut NativeTerminalSize) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_get(_ descriptor: Int, _ output: *mut NativeTerminalSettings) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_set(_ descriptor: Int, _ value: *NativeTerminalSettings, _ action: i32) -> i32
+
+public struct TerminalSettings {
+    private var native_: NativeTerminalSettings
+    func canonical_mask() -> u64 { if self.native_.platform == 1 { return 256 }; return 2 }
+    func signals_mask() -> u64 { if self.native_.platform == 1 { return 128 }; return 1 }
+    public func echo() -> Bool { return (self.native_.local & 8) != 0 }
+    public func canonical() -> Bool { return (self.native_.local & self.canonical_mask()) != 0 }
+    public func signals() -> Bool { return (self.native_.local & self.signals_mask()) != 0 }
+    public mutating func set_echo(_ enabled: Bool) {
+        if enabled { self.native_.local |= 8 } else { self.native_.local &= ~u64(8) }
+    }
+    public mutating func set_canonical(_ enabled: Bool) {
+        let mask = self.canonical_mask()
+        if enabled { self.native_.local |= mask } else { self.native_.local &= ~mask }
+    }
+    public mutating func set_signals(_ enabled: Bool) {
+        let mask = self.signals_mask()
+        if enabled { self.native_.local |= mask } else { self.native_.local &= ~mask }
+    }
+    // VTIME is in deciseconds and applies only to noncanonical IO.
+    public func raw(minimum_bytes: u8 = 1, timeout_deciseconds: u8 = 0) -> TerminalSettings {
+        var result = self
+        if self.native_.platform == 1 {
+            result.native_.input &= ~u64(0x3eb)
+            result.native_.control = (result.native_.control & ~u64(0x1300)) | 0x300
+            result.native_.local &= ~u64(0x598)
+            result.native_.characters[16] = minimum_bytes
+            result.native_.characters[17] = timeout_deciseconds
+        } else {
+            result.native_.input &= ~u64(0x5eb)
+            result.native_.control = (result.native_.control & ~u64(0x130)) | 0x30
+            result.native_.local &= ~u64(0x804b)
+            result.native_.characters[6] = minimum_bytes
+            result.native_.characters[5] = timeout_deciseconds
+        }
+        result.native_.output &= ~u64(1)
+        return result
+    }
+}
+public func virtual_terminal_settings() -> TerminalSettings {
+    var native = NativeTerminalSettings(input: 0x500, output: 1, control: 0x30, local: 0x800b,
+        input_speed: 0, output_speed: 0, characters: [0; 32], line: 0, count: 19, platform: 2, reserved: 0)
+    native.characters[6] = 1
+    return TerminalSettings(native_: native)
+}
+func standard_code(_ stream: StandardStream) -> i32 {
+    switch stream { case .input: return 0; case .output: return 1; case .error: return 2 }
+}
+func terminal_action(_ action: TerminalApply) -> i32 {
+    switch action { case .now: return 0; case .drain: return 1; case .flush_input: return 2 }
+}
+func native_standard(_ stream: StandardStream, allocator: borrowing Allocator) -> Result<File, Error> {
+    // Allocate before duplicating so failure cannot leak a descriptor.
+    guard case .ok(var owner) = core.try_unique(Descriptor(descriptor: -1), allocator: allocator)
+    else { return .err(allocation()) }
+    unsafe { owner.pointee.descriptor = amount(_yugo_sys_standard_file(standard_code(stream)))? }
+    return .ok(file_from_owner(Unique<any FileBackend & Send>(consume owner)))
+}
+func native_terminal_size(_ descriptor: Int) -> Result<TerminalSize, Error> {
+    var value = NativeTerminalSize(rows: 0, columns: 0, x_pixels: 0, y_pixels: 0)
+    unsafe { status(_yugo_sys_terminal_size(descriptor, &value))? }
+    return .ok(TerminalSize(rows: Int(value.rows), columns: Int(value.columns),
+        x_pixels: Int(value.x_pixels), y_pixels: Int(value.y_pixels)))
+}
+func native_terminal_settings(_ descriptor: Int) -> Result<TerminalSettings, Error> {
+    var value = virtual_terminal_settings()
+    unsafe { status(_yugo_sys_terminal_get(descriptor, &value.native_))? }
+    return .ok(value)
+}
+func native_set_terminal(_ descriptor: Int, _ value: borrowing TerminalSettings, _ action: TerminalApply) -> Result<(), Error> {
+    unsafe { return status(_yugo_sys_terminal_set(descriptor, &value.native_, terminal_action(action))) }
+}
+
+public struct RawTerminal {
+    private var file_: Optional<File>
+    private let saved_: TerminalSettings
+    private var active_: Bool
+    public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        guard case .some(let file) = inout self.file_ else { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        return file.pointee.read(consume destination)
+    }
+    public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
+        guard case .some(let file) = inout self.file_ else { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        return file.pointee.write(source)
+    }
+    public func size() -> Result<TerminalSize, Error> {
+        guard case .some(let file) = borrow self.file_ else { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+        return file.pointee.terminal_size()
+    }
+    // Successful restoration is idempotent. An error leaves the guard active so
+    // the caller can retry; dropping it makes one best-effort immediate attempt.
+    public mutating func restore() -> Result<(), Error> {
+        if self.active_ {
+            guard case .some(let file) = inout self.file_ else { return .err(Error(kind: .bad_descriptor, native_code: 0)) }
+            file.pointee.set_terminal_settings(self.saved_)?
+            self.active_ = false
+        }
+        return .ok(())
+    }
+    public mutating func release() -> Result<File, Error> {
+        self.restore()?
+        switch core.replace(&self.file_, .none) {
+            case .some(let file): return .ok(consume file)
+            case .none: return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+    }
+    deinit { _ = self.restore() }
+}
+func raw_terminal(_ source: File, minimum_bytes: u8, timeout_deciseconds: u8) -> Result<RawTerminal, Error> {
+    var file = consume source
+    let saved = file.terminal_settings()?
+    let raw = saved.raw(minimum_bytes: minimum_bytes, timeout_deciseconds: timeout_deciseconds)
+    switch file.set_terminal_settings(raw) {
+        case .ok(_): {}
+        case .err(let failure):
+            _ = file.set_terminal_settings(saved)
+            return .err(failure)
+    }
+    return .ok(RawTerminal(file_: .some(consume file), saved_: saved, active_: true))
+}

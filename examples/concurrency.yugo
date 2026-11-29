@@ -1,0 +1,20 @@
+import core
+import sync
+
+func increment(_ counter: sync.Shared<Mutex<Int>>) -> Int {
+    for _ in 0..<1000 {
+        let access = core.lock_mutex<Int>(counter.pointee)
+        access.pointee += 1
+    }
+    return 1
+}
+func main() -> Int {
+    let counter = sync.shared<Mutex<Int>>(core.mutex<Int>(0))
+    let first = core.spawn<sync.Shared<Mutex<Int>>, Int>(increment, counter)
+    let second = core.spawn<sync.Shared<Mutex<Int>>, Int>(increment, counter)
+    assert(core.join<Int>(consume first) + core.join<Int>(consume second) == 2)
+    let access = core.lock_mutex<Int>(counter.pointee)
+    assert(access.pointee == 2000)
+    print(access.pointee)
+    return 0
+}

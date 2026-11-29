@@ -1,0 +1,31 @@
+[package]
+name = "danube"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["danube.decode", "danube.decode_span", "danube.decode_window"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+  { theorem = "Proofs:Danube.decode_refines", goal = "Goals:Danube.DecodeRefines", digest = "204e92b474ab1299678a8bfc4b544501f89c0e4442f1dfca001d307a71d9323e" },
+  { theorem = "SpanProofs:Danube.decode_span_refines", goal = "Goals:Danube.DecodeSpanRefines", digest = "d4b31833c041d602b862551f99da4340a1cd792ffefe3148122723b53ae93f1f" },
+  { theorem = "SpanProofs:Danube.decode_window_refines", goal = "Goals:Danube.DecodeWindowRefines", digest = "7bd728b2339f067fbf144f86d2cccc6a2747158f7b88b38161b0766acee57c34" },
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+  { theorem = "Proofs:decode_refines", goal = "Goals:decode_refines_goal", digest = "1cba8b7a1fc83287dec15f02fc4602961271b01b6a86ccedda30e40b3bb591ae" },
+  { theorem = "SpanProofs:decode_span_refines", goal = "Goals:decode_span_refines_goal", digest = "aa1b22e05a36f21badab14fb8c4270721c798fc4d6b4fcec0cee92be6029405d" },
+  { theorem = "SpanProofs:decode_window_refines", goal = "Goals:decode_window_refines_goal", digest = "66698649f1f7809a43f5555e1365ca1875b340109a2b12f90d04779254a14756" },
+]

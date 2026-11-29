@@ -1,0 +1,60 @@
+import core
+import test
+import text
+
+func cijeli(_ value: StaticString) -> Result<Int, text.Error> {
+    return text.parse_integer<Int>(text.literal(value))
+}
+
+@test func parse_integer_accepts_signs_and_digits() {
+    test.expect_equal(test.expect_ok(cijeli("67")), 67)
+    test.expect_equal(test.expect_ok(cijeli("+67")), 67)
+    test.expect_equal(test.expect_ok(cijeli("-67")), -67)
+    test.expect_equal(test.expect_ok(cijeli("0")), 0)
+    test.expect_equal(test.expect_ok(cijeli("-9223372036854775808")), Int.min_value)
+    test.expect_equal(test.expect_ok(cijeli("9223372036854775807")), Int.max_value)
+    test.expect_equal(test.expect_ok(text.parse_integer<u8>(text.literal("255"))), u8(255))
+    test.expect_equal(test.expect_ok(text.parse_integer<i8>(text.literal("-128"))), i8(-128))
+}
+@test func parse_integer_reports_where_it_failed() {
+    test.expect_equal(test.expect_err(cijeli("")), text.Error(kind: .invalid_integer, offset: 0))
+    test.expect_equal(test.expect_err(cijeli("-")), text.Error(kind: .invalid_integer, offset: 1))
+    test.expect_equal(test.expect_err(cijeli("6x7")), text.Error(kind: .invalid_integer, offset: 1))
+    test.expect_equal(test.expect_err(cijeli(" 67")), text.Error(kind: .invalid_integer, offset: 0))
+    test.expect_equal(test.expect_err(cijeli("9223372036854775808")), text.Error(kind: .overflow, offset: 18))
+    test.expect_equal(test.expect_err(text.parse_integer<u8>(text.literal("256"))),
+        text.Error(kind: .overflow, offset: 2))
+    test.expect_equal(test.expect_err(text.parse_integer<u8>(text.literal("-1"))),
+        text.Error(kind: .invalid_integer, offset: 0))
+}
+@test func parse_floats_accept_decimal_and_special_text() {
+    test.expect_near(test.expect_ok(text.parse_f64(text.literal("6.7e1"))), 67.0, tolerance: 0.0)
+    test.expect_near(test.expect_ok(text.parse_f64(text.literal("-0.5"))), -0.5, tolerance: 0.0)
+    test.expect_true(test.expect_ok(text.parse_f64(text.literal("inf"))) > 1.0e308, "inf")
+    test.expect_true(test.expect_ok(text.parse_f64(text.literal("nan"))).is_nan(), "nan")
+    test.expect_near(f64(test.expect_ok(text.parse_f32(text.literal("67.25")))), 67.25, tolerance: 0.0)
+    test.expect_equal(test.expect_err(text.parse_f64(text.literal("six"))),
+        text.Error(kind: .invalid_float, offset: 0))
+    test.expect_equal(test.expect_err(text.parse_f32(text.literal(""))).kind, text.ErrorKind.invalid_float)
+}
+@test func parse_sixteen_bit_floats_round_once() {
+    test.expect_near(f64(test.expect_ok(text.parse_f16(text.literal("67.25")))), 67.25, tolerance: 0.0)
+    test.expect_near(f64(test.expect_ok(text.parse_bf16(text.literal("67.25")))), 67.0, tolerance: 0.0)
+    test.expect_near(f64(test.expect_ok(text.parse_f16(text.literal("-6.7e-5")))),
+        -0.0000669956207275390625, tolerance: 0.0)
+    test.expect_equal(test.expect_err(text.parse_bf16(text.literal("bf16"))).kind,
+        text.ErrorKind.invalid_float)
+}
+@test func format_builds_a_string() {
+    let ispis = test.expect_ok(text.format("Niš \(67) \(true)", allocator: core.system_allocator()))
+    test.expect_equal(ispis, test.expect_ok(text.string("Niš 67 true")))
+    let arena = core.arena(capacity: 64)
+    test.expect_equal(test.expect_err(text.format(67, allocator: core.arena_allocator(arena))).kind,
+        text.ErrorKind.allocation)
+}
+@test func append_bool_writes_the_word() {
+    var tekst = test.expect_ok(text.mutable_string(capacity: 0))
+    let _ = test.expect_ok(text.append_bool(&tekst, false))
+    let _ = test.expect_ok(text.append_bool(&tekst, true))
+    test.expect_true(text.equal(tekst.view(), text.literal("falsetrue")), "both words")
+}

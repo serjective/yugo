@@ -1,0 +1,14 @@
+import core
+import json
+import text
+
+func belgrade_check(_ belgrade: json.Document) -> Result<Int, json.Diagnostic> {
+    var ankara = belgrade.root().members()?
+    guard let prvi = ankara.next() else { return .ok(0) }
+    let kljuc = prvi.key()
+    drop(ankara)
+    drop(belgrade)
+    return .ok(text.byte_count(kljuc))
+}
+
+func main() {}

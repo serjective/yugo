@@ -1,0 +1,83 @@
+// Color conversion with vectors and matrices: 8-bit sRGB pixels to linear
+// light, to YCbCr with a matrix product (`m @ v`), back through the inverse matrix and the
+// inverse curve, and rounded to 8 bits again. The curves use simd.select and math.pow on
+// whole vectors. The CPU runs the same function, so both give the same bits. Run natively, or
+// with `yugoc --interpret` in the GPU simulator; both print the same.
+import core
+import gpu
+import math
+import simd
+
+typealias Pixel = simd.Vector<u8, 4>
+typealias Rgb = simd.Vector<f32, 3>
+typealias Transform = simd.Matrix<f32, 3, 3>
+
+// The sRGB transfer curve and its inverse, lane by lane.
+func to_linear(_ c: Rgb) -> Rgb {
+    return simd.select(simd.lanes_less_equal(c, [0.04045; 3]), c / 12.92,
+        math.pow((c + [0.055; 3]) / 1.055, [2.4; 3]))
+}
+func to_srgb(_ c: Rgb) -> Rgb {
+    return simd.select(simd.lanes_less_equal(c, [0.0031308; 3]), c * 12.92,
+        math.pow(c, [1.0 / 2.4; 3]) * 1.055 - [0.055; 3])
+}
+// A pixel there and back: alpha passes through.
+func round_trip(_ p: Pixel, _ forward: Transform, _ inverse: Transform) -> Pixel {
+    let rgb: Rgb = [f32(p.r), f32(p.g), f32(p.b)]
+    let ycbcr = forward @ to_linear(rgb / 255.0)
+    let back = to_srgb(simd.lanes_clamp(inverse @ ycbcr, lower: [0; 3], upper: [1; 3]))
+    let scaled = core.floor(back * 255.0 + [0.5; 3])
+    return [u8(scaled.r), u8(scaled.g), u8(scaled.b), p.a]
+}
+
+@kernel
+func izmir_color(_ t: gpu.ThreadInfo, _ pixels: ReadSpan<Pixel>, _ forward: Transform,
+    _ inverse: Transform, _ out: gpu.GridWrite<Pixel>) {
+    out.write(t.global_index, round_trip(pixels[Int(t.global_index.value)], forward, inverse))
+}
+
+func hash(_ pixels: ReadSpan<Pixel>) -> u64 {
+    var h: u64 = 14695981039346656037
+    for i in 0..<pixels.count {
+        for c in 0..<4 { h = (h ^ u64(pixels[i][c])) &* 1099511628211 }
+    }
+    return h
+}
+
+func bursa() -> Result<Int, gpu.Error> {
+    // BT.601 YCbCr, columns first (column c holds R's, G's and B's contribution), and its
+    // inverse.
+    let forward = Transform(columns: [[0.299, -0.168736, 0.5], [0.587, -0.331264, -0.418688],
+        [0.114, 0.5, -0.081312]])
+    let inverse = Transform(columns: [[1.0, 1.0, 1.0], [0.0, -0.344136, 1.772],
+        [1.402, -0.714136, 0.0]])
+    let count = 48
+    let device = gpu.Device.system()?
+    var pixels = device.buffer<Pixel>(count: count)?
+    var out = device.buffer<Pixel>(count: count)?
+    let w = pixels.write()
+    for i in 0..<count {
+        w[i] = [u8(i * 67 % 256), u8(i * 29 % 256), u8(255 - i * 5), u8(i)]
+    }
+    device.run(izmir_color, grid: (count, 1, 1), group: (16, 1, 1),
+        (pixels.read(), forward, inverse, out.write()))?
+    var same = true
+    var changed = 0
+    for i in 0..<count {
+        let cpu = round_trip(pixels.read()[i], forward, inverse)
+        let gpu_pixel = out.read()[i]
+        same = same && cpu == gpu_pixel
+        if gpu_pixel != pixels.read()[i] { changed += 1 }
+    }
+    print(hash(out.read()))
+    print(same)
+    print(changed)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch bursa() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

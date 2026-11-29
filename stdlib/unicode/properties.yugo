@@ -1,0 +1,59 @@
+import core
+import text
+
+public func version() -> StaticString { return "17.0.0" }
+func word16(_ data: ReadSpan<u8>, _ offset: Int) -> Int { return Int(data[offset]) + Int(data[offset + 1]) * 256 }
+func word32(_ data: ReadSpan<u8>, _ offset: Int) -> Int { return word16(data, offset) + word16(data, offset + 2) * 65536 }
+struct Properties { let combining: Int; let grapheme: Int; let indic: Int; let pictographic: Bool }
+func properties(_ scalar: u32) -> Properties {
+    if scalar < 0x80 {
+        var g = 0
+        if scalar == 0x0D { g = 1 } else if scalar == 0x0A { g = 2 }
+        else if scalar < 0x20 || scalar == 0x7F { g = 3 }
+        return Properties(combining: 0, grapheme: g, indic: 0, pictographic: false)
+    }
+    let directory = property_index()
+    let pages = property_pages()
+    let page = word16(core.static_bytes(directory), Int(scalar) / 256 * 2)
+    let offset = page * 768 + Int(scalar) % 256 * 3
+    let data = core.static_bytes(pages)
+    return Properties(combining: Int(data[offset]), grapheme: Int(data[offset + 1]), indic: Int(data[offset + 2]) >> 1, pictographic: (data[offset + 2] & 1) != 0)
+}
+struct Mapping { let start: Int; let count: Int }
+func lookup(_ table: StaticBytes, _ scalar: u32) -> Mapping {
+    let data = core.static_bytes(table)
+    var low = 0
+    var high = data.count / 9
+    while low < high {
+        let middle = low + (high - low) / 2
+        let key = word32(data, middle * 9)
+        if key < Int(scalar) { low = middle + 1 } else { high = middle }
+    }
+    if low == data.count / 9 || word32(data, low * 9) != Int(scalar) { return Mapping(start: 0, count: 0) }
+    return Mapping(start: word32(data, low * 9 + 4), count: Int(data[low * 9 + 8]))
+}
+func mapped_scalar(_ offset: Int) -> u32 {
+    let pool = mapping_scalars()
+    return u32(word32(core.static_bytes(pool), offset * 4))
+}
+func allocation_error() -> text.Error { return text.Error(kind: .allocation, offset: 0) }
+func push<T>(_ buffer: inout core.Buffer<T>, _ value: T) -> Result<(), text.Error> {
+    switch buffer.try_append(consume value) {
+    case .ok(_): return .ok(())
+    case .err(_): return .err(allocation_error())
+    }
+}
+func filled<T: Copyable>(_ count: Int, _ value: T, _ allocator: borrowing Allocator) -> Result<core.Buffer<T>, text.Error> {
+    switch core.try_buffer<T>(capacity: count, allocator: allocator) {
+    case .none: return .err(allocation_error())
+    case .some(var buffer):
+        if !core.try_resize_buffer<T>(&buffer, count: count, fill: value) { return .err(allocation_error()) }
+        return .ok(consume buffer)
+    }
+}
+func append_bounded(_ output: inout text.MutableString, _ scalar: u32, _ limit: Int) -> Result<(), text.Error> {
+    var length = 1
+    if scalar >= 0x10000 { length = 4 } else if scalar >= 0x800 { length = 3 } else if scalar >= 0x80 { length = 2 }
+    if length > limit - output.byte_count() { return .err(text.Error(kind: .limit, offset: output.byte_count())) }
+    return output.append_scalar(Char(scalar))
+}

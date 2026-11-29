@@ -1,0 +1,100 @@
+// Layer normalization of every row of a matrix on the GPU: y = (x - mean) / sqrt(variance +
+// epsilon) * gamma + beta, one group of 256 threads per row. Two passes in f32:
+// the mean, then the variance around it, each summed with gpu.group_sum (every thread adds its
+// own columns in order, the group combines them in a fixed tree). The square root and the
+// division are precise, so every run and the simulator compute the same bits.
+//
+// Prints a hash of the output's bits, the largest error against an f64 layer norm on the CPU,
+// and whether that is within 1e-5. Run natively, or with
+// `yugoc --interpret --steps 20000000 examples/gpu_layernorm.yugo` in the GPU simulator.
+import core
+import gpu
+
+const rows = 4
+const columns = 300
+const epsilon: f32 = 0.00001
+
+@kernel
+func skopje_norm(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ gamma: ReadSpan<f32>,
+    _ beta: ReadSpan<f32>, _ y: gpu.UnsafeGridWrite<f32>, _ width: Int,
+    _ scratch: gpu.GroupWrite<f32, 256>) {
+    let start = Int(t.group_index.value) * width
+    let threads = Int(t.local_index.count)
+    var partial: f32 = 0.0
+    var c = Int(t.local_index.value)
+    while c < width {
+        partial = partial + x[start + c]
+        c += threads
+    }
+    let (total, back) = gpu.group_sum(partial, consume scratch, t)
+    let mean = total / f32(width)
+    var squares: f32 = 0.0
+    c = Int(t.local_index.value)
+    while c < width {
+        let d = x[start + c] - mean
+        squares = squares + d * d
+        c += threads
+    }
+    let (spread, _) = gpu.group_sum(squares, consume back, t)
+    let one: f32 = 1.0
+    let scale = one / core.sqrt(spread / f32(width) + epsilon)
+    c = Int(t.local_index.value)
+    while c < width {
+        // Each element is written once, by the thread that owns its column.
+        unsafe { y.write(start + c, (x[start + c] - mean) * scale * gamma[c] + beta[c]) }
+        c += threads
+    }
+}
+
+func input(_ i: Int) -> f32 { return f32((i * 37 + 11) % 97) / 16.0 - 2.5 }
+func check(_ y: ReadSpan<f32>, _ gamma: ReadSpan<f32>, _ beta: ReadSpan<f32>, _ row: Int) -> f64 {
+    var total: f64 = 0.0
+    for c in 0..<columns { total = total + f64(input(row * columns + c)) }
+    let mean = total / f64(columns)
+    var spread: f64 = 0.0
+    for c in 0..<columns {
+        let d = f64(input(row * columns + c)) - mean
+        spread = spread + d * d
+    }
+    let scale = 1.0 / core.sqrt(spread / f64(columns) + f64(epsilon))
+    var worst: f64 = 0.0
+    for c in 0..<columns {
+        let exact = (f64(input(row * columns + c)) - mean) * scale * f64(gamma[c]) + f64(beta[c])
+        worst = core.maximum(worst, core.abs(f64(y[row * columns + c]) - exact))
+    }
+    return worst
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var x = device.buffer<f32>(count: rows * columns)?
+    var gamma = device.buffer<f32>(count: columns)?
+    var beta = device.buffer<f32>(count: columns)?
+    var y = device.buffer<f32>(count: rows * columns)?
+    let w = x.write()
+    for i in 0..<rows * columns { w[i] = input(i) }
+    let g = gamma.write()
+    let b = beta.write()
+    for c in 0..<columns {
+        g[c] = 1.0 + f32(c % 5) / 8.0
+        b[c] = f32(c % 3) / 4.0 - 0.25
+    }
+    device.run(skopje_norm, grid: (rows * 256, 1, 1), group: (256, 1, 1),
+        (x.read(), gamma.read(), beta.read(), y.write(), columns))?
+    let r = y.read()
+    var hash: u64 = 0
+    for i in 0..<rows * columns { hash = (hash * 31 + u64(core.bit_pattern32(r[i]))) % 1000000007 }
+    var worst: f64 = 0.0
+    for row in 0..<rows { worst = core.maximum(worst, check(r, gamma.read(), beta.read(), row)) }
+    print(hash)
+    print(worst)
+    print(worst < 0.00001)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch skopje() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

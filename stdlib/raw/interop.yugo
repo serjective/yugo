@@ -1,0 +1,40 @@
+import builtin
+
+func allocator_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    return builtin.raw_allocator_allocate(context, size, alignment)
+}
+func allocator_deallocate(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    builtin.raw_allocator_deallocate(context, pointer, size, alignment)
+}
+// Nonretaining. The managed allocator must outlive the descriptor and all blocks.
+public func borrow_allocator(_ allocator: borrowing Allocator) -> AllocatorRef {
+    return AllocatorRef(context: builtin.raw_allocator_borrow(allocator), allocate: allocator_allocate, deallocate: allocator_deallocate)
+}
+// Success transfers context to the managed handle. Failure leaves it owned by
+// the caller. All callbacks must meet the managed allocator's thread-safe contract.
+public func adopt_allocator(_ allocator: AllocatorRef, destroy: unsafe (*mut Void) -> Void) -> Optional<Allocator> {
+    return builtin.make_allocator(allocator.context, allocator.allocate, allocator.deallocate, destroy)
+}
+public safe func detach_unique<T>(_ owner: Unique<T>) -> Manual<Unique<T>> { return manual<Unique<T>>(consume owner) }
+public safe func adopt_unique<T>(_ token: Manual<Unique<T>>) -> Unique<T> { return take_manual<Unique<T>>(consume token) }
+public safe func release_unique<T>(_ token: Manual<Unique<T>>) { destroy_manual<Unique<T>>(consume token) }
+public safe func detach_shared<T>(_ owner: Shared<T>) -> Manual<Shared<T>> { return manual<Shared<T>>(consume owner) }
+public safe func adopt_shared<T>(_ token: Manual<Shared<T>>) -> Shared<T> { return take_manual<Shared<T>>(consume token) }
+public safe func release_shared<T>(_ token: Manual<Shared<T>>) { destroy_manual<Shared<T>>(consume token) }
+public safe func retain_shared<T>(_ token: borrowing Manual<Shared<T>>) -> Manual<Shared<T>> { return builtin.raw_manual_copy<Shared<T>>(token) }
+// The same tokens for `sync.Shared<T>`: these may be retained and released on any thread.
+public safe func detach_sync_shared<T>(_ owner: AtomicShared<T>) -> Manual<AtomicShared<T>> { return manual<AtomicShared<T>>(consume owner) }
+public safe func adopt_sync_shared<T>(_ token: Manual<AtomicShared<T>>) -> AtomicShared<T> { return take_manual<AtomicShared<T>>(consume token) }
+public safe func release_sync_shared<T>(_ token: Manual<AtomicShared<T>>) { destroy_manual<AtomicShared<T>>(consume token) }
+public safe func retain_sync_shared<T>(_ token: borrowing Manual<AtomicShared<T>>) -> Manual<AtomicShared<T>> { return builtin.raw_manual_copy<AtomicShared<T>>(token) }
+
+// Raw-input contracts leave storage validity to the caller. The anchored forms
+// additionally attach the result to an explicit borrow that the loan pass sees.
+public func ref<T>(_ pointer: *T) -> Ref<T> from pointer { return builtin.raw_ref<T>(pointer) }
+public func mut_ref<T>(_ pointer: *mut T) -> MutRef<T> from pointer { return builtin.raw_mut_ref<T>(pointer) }
+public func read_span<T>(_ pointer: *T, count: Int) -> ReadSpan<T> from pointer { return builtin.raw_read_span<T>(pointer, count) }
+public func write_span<T>(_ pointer: *mut T, count: Int) -> WriteSpan<T> from pointer { return builtin.raw_write_span<T>(pointer, count) }
+public func anchored_ref<T, A>(_ pointer: *T, anchor: borrowing A) -> Ref<T> from anchor { return builtin.raw_anchored_ref<T, A>(pointer, anchor) }
+public func anchored_mut_ref<T, A>(_ pointer: *mut T, anchor: inout A) -> MutRef<T> from anchor { return builtin.raw_anchored_mut_ref<T, A>(pointer, &anchor) }
+public func anchored_read_span<T, A>(_ pointer: *T, anchor: borrowing A, count: Int) -> ReadSpan<T> from anchor { return builtin.raw_anchored_read_span<T, A>(pointer, anchor, count) }
+public func anchored_write_span<T, A>(_ pointer: *mut T, anchor: inout A, count: Int) -> WriteSpan<T> from anchor { return builtin.raw_anchored_write_span<T, A>(pointer, &anchor, count) }

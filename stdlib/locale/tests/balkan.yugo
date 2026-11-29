@@ -1,0 +1,137 @@
+import core
+import locale
+import text
+import time
+import test
+
+func sarajevo_text(_ balkan: borrowing text.String, _ expected: StaticString) {
+    test.expect_true(text.equal(balkan.view(), text.literal(expected)), "Balkan locale text matches")
+}
+
+@test func sarajevo_country_and_language_aliases_are_explicit() {
+    let balkan_names: [StaticString; 16] = ["sr", "sr-RS", "sr-Cyrl-RS", "sr-Latn-RS",
+        "bs", "bs-BA", "bs-Latn-BA", "bs-Cyrl-BA", "HR-hr", "sl-SI", "mk-MK",
+        "sr-ME", "cnr", "CNR-me", "sq-AL", "ro-RO"]
+    let balkan_canonical: [StaticString; 16] = ["sr-Cyrl", "sr-Cyrl", "sr-Cyrl", "sr-Latn",
+        "bs-Latn", "bs-Latn", "bs-Latn", "bs-Cyrl", "hr", "sl", "mk",
+        "sr-Latn-ME", "sr-Latn-ME", "sr-Latn-ME", "sq", "ro"]
+    for sarajevo in 0..<16 {
+        let mostar = test.expect_ok(locale.named(balkan_names[sarajevo]))
+        test.expect_equal(mostar.name(), balkan_canonical[sarajevo])
+        test.expect_true(mostar == test.expect_ok(locale.named(balkan_canonical[sarajevo])), "alias keeps locale identity")
+    }
+    for tirana in ["sq-XX", "ro-MD", "bs_Latn", "sl-SI-u-nu-latn", "hr-HR-extra", ""] {
+        test.expect_equal(test.expect_err(locale.named(tirana)).kind, locale.ErrorKind.unsupported_locale)
+    }
+}
+
+struct BalkanFormatSample {
+    let name: StaticString
+    let code: StaticString
+    let currency: StaticString
+    let date: StaticString
+}
+
+@test func balkan_locales_format_local_currency_and_full_dates() {
+    let balkan_samples = [
+        BalkanFormatSample(name: "bs-Latn", code: "BAM", currency: "67,12\u{A0}KM", date: "petak, 16. oktobar 2026."),
+        BalkanFormatSample(name: "bs-Cyrl", code: "BAM", currency: "67,12\u{A0}КМ", date: "петак, 16. октобар 2026."),
+        BalkanFormatSample(name: "hr", code: "EUR", currency: "67,12\u{A0}€", date: "petak, 16. listopada 2026."),
+        BalkanFormatSample(name: "sl", code: "EUR", currency: "67,12\u{A0}€", date: "petek, 16. oktober 2026"),
+        BalkanFormatSample(name: "mk", code: "MKD", currency: "67,12\u{A0}ден.", date: "петок, 16 октомври 2026\u{202F}г."),
+        BalkanFormatSample(name: "sr-Cyrl-ME", code: "EUR", currency: "67,12\u{A0}€", date: "петак, 16. октобар 2026."),
+        BalkanFormatSample(name: "sr-Latn-ME", code: "EUR", currency: "67,12\u{A0}€", date: "petak, 16. oktobar 2026."),
+        BalkanFormatSample(name: "sq", code: "ALL", currency: "67\u{A0}Lekë", date: "e premte, 16 tetor 2026"),
+        BalkanFormatSample(name: "ro", code: "RON", currency: "67,12\u{A0}RON", date: "vineri, 16 octombrie 2026")
+    ]
+    let skopje_date = test.expect_ok(time.date(year: 2026, month: 10, day: 16))
+    for sarajevo in balkan_samples {
+        let mostar = test.expect_ok(locale.named(sarajevo.name))
+        sarajevo_text(test.expect_ok(mostar.format_currency(67.125, code: sarajevo.code,
+            max_bytes: 100, allocator: core.allocator())), sarajevo.currency)
+        sarajevo_text(test.expect_ok(mostar.format_date(skopje_date, style: .full,
+            max_bytes: 100, allocator: core.allocator())), sarajevo.date)
+        test.expect_equal(test.expect_err(mostar.format_date(skopje_date, style: .full,
+            max_bytes: 1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+        let tirana_letters = "i čćđšž ѓќ çë ăâîșț"
+        sarajevo_text(test.expect_ok(mostar.upper(text.literal(tirana_letters),
+            max_bytes: 100, allocator: core.allocator())), "I ČĆĐŠŽ ЃЌ ÇË ĂÂÎȘȚ")
+    }
+}
+
+@test func ljubljana_and_tirana_group_only_at_five_digits() {
+    for balkan_name in ["sl", "sq"] {
+        let tirana = test.expect_ok(locale.named(balkan_name))
+        sarajevo_text(test.expect_ok(tirana.format_integer(9999, max_bytes: 67, allocator: core.allocator())), "9999")
+        sarajevo_text(test.expect_ok(tirana.format_number(1234.5, max_bytes: 67, allocator: core.allocator())), "1234,5")
+        sarajevo_text(test.expect_ok(tirana.format_integer(10000, grouping: false, max_bytes: 67, allocator: core.allocator())), "10000")
+    }
+    let ljubljana = test.expect_ok(locale.named("sl"))
+    sarajevo_text(test.expect_ok(ljubljana.format_integer(10000, max_bytes: 67, allocator: core.allocator())), "10.000")
+    sarajevo_text(test.expect_ok(ljubljana.format_number(-9999.9995, max_fraction: 2, max_bytes: 67, allocator: core.allocator())), "−10.000")
+    let tirana = test.expect_ok(locale.named("sq"))
+    sarajevo_text(test.expect_ok(tirana.format_integer(10000, max_bytes: 67, allocator: core.allocator())), "10\u{A0}000")
+    let zagreb = test.expect_ok(locale.named("hr"))
+    sarajevo_text(test.expect_ok(zagreb.format_integer(-1234, max_bytes: 67, allocator: core.allocator())), "−1.234")
+    let bucuresti = test.expect_ok(locale.named("ro"))
+    sarajevo_text(test.expect_ok(bucuresti.format_number(1234.5, max_bytes: 67, allocator: core.allocator())), "1.234,5")
+}
+
+@test func ljubljana_and_zagreb_offsets_preserve_cldr_literals() {
+    let balkan_clock = test.expect_ok(time.time_of_day(hour: 14, minute: 5, second: 9))
+    let balkan_offset = test.expect_ok(time.utc_offset(seconds: -19867))
+    let ljubljana = test.expect_ok(locale.named("sl"))
+    sarajevo_text(test.expect_ok(ljubljana.format_time(balkan_clock, style: .full, offset: .some(balkan_offset),
+        max_bytes: 100, allocator: core.allocator())), "14:05:09 GMT -05.31.07")
+    let zagreb = test.expect_ok(locale.named("hr"))
+    sarajevo_text(test.expect_ok(zagreb.format_time(balkan_clock, style: .long, offset: .some(balkan_offset),
+        max_bytes: 100, allocator: core.allocator())), "14:05:09 GMT -5:31:07")
+    let sarajevo = test.expect_ok(locale.named("bs-Latn"))
+    sarajevo_text(test.expect_ok(sarajevo.format_time(balkan_clock, style: .long, offset: .some(balkan_offset),
+        max_bytes: 100, allocator: core.allocator())), "14:05:09 GMT  -5:31:07")
+    test.expect_equal(test.expect_err(ljubljana.format_time(balkan_clock, style: .long,
+        max_bytes: 100, allocator: core.allocator())).kind, locale.ErrorKind.invalid_option)
+}
+
+func balkan_order(_ name: StaticString, _ left: StaticString, _ right: StaticString, _ expected: core.Ordering) {
+    let sarajevo = test.expect_ok(locale.named(name)).collator()
+    test.expect_equal(test.expect_ok(sarajevo.compare(text.literal(left), text.literal(right),
+        max_bytes: 1024, allocator: core.allocator())), expected)
+}
+
+@test func sarajevo_zagreb_and_podgorica_share_script_tailoring() {
+    for sarajevo in ["bs-Latn", "hr", "sr-Latn-ME"] {
+        balkan_order(sarajevo, "č", "ć", .less)
+        balkan_order(sarajevo, "dž", "đ", .less)
+        balkan_order(sarajevo, "lz", "lj", .less)
+        balkan_order(sarajevo, "nz", "nj", .less)
+        balkan_order(sarajevo, "а", "α", .less)
+    }
+    for podgorica in ["bs-Cyrl", "sr-Cyrl-ME"] {
+        balkan_order(podgorica, "я", "a", .less)
+        balkan_order(podgorica, "и\u{306}", "й", .equal)
+    }
+    balkan_order("sl", "č", "ć", .less)
+    balkan_order("sl", "lj", "lz", .less)
+}
+
+@test func skopje_tirana_and_bucuresti_have_distinct_alphabets() {
+    balkan_order("mk", "д", "ѓ", .less)
+    balkan_order("mk", "ѓ", "е", .less)
+    balkan_order("mk", "т", "ќ", .less)
+    balkan_order("mk", "ќ", "у", .less)
+    balkan_order("mk", "ѓ", "г\u{301}", .equal)
+    balkan_order("mk", "я", "a", .less)
+    balkan_order("sq", "cz", "ç", .less)
+    balkan_order("sq", "dz", "dh", .less)
+    balkan_order("sq", "dh", "e", .less)
+    balkan_order("sq", "ez", "ë", .less)
+    balkan_order("sq", "lz", "ll", .less)
+    balkan_order("sq", "xz", "xh", .less)
+    balkan_order("sq", "zz", "zh", .less)
+    balkan_order("ro", "a", "ă", .less)
+    balkan_order("ro", "ă", "â", .less)
+    balkan_order("ro", "ş", "ș", .equal)
+    balkan_order("ro", "Ţ", "Ț", .equal)
+    balkan_order("ro", "ș", "t", .less)
+}

@@ -1,0 +1,105 @@
+import builtin
+
+@requires_async
+public enum Poll<T> {
+    case ready(T)
+    case pending
+}
+
+@requires_async
+public protocol Wake {
+    func wake()
+}
+
+@requires_async
+public struct Waker {
+    let target: AtomicShared<any Wake & Send & Sync>
+    public func wake() {
+        self.target.pointee.wake()
+    }
+}
+@requires_async
+public func waker(_ target: AtomicShared<any Wake & Send & Sync>) -> Waker {
+    return Waker(target: target)
+}
+
+@requires_async
+public struct Context {
+    public let waker: Waker
+}
+@requires_async
+public func context(_ waker: Waker) -> Context {
+    return Context(waker: waker)
+}
+
+// After first poll, a future must stay in place until dropped and may not be
+// polled again after completion.
+@requires_async
+public protocol Future {
+    associatedtype Output
+    unsafe mutating func poll(_ context: borrowing Context) -> Poll<Self.Output>
+}
+
+@requires_async
+public struct BoxedFuture<R>: Future {
+    public typealias Output = R
+    var inner: Unique<any Future<Output = R> & Send>
+    public unsafe mutating func poll(_ context: borrowing Context) -> Poll<R> {
+        return self.inner.pointee.poll(context)
+    }
+}
+@requires_async
+public func boxed<F: Future & Send>(_ future: F) -> BoxedFuture<F.Output> {
+    let inner = Unique<any Future<Output = F.Output> & Send>(unique(consume future))
+    return BoxedFuture<F.Output>(inner: consume inner)
+}
+
+// Case tags must match Poll: completion first.
+public enum Step<T, R> {
+    case done(R)
+    case yielded(T)
+}
+
+// The first two case tags must match Poll.
+@requires_async
+public enum AsyncStep<T, R> {
+    case ready(T)
+    case pending
+    case requested(R)
+}
+
+// The first two case tags must match Optional.
+public enum GeneratorStep<E, R> {
+    case done
+    case yielded(E)
+    case requested(R)
+}
+
+@requires_async
+public enum AsyncNext<T> {
+    case done
+    case pending
+    case ready(T)
+}
+
+// After first poll, an async iterator must stay in place until dropped and must
+// not be polled after done.
+@requires_async
+public protocol AsyncIterator {
+    associatedtype Element
+    unsafe mutating func poll_next(_ context: borrowing Context) -> AsyncNext<Self.Element>
+}
+
+@requires_async
+public enum AsyncGeneratorStep<E, R> {
+    case done
+    case pending
+    case yielded(E)
+    case requested(R)
+}
+
+public enum YieldingStep<T, R, Q> {
+    case done(R)
+    case yielded(T)
+    case requested(Q)
+}

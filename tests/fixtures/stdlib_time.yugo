@@ -1,0 +1,51 @@
+import core
+import builtin
+import system
+import time
+import time_os
+import tzdb
+
+func ankara_system<T: ?Owned>(_ value: Result<T, system.Error>) -> T from value {
+    switch consume value {
+        case .ok(let result): return consume result
+        case .err(let cause): print(cause); builtin.trap("ankara system operation failed")
+    }
+}
+func belgrade_calendar<T: ?Owned>(_ value: Result<T, time.Error>) -> T from value {
+    switch consume value {
+        case .ok(let result): return consume result
+        case .err(let cause): print(cause); builtin.trap("belgrade calendar operation failed")
+    }
+}
+func izmir_clock<T: ?Owned>(_ value: Result<T, time_os.Error>) -> T from value {
+    switch consume value {
+        case .ok(let result): return consume result
+        case .err(let cause): print(cause); builtin.trap("izmir clock operation failed")
+    }
+}
+func main() -> Int {
+    let allocator = core.allocator()
+    let rule = belgrade_calendar(time.time_zone_rule(core.string_bytes("CET-1CEST,M3.5.0,M10.5.0/3"), allocator: allocator))
+    let instant = belgrade_calendar(time.parse_rfc3339(core.string_bytes("2067-07-01T12:00:00.000000067Z"))).timestamp()
+    assert(belgrade_calendar(rule.info(instant)).offset.seconds() == 7200)
+    assert(belgrade_calendar(rule.local(instant)).time.hour() == 14)
+    let belgrade = belgrade_calendar(tzdb.zone("Europe/Belgrade", allocator: allocator))
+    assert(belgrade_calendar(belgrade.info(instant)).offset.seconds() == 7200)
+    assert(belgrade_calendar(belgrade.local(instant)).time.hour() == 14)
+    let negative = belgrade_calendar(time.timestamp(seconds: 0, nanoseconds: -67))
+    assert(negative.seconds() == -1 && negative.nanoseconds() == 999999933)
+    let now = izmir_clock(time_os.now())
+    assert(now.nanoseconds() >= 0 && now.nanoseconds() < 1000000000)
+    let parent = ankara_system(system.Files.directory(core.string_bytes("/tmp"), allocator: allocator))
+    var file = ankara_system(system.temporary_file(parent: parent, allocator: allocator))
+    let data = b"\x54\x5A\x69\x66\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x43\x00\x00\x4C\x4D\x54\x00"
+    assert(ankara_system(file.file().pointee.write(core.static_bytes(data))) == 54)
+    var path = core.buffer<u8>(capacity: 67)
+    for byte in core.string_bytes("/tmp/") { path.append(byte) }
+    for byte in file.name() { path.append(byte) }
+    let loaded = izmir_clock(time_os.zone_file(path.span(), allocator: allocator))
+    ankara_system(file.cleanup())
+    assert(belgrade_calendar(loaded.info(instant)).offset.seconds() == 67)
+    print("stdlib-time-ok")
+    return 67
+}

@@ -1,0 +1,211 @@
+import builtin
+
+public func find<C: Iterable, F: ?Owned & CallMut<(borrowing C.Element) -> Bool>>(_ collection: borrowing C, _ predicate: inout F) -> Optional<Ref<C.Element>> from collection {
+    for value in borrow_iterator(collection) {
+        if predicate(value.pointee) { return .some(value) }
+    }
+    return .none
+}
+public func contains<C: Iterable>(_ collection: borrowing C, _ key: borrowing C.Element) -> Bool where C.Element: Equatable {
+    for value in borrow_iterator(collection) { if value.pointee.equals(key) { return true } }
+    return false
+}
+public func any<C: Iterable, F: ?Owned & CallMut<(borrowing C.Element) -> Bool>>(_ collection: borrowing C, _ predicate: inout F) -> Bool {
+    for value in borrow_iterator(collection) { if predicate(value.pointee) { return true } }
+    return false
+}
+public func all<C: Iterable, F: ?Owned & CallMut<(borrowing C.Element) -> Bool>>(_ collection: borrowing C, _ predicate: inout F) -> Bool {
+    for value in borrow_iterator(collection) { if !predicate(value.pointee) { return false } }
+    return true
+}
+public func fold<C: Iterable, A, F: ?Owned & CallMut<(inout A, borrowing C.Element) -> Void>>(_ collection: borrowing C, _ initial: A, _ combine: inout F) -> A {
+    var result = consume initial
+    for value in borrow_iterator(collection) { combine(&result, value.pointee) }
+    return consume result
+}
+// Input is borrowed. Allocation failure drops partial output; it never modifies
+// the source. Callback side effects that already happened are not rolled back.
+public func try_map<C: Iterable, U, F: ?Owned & CallMut<(borrowing C.Element) -> U>>(_ collection: borrowing C, allocator: borrowing Allocator, _ transform: inout F) -> Optional<Buffer<U>> {
+    var result = try_buffer<U>(capacity: 0, allocator: allocator)?
+    for value in borrow_iterator(collection) {
+        switch result.try_append(transform(value.pointee)) {
+        case .ok(_): continue
+        case .err(let unused): drop(unused); return .none
+        }
+    }
+    return .some(consume result)
+}
+public func try_filter<C: Iterable, F: ?Owned & CallMut<(borrowing C.Element) -> Bool>>(_ collection: borrowing C, allocator: borrowing Allocator, _ predicate: inout F) -> Optional<Buffer<C.Element>> where C.Element: Copyable {
+    var result = try_buffer<C.Element>(capacity: 0, allocator: allocator)?
+    for value in borrow_iterator(collection) {
+        if predicate(value.pointee) {
+            switch result.try_append(value.pointee) {
+            case .ok(_): continue
+            case .err(let unused): drop(unused); return .none
+            }
+        }
+    }
+    return .some(consume result)
+}
+
+// Exchanges two elements in place; the same index twice changes nothing. Swapping
+// `b[i]` and `b[j]` of a collection needs this: two inout subscripts of one collection
+// would overlap.
+public func swap_at<T>(_ values: WriteSpan<T>, _ first: Int, _ second: Int) {
+    if first < 0 || first >= values.count || second < 0 || second >= values.count {
+        builtin.trap("swap_at index out of bounds")
+    }
+    if first == second {
+        return
+    }
+    unsafe {
+        let saved = builtin.raw_take<T>(&values[first])
+        let moved = builtin.raw_take<T>(&values[second])
+        builtin.raw_initialize<T>(&values[first], consume moved)
+        builtin.raw_initialize<T>(&values[second], consume saved)
+    }
+}
+public func reverse<T>(_ values: WriteSpan<T>) {
+    var first = 0
+    var last = values.count
+    while first < last {
+        last -= 1
+        if first == last { break }
+        unsafe {
+            let saved = builtin.raw_take<T>(&values[first])
+            let moved = builtin.raw_take<T>(&values[last])
+            builtin.raw_initialize<T>(&values[first], consume moved)
+            builtin.raw_initialize<T>(&values[last], consume saved)
+        }
+        first += 1
+    }
+}
+
+// Recurse into the smaller partition to bound stack depth; heapsort bounds comparisons
+// when partitioning stalls. Inconsistent comparators must still never cause unchecked access.
+public func sort<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
+    var depth = 0
+    var remaining = values.count
+    while remaining > 1 {
+        depth += 2
+        remaining /= 2
+    }
+    sort_range<T, F>(consume values, depth, &before)
+}
+func sort_range<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ depth: Int, _ before: inout F) uses E {
+    var first = 0
+    var last = values.count
+    var budget = depth
+    while last - first > 20 {
+        if budget == 0 {
+            sort_heap<T, F>(inout values[first..<last], &before)
+            return
+        }
+        budget -= 1
+        let cut = first + sort_partition<T, F>(inout values[first..<last], &before)
+        if cut - first < last - cut {
+            sort_range<T, F>(inout values[first..<cut], budget, &before)
+            first = cut + 1
+        } else {
+            sort_range<T, F>(inout values[cut + 1..<last], budget, &before)
+            last = cut
+        }
+    }
+    sort_insertion<T, F>(inout values[first..<last], &before)
+}
+// Exchanges two distinct live elements.
+unsafe func sort_swap<T>(_ first: *mut T, _ second: *mut T) {
+    let saved = builtin.raw_take<T>(first)
+    let moved = builtin.raw_take<T>(second)
+    builtin.raw_initialize<T>(first, consume moved)
+    builtin.raw_initialize<T>(second, consume saved)
+}
+// Equal elements must stop both partition scans so duplicate-heavy inputs split evenly.
+func sort_partition<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) -> Int uses E {
+    let last = values.count
+    let middle = last / 2
+    unsafe {
+        if before(values[middle], values[0]) { sort_swap<T>(&values[0], &values[middle]) }
+        if before(values[last - 1], values[middle]) {
+            sort_swap<T>(&values[middle], &values[last - 1])
+            if before(values[middle], values[0]) { sort_swap<T>(&values[0], &values[middle]) }
+        }
+        sort_swap<T>(&values[0], &values[middle])
+    }
+    var low = 1
+    var high = last - 1
+    while true {
+        while low <= high && before(values[low], values[0]) { low += 1 }
+        while low <= high && before(values[0], values[high]) { high -= 1 }
+        if low >= high { break }
+        unsafe { sort_swap<T>(&values[low], &values[high]) }
+        low += 1
+        high -= 1
+    }
+    if high > 0 {
+        unsafe { sort_swap<T>(&values[0], &values[high]) }
+    }
+    return high
+}
+func sort_insertion<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
+    var next = 1
+    while next < values.count {
+        if before(values[next], values[next - 1]) {
+            unsafe {
+                let held = builtin.raw_take<T>(&values[next])
+                var hole = next
+                while hole > 0 && before(held, values[hole - 1]) {
+                    let moved = builtin.raw_take<T>(&values[hole - 1])
+                    builtin.raw_initialize<T>(&values[hole], consume moved)
+                    hole -= 1
+                }
+                builtin.raw_initialize<T>(&values[hole], consume held)
+            }
+        }
+        next += 1
+    }
+}
+func sort_heap<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
+    let count = values.count
+    var root = count / 2
+    while root > 0 {
+        root -= 1
+        sort_sift<T, F>(inout values[0..<count], root, &before)
+    }
+    var end = count
+    while end > 1 {
+        end -= 1
+        unsafe { sort_swap<T>(&values[0], &values[end]) }
+        sort_sift<T, F>(inout values[0..<end], 0, &before)
+    }
+}
+func sort_sift<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ root: Int, _ before: inout F) uses E {
+    let end = values.count
+    var hole = root
+    var child = hole * 2 + 1
+    if child >= end { return }
+    unsafe {
+        let held = builtin.raw_take<T>(&values[hole])
+        while child < end {
+            if child + 1 < end && before(values[child], values[child + 1]) {
+                child += 1
+            }
+            if !before(held, values[child]) { break }
+            let moved = builtin.raw_take<T>(&values[child])
+            builtin.raw_initialize<T>(&values[hole], consume moved)
+            hole = child
+            child = hole * 2 + 1
+        }
+        builtin.raw_initialize<T>(&values[hole], consume held)
+    }
+}
+public func binary_search<T, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool>>(_ values: ReadSpan<T>, _ key: borrowing T, _ before: inout F) -> Optional<Int> {
+    var first = 0
+    var end = values.count
+    while first < end {
+        let middle = first + (end - first) / 2
+        if before(values[middle], key) { first = middle + 1 } else { end = middle }
+    }
+    if first < values.count && !before(key, values[first]) { return .some(first) }
+    return .none
+}

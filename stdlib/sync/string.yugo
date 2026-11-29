@@ -1,0 +1,79 @@
+import builtin
+import core
+import text
+
+// The thread-safe immutable string: `text.String` with an atomically counted owner, so it
+// is Send and Sync. It mirrors text.String; `view()` gives the same `text.View`.
+public struct String: core.Hashable, core.Format {
+    public func format(_ sink: inout any core.Sink) -> Result<(), core.FormatError> { return sink.put(text.bytes(self.view())) }
+    public func equals(_ other: borrowing Self) -> Bool { return text.equal(self.view(), other.view()) }
+    public func hash_into(_ state: inout core.Hasher) { state.combine_bytes(text.bytes(self.view())) }
+    private let owner_: AtomicShared<text.MutableString>
+    public func view() -> text.View from self { return self.owner_.pointee.view() }
+    public func byte_count() -> Int { return self.owner_.pointee.byte_count() }
+    public func allocator() -> Allocator { return self.owner_.pointee.allocator() }
+}
+func string_allocation_failure() -> text.Error { return text.Error(kind: .allocation, offset: 0) }
+
+@inline public func freeze_string(_ value: text.MutableString) -> Result<String, text.MutableString> {
+    let allocator = value.allocator()
+    switch try_shared<text.MutableString>(consume value, allocator: allocator) {
+    case .err(let original): return .err(consume original)
+    case .ok(let owner): return .ok(String(owner_: consume owner))
+    }
+}
+public func share_string(_ value: text.MutableString) -> Result<String, text.Error> {
+    switch freeze_string(consume value) {
+    case .err(_): return .err(string_allocation_failure())
+    case .ok(let result): return .ok(result)
+    }
+}
+public func string(_ value: StaticString) -> Result<String, text.Error> {
+    let allocator = core.allocator()
+    return share_string(text.copy(text.literal(value), allocator: allocator)?)
+}
+
+// Conversions between the families; see the array ones in array.yugo.
+public func try_share_string(_ value: text.String) -> Result<String, text.String> {
+    switch core.take_unique(text.string_owner(consume value)) {
+    case .err(let still_shared): return .err(text.string_of_owner(consume still_shared))
+    case .ok(let only):
+        switch share_unique(consume only) {
+        case .ok(let owner): return .ok(String(owner_: consume owner))
+        case .err(_): builtin.trap("sharing a unique owner cannot fail")
+        }
+    }
+}
+public func try_local_string(_ value: String) -> Result<text.String, String> {
+    let owner = value.owner_
+    drop(value)
+    switch take_unique(consume owner) {
+    case .err(let still_shared): return .err(String(owner_: consume still_shared))
+    case .ok(let only):
+        switch core.share_unique(consume only) {
+        case .ok(let local): return .ok(text.string_of_owner(consume local))
+        case .err(_): builtin.trap("sharing a unique owner cannot fail")
+        }
+    }
+}
+// In place for the last handle, otherwise a copy (which can fail to allocate).
+public func share_text_string(_ value: text.String) -> Result<String, text.Error> {
+    switch try_share_string(consume value) {
+    case .ok(let shared): return .ok(consume shared)
+    case .err(let local): return copy_string(local)
+    }
+}
+public func local_text_string(_ value: String) -> Result<text.String, text.Error> {
+    switch try_local_string(consume value) {
+    case .ok(let local): return .ok(consume local)
+    case .err(let shared): return copy_local_string(shared)
+    }
+}
+public func copy_string(_ value: borrowing text.String) -> Result<String, text.Error> {
+    let allocator = value.allocator()
+    return share_string(text.copy(value.view(), allocator: allocator)?)
+}
+public func copy_local_string(_ value: borrowing String) -> Result<text.String, text.Error> {
+    let allocator = value.allocator()
+    return text.share(text.copy(value.view(), allocator: allocator)?)
+}

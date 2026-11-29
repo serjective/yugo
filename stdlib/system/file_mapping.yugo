@@ -1,0 +1,51 @@
+import raw
+
+public struct Capabilities { public let file_mapping: Bool }
+@extern("C") unsafe func _yugo_sys_capabilities() -> UInt
+public func capabilities() -> Capabilities {
+    unsafe { return Capabilities(file_mapping: (_yugo_sys_capabilities() & 1) != 0) }
+}
+public enum MappingMode { case shared; case private_copy }
+@extern("C") unsafe func _yugo_sys_file_map(_ descriptor: Int, _ offset: Int, _ size: UInt,
+    _ protection: i32, _ shared: i32, _ output: *mut *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_mapping_flush(_ pointer: *mut Void, _ size: UInt) -> i32
+
+// Closing the file does not unmap this storage. Raw users must coordinate writes,
+// respect protections and bounds, and prevent truncation while mapped.
+public struct FileMapping {
+    private var pointer_: *mut Void
+    private let count_: Int
+    private let physical_: Int
+    private let shared_: Bool
+    public func count() -> Int { return self.count_ }
+    public unsafe func data() -> *mut u8 { return raw.from_void<u8>(self.pointer_) }
+    public func flush() -> Result<(), Error> {
+        if self.pointer_ == nil { return .err(invalid()) }
+        if !self.shared_ { return .err(unsupported()) }
+        unsafe { return status(_yugo_sys_mapping_flush(self.pointer_, UInt(self.physical_))) }
+    }
+    public unsafe mutating func unmap() -> Result<(), Error> {
+        if self.pointer_ == nil { return .err(invalid()) }
+        status(_yugo_sys_unmap(self.pointer_, UInt(self.physical_)))?
+        self.pointer_ = nil
+        return .ok(())
+    }
+    deinit {
+        if self.pointer_ != nil { unsafe { _ = _yugo_sys_unmap(self.pointer_, UInt(self.physical_)) } }
+    }
+}
+public unsafe func map_file(_ descriptor: Int, offset: Int, size: Int, mode: MappingMode,
+    protection: Protection) -> Result<FileMapping, Error> {
+    if !capabilities().file_mapping { return .err(unsupported()) }
+    let page = page_size()
+    if page <= 0 || offset < 0 || offset % page != 0 || size <= 0 ||
+        size > 9223372036854775807 - (page - 1) || offset > 9223372036854775807 - size {
+        return .err(invalid())
+    }
+    let physical = ((size + page - 1) / page) * page
+    var shared: i32 = 0
+    switch mode { case .shared: shared = 1; case .private_copy: {} }
+    var pointer: *mut Void = nil
+    status(_yugo_sys_file_map(descriptor, offset, UInt(size), protection_code(protection), shared, &pointer))?
+    return .ok(FileMapping(pointer_: pointer, count_: size, physical_: physical, shared_: shared == 1))
+}

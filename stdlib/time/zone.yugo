@@ -1,0 +1,106 @@
+import core
+
+public scoped struct ZoneInfo {
+    public let offset: UtcOffset
+    public let daylight: Bool
+    public let abbreviation: Optional<ReadSpan<u8>>
+}
+public enum LocalResolution {
+    case unique(Timestamp)
+    case ambiguous(Timestamp, Timestamp)
+    case nonexistent
+}
+public struct TimeZone {
+    private let bytes_: Optional<core.Array<u8>>
+    private let layout_: TzifLayout
+    private let future_: Optional<PosixRule>
+    private let fixed_: Optional<UtcOffset>
+    func selected(_ seconds: Int) -> Result<ZoneType, Error> {
+        if seconds < -62135690399 || seconds > 253402394398 { return .err(error(.out_of_range)) }
+        if let fixed = self.fixed_ { return .ok(ZoneType(offset: fixed.seconds(), daylight: false, name_start: 0, name_count: 0)) }
+        guard case .some(let bytes) = borrow self.bytes_ else { return .err(error(.invalid_zone)) }
+        let data = bytes.pointee.span()
+        let layout = self.layout_
+        if layout.transitions == 0 {
+            if let future = self.future_ { return checked_zone_type(data, future.type_at(seconds)) }
+            return zone_type(data, layout, 0)
+        }
+        let last = tzif_signed(data, layout.times + (layout.transitions - 1) * layout.width, layout.width)
+        if seconds >= last {
+            if let future = self.future_ { return checked_zone_type(data, future.type_at(seconds)) }
+            // A finite TZif table does not promise a permanent final offset.
+            return .err(error(.unknown_offset))
+        }
+        var lower = 0
+        var upper = layout.transitions
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if tzif_signed(data, layout.times + middle * layout.width, layout.width) <= seconds { lower = middle + 1 } else { upper = middle }
+        }
+        var index = 0
+        if lower > 0 { index = Int(data[layout.indices + lower - 1]) }
+        return zone_type(data, layout, index)
+    }
+    public func info(_ instant: Timestamp) -> Result<ZoneInfo, Error> from self {
+        let selected = self.selected(instant.seconds())?
+        let offset = utc_offset(seconds: selected.offset)?
+        if case .some(let bytes) = borrow self.bytes_ {
+            guard case .some(let name) = core.slice_read(bytes.pointee.span(), start: selected.name_start, count: selected.name_count) else { return .err(error(.invalid_tzif)) }
+            return .ok(ZoneInfo(offset: offset, daylight: selected.daylight, abbreviation: .some(name)))
+        }
+        return .ok(ZoneInfo(offset: offset, daylight: false, abbreviation: .none))
+    }
+    public func local(_ instant: Timestamp) -> Result<DateTime, Error> {
+        let selected = self.selected(instant.seconds())?
+        return date_time(instant, offset: utc_offset(seconds: selected.offset)?)
+    }
+    // At most 256 table offsets plus two future offsets. Each candidate must
+    // round-trip through the actual transition policy; no guessed DST flag.
+    public func resolve(_ local: DateTime) -> Result<LocalResolution, Error> {
+        if let offset = self.fixed_ { return .ok(.unique(local.timestamp(offset: offset))) }
+        guard case .some(let bytes) = borrow self.bytes_ else { return .err(error(.invalid_zone)) }
+        let data = bytes.pointee.span()
+        var first: Optional<Timestamp> = .none
+        var second: Optional<Timestamp> = .none
+        for index in 0..<(self.layout_.types_count + 2) {
+            var offset: Optional<Int> = .none
+            if index < self.layout_.types_count {
+                offset = .some(tzif_signed(data, self.layout_.types + index * 6, 4))
+            } else if let future = self.future_ {
+                if index == self.layout_.types_count { offset = .some(future.standard.offset) }
+                else if let daylight = future.daylight { offset = .some(daylight.offset) }
+            }
+            guard case .some(let seconds) = offset else { continue }
+            let candidate = local.timestamp(offset: utc_offset(seconds: seconds)?)
+            let actual = self.selected(candidate.seconds())?
+            if actual.offset != seconds { continue }
+            if let earlier = first {
+                if candidate == earlier { continue }
+                if let later = second {
+                    if candidate != later { return .err(error(.unsupported_tzif)) }
+                } else { second = .some(candidate) }
+            } else { first = .some(candidate) }
+        }
+        guard case .some(let initial) = first else { return .ok(.nonexistent) }
+        if let second = second {
+            if second < initial { return .ok(.ambiguous(second, initial)) }
+            return .ok(.ambiguous(initial, second))
+        }
+        return .ok(.unique(initial))
+    }
+}
+public func fixed_zone(_ offset: UtcOffset) -> TimeZone {
+    return TimeZone(bytes_: .none, layout_: empty_layout(), future_: .none, fixed_: .some(offset))
+}
+func owned_zone(_ bytes: ReadSpan<u8>, _ layout: TzifLayout, _ future: Optional<PosixRule>, _ allocator: borrowing Allocator) -> Result<TimeZone, Error> {
+    var copy = format_buffer(bytes.count, allocator)?
+    for byte in bytes { copy.append(byte) }
+    let owned = format_freeze(consume copy)?
+    return .ok(TimeZone(bytes_: .some(consume owned), layout_: layout, future_: future, fixed_: .none))
+}
+public func time_zone_rule(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<TimeZone, Error> {
+    if bytes.count == 0 || bytes.count > 1024 { return .err(error(.invalid_zone)) }
+    var parser = RuleParser(bytes: bytes, position: 0, end: bytes.count, extended: true)
+    let rule = parser.parse()?
+    return owned_zone(bytes, empty_layout(), .some(rule), allocator)
+}

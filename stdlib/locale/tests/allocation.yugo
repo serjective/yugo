@@ -1,0 +1,79 @@
+import core
+import locale
+import raw
+import text
+import time
+import test
+
+struct TekirdagBudget { var remaining: Int; var live: Int }
+unsafe func tekirdag_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<TekirdagBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    budget.pointee.remaining -= 1
+    let result = raw.system_allocator().allocate(nil, size, alignment)
+    if result != nil { budget.pointee.live += 1 }
+    return result
+}
+unsafe func tekirdag_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    if pointer != nil { raw.from_void<TekirdagBudget>(context).pointee.live -= 1 }
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func tekirdag_drop(_ context: *mut Void) {}
+@test func tekirdag_locale_operations_propagate_every_allocation_failure() {
+    let belgrade = test.expect_ok(locale.named("sr-Cyrl"))
+    let izmir = "Straße ﬃ Straße ﬃ Straße ﬃ Straße ﬃ"
+    let mostar = test.expect_ok(time.date(year: 2026, month: 10, day: 16))
+    for operation in 0..<4 {
+        var succeeded = false
+        var failures = 0
+        for ankara in 0..<16 {
+            var edirne = TekirdagBudget(remaining: ankara, live: 0)
+            unsafe {
+                let sarajevo = test.expect_some(core.make_allocator(raw.erase(&edirne), allocate: tekirdag_allocate,
+                    deallocate: tekirdag_free, destroy: tekirdag_drop))
+                let result = switch operation {
+                    case 0: belgrade.upper(text.literal(izmir), max_bytes: 1024, allocator: sarajevo)
+                    case 1: belgrade.format_number(1e100, min_fraction: 67, max_fraction: 67, max_bytes: 1024, allocator: sarajevo)
+                    case 2: belgrade.format_currency(-1e100, code: "BHD", accounting: true, max_bytes: 1024, allocator: sarajevo)
+                    case _: belgrade.format_date(mostar, style: .full, max_bytes: 1024, allocator: sarajevo)
+                }
+                switch consume result {
+                    case .ok(let value):
+                        test.expect_true(value.byte_count() > 0, "localized output exists")
+                        succeeded = true
+                    case .err(let cause):
+                        test.expect_equal(cause.kind, locale.ErrorKind.allocation)
+                        failures += 1
+                }
+            }
+            test.expect_equal(edirne.live, 0)
+            if succeeded { break }
+        }
+        test.expect_true(succeeded && failures > 0, "every allocation boundary remains fallible")
+    }
+}
+
+@test func ankara_collation_propagates_every_allocation_failure() {
+    let belgrade = test.expect_ok(locale.named("tr")).collator(strength: .identical, alternate: .shifted)
+    let izmir = "İstanbul o\u{308}\u{323}, Ankara"
+    var succeeded = false
+    var failures = 0
+    for ankara in 0..<256 {
+        var edirne = TekirdagBudget(remaining: ankara, live: 0)
+        unsafe {
+            let sarajevo = test.expect_some(core.make_allocator(raw.erase(&edirne), allocate: tekirdag_allocate,
+                deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch belgrade.key(text.literal(izmir), max_bytes: 4096, allocator: sarajevo) {
+                case .ok(let value):
+                    test.expect_true(value.bytes().count > 0, "collation key exists")
+                    succeeded = true
+                case .err(let cause):
+                    test.expect_equal(cause.kind, locale.ErrorKind.allocation)
+                    failures += 1
+            }
+        }
+        test.expect_equal(edirne.live, 0)
+        if succeeded { break }
+    }
+    test.expect_true(succeeded && failures > 0, "every collation allocation boundary remains fallible")
+}

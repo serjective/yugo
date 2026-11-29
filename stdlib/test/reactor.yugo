@@ -1,0 +1,127 @@
+import core
+import sync
+import system
+
+// Scripted socket N maps to descriptor N + 3. Zero events intentionally leave
+// the watch pending for cancellation and clock tests.
+@requires_async
+public struct ReactorStep {
+    public let descriptor: Int
+    public let requested: Int
+    public let events: u32
+    public var delay_nanoseconds: Int = 0
+    public var error: Optional<system.Error> = .none
+}
+struct QueuedReadiness { let descriptor: Int; let token: u64; let events: u32; var delay: Int }
+struct ReactorScriptState {
+    let steps: sync.Array<ReactorStep>
+    var next: Int
+    var queued: core.Buffer<QueuedReadiness>
+    var notified: Bool
+}
+struct ReactorScript {
+    let state: sync.Lock<ReactorScriptState>
+    let sequence: sync.Atomic<u32>
+    let clock: ManualClock
+    func notify() {
+        self.sequence.fetch_add(1, ordering: .sequentially_consistent)
+        sync.wake_all(self.sequence)
+    }
+}
+struct ScriptQueue: system.ReactorBackend {
+    let script: sync.Shared<ReactorScript>
+    func scripted() -> Bool { return true }
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> {
+        let result = self.script.pointee.state.with { [descriptor, events, token] (state) -> Result<(), system.Error> in
+            if state.next == state.steps.count() { return .err(invalid()) }
+            let step = state.steps[state.next]
+            if step.descriptor != descriptor || step.requested != events { return .err(invalid()) }
+            if state.queued.count() == state.queued.capacity() { return .err(system.Error(kind: .resource_exhausted, native_code: 0)) }
+            state.next += 1
+            switch step.error { case .some(let error): return .err(error); case .none: {} }
+            if step.events != 0 { state.queued.append(QueuedReadiness(descriptor: descriptor, token: token, events: step.events, delay: step.delay_nanoseconds)) }
+            state.notified = true
+            return .ok(())
+        }
+        self.script.pointee.notify()
+        return result
+    }
+    func remove(descriptor: Int) -> Result<(), system.Error> {
+        self.script.pointee.state.with { [descriptor] state in
+            var kept = 0
+            for i in 0..<state.queued.count() {
+                let event = state.queued.at(i).pointee
+                if event.descriptor != descriptor {
+                    state.queued.at_mut(kept).pointee = event
+                    kept += 1
+                }
+            }
+            while state.queued.count() > kept { _ = state.queued.pop() }
+        }
+        return .ok(())
+    }
+    func wake() -> Result<(), system.Error> {
+        self.script.pointee.state.with { [] state in state.notified = true }
+        self.script.pointee.notify()
+        return .ok(())
+    }
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+        let observed = self.script.pointee.sequence.load(ordering: .sequentially_consistent)
+        let (event, elapsed, queued) = self.script.pointee.state.with { [timeout_nanoseconds] (state) -> (Optional<system.ReactorEvent>, Int, Bool) in
+            if state.notified {
+                state.notified = false
+                return (.some(system.ReactorEvent(token: 0, events: 0, error: 0)), 0, true)
+            }
+            if state.queued.count() == 0 { return (.none, 0, false) }
+            let first = state.queued.at(0).pointee
+            if first.delay > timeout_nanoseconds {
+                state.queued.at_mut(0).pointee.delay -= timeout_nanoseconds
+                return (.none, timeout_nanoseconds, true)
+            }
+            for i in 1..<state.queued.count() {
+                let moved = state.queued.at(i).pointee
+                state.queued.at_mut(i - 1).pointee = moved
+            }
+            _ = state.queued.pop()
+            return (.some(system.ReactorEvent(token: first.token, events: first.events, error: 0)), first.delay, true)
+        }
+        if elapsed > 0 {
+            let reading = self.script.pointee.clock.monotonic()?
+            if reading.seconds < 0 { return .err(invalid()) }
+            if reading.nanoseconds < 0 || reading.nanoseconds >= 1000000000 { return .err(invalid()) }
+            if reading.seconds > (9223372036854775807 - reading.nanoseconds) / 1000000000 { return .err(invalid()) }
+            let now = reading.seconds * 1000000000 + reading.nanoseconds
+            if elapsed > 9223372036854775807 - now { return .err(invalid()) }
+            self.script.pointee.clock.advance(seconds: 0, nanoseconds: elapsed)
+        }
+        switch event { case .some(let event): output[0] = event; return .ok(1); case .none: {} }
+        if !queued { _ = sync.wait(self.script.pointee.sequence, expected: observed, timeout_nanoseconds: timeout_nanoseconds) }
+        return .ok(0)
+    }
+}
+@requires_async
+public struct ScriptedReactor {
+    public let reactor: system.IoReactor
+    private let script_: sync.Shared<ReactorScript>
+    public func remaining() -> Int { return self.script_.pointee.state.with { [] state in state.steps.count() - state.next } }
+}
+@requires_async
+public func scripted_reactor(_ steps: ReadSpan<ReactorStep>, clock: ManualClock,
+    capacity: Int = 67, allocator: borrowing Allocator) -> Result<ScriptedReactor, system.Error> {
+    if steps.count > 4096 || capacity < 1 || capacity > 1024 { return .err(invalid()) }
+    guard case .some(var copied) = core.try_buffer<ReactorStep>(capacity: steps.count, allocator: allocator) else { return .err(system.Error(kind: .allocation, native_code: 0)) }
+    for step in steps {
+        if step.descriptor < 3 || step.descriptor > 2147483647 || step.requested < 1 || step.requested > 3 || step.events > 15 || step.delay_nanoseconds < 0 || step.delay_nanoseconds > 300000000000 { return .err(invalid()) }
+        copied.append(step)
+    }
+    let owned = switch sync.try_freeze(consume copied) { case .ok(let array): array; case .err(_): return .err(system.Error(kind: .allocation, native_code: 0)) }
+    guard case .some(let queued) = core.try_buffer<QueuedReadiness>(capacity: capacity, allocator: allocator) else { return .err(system.Error(kind: .allocation, native_code: 0)) }
+    let script = switch sync.try_shared(ReactorScript(state: sync.lock(ReactorScriptState(steps: owned, next: 0, queued: consume queued, notified: false)), sequence: sync.atomic(u32(0)), clock: clock), allocator: allocator) {
+        case .ok(let script): script
+        case .err(_): return .err(system.Error(kind: .allocation, native_code: 0))
+    }
+    provide system.Clock = clock {
+        let reactor = system.reactor_from_backend(ScriptQueue(script: script), capacity: capacity, allocator: allocator)?
+        return .ok(ScriptedReactor(reactor: reactor, script_: script))
+    }
+}

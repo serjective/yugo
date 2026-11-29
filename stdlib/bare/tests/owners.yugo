@@ -1,0 +1,199 @@
+import bare
+import core
+import sync
+import test
+
+static let zivi_blokovi: sync.Atomic<Int> = sync.atomic(0)
+static let zivi_bajtovi: sync.Atomic<Int> = sync.atomic(0)
+static let preostalo: sync.Atomic<Int> = sync.atomic(1000000)
+static let unisteno: sync.Atomic<Int> = sync.atomic(0)
+
+struct Knjiga: bare.Heap {
+    typealias Flags = ()
+    static func allocate(size: UInt, alignment: UInt, flags: ()) -> *mut u8 {
+        if preostalo.fetch_subtract(1, ordering: .relaxed) <= 0 {
+            return nil
+        }
+        let block = bare.System.allocate(size: size, alignment: alignment, flags: ())
+        if block != nil {
+            _ = zivi_blokovi.fetch_add(1, ordering: .relaxed)
+            _ = zivi_bajtovi.fetch_add(Int(size), ordering: .relaxed)
+        }
+        return block
+    }
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {
+        _ = zivi_blokovi.fetch_subtract(1, ordering: .relaxed)
+        _ = zivi_bajtovi.fetch_subtract(Int(size), ordering: .relaxed)
+        bare.System.deallocate(pointer, size: size, alignment: alignment)
+    }
+}
+struct Kovceg {
+    let broj: Int
+    deinit {
+        _ = unisteno.fetch_add(1, ordering: .relaxed)
+    }
+}
+struct Lokalno {
+    var broj: Int
+}
+extension Lokalno: !Sync {}
+func nista_zivo() {
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 0)
+    test.expect_equal(zivi_bajtovi.load(ordering: .relaxed), 0)
+}
+func budzet(_ allocations: Int) {
+    preostalo.store(allocations, ordering: .relaxed)
+}
+
+func kutije() {
+    var kutija = test.expect_ok(bare.Box<Int, Knjiga>.try_new(60, flags: ()))
+    kutija.get_mut().pointee += 7
+    test.expect_equal(kutija.get().pointee, 67)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 1)
+    test.expect_equal(zivi_bajtovi.load(ordering: .relaxed), 8)
+    test.expect_equal((consume kutija).into_inner(), 67)
+    nista_zivo()
+    let kovceg = test.expect_ok(bare.Box<Kovceg, Knjiga>.try_new(Kovceg(broj: 67), flags: ()))
+    test.expect_equal(kovceg.get().pointee.broj, 67)
+}
+@test func box_holds_its_value_and_frees_it() {
+    kutije()
+    test.expect_equal(unisteno.load(ordering: .relaxed), 1)
+    nista_zivo()
+}
+@test func a_failed_box_destroys_its_value_once() {
+    budzet(0)
+    switch bare.Box<Kovceg, Knjiga>.try_new(Kovceg(broj: 67), flags: ()) {
+        case .ok(_): test.fail("the heap had no block")
+        case .err(let greska): test.expect_true(greska == bare.AllocError(), "an AllocError")
+    }
+    test.expect_equal(unisteno.load(ordering: .relaxed), 1)
+    nista_zivo()
+}
+func rastuci_vektor() {
+    var brojevi = bare.Vector<Int, Knjiga>.empty()
+    test.expect_true(brojevi.is_empty(), "an empty vector")
+    for i in 0..<100 {
+        test.expect_ok(brojevi.try_push(i, flags: ()))
+    }
+    test.expect_equal(brojevi.count(), 100)
+    test.expect_equal(brojevi.capacity(), 128)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 1)
+    test.expect_equal(brojevi[67], 67)
+    brojevi[3] = 30
+    var zbir = 0
+    for broj in brojevi {
+        zbir += broj
+    }
+    test.expect_equal(zbir, 4950 + 27)
+    test.expect_equal(brojevi.pop() ?? 0, 99)
+    test.expect_equal(brojevi.swap_remove(at: 0), 0)
+    test.expect_equal(brojevi[0], 98)
+    test.expect_equal(brojevi.span().count, 98)
+    let pisanje = brojevi.mutable_span()
+    pisanje[1] = 67
+    test.expect_equal(brojevi[1], 67)
+    brojevi.clear()
+    test.expect_equal(brojevi.count(), 0)
+}
+@test func vector_grows_removes_and_frees() {
+    rastuci_vektor()
+    nista_zivo()
+}
+func kapacitet() {
+    var brojevi = test.expect_ok(bare.Vector<Int, Knjiga>.try_with_capacity(3, flags: ()))
+    test.expect_equal(brojevi.capacity(), 3)
+    for i in 0..<3 {
+        test.expect_ok(brojevi.push_within_capacity(i))
+    }
+    test.expect_equal(test.expect_err(brojevi.push_within_capacity(67)), 67)
+    test.expect_true(brojevi.try_reserve(9223372036854775807, flags: ()) == .err(bare.AllocError()),
+        "a reservation that overflows")
+    test.expect_true(brojevi.try_reserve(-1, flags: ()) == .err(bare.AllocError()),
+        "a negative reservation")
+    test.expect_equal(brojevi.capacity(), 3)
+}
+@test func vector_capacity_requests_and_overflow() {
+    kapacitet()
+    switch bare.Vector<Int, Knjiga>.try_with_capacity(4611686018427387904, flags: ()) {
+        case .ok(_): test.fail("the size overflows")
+        case .err(_): {}
+    }
+    nista_zivo()
+}
+func stalo(_ dopusteno: Int) -> Int {
+    return if dopusteno == 0 { 0 } else { 4 << (dopusteno - 1) }
+}
+func rast_do_greske(_ dopusteno: Int) {
+    var kovcezi = bare.Vector<Kovceg, Knjiga>.empty()
+    var ubaceno = 0
+    for i in 0..<40 {
+        switch kovcezi.try_push(Kovceg(broj: i), flags: ()) {
+            case .ok(_): ubaceno += 1
+            case .err(_): break
+        }
+        if ubaceno != i + 1 {
+            break
+        }
+    }
+    test.expect_equal(kovcezi.count(), ubaceno)
+    for i in 0..<ubaceno {
+        test.expect_equal(kovcezi[i].broj, i)
+    }
+    test.expect_equal(ubaceno, stalo(dopusteno))
+    test.expect_equal(unisteno.load(ordering: .relaxed), 1)
+}
+@test func vector_growth_failures_keep_the_contents() {
+    for dopusteno in 0..<5 {
+        budzet(dopusteno)
+        unisteno.store(0, ordering: .relaxed)
+        rast_do_greske(dopusteno)
+        test.expect_equal(unisteno.load(ordering: .relaxed), 1 + stalo(dopusteno))
+        nista_zivo()
+    }
+}
+func klonovi(_ prvi: borrowing bare.Arc<Kovceg, Knjiga>) {
+    let drugi = prvi.clone()
+    let treci = drugi.clone()
+    test.expect_equal(prvi.count(), 3)
+    test.expect_equal(treci.get().pointee.broj, 67)
+}
+func dijeljenje() {
+    let prvi = test.expect_ok(bare.Arc<Kovceg, Knjiga>.try_new(Kovceg(broj: 67), flags: ()))
+    klonovi(prvi)
+    test.expect_equal(prvi.count(), 1)
+    test.expect_equal(unisteno.load(ordering: .relaxed), 0)
+    test.expect_equal(zivi_blokovi.load(ordering: .relaxed), 1)
+}
+@test func arc_shares_its_value_until_the_last_owner() {
+    dijeljenje()
+    test.expect_equal(unisteno.load(ordering: .relaxed), 1)
+    nista_zivo()
+    budzet(0)
+    switch bare.Arc<Kovceg, Knjiga>.try_new(Kovceg(broj: 67), flags: ()) {
+        case .ok(_): test.fail("the heap had no block")
+        case .err(_): {}
+    }
+    test.expect_equal(unisteno.load(ordering: .relaxed), 2)
+    nista_zivo()
+}
+@test func owners_are_send_and_sync_as_their_values() {
+    test.expect_true(#conforms(bare.Box<Int, Knjiga>, Send), "Box<Int> is Send")
+    test.expect_true(#conforms(bare.Vector<Int, Knjiga>, Sync), "Vector<Int> is Sync")
+    test.expect_true(#conforms(bare.Arc<Int, Knjiga>, Sync), "Arc<Int> is Sync")
+    test.expect_false(#conforms(bare.Box<*mut Int, Knjiga>, Send), "Box<*mut Int> is not Send")
+    test.expect_true(#conforms(bare.Box<Lokalno, Knjiga>, Send), "Box<Lokalno> is Send")
+    test.expect_false(#conforms(bare.Box<Lokalno, Knjiga>, Sync), "Box<Lokalno> is not Sync")
+    test.expect_false(#conforms(bare.Arc<Lokalno, Knjiga>, Send), "Arc<Lokalno> is not Send")
+    test.expect_true(#conforms(bare.SpinLock<bare.Vector<Int, Knjiga>>, Sync), "a lock of a vector")
+}
+@test(traps: "bare.Vector index out of bounds") func vector_swap_remove_is_checked() {
+    var brojevi = bare.Vector<Int, Knjiga>.empty()
+    test.expect_ok(brojevi.try_push(67, flags: ()))
+    print(brojevi.swap_remove(at: 1))
+}
+@test(traps: "out of bounds") func vector_subscripts_are_checked() {
+    var brojevi = bare.Vector<Int, Knjiga>.empty()
+    test.expect_ok(brojevi.try_push(67, flags: ()))
+    print(brojevi[1])
+}

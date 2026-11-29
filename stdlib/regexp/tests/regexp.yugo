@@ -1,0 +1,540 @@
+import core
+import regexp
+import test
+import text
+
+func balkan_regex(
+    _ balkan_pattern: StaticString,
+    _ balkan_options: regexp.Options = regexp.Options()
+) -> regexp.Regex {
+    return test.expect_ok(
+        regexp.compile(
+            text.literal(balkan_pattern),
+            allocator: core.system_allocator(),
+            options: balkan_options
+        )
+    )
+}
+func balkan_find(
+    _ balkan_pattern: StaticString,
+    _ balkan_input: StaticString,
+    _ balkan_options: regexp.Options = regexp.Options()
+) -> Optional<text.ByteRange> {
+    let balkan = balkan_regex(balkan_pattern, balkan_options)
+    var ohrid = test.expect_ok(
+        balkan.matcher(text.literal(balkan_input), allocator: core.system_allocator())
+    )
+    if let nis = test.expect_ok(ohrid.find()) {
+        return .some(nis.range())
+    }
+    return .none
+}
+func balkan_span(
+    _ balkan_pattern: StaticString,
+    _ balkan_input: StaticString,
+    _ balkan_start: Int,
+    _ balkan_end: Int
+) {
+    test.expect_equal(
+        test.expect_some(balkan_find(balkan_pattern, balkan_input)),
+        text.ByteRange(start: balkan_start, end: balkan_end)
+    )
+}
+func balkan_error(_ balkan_pattern: StaticString) -> regexp.Error {
+    return test.expect_err(
+        regexp.compile(text.literal(balkan_pattern), allocator: core.system_allocator())
+    )
+}
+
+@test func belgrade_literals_alternation_and_search() {
+    balkan_span("Belgrade", "67 Belgrade!", 3, 11)
+    balkan_span("a|ab", "ab", 0, 1)
+    balkan_span("ab|a", "ab", 0, 2)
+    balkan_span("a.*z|b", "abz", 0, 3)
+    balkan_span("a.*z|b", "abb", 1, 2)
+    test.expect_none(balkan_find("Ohrid", "Bursa"))
+    let nis = balkan_regex("(ab)")
+    test.expect_equal(nis.capture_count(), 0)
+    test.expect_true(nis.state_count() > 0, "compiled automaton has states")
+}
+@test func sarajevo_greedy_lazy_and_counted_repetition() {
+    balkan_span("a*", "aaab", 0, 3)
+    balkan_span("a*?", "aaab", 0, 0)
+    balkan_span("a+?", "aaab", 0, 1)
+    balkan_span("a{2,3}", "aaaa", 0, 3)
+    balkan_span("a{2,3}?", "aaaa", 0, 2)
+    balkan_span("a{2,}", "aaaa", 0, 4)
+    balkan_span("a{0}", "aaaa", 0, 0)
+    balkan_span("(a?)*", "aaa", 0, 3)
+    balkan_span("()*", "", 0, 0)
+    balkan_span("(a|aa)*b", "aaaab", 0, 5)
+}
+@test func skopje_full_match_does_not_filter_only_the_first_result() {
+    let skopje = balkan_regex("a|ab")
+    var ohrid = test.expect_ok(
+        skopje.matcher(text.literal("ab"), allocator: core.system_allocator())
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(ohrid.full_match())).range(),
+        text.ByteRange(start: 0, end: 2)
+    )
+    test.expect_true(test.expect_ok(ohrid.is_match()), "matching without captures")
+    var edirne = test.expect_ok(
+        skopje.matcher(text.literal("cab"), allocator: core.system_allocator())
+    )
+    test.expect_none(test.expect_ok(edirne.full_match()))
+}
+@test func istanbul_named_captures_and_last_participation() {
+    let istanbul = balkan_regex(#"(?<city>\p{Letter}+)-(?<number>\d+)"#)
+    test.expect_equal(istanbul.capture_count(), 2)
+    test.expect_equal(test.expect_some(istanbul.capture_index(text.literal("city"))), 1)
+    test.expect_none(istanbul.capture_index(text.literal("missing")))
+    var edirne = test.expect_ok(
+        istanbul.matcher(text.literal("İzmir-67"), allocator: core.system_allocator())
+    )
+    let bursa = test.expect_some(test.expect_ok(edirne.find()))
+    test.expect_equal(
+        test.expect_some(bursa.capture(text.literal("city"))),
+        text.ByteRange(start: 0, end: 6)
+    )
+    test.expect_equal(
+        test.expect_some(bursa.capture_at(2)),
+        text.ByteRange(start: 7, end: 9)
+    )
+    test.expect_equal(test.expect_some(bursa.capture_at(0)), bursa.range())
+    test.expect_none(bursa.capture_at(-1))
+    test.expect_none(bursa.capture_at(67))
+    let nis = balkan_regex("(?<letter>a)|(?<other>b)")
+    var kotor = test.expect_ok(
+        nis.matcher(text.literal("b"), allocator: core.system_allocator())
+    )
+    let tara = test.expect_some(test.expect_ok(kotor.find()))
+    test.expect_none(tara.capture(text.literal("letter")))
+    let plovdiv = balkan_regex("((?<letter>a)|b)+")
+    var ruse = test.expect_ok(
+        plovdiv.matcher(text.literal("ab"), allocator: core.system_allocator())
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_some(test.expect_ok(ruse.find())).capture_at(1)),
+        text.ByteRange(start: 0, end: 1)
+    )
+}
+@test func ohrid_nested_positive_negative_lookaround() {
+    balkan_span("a(?=b)", "ab", 0, 1)
+    test.expect_none(balkan_find("a(?=b)", "ac"))
+    balkan_span("a(?!b)", "ac", 0, 1)
+    test.expect_none(balkan_find("a(?!b)", "ab"))
+    balkan_span("(?<=a{1,3})b", "aaab", 3, 4)
+    balkan_span("(?<!a)b", "cb", 1, 2)
+    test.expect_none(balkan_find("(?<!a)b", "ab"))
+    balkan_span("a(?=b(?=c))", "abc", 0, 1)
+    balkan_span("(?<=a(?=b))b", "ab", 1, 2)
+    balkan_span("(?!(?!a))a", "a", 0, 1)
+    balkan_span("a(?=.*z)", "abbbbbz", 0, 1)
+    balkan_span("(?<=ab|c)b", "cbb", 1, 2)
+    balkan_span("(?<=ž{1,2})b", "žžb", 4, 5)
+    balkan_span("(?<=^)a", "a", 0, 1)
+    balkan_span("a(?=$)", "a", 0, 1)
+    test.expect_none(balkan_find("a(?=^)", "a"))
+}
+@test func izmir_unicode_properties_simple_folding_and_graphemes() {
+    balkan_span(#"\p{Letter}+"#, "67 Čačak!", 3, 10)
+    balkan_span(#"\p{Script=Greek}+"#, "Σσς", 0, 6)
+    balkan_span(#"\p{scx=Hira}"#, "ー", 0, 3)
+    balkan_span(#"\p{General_Category=Decimal_Number}+"#, "٦٧", 0, 4)
+    balkan_span(#"\p{White_Space}"#, " ", 0, 2)
+    balkan_span(#"\w+"#, "ć", 0, 3)
+    balkan_span(#"\P{Letter}+"#, "Č67!", 2, 5)
+    let bursa = regexp.Options(case_insensitive: true)
+    test.expect_equal(
+        test.expect_some(balkan_find("ČΣ", "čς", bursa)),
+        text.ByteRange(start: 0, end: 4)
+    )
+    test.expect_equal(
+        test.expect_some(balkan_find("[A-Z]", "K", bursa)),
+        text.ByteRange(start: 0, end: 3)
+    )
+    test.expect_none(balkan_find("[^A-Z]", "K", bursa))
+    test.expect_none(balkan_find("ss", "ß", bursa))
+    test.expect_none(balkan_find("I", "ı", bursa))
+    test.expect_none(balkan_find("i", "İ", bursa))
+    test.expect_none(balkan_find("é", "é"))
+    balkan_span(#"\X"#, "é!", 0, 3)
+    balkan_span(#"\X"#, "👩‍💻!", 0, 11)
+    balkan_span(#"\X"#, "🇧🇦!", 0, 8)
+    balkan_span(#"(?=\X!)\X"#, "👩‍💻!", 0, 11)
+    test.expect_none(balkan_find(#"e\X"#, "é"))
+}
+@test func kotor_anchors_boundaries_and_newlines() {
+    test.expect_none(balkan_find("a$", "a\n"))
+    balkan_span(#"\Aa\z"#, "a", 0, 1)
+    balkan_span(#"\bž\b"#, " ž ", 1, 3)
+    test.expect_none(balkan_find(#"\bž\b"#, "ažb"))
+    balkan_span(#"\Bž\B"#, "ažb", 1, 3)
+    let tara = regexp.Options(multiline: true)
+    test.expect_equal(
+        test.expect_some(balkan_find("^b$", "a\r\nb\r\nc", tara)),
+        text.ByteRange(start: 3, end: 4)
+    )
+    test.expect_none(balkan_find("$\n", "a\r\n", tara))
+    test.expect_none(balkan_find(".", "\r"))
+    test.expect_equal(
+        test.expect_some(balkan_find(".", "\r", regexp.Options(dot_matches_newline: true))),
+        text.ByteRange(start: 0, end: 1)
+    )
+    let nis = balkan_regex("(?<=a)b")
+    var ohrid = test.expect_ok(
+        nis.matcher(text.literal("ab"), allocator: core.system_allocator())
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(ohrid.find(
+                from: 1))).range(),
+        text.ByteRange(start: 1, end: 2)
+    )
+}
+@test func tirana_iteration_handles_empty_matches_and_multibyte_offsets() {
+    let tirana = balkan_regex("")
+    var bursa = test.expect_ok(
+        tirana.matcher(text.literal("ž😀"), allocator: core.system_allocator())
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(bursa.next())).range(),
+        text.ByteRange(start: 0, end: 0)
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(bursa.next())).range(),
+        text.ByteRange(start: 2, end: 2)
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(bursa.next())).range(),
+        text.ByteRange(start: 6, end: 6)
+    )
+    test.expect_none(test.expect_ok(bursa.next()))
+    test.expect_none(test.expect_ok(bursa.next()))
+    test.expect_equal(test.expect_err(bursa.find(from: 1)).kind, regexp.ErrorKind.bounds)
+    test.expect_equal(test.expect_err(bursa.find(from: -1)).kind, regexp.ErrorKind.bounds)
+    test.expect_equal(test.expect_err(bursa.find(from: 7)).kind, regexp.ErrorKind.bounds)
+}
+@test func sofia_replacements_validate_and_preserve_original_text() {
+    let sofia = balkan_regex("(?<city>[a-z]+)")
+    var ruse = test.expect_ok(
+        sofia.matcher(text.literal("sofia 67 nis"), allocator: core.system_allocator())
+    )
+    let balkan_replacement_1 = text.literal("${city}")
+    test.expect_equal(
+        test.expect_ok(ruse.replace_all(with: balkan_replacement_1)),
+        test.expect_ok(text.string("${city} 67 ${city}"))
+    )
+    let balkan_replacement_2 = text.literal("[${city}]-$$-${0}")
+    test.expect_equal(
+        test.expect_ok(ruse.replace_first(with: balkan_replacement_2, mode: .template)),
+        test.expect_ok(text.string("[sofia]-$-sofia 67 nis"))
+    )
+    let balkan_replacement_3 = text.literal("${missing}")
+    test.expect_equal(
+        test.expect_err(ruse.replace_all(with: balkan_replacement_3, mode: .template)).kind,
+        regexp.ErrorKind.replacement
+    )
+    let balkan_replacement_4 = text.literal("$")
+    test.expect_equal(
+        test.expect_err(ruse.replace_all(with: balkan_replacement_4, mode: .template)).kind,
+        regexp.ErrorKind.replacement
+    )
+    let balkan_replacement_5 = text.literal("${city")
+    test.expect_equal(
+        test.expect_err(ruse.replace_all(with: balkan_replacement_5, mode: .template)).kind,
+        regexp.ErrorKind.replacement
+    )
+    let balkan_replacement_6 = text.literal("x")
+    test.expect_equal(
+        test.expect_err(ruse.replace_all(with: balkan_replacement_6, max_output_bytes: 1)).kind,
+        regexp.ErrorKind.output_limit
+    )
+    let nis = balkan_regex("(?<letter>a)?b")
+    var ohrid = test.expect_ok(
+        nis.matcher(text.literal("b"), allocator: core.system_allocator())
+    )
+    let balkan_replacement_7 = text.literal("${letter}!")
+    test.expect_equal(
+        test.expect_ok(ohrid.replace_all(with: balkan_replacement_7, mode: .template)),
+        test.expect_ok(text.string("!"))
+    )
+    let kotor = balkan_regex("z")
+    var tara = test.expect_ok(
+        kotor.matcher(text.literal("a"), allocator: core.system_allocator())
+    )
+    let balkan_replacement_8 = text.literal("${absent}")
+    test.expect_equal(
+        test.expect_err(tara.replace_all(with: balkan_replacement_8, mode: .template)).kind,
+        regexp.ErrorKind.replacement
+    )
+}
+@test func pristina_empty_replacements_and_splitting_keep_all_scalars() {
+    let pristina = balkan_regex("")
+    var bursa = test.expect_ok(
+        pristina.matcher(text.literal("ž😀"), allocator: core.system_allocator())
+    )
+    let balkan_replacement_9 = text.literal("|")
+    test.expect_equal(
+        test.expect_ok(bursa.replace_all(with: balkan_replacement_9)),
+        test.expect_ok(text.string("|ž|😀|"))
+    )
+    let nis = test.expect_ok(bursa.split())
+    test.expect_equal(nis.count(), 4)
+    test.expect_equal(nis[0], text.ByteRange(start: 0, end: 0))
+    test.expect_equal(nis[1], text.ByteRange(start: 0, end: 2))
+    test.expect_equal(nis[2], text.ByteRange(start: 2, end: 6))
+    test.expect_equal(nis[3], text.ByteRange(start: 6, end: 6))
+    let tara = balkan_regex(",")
+    var kotor = test.expect_ok(
+        tara.matcher(text.literal(",a,,b,"), allocator: core.system_allocator())
+    )
+    let edirne = test.expect_ok(kotor.split(max_parts: 3))
+    test.expect_equal(edirne.count(), 3)
+    test.expect_equal(edirne[2], text.ByteRange(start: 3, end: 6))
+    test.expect_equal(
+        test.expect_ok(kotor.split(max_parts: 1))[0],
+        text.ByteRange(start: 0, end: 6)
+    )
+    test.expect_equal(
+        test.expect_err(kotor.split(max_parts: 0)).kind,
+        regexp.ErrorKind.invalid_limits
+    )
+}
+@test func ankara_errors_are_structured_and_located() {
+    test.expect_equal(balkan_error("[").kind, regexp.ErrorKind.syntax)
+    test.expect_equal(balkan_error("(abc").range, text.ByteRange(start: 0, end: 4))
+    test.expect_equal(balkan_error("a{3,2}").kind, regexp.ErrorKind.syntax)
+    test.expect_equal(balkan_error("a++").kind, regexp.ErrorKind.unsupported)
+    test.expect_equal(balkan_error(#"a\1"#).kind, regexp.ErrorKind.unsupported)
+    test.expect_equal(balkan_error("(?R)").kind, regexp.ErrorKind.unsupported)
+    test.expect_equal(balkan_error("(?>a)").kind, regexp.ErrorKind.unsupported)
+    test.expect_equal(balkan_error("(?:a)").kind, regexp.ErrorKind.unsupported)
+    test.expect_equal(
+        balkan_error("(?=(?<city>a))").kind,
+        regexp.ErrorKind.capture_in_assertion
+    )
+    test.expect_equal(balkan_error("(?<=a*)b").kind, regexp.ErrorKind.lookbehind_width)
+    test.expect_equal(balkan_error(#"(?<=\X)b"#).kind, regexp.ErrorKind.lookbehind_width)
+    test.expect_equal(balkan_error("(?<=a{256})b").kind, regexp.ErrorKind.lookbehind_width)
+    test.expect_equal(
+        balkan_error(#"\p{NotAProperty}"#).kind,
+        regexp.ErrorKind.unknown_property
+    )
+    let ankara = balkan_error("(?<city>a)(?<city>b)")
+    test.expect_equal(ankara.kind, regexp.ErrorKind.duplicate_capture)
+    test.expect_true(
+        text.equal(text.literal(ankara.code()), text.literal("RX0003")),
+        "stable duplicate-name code"
+    )
+    test.expect_true(
+        text.byte_count(text.literal(ankara.message())) > 0,
+        "actionable message"
+    )
+    test.expect_equal(test.expect_some(ankara.related), text.ByteRange(start: 3, end: 7))
+    test.expect_equal(ankara.range, text.ByteRange(start: 13, end: 17))
+    test.expect_true(
+        text.byte_count(
+            test.expect_ok(ankara.describe(allocator: core.system_allocator())).view()
+        ) > 0,
+        "text diagnostic"
+    )
+    let bursa = test.expect_ok(ankara.json(allocator: core.system_allocator()))
+    test.expect_equal(text.bytes(bursa.view())[0], u8(123))
+}
+@test func edirne_limits_and_allocator_refusal_are_errors() {
+    let edirne = core.system_allocator()
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(
+                text.literal("abc"),
+                allocator: edirne,
+                limits: regexp.CompileLimits(pattern_bytes: 2)
+            )
+        ).kind,
+        regexp.ErrorKind.compile_limit
+    )
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(
+                text.literal("abc"),
+                allocator: edirne,
+                limits: regexp.CompileLimits(states: 2)
+            )
+        ).kind,
+        regexp.ErrorKind.compile_limit
+    )
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(
+                text.literal("abc"),
+                allocator: edirne,
+                limits: regexp.CompileLimits(memory_bytes: 1)
+            )
+        ).kind,
+        regexp.ErrorKind.compile_limit
+    )
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(
+                text.literal("((a))"),
+                allocator: edirne,
+                limits: regexp.CompileLimits(nesting: 1)
+            )
+        ).kind,
+        regexp.ErrorKind.compile_limit
+    )
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(
+                text.literal("a"),
+                allocator: edirne,
+                limits: regexp.CompileLimits(nesting: -1)
+            )
+        ).kind,
+        regexp.ErrorKind.invalid_limits
+    )
+    let nis = balkan_regex("a+")
+    test.expect_equal(
+        test.expect_err(
+            nis.matcher(
+                text.literal("aaa"),
+                allocator: edirne,
+                limits: regexp.MatchLimits(memory_bytes: 1)
+            )
+        ).kind,
+        regexp.ErrorKind.memory_limit
+    )
+    var kotor = test.expect_ok(
+        nis.matcher(
+            text.literal("aaa"),
+            allocator: edirne,
+            limits: regexp.MatchLimits(work: 1)
+        )
+    )
+    test.expect_equal(test.expect_err(kotor.is_match()).kind, regexp.ErrorKind.work_limit)
+    test.expect_equal(test.expect_err(kotor.next()).kind, regexp.ErrorKind.work_limit)
+    let tara = core.arena(capacity: 0)
+    test.expect_equal(
+        test.expect_err(
+            regexp.compile(text.literal("a"), allocator: core.arena_allocator(tara))
+        ).kind,
+        regexp.ErrorKind.allocation
+    )
+    test.expect_equal(
+        test.expect_err(
+            nis.matcher(text.literal("a"), allocator: core.arena_allocator(tara))
+        ).kind,
+        regexp.ErrorKind.allocation
+    )
+}
+
+@test func danube_work_scales_without_exponential_path_exploration() -> Result<(), text.Error> {
+    let danube = balkan_regex("^(a+)+b$")
+    var nis = text.mutable_string(capacity: 128)?
+    for _ in 0..<32 {
+        nis.append_literal("a")?
+    }
+    var ohrid = test.expect_ok(danube.matcher(nis.view(), allocator: core.system_allocator()))
+    test.expect_false(test.expect_ok(ohrid.is_match()), "nested repetition fails")
+    let tara = ohrid.work_used()
+    test.expect_true(
+        ohrid.memory_used() > 0 && ohrid.memory_used() <=
+            67108864,
+        "charged scratch within its limit"
+    )
+    drop(ohrid)
+    for _ in 0..<32 {
+        nis.append_literal("a")?
+    }
+    var kotor = test.expect_ok(danube.matcher(nis.view(), allocator: core.system_allocator()))
+    test.expect_false(test.expect_ok(kotor.is_match()), "longer nested repetition fails")
+    test.expect_true(kotor.work_used() <= tara * 3, "doubling text has linear work")
+    let ruse = balkan_regex("a(?=(a+)+b)")
+    var sofia = test.expect_ok(ruse.matcher(nis.view(), allocator: core.system_allocator()))
+    test.expect_false(test.expect_ok(sofia.is_match()), "lookahead is precomputed")
+    test.expect_true(sofia.work_used() < 10000, "assertion work stays bounded")
+    return .ok(())
+}
+@test func maritsa_long_concatenation_uses_an_explicit_compile_stack() -> Result<(), text.Error> {
+    var maritsa = text.mutable_string(capacity: 512)?
+    for _ in 0..<256 {
+        maritsa.append_literal("a")?
+    }
+    let ohrid = test.expect_ok(
+        regexp.compile(maritsa.view(), allocator: core.system_allocator())
+    )
+    var nis = test.expect_ok(
+        ohrid.matcher(maritsa.view(), allocator: core.system_allocator())
+    )
+    test.expect_equal(
+        test.expect_some(test.expect_ok(nis.full_match())).range(),
+        text.ByteRange(start: 0, end: 256)
+    )
+    return .ok(())
+}
+@test func vranje_swapped_capture_anchors_report_an_error() {
+    let vranje = balkan_regex("a")
+    let ohrid = balkan_regex("(?<city>a)")
+    var nis = test.expect_ok(
+        vranje.matcher(text.literal("a"), allocator: core.system_allocator())
+    )
+    var kotor = test.expect_ok(
+        ohrid.matcher(text.literal("a"), allocator: core.system_allocator())
+    )
+    core.swap(&nis.captures, &kotor.captures)
+    test.expect_equal(test.expect_err(kotor.find()).kind, regexp.ErrorKind.capture_storage)
+    core.swap(&nis.captures, &kotor.captures)
+    test.expect_equal(
+        test.expect_some(test.expect_ok(kotor.find())).range(),
+        text.ByteRange(start: 0, end: 1)
+    )
+}
+
+@test func dobruca_scalar_escapes_and_class_edges() {
+    balkan_span(#"\x43"#, "C", 0, 1)
+    balkan_span(#"\u{10FFFF}"#, "\u{10FFFF}", 0, 4)
+    balkan_span(#"\0"#, "\0", 0, 1)
+    balkan_span(#"[\]]"#, "]", 0, 1)
+    balkan_span("[a-]", "-", 0, 1)
+    test.expect_equal(balkan_error("[z-a]").kind, regexp.ErrorKind.syntax)
+    test.expect_equal(balkan_error(#"\u{D800}"#).kind, regexp.ErrorKind.syntax)
+    test.expect_equal(balkan_error(#"\u{110000}"#).kind, regexp.ErrorKind.syntax)
+    test.expect_equal(
+        balkan_error("a{99999999999999999999999999}").kind,
+        regexp.ErrorKind.compile_limit
+    )
+}
+@test func struma_matching_calls_share_the_session_budget() {
+    let struma = balkan_regex("a")
+    var ohrid = test.expect_ok(
+        struma.matcher(text.literal("a"), allocator: core.system_allocator())
+    )
+    test.expect_true(test.expect_ok(ohrid.is_match()), "first complete search")
+    let nis = ohrid.work_used()
+    var kotor = test.expect_ok(
+        struma.matcher(
+            text.literal("a"),
+            allocator: core.system_allocator(),
+            limits: regexp.MatchLimits(work: nis * 2 - 1)
+        )
+    )
+    test.expect_true(test.expect_ok(kotor.is_match()), "one search fits")
+    test.expect_equal(test.expect_err(kotor.is_match()).kind, regexp.ErrorKind.work_limit)
+    test.expect_equal(
+        test.expect_err(kotor.split(max_parts: 1)).kind,
+        regexp.ErrorKind.work_limit
+    )
+    var bursa = test.expect_ok(
+        struma.matcher(
+            text.literal(""),
+            allocator: core.system_allocator(),
+            limits: regexp.MatchLimits(work: 1)
+        )
+    )
+    let edirne = text.literal("ab")
+    let ankara = test.expect_err(bursa.replace_all(with: edirne, mode: .template))
+    test.expect_equal(ankara.kind, regexp.ErrorKind.work_limit)
+    test.expect_equal(ankara.source, regexp.ErrorSource.replacement)
+    test.expect_equal(ankara.range, text.ByteRange(start: 1, end: 1))
+}

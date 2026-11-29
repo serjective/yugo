@@ -1,0 +1,440 @@
+import core
+import text
+import unicode
+
+scoped struct Parser {
+    let source: text.View
+    let bytes: ReadSpan<u8>
+    let limits: CompileLimits
+    var position: Int = 0
+    var memory: Memory
+    var nodes: core.Buffer<Node>
+    var terms: core.Buffer<Term>
+    var classes: core.Buffer<CharacterClass>
+    var names: core.Buffer<CaptureName>
+    var assertions: core.Buffer<Assertion>
+    var graphemes: Bool = false
+
+    func at(_ byte: u8) -> Bool {
+        return self.position < self.bytes.count && self.bytes[self.position] == byte
+    }
+    func error(_ kind: ErrorKind, _ start: Int) -> Error {
+        return problem(kind, .pattern, start, self.position)
+    }
+    mutating func add(_ node: Node) -> Result<NodeId, Error> {
+        let index = self.nodes.count()
+        push(&self.nodes, node, &self.memory)?
+        return .ok(NodeId(value: index))
+    }
+    mutating func scalar() -> Result<u32, Error> {
+        let step = text.scalar_at(self.source, at: self.position)
+        switch step {
+            case .err(_):
+                return .err(self.error(.syntax, self.position))
+            case .ok(let value):
+                self.position = value.next
+                return .ok(u32(value.value))
+        }
+    }
+    mutating func number() -> Result<Int, Error> {
+        let start = self.position
+        var value = 0
+        while self.position < self.bytes.count {
+            let byte = self.bytes[self.position]
+            if byte < 48 || byte > 57 {
+                break
+            }
+            self.position += 1
+            if value > (Int.max_value - Int(byte - 48)) / 10 {
+                return .err(self.error(.compile_limit, start))
+            }
+            value = value * 10 + Int(byte - 48)
+        }
+        if self.position == start {
+            return .err(self.error(.syntax, start))
+        }
+        return .ok(value)
+    }
+    mutating func hexadecimal(_ braced: Bool) -> Result<u32, Error> {
+        let start = self.position
+        var result: u32 = 0
+        var digits = 0
+        if braced {
+            if !self.at(123) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+        }
+        while self.position < self.bytes.count && (braced || digits < 2) {
+            if braced && self.at(125) {
+                break
+            }
+            let byte = self.bytes[self.position]
+            self.position += 1
+            var digit: u32 = 16
+            if byte >= 48 && byte <= 57 {
+                digit = u32(byte - 48)
+            }
+            if byte >= 65 && byte <= 70 {
+                digit = u32(byte - 65) + 10
+            }
+            if byte >= 97 && byte <= 102 {
+                digit = u32(byte - 97) + 10
+            }
+            if digit == 16 || result > 0x10FFFF / 16 {
+                return .err(self.error(.syntax, start))
+            }
+            result = result * 16 + digit
+            digits += 1
+        }
+        if digits == 0 || (!braced && digits != 2) || result > 0x10FFFF || (
+            result >= 0xD800 && result <= 0xDFFF
+        ) {
+            return .err(self.error(.syntax, start))
+        }
+        if braced {
+            if !self.at(125) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+        }
+        return .ok(result)
+    }
+    mutating func term() -> Result<Term, Error> {
+        if !self.at(92) {
+            let value = self.scalar()?
+            return .ok(Term(low: value, high: value))
+        }
+        let start = self.position
+        self.position += 1
+        if self.position == self.bytes.count {
+            return .err(self.error(.syntax, start))
+        }
+        let escaped = self.scalar()?
+        if escaped == 100 || escaped == 68 {
+            return .ok(Term(low: 0, high: 0, property: 1, negative: escaped == 68))
+        }
+        if escaped == 115 || escaped == 83 {
+            return .ok(Term(low: 0, high: 0, property: 2, negative: escaped == 83))
+        }
+        if escaped == 119 || escaped == 87 {
+            return .ok(Term(low: 0, high: 0, property: 0, negative: escaped == 87))
+        }
+        if escaped == 112 || escaped == 80 {
+            if !self.at(123) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+            let first = self.position
+            while self.position < self.bytes.count && !self.at(125) {
+                _ = self.scalar()?
+            }
+            let last = self.position
+            if !self.at(125) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+            let name = text.slice(self.source, range: text.ByteRange(start: first, end: last))
+            switch name {
+                case .err(_):
+                    return .err(self.error(.syntax, start))
+                case .ok(let value):
+                    if let id = unicode.regexp_property(value) {
+                        return .ok(Term(low: 0, high: 0, property: id, negative: escaped == 80))
+                    }
+                    return .err(self.error(.unknown_property, start))
+            }
+        }
+        var value = escaped
+        if escaped == 110 {
+            value = 10
+        } else if escaped == 114 {
+            value = 13
+        } else if escaped == 116 {
+            value = 9
+        } else if escaped == 102 {
+            value = 12
+        } else if escaped == 118 {
+            value = 11
+        } else if escaped == 48 {
+            value = 0
+        } else if escaped == 120 {
+            value = self.hexadecimal(false)?
+        } else if escaped == 117 {
+            value = self.hexadecimal(true)?
+        } else if (escaped >= 48 && escaped <= 57) || (escaped >= 65 && escaped <= 90) ||
+            (escaped >= 97 && escaped <= 122) {
+            return .err(self.error(.unsupported, start))
+        }
+        return .ok(Term(low: value, high: value))
+    }
+    mutating func character(_ start: Int, _ negative: Bool) -> Result<NodeId, Error> {
+        let id = self.classes.count()
+        push(
+            &self.classes,
+            CharacterClass(start: start, count: self.terms.count() -
+                    start, negative: negative),
+            &self.memory
+        )?
+        return self.add(Node(kind: .character, left: id, width: 1))
+    }
+    mutating func character_class() -> Result<NodeId, Error> {
+        let start = self.position
+        self.position += 1
+        let negative = self.at(94)
+        if negative {
+            self.position += 1
+        }
+        let first = self.terms.count()
+        while self.position < self.bytes.count && !self.at(93) {
+            var term = self.term()?
+            if self.at(45) && self.position + 1 < self.bytes.count && self.bytes[self.position +
+                    1] != 93 {
+                self.position += 1
+                let last = self.term()?
+                if term.property != -1 || last.property != -1 || term.low > last.high {
+                    return .err(self.error(.syntax, start))
+                }
+                term = Term(low: term.low, high: last.high)
+            }
+            push(&self.terms, term, &self.memory)?
+        }
+        if !self.at(93) || first == self.terms.count() {
+            return .err(self.error(.syntax, start))
+        }
+        self.position += 1
+        return self.character(first, negative)
+    }
+    mutating func atom(_ depth: Int, _ assertion: Bool) -> Result<NodeId, Error> {
+        let start = self.position
+        if self.at(40) {
+            if depth >= self.limits.nesting {
+                return .err(self.error(.compile_limit, start))
+            }
+            self.position += 1
+            var capture = -1
+            var look = false
+            var behind = false
+            var negative = false
+            if self.at(63) {
+                self.position += 1
+                if self.at(60) {
+                    self.position += 1
+                    if self.at(61) || self.at(33) {
+                        look = true
+                        behind = true
+                    } else {
+                        let first = self.position
+                        while self.position < self.bytes.count && !self.at(62) {
+                            let byte = self.bytes[self.position]
+                            let letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <=
+                                    122) || byte == 95
+                            if !letter && !(self.position > first && byte >= 48 && byte <= 57) {
+                                return .err(self.error(.syntax, first))
+                            }
+                            self.position += 1
+                        }
+                        if first == self.position || !self.at(62) {
+                            return .err(self.error(.syntax, first))
+                        }
+                        let range = text.ByteRange(start: first, end: self.position)
+                        self.position += 1
+                        if assertion {
+                            return .err(self.error(.capture_in_assertion, start))
+                        }
+                        if self.names.count() >= self.limits.captures {
+                            return .err(self.error(.compile_limit, start))
+                        }
+                        for old in self.names.span() {
+                            if range.end - range.start == old.range.end - old.range.start {
+                                var equal = true
+                                for i in 0..<(range.end - range.start) {
+                                    if self.bytes[range.start + i] != self.bytes[old.range.start +
+                                            i] {
+                                        equal = false
+                                    }
+                                }
+                                if equal {
+                                    return .err(
+                                        Error(
+                                            kind: .duplicate_capture,
+                                            source: .pattern,
+                                            range: range,
+                                            related: .some(old.range)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        capture = self.names.count() + 1
+                        push(&self.names, CaptureName(range: range), &self.memory)?
+                    }
+                } else if self.at(61) || self.at(33) {
+                    look = true
+                } else {
+                    return .err(self.error(.unsupported, start))
+                }
+                if look {
+                    negative = self.at(33)
+                    self.position += 1
+                }
+            }
+            let child = self.expression(depth + 1, assertion || look)?
+            if !self.at(41) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+            if look {
+                let width = self.nodes[child.value].width
+                if behind && (width < 0 || width > self.limits.lookbehind_scalars) {
+                    return .err(self.error(.lookbehind_width, start))
+                }
+                let id = self.assertions.count()
+                push(
+                    &self.assertions,
+                    Assertion(node: child, behind: behind, negative: negative),
+                    &self.memory
+                )?
+                return self.add(Node(kind: .assertion, left: id))
+            }
+            if capture >= 0 {
+                return self.add(
+                    Node(
+                        kind: .capture,
+                        left: child.value,
+                        right: capture,
+                        width: self.nodes[child.value].width
+                    )
+                )
+            }
+            return .ok(child)
+        }
+        if self.at(91) {
+            return self.character_class()
+        }
+        if self.at(94) || self.at(36) {
+            let kind = if self.at(94) { 2 } else { 3 }
+            self.position += 1
+            return self.add(Node(kind: .boundary, left: kind))
+        }
+        if self.at(46) {
+            self.position += 1
+            let first = self.terms.count()
+            push(&self.terms, Term(low: 0, high: 0, property: -3), &self.memory)?
+            return self.character(first, false)
+        }
+        if self.at(92) && self.position + 1 < self.bytes.count {
+            let byte = self.bytes[self.position + 1]
+            if byte == 65 || byte == 122 || byte == 98 || byte == 66 {
+                self.position += 2
+                let kind = if byte == 65 {
+                    0
+                } else { if byte == 122 { 1 } else { if byte == 98 { 4 } else { 5 } } }
+                return self.add(Node(kind: .boundary, left: kind))
+            }
+            if byte == 88 {
+                self.position += 2
+                self.graphemes = true
+                return self.add(Node(kind: .grapheme, width: -1))
+            }
+        }
+        if self.at(42) || self.at(43) || self.at(63) || self.at(123) || self.at(125) ||
+            self.at(93) {
+            self.position += 1
+            return .err(self.error(.syntax, start))
+        }
+        let first = self.terms.count()
+        let term = self.term()?
+        push(&self.terms, term, &self.memory)?
+        return self.character(first, false)
+    }
+    mutating func quantified(_ depth: Int, _ assertion: Bool) -> Result<NodeId, Error> {
+        let child = self.atom(depth, assertion)?
+        let start = self.position
+        var low = 0
+        var high = -1
+        if self.at(42) {
+            self.position += 1
+        } else if self.at(43) {
+            self.position += 1
+            low = 1
+        } else if self.at(63) {
+            self.position += 1
+            high = 1
+        } else if self.at(123) {
+            self.position += 1
+            low = self.number()?
+            high = low
+            if self.at(44) {
+                self.position += 1
+                high = if self.at(125) { -1 } else { self.number()? }
+            }
+            if !self.at(125) || (high >= 0 && high < low) {
+                return .err(self.error(.syntax, start))
+            }
+            self.position += 1
+        } else {
+            return .ok(child)
+        }
+        let lazy = self.at(63)
+        if lazy {
+            self.position += 1
+        }
+        if self.at(43) {
+            self.position += 1
+            return .err(self.error(.unsupported, start))
+        }
+        if self.at(42) || self.at(63) || self.at(123) {
+            self.position += 1
+            return .err(self.error(.syntax, start))
+        }
+        if low > self.limits.states || high > self.limits.states {
+            return .err(self.error(.compile_limit, start))
+        }
+        var width = self.nodes[child.value].width
+        if high == 0 || width == 0 {
+            width = 0
+        } else if high < 0 || width < 0 {
+            width = -1
+        } else if width > self.limits.lookbehind_scalars / high {
+            width = self.limits.lookbehind_scalars + 1
+        } else {
+            width *= high
+        }
+        return self.add(
+            Node(kind: .repeat, left: child.value, low: low, high: high, lazy: lazy, width: width)
+        )
+    }
+    mutating func sequence(_ depth: Int, _ assertion: Bool) -> Result<NodeId, Error> {
+        var result = self.add(Node(kind: .empty))?
+        while self.position < self.bytes.count && !self.at(41) && !self.at(124) {
+            let next = self.quantified(depth, assertion)?
+            let a = self.nodes[result.value].width
+            let b = self.nodes[next.value].width
+            var width = -1
+            if a >= 0 && b >= 0 {
+                width = if a > self.limits.lookbehind_scalars - b {
+                    self.limits.lookbehind_scalars + 1
+                } else { a + b }
+            }
+            result = self.add(
+                Node(kind: .concatenate, left: result.value, right: next.value, width: width)
+            )?
+        }
+        return .ok(result)
+    }
+    mutating func expression(_ depth: Int, _ assertion: Bool) -> Result<NodeId, Error> {
+        var result = self.sequence(depth, assertion)?
+        while self.at(124) {
+            self.position += 1
+            let next = self.sequence(depth, assertion)?
+            let a = self.nodes[result.value].width
+            let b = self.nodes[next.value].width
+            let width = if a < 0 || b < 0 { -1 } else { if a > b { a } else { b } }
+            result = self.add(
+                Node(kind: .alternate, left: result.value, right: next.value, width: width)
+            )?
+        }
+        return .ok(result)
+    }
+}

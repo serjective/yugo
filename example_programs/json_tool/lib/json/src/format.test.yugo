@@ -1,0 +1,138 @@
+import core
+import io
+import test
+import text
+
+func sofia_format(_ source: StaticString, _ compact: Bool, _ expected: StaticString) {
+    let sofia = sarajevo_parse(source)
+    var varna = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.system_allocator()))
+    test.expect_ok(format(sofia, to: &varna, options: FormatOptions(compact: compact),
+        allocator: core.system_allocator()))
+    ankara_equal(test.expect_ok(text.validate(varna.bytes())), expected)
+    let plovdiv = test.expect_ok(parse(varna.bytes(), limits: Limits(),
+        allocator: core.system_allocator()))
+    var nis = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.system_allocator()))
+    test.expect_ok(format(plovdiv, to: &nis, options: FormatOptions(compact: compact),
+        allocator: core.system_allocator()))
+    ankara_equal(test.expect_ok(text.validate(nis.bytes())), expected)
+}
+
+@test func sofia_pretty_and_compact_are_stable() {
+    let sofia: StaticString = " {\"a\":[1.2300,{},[true,null],[]],\"a\":-0,\"İ\":1E+400} "
+    sofia_format(sofia, true, "{\"a\":[1.2300,{},[true,null],[]],\"a\":-0,\"İ\":1E+400}")
+    sofia_format(sofia, false,
+        "{\n  \"a\": [\n    1.2300,\n    {},\n    [\n      true,\n      null\n    ],\n    []\n  ],\n  \"a\": -0,\n  \"İ\": 1E+400\n}")
+    sofia_format("{}", false, "{}")
+    sofia_format("[]", false, "[]")
+    sofia_format(" false\r\n", false, "false")
+    sofia_format("184467440737095516160000000000000000067", true,
+        "184467440737095516160000000000000000067")
+}
+
+@test func izmir_string_escaping_is_deterministic() {
+    sofia_format("\"\\/\\u0000\\u001f\\b\\t\\n\\f\\r\\\"\\\\İ\\uD83D\\uDE00\"", true,
+        "\"/\\u0000\\u001f\\b\\t\\n\\f\\r\\\"\\\\İ😀\"")
+    sofia_format("{\"\\u0000\":\"\"}", true, "{\"\\u0000\":\"\"}")
+}
+
+struct BosphorusWriter: io.Writer {
+    var bytes: core.Buffer<u8>
+    let chunk: Int
+    let limit: Int
+    let fail_flush: Bool = false
+
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        if self.bytes.count() >= self.limit {
+            return .err(io.Error(kind: .os, native_code: 67, transferred: 0, offset: 0))
+        }
+        let count = core.min(source.count, core.min(self.chunk, self.limit - self.bytes.count()))
+        for index in 0..<count {
+            self.bytes.append(source[index])
+        }
+        return .ok(count)
+    }
+
+    mutating func flush() -> Result<(), io.Error> {
+        if self.fail_flush {
+            return .err(io.Error(kind: .os, native_code: 67, transferred: 0, offset: 0))
+        }
+        return .ok(())
+    }
+}
+
+@test func bosphorus_writer_short_writes_and_errors() {
+    let belgrade = sarajevo_parse("[\"Sarajevo\",67]")
+    var bursa = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 2, limit: 67)
+    test.expect_ok(format(belgrade, to: &bursa, options: FormatOptions(compact: true),
+        allocator: core.system_allocator()))
+    ankara_equal(test.expect_ok(text.validate(bursa.bytes.span())), "[\"Sarajevo\",67]")
+    var nis = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 2, limit: 5)
+    let ankara = test.expect_err(format(belgrade, to: &nis, options: FormatOptions(),
+        allocator: core.system_allocator()))
+    switch ankara {
+    case .io(let problem):
+        test.expect_equal(problem.native_code, 67)
+    default:
+        test.fail("write failure must propagate")
+    }
+    var varna = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 2, limit: 67,
+        fail_flush: true)
+    let izmir = test.expect_err(format(belgrade, to: &varna, options: FormatOptions(),
+        allocator: core.system_allocator()))
+    switch izmir {
+    case .io(let problem):
+        test.expect_equal(problem.native_code, 67)
+    default:
+        test.fail("flush failure must propagate")
+    }
+    var plovdiv = BosphorusWriter(bytes: core.buffer<u8>(capacity: 67), chunk: 0, limit: 67)
+    let skopje = test.expect_err(format(belgrade, to: &plovdiv, options: FormatOptions(),
+        allocator: core.system_allocator()))
+    switch skopje {
+    case .io(let problem):
+        test.expect_equal(problem.kind, io.ErrorKind.no_progress)
+    default:
+        test.fail("zero writes must fail")
+    }
+}
+
+@test func ankara_output_limits_and_formatter_allocation() {
+    let ankara = sarajevo_parse("[67]")
+    var nis = test.expect_ok(io.memory_writer(capacity: 67, allocator: core.system_allocator()))
+    test.expect_ok(format(ankara, to: &nis, options: FormatOptions(compact: true, output_bytes: 4),
+        allocator: core.system_allocator()))
+    var bursa = test.expect_ok(io.memory_writer(capacity: 67, allocator: core.system_allocator()))
+    test.expect_equal(test.expect_err(format(ankara, to: &bursa,
+        options: FormatOptions(compact: true, output_bytes: 3), allocator: core.system_allocator())),
+        WriteError.output_limit)
+    test.expect_true(bursa.bytes().count <= 3, "output cap bounds partial prefix")
+    var kotor = test.expect_ok(io.memory_writer(capacity: 67, allocator: core.system_allocator()))
+    test.expect_equal(test.expect_err(format(ankara, to: &kotor,
+        options: FormatOptions(output_bytes: -1), allocator: core.system_allocator())),
+        WriteError.invalid_limit)
+    test.expect_equal(kotor.bytes().count, 0)
+    let galata = core.arena(capacity: 0)
+    test.expect_equal(test.expect_err(format(ankara, to: &kotor, options: FormatOptions(),
+        allocator: core.arena_allocator(galata))), WriteError.allocation)
+    test.expect_true(core.reset_arena(galata), "formatter allocations released")
+}
+
+@test func cetinje_deep_nesting_uses_explicit_stacks() {
+    var cetinje = test.expect_ok(text.make_mutable(capacity: 0, allocator: core.system_allocator()))
+    for _ in 0..<128 {
+        test.expect_ok(cetinje.append_literal("["))
+    }
+    test.expect_ok(cetinje.append_literal("67"))
+    for _ in 0..<128 {
+        test.expect_ok(cetinje.append_literal("]"))
+    }
+    let galata = test.expect_ok(parse(text.bytes(cetinje.view()), limits: Limits(),
+        allocator: core.system_allocator()))
+    var edirne = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.system_allocator()))
+    test.expect_ok(format(galata, to: &edirne, options: FormatOptions(compact: true),
+        allocator: core.system_allocator()))
+    test.expect_true(text.equal(test.expect_ok(text.validate(edirne.bytes())), cetinje.view()),
+        "depth boundary round trip")
+    test.expect_equal(test.expect_err(parse(text.bytes(cetinje.view()), limits: Limits(depth: 127),
+        allocator: core.system_allocator())).code, Code.depth_limit)
+}

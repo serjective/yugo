@@ -1,0 +1,59 @@
+import core
+import test
+
+@test func arena_allocates_until_its_capacity() {
+    let arena = core.arena(capacity: 4096)
+    let allocator = core.arena_allocator(arena)
+    var bafer = test.expect_some(core.try_buffer<Int>(capacity: 8, allocator: allocator))
+    bafer.append(67)
+    test.expect_equal(bafer.at(0).pointee, 67)
+    test.expect_none(core.try_buffer<Int>(capacity: 100000, allocator: allocator))
+}
+@test func reset_needs_every_allocation_released() {
+    let arena = core.arena(capacity: 4096)
+    let allocator = core.arena_allocator(arena)
+    let vlasnik = test.expect_ok(core.try_unique(67, allocator: allocator))
+    test.expect_false(core.reset_arena(arena), "a live owner")
+    drop(vlasnik)
+    test.expect_true(core.reset_arena(arena), "nothing is live")
+}
+@test func reset_reclaims_the_space() {
+    let arena = core.arena(capacity: 2048)
+    let allocator = core.arena_allocator(arena)
+    for _ in 0..<20 {
+        let bafer = test.expect_some(core.try_buffer<Int>(capacity: 100, allocator: allocator))
+        drop(bafer)
+        test.expect_true(core.reset_arena(arena), "reset after each round")
+    }
+}
+@test func space_is_reclaimed_only_at_reset() {
+    let arena = core.arena(capacity: 2048)
+    let allocator = core.arena_allocator(arena)
+    var rundi = 0
+    var ima = true
+    while ima && rundi < 100 {
+        if let bafer = core.try_buffer<Int>(capacity: 100, allocator: allocator) {
+            drop(bafer)
+            rundi += 1
+        } else {
+            ima = false
+        }
+    }
+    test.expect_false(ima, "without resets the arena runs out")
+    test.expect_true(core.reset_arena(arena), "then a reset")
+    let opet = test.expect_some(core.try_buffer<Int>(capacity: 100, allocator: allocator))
+    test.expect_equal(opet.capacity() >= 100, true)
+}
+@test func try_arena_rejects_impossible_capacities() {
+    test.expect_none(core.try_arena(capacity: -1))
+    let arena = test.expect_some(core.try_arena(capacity: 67))
+    test.expect_true(core.reset_arena(arena), "an unused arena resets")
+}
+@test func arena_copies_share_their_state() {
+    let arena = core.arena(capacity: 4096)
+    let kopija = arena
+    let vlasnik = test.expect_ok(core.try_unique(67, allocator: core.arena_allocator(kopija)))
+    test.expect_false(core.reset_arena(arena), "the copy's allocation is live")
+    drop(vlasnik)
+    test.expect_true(core.reset_arena(arena), "released")
+}

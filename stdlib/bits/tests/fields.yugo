@@ -1,0 +1,39 @@
+import bits
+import test
+
+typealias Ohrid = bits.Field<16, 12>
+typealias Bosphorus = bits.Field<0, 1>
+typealias Tara = bits.Field<63, 1>
+
+@test func a_field_reads_and_replaces_its_bits() {
+    var kontrola: u32 = 0xF000_000F
+    kontrola = Ohrid.set(kontrola, to: 67)
+    test.expect_equal(kontrola, u32(0xF043_000F))
+    test.expect_equal(Ohrid.get(kontrola), u32(67))
+    test.expect_equal(Ohrid.mask<u32>(), u32(0x0FFF_0000))
+    test.expect_equal(Ohrid.max_value<u32>(), u32(4095))
+    kontrola = Ohrid.set(kontrola, to: 0)
+    test.expect_equal(kontrola, u32(0xF000_000F))
+}
+@test func fields_work_at_every_width() {
+    test.expect_equal(bits.Field<4, 4>.get(u8(0x43)), u8(4))
+    test.expect_equal(bits.Field<8, 8>.set(u16(0x0043), to: 0x67), u16(0x6743))
+    test.expect_equal(bits.Field<0, 32>.get(u32(0x4300_0067)), u32(0x4300_0067))
+    test.expect_equal(bits.Field<32, 32>.get(u64(0x0000_0043_0000_0067)), u64(0x43))
+    test.expect_equal(bits.Field<0, 64>.mask<u64>(), u64.max_value)
+    test.expect_equal(bits.Field<1, 63>.mask<UInt>(), UInt.max_value - 1)
+}
+@test func the_lowest_and_highest_bits_are_fields() {
+    test.expect_equal(Bosphorus.get(u64(67)), u64(1))
+    test.expect_equal(Bosphorus.set(u64(67), to: 0), u64(66))
+    test.expect_equal(Tara.get(u64(1) << 63), u64(1))
+    test.expect_equal(Tara.set(u64(67), to: 1), (u64(1) << 63) | 67)
+    test.expect_equal(Tara.mask<u64>(), u64(1) << 63)
+}
+@test func set_truncating_keeps_the_low_bits() {
+    test.expect_equal(bits.Field<8, 4>.set_truncating(u32(0), to: 0x167), u32(0x700))
+    test.expect_equal(bits.Field<8, 4>.set_truncating(u32(0xFFFF), to: 0), u32(0xF0FF))
+}
+@test(traps: "bits.Field value does not fit the field") func set_refuses_a_wider_value() {
+    _ = bits.Field<8, 4>.set(u32(0), to: 67)
+}

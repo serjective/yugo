@@ -1,0 +1,57 @@
+import builtin
+import raw
+
+// Each address must name an environment-mapped register aligned to the access width.
+public protocol Bus {
+    unsafe static func load8(_ address: UInt) -> u8
+    unsafe static func load16(_ address: UInt) -> u16
+    unsafe static func load32(_ address: UInt) -> u32
+    unsafe static func load64(_ address: UInt) -> u64
+    unsafe static func store8(_ address: UInt, _ value: u8)
+    unsafe static func store16(_ address: UInt, _ value: u16)
+    unsafe static func store32(_ address: UInt, _ value: u32)
+    unsafe static func store64(_ address: UInt, _ value: u64)
+}
+
+public struct Direct: Bus {
+    @no_alloc
+    @inline(.always)
+    public unsafe static func load8(_ address: UInt) -> u8 {
+        return builtin.raw_volatile_load<u8>(builtin.raw_as_const<u8>(raw.from_address<u8>(address)))
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func load16(_ address: UInt) -> u16 {
+        return builtin.raw_volatile_load<u16>(builtin.raw_as_const<u16>(raw.from_address<u16>(address)))
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func load32(_ address: UInt) -> u32 {
+        return builtin.raw_volatile_load<u32>(builtin.raw_as_const<u32>(raw.from_address<u32>(address)))
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func load64(_ address: UInt) -> u64 {
+        return builtin.raw_volatile_load<u64>(builtin.raw_as_const<u64>(raw.from_address<u64>(address)))
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func store8(_ address: UInt, _ value: u8) {
+        builtin.raw_volatile_store<u8>(raw.from_address<u8>(address), value)
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func store16(_ address: UInt, _ value: u16) {
+        builtin.raw_volatile_store<u16>(raw.from_address<u16>(address), value)
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func store32(_ address: UInt, _ value: u32) {
+        builtin.raw_volatile_store<u32>(raw.from_address<u32>(address), value)
+    }
+    @no_alloc
+    @inline(.always)
+    public unsafe static func store64(_ address: UInt, _ value: u64) {
+        builtin.raw_volatile_store<u64>(raw.from_address<u64>(address), value)
+    }
+}

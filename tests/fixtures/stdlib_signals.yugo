@@ -1,0 +1,30 @@
+import core
+import system
+
+@extern("C") unsafe func belgrade_prepare_signals() -> i32
+@extern("C") unsafe func belgrade_raise_signals() -> i32
+@extern("C") unsafe func belgrade_check_signals() -> i32
+func main() -> Int {
+    let allocator = core.allocator()
+    guard case .ok(let arguments) = system.Environment.arguments(allocator: allocator) else { return 1 }
+    let deliver = arguments.count() == 2
+    if deliver { unsafe { assert(belgrade_prepare_signals() == 0) } }
+    let kinds: [system.Signal; 6] = [.interrupt, .terminate, .hangup, .user1, .user2, .window_changed]
+    let selected = system.signal_set(core.read_span(kinds))
+    guard case .ok(var subscription) = system.Process.signals(selected, allocator: allocator) else { return 2 }
+    guard case .err(_) = system.Process.signals(selected, allocator: allocator) else { return 3 }
+    guard case .ok(let empty) = subscription.poll() else { return 4 }
+    assert(empty.is_empty())
+    if deliver {
+        unsafe { assert(belgrade_raise_signals() == 0) }
+        guard case .ok(let pending) = subscription.poll() else { return 5 }
+        for kind in kinds { assert(pending.contains(kind)) }
+        guard case .ok(let cleared) = subscription.poll() else { return 6 }
+        assert(cleared.is_empty())
+    }
+    guard case .ok(_) = subscription.close() else { return 7 }
+    guard case .err(let closed) = subscription.poll() else { return 8 }
+    assert(closed.kind == .bad_descriptor)
+    if deliver { unsafe { assert(belgrade_check_signals() == 0) } }
+    return 67
+}

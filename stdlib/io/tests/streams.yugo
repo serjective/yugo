@@ -1,0 +1,108 @@
+import core
+import io
+import test
+import text
+
+struct Kap: io.Writer {
+    var primljeno: Int
+    let korak: Int
+    let kapacitet: Int
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        if self.primljeno >= self.kapacitet {
+            return .err(io.Error(kind: .os, native_code: 28, transferred: 0, offset: 0))
+        }
+        var broj = core.min(source.count, self.korak)
+        broj = core.min(broj, self.kapacitet - self.primljeno)
+        self.primljeno += broj
+        return .ok(broj)
+    }
+    mutating func flush() -> Result<(), io.Error> {
+        return .ok(())
+    }
+}
+struct Lazljivac: io.Writer {
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        return .ok(source.count + 1)
+    }
+    mutating func flush() -> Result<(), io.Error> {
+        return .ok(())
+    }
+}
+struct Lijen: io.Writer {
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        return .ok(0)
+    }
+    mutating func flush() -> Result<(), io.Error> {
+        return .ok(())
+    }
+}
+
+@test func memory_writer_collects_bytes() -> Result<(), io.Error> {
+    var pisac = io.memory_writer(capacity: 0, allocator: core.system_allocator())?
+    io.write_literal(&pisac, "Ankara ")?
+    io.write_text(&pisac, text.literal("İzmir "))?
+    io.write_bool(&pisac, false)?
+    io.write(&pisac, " \(67)")?
+    let ocekivano: StaticString = "Ankara İzmir false 67"
+    let zapisano = test.expect_ok(text.validate(pisac.bytes()))
+    test.expect_true(text.equal(zapisano, text.literal(ocekivano)), "everything in order")
+    pisac.flush()?
+    return .ok(())
+}
+@test func writer_methods_match_the_free_functions() -> Result<(), io.Error> {
+    var pisac = io.memory_writer(capacity: 8, allocator: core.system_allocator())?
+    pisac.write_literal("6")?
+    pisac.write_all(core.string_bytes("7"))?
+    pisac.write_bool(true)?
+    io.write_all(&pisac, core.string_bytes("!"))?
+    test.expect_true(text.equal(test.expect_ok(text.validate(pisac.bytes())), text.literal("67true!")), "the text")
+    return .ok(())
+}
+@test func write_all_retries_short_writes() {
+    var kap = Kap(primljeno: 0, korak: 2, kapacitet: 100)
+    let _ = test.expect_ok(io.write_literal(&kap, "Sarajevo"))
+    test.expect_equal(kap.primljeno, 8)
+}
+@test func write_all_reports_the_completed_prefix() {
+    var kap = Kap(primljeno: 0, korak: 3, kapacitet: 5)
+    let greska = test.expect_err(io.write_literal(&kap, "Sarajevo"))
+    test.expect_equal(greska, io.Error(kind: .os, native_code: 28, transferred: 5, offset: 0))
+    test.expect_equal(io.message(greska), "operating system I/O error")
+}
+@test func write_all_rejects_broken_writers() {
+    var lazljivac = Lazljivac()
+    test.expect_equal(test.expect_err(io.write_literal(&lazljivac, "Kotor")).kind, io.ErrorKind.invalid_count)
+    var lijen = Lijen()
+    let greska = test.expect_err(io.write_literal(&lijen, "Kotor"))
+    test.expect_equal(greska.kind, io.ErrorKind.no_progress)
+    test.expect_equal(io.message(greska), "writer made no progress")
+}
+@test func memory_writer_reports_allocation_failure() {
+    let arena = core.arena(capacity: 512)
+    var pisac = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.arena_allocator(arena)))
+    let veliko = [u8(67); 4096]
+    test.expect_equal(test.expect_err(io.write_all(&pisac, core.read_span(veliko))).kind, io.ErrorKind.allocation)
+    test.expect_equal(test.expect_err(io.memory_writer(capacity: 100000, allocator: core.arena_allocator(arena))).kind,
+        io.ErrorKind.allocation)
+}
+@test func memory_reader_reads_in_chunks() {
+    let podaci = core.array_from([u8(6), 7, 67, 1, 2])
+    var citac = io.memory_reader(podaci)
+    var odrediste = [u8(0); 2]
+    test.expect_equal(test.expect_ok(citac.read(core.write_span(&odrediste))), 2)
+    test.expect_equal(odrediste[1], u8(7))
+    test.expect_equal(test.expect_ok(citac.read(core.write_span(&odrediste))), 2)
+    test.expect_equal(odrediste[0], u8(67))
+    test.expect_equal(test.expect_ok(citac.read(core.write_span(&odrediste))), 1)
+    test.expect_equal(test.expect_ok(citac.read(core.write_span(&odrediste))), 0)
+}
+@test func every_error_kind_has_a_message() {
+    let vrste: [io.ErrorKind; 8] = [.os, .closed, .allocation, .limit, .invalid_path, .invalid_utf8,
+        .no_progress, .invalid_count]
+    for vrsta in consume vrste {
+        let poruka = io.message(io.Error(kind: vrsta, native_code: 0, transferred: 0, offset: 0))
+        test.expect_true(core.string_bytes(poruka).count > 0, "a message")
+    }
+    test.expect_equal(io.message(io.Error(kind: .limit, native_code: 0, transferred: 0, offset: 0)),
+        "input exceeds byte limit")
+}

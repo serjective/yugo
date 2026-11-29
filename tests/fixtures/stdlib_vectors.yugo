@@ -1,0 +1,81 @@
+import core
+import net
+import system
+
+func ohrid_vectors() -> Result<(), system.Error> uses system.Files, system.Environment,
+    system.Entropy, net.Network {
+    let ohrid_allocator = core.allocator()
+    let ohrid_arguments = system.Environment.arguments(allocator: ohrid_allocator)?
+    let ohrid_parent = system.Files.directory(
+        ohrid_arguments[1].span(),
+        allocator: ohrid_allocator
+    )?
+    var ohrid_temp = system.temporary_directory(parent: ohrid_parent, allocator: ohrid_allocator)?
+    let ohrid_directory = ohrid_temp.directory()
+    var ohrid_file = ohrid_directory.pointee.open(
+        core.string_bytes("vectors"),
+        options: system.OpenOptions(access: .read_write, creation: .create_new),
+        allocator: ohrid_allocator
+    )?
+    let ohrid_header = "67"
+    let ohrid_body = "burek"
+    var ohrid_write = system.IoSlices.new()
+    ohrid_write.push(core.string_bytes(ohrid_header))?
+    ohrid_write.push(core.string_bytes(ohrid_body))?
+    assert(ohrid_file.write_vectored(ohrid_write)? == 7)
+    assert(ohrid_file.seek(offset: 0, origin: .current)? == 7)
+    var ohrid_a: [u8; 3] = [0; 3]
+    var ohrid_b: [u8; 6] = [67; 6]
+    var ohrid_read = system.IoSlicesMut.new()
+    ohrid_read.push(core.write_span(&ohrid_a))?
+    ohrid_read.push(core.write_span(&ohrid_b))?
+    assert(ohrid_file.read_vectored_at(ohrid_read, offset: 0)? == 7)
+    assert(ohrid_file.seek(offset: 0, origin: .current)? == 7)
+    ohrid_write.advance(3)?
+    assert(ohrid_file.write_vectored_at(ohrid_write, offset: 1)? == 4)
+    assert(ohrid_file.seek(offset: 0, origin: .current)? == 7)
+    assert(ohrid_file.read_vectored(ohrid_read)? == 0)
+    drop(ohrid_read)
+    assert(ohrid_a[0] == 54 && ohrid_a[1] == 55 && ohrid_a[2] == 98)
+    assert(ohrid_b[0] == 117 && ohrid_b[3] == 107 && ohrid_b[4] == 67)
+    for ohrid_kind in [net.SocketType.stream, net.SocketType.datagram] {
+        var ohrid_pair = net.socket_pair(kind: ohrid_kind, allocator: ohrid_allocator)?
+        assert(ohrid_pair.first.try_send_vectored(ohrid_write)? == 4)
+        var ohrid_bytes: [u8; 3] = [0; 3]
+        var ohrid_receive = system.IoSlicesMut.new()
+        let (ohrid_first, ohrid_second) = core.split_write(core.write_span(&ohrid_bytes), at: 1)
+        ohrid_receive.push(consume ohrid_first)?
+        ohrid_receive.push(consume ohrid_second)?
+        let ohrid_received = ohrid_pair.second.try_receive_vectored(
+            ohrid_receive,
+            datagram: ohrid_kind == .datagram
+        )?
+        assert(ohrid_received.count == 3)
+        assert(ohrid_received.truncated == (ohrid_kind == .datagram))
+        drop(ohrid_receive)
+        assert(ohrid_bytes[0] == 117 && ohrid_bytes[1] == 114 && ohrid_bytes[2] == 101)
+        if ohrid_kind == .datagram {
+            ohrid_write.advance(4)?
+            assert(ohrid_pair.first.try_send_vectored(ohrid_write)? == 0)
+            let ohrid_empty = system.IoSlicesMut.new()
+            let ohrid_zero = ohrid_pair.second.try_receive_vectored(ohrid_empty, datagram: true)?
+            assert(ohrid_zero.count == 0 && !ohrid_zero.truncated)
+        }
+        ohrid_pair.first.close()?
+        ohrid_pair.second.close()?
+    }
+    ohrid_file.close()?
+    ohrid_directory.pointee.remove(core.string_bytes("vectors"), allocator: ohrid_allocator)?
+    drop(ohrid_directory)
+    ohrid_temp.cleanup()?
+    return .ok(())
+}
+func main() -> Int {
+    switch ohrid_vectors() {
+        case .ok(_):
+            return 67
+        case .err(let ohrid_error):
+            print(ohrid_error)
+            return 1
+    }
+}

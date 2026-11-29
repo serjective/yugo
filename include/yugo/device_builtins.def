@@ -1,0 +1,13 @@
+// Native device builtins may bypass their Yugo bodies. CPU and interpreter calls run
+// those bodies; unsupported device formats do too.
+YUGO_DEVICE_BUILTIN(FastExp, "fast_exp", 1)
+YUGO_DEVICE_BUILTIN(FastExp2, "fast_exp2", 1)
+YUGO_DEVICE_BUILTIN(FastLog, "fast_log", 1)
+YUGO_DEVICE_BUILTIN(FastLog2, "fast_log2", 1)
+YUGO_DEVICE_BUILTIN(FastSin, "fast_sin", 1)
+YUGO_DEVICE_BUILTIN(FastCos, "fast_cos", 1)
+YUGO_DEVICE_BUILTIN(FastTan, "fast_tan", 1)
+YUGO_DEVICE_BUILTIN(FastTanh, "fast_tanh", 1)
+YUGO_DEVICE_BUILTIN(FastRsqrt, "fast_rsqrt", 1)
+YUGO_DEVICE_BUILTIN(FastPow, "fast_pow", 2)
+#undef YUGO_DEVICE_BUILTIN

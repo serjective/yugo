@@ -1,0 +1,105 @@
+import core
+import sync
+import test
+
+@test func load_store_and_exchange() {
+    let broj = sync.atomic(60)
+    test.expect_equal(broj.load(ordering: .relaxed), 60)
+    broj.store(67, ordering: .releasing)
+    test.expect_equal(broj.load(ordering: .acquiring), 67)
+    test.expect_equal(broj.exchange(7, ordering: .acquiring_and_releasing), 67)
+    test.expect_equal(broj.load(ordering: .sequentially_consistent), 7)
+    broj.store(1, ordering: .sequentially_consistent)
+    test.expect_equal(broj.exchange(2, ordering: .relaxed), 1)
+}
+@test func compare_exchange_reports_the_current_value() {
+    let broj = sync.atomic(60)
+    test.expect_equal(test.expect_ok(broj.compare_exchange(expected: 60, desired: 67,
+        ordering: .acquiring_and_releasing, failure_ordering: .acquiring)), 60)
+    test.expect_equal(test.expect_err(broj.compare_exchange(expected: 60, desired: 0,
+        ordering: .sequentially_consistent, failure_ordering: .relaxed)), 67)
+    var gotovo = false
+    while !gotovo {
+        switch broj.compare_exchange_weak(expected: 67, desired: 7, ordering: .releasing,
+            failure_ordering: .relaxed) {
+        case .ok(let prije):
+            test.expect_equal(prije, 67)
+            gotovo = true
+        case .err(let sada):
+            test.expect_equal(sada, 67)
+        }
+    }
+    test.expect_equal(broj.load(ordering: .relaxed), 7)
+}
+@test func integer_fetch_operations_return_the_previous_value() {
+    let broj = sync.atomic(u32(0b1100))
+    test.expect_equal(broj.fetch_add(u32(1), ordering: .relaxed), u32(12))
+    test.expect_equal(broj.fetch_subtract(u32(3), ordering: .acquiring), u32(13))
+    test.expect_equal(broj.fetch_and(u32(0b0110), ordering: .releasing), u32(10))
+    test.expect_equal(broj.fetch_or(u32(0b1001), ordering: .acquiring_and_releasing), u32(2))
+    test.expect_equal(broj.fetch_xor(u32(0b1111), ordering: .sequentially_consistent), u32(11))
+    test.expect_equal(broj.fetch_max(u32(67), ordering: .relaxed), u32(4))
+    test.expect_equal(broj.fetch_min(u32(7), ordering: .relaxed), u32(67))
+    test.expect_equal(broj.load(ordering: .relaxed), u32(7))
+    let predznak = sync.atomic(i8(-1))
+    test.expect_equal(predznak.fetch_max(i8(-67), ordering: .relaxed), i8(-1))
+    test.expect_equal(predznak.fetch_min(i8(-67), ordering: .relaxed), i8(-1))
+    test.expect_equal(predznak.load(ordering: .relaxed), i8(-67))
+}
+@test func bools_and_exclusive_access() {
+    var zastava = sync.atomic(false)
+    test.expect_false(zastava.exchange(true, ordering: .sequentially_consistent), "previous")
+    zastava.value_mut().pointee = false
+    test.expect_false(zastava.load(ordering: .relaxed), "set through value_mut")
+    test.expect_false(sync.into_value(consume zastava), "the final value")
+}
+@test func concurrent_increments_are_not_lost() {
+    let brojac = sync.atomic(0)
+    let prva = core.scoped_spawn({ [b = borrow brojac] consuming () -> Int in
+        for _ in 0..<500 {
+            let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+        }
+        return 0
+    })
+    let druga = core.scoped_spawn({ [b = borrow brojac] consuming () -> Int in
+        for _ in 0..<500 {
+            let _ = b.pointee.fetch_add(1, ordering: .relaxed)
+        }
+        return 0
+    })
+    let _ = core.join_scoped(consume prva)
+    let _ = core.join_scoped(consume druga)
+    test.expect_equal(brojac.load(ordering: .relaxed), 1000)
+}
+@test func wait_returns_at_once_for_a_changed_word() {
+    let rijec = sync.atomic(u32(1))
+    test.expect_false(sync.wait(rijec, expected: 0, timeout_nanoseconds: -1), "changed word")
+    test.expect_true(sync.wait(rijec, expected: 1, timeout_nanoseconds: 1000), "the timeout expired")
+}
+@test func wake_releases_a_waiter() {
+    let rijec = sync.atomic(u32(0))
+    let cekac = core.scoped_spawn({ [r = borrow rijec] consuming () -> Int in
+        while r.pointee.load(ordering: .acquiring) == 0 {
+            let _ = sync.wait(r.pointee, expected: 0, timeout_nanoseconds: -1)
+        }
+        return Int(r.pointee.load(ordering: .relaxed))
+    })
+    rijec.store(67, ordering: .releasing)
+    sync.wake_one(rijec)
+    sync.wake_all(rijec)
+    test.expect_equal(core.join_scoped(consume cekac), 67)
+}
+@test func helpers_run_everywhere() {
+    sync.fence(.sequentially_consistent)
+    sync.fence(.relaxed)
+    sync.spin_loop_hint()
+    sync.yield_thread()
+    var prije = 0
+    var poslije = 0
+    unsafe {
+        prije = sync.monotonic_nanoseconds()
+        poslije = sync.monotonic_nanoseconds()
+    }
+    test.expect_true(poslije >= prije, "monotonic")
+    test.expect_true(sync.available_parallelism() >= 1, "at least one thread")
+}

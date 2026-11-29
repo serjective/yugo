@@ -1,0 +1,303 @@
+{
+  "unicode": "17.0.0",
+  "cldr": "48",
+  "inputs": {
+    "UnicodeData.txt.gz": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
+    "allkeys.txt.gz": "2503d09367c2639a4fb8fd55e81aaacb0d9fb4ea26600333329bd12456b99ecd",
+    "common_uca_allkeys_CLDR.txt.gz": "f6f8961f6c51373bdc00b09fb61cc8c07bec4122bc4b8bcb50ff71c4b0901ab5",
+    "common_collation_tr.xml.gz": "bff7380d10e9bbdce5b2bd2eb6cfcf9653c6d91b747a6f20c7beba77af1429a0",
+    "common_collation_sr.xml.gz": "3851f935fdb2c1d8c0a18452e39f7f0c0425a1a9eb617f3e651d4b2e5fa65740",
+    "common_collation_sr_Latn.xml.gz": "06bbf5127c7f841ee39e1c828d9206c576c91eeeadc925e1910ccec8063aaf73",
+    "common_collation_hr.xml.gz": "5f609b4d377fc3a033f84b65cc935ba2f86f115bcc48de62b3c5cef557d96feb",
+    "common_collation_bs.xml.gz": "8594ba9cdb1b247e99ef754f20a99de96e19e1e29b9d11fdb65821b7251d2f82",
+    "common_collation_bs_Cyrl.xml.gz": "24277b785d9a0601087e554441e329010b1d72c2ff2a758470a5194b03be2111",
+    "common_collation_sl.xml.gz": "d9dd2ee8411b617434746147a2990ac48ff9c3c1b13c660825b15cf4337ba4ec",
+    "common_collation_mk.xml.gz": "b462517f41969654a615cd37be4415e1ef960f47cc49ab7d2015ce7d691d9c78",
+    "common_collation_sq.xml.gz": "b2293c6b1ae52ef1fcfc1513c69fa94dc7f196ff7e8675100d303ca7d2a3d7d0",
+    "common_collation_ro.xml.gz": "36412a2e38935a9080c5ed6313a778c4574e3634a120ed0b8cbaadb4b859a7b0",
+    "common_uca_FractionalUCA.txt.gz": "591153cea3a1c33d69cf6ebefd3a7cd667bfb86a59ad2b5597b88c666bd6d521",
+    "PropList.txt.gz": "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd"
+  },
+  "implicit_ranges": [
+    [
+      13312,
+      19903,
+      64384,
+      0
+    ],
+    [
+      19968,
+      40959,
+      64320,
+      0
+    ],
+    [
+      64014,
+      64015,
+      64320,
+      0
+    ],
+    [
+      64017,
+      64017,
+      64320,
+      0
+    ],
+    [
+      64019,
+      64020,
+      64320,
+      0
+    ],
+    [
+      64031,
+      64031,
+      64320,
+      0
+    ],
+    [
+      64033,
+      64033,
+      64320,
+      0
+    ],
+    [
+      64035,
+      64036,
+      64320,
+      0
+    ],
+    [
+      64039,
+      64041,
+      64320,
+      0
+    ],
+    [
+      94208,
+      100351,
+      64256,
+      94208
+    ],
+    [
+      100352,
+      101119,
+      64257,
+      100352
+    ],
+    [
+      101120,
+      101589,
+      64259,
+      101120
+    ],
+    [
+      101631,
+      101631,
+      64259,
+      101120
+    ],
+    [
+      101632,
+      101662,
+      64256,
+      94208
+    ],
+    [
+      101760,
+      101874,
+      64257,
+      100352
+    ],
+    [
+      110960,
+      111355,
+      64258,
+      110960
+    ],
+    [
+      131072,
+      173791,
+      64384,
+      0
+    ],
+    [
+      173824,
+      178205,
+      64384,
+      0
+    ],
+    [
+      178208,
+      183981,
+      64384,
+      0
+    ],
+    [
+      183984,
+      191456,
+      64384,
+      0
+    ],
+    [
+      191472,
+      192093,
+      64384,
+      0
+    ],
+    [
+      196608,
+      201546,
+      64384,
+      0
+    ],
+    [
+      201552,
+      210041,
+      64384,
+      0
+    ]
+  ],
+  "reordering": {
+    "Latn": [
+      2354176,
+      2591232
+    ],
+    "Grek": [
+      2592000,
+      2618880
+    ],
+    "Cyrl": [
+      2618880,
+      2733824
+    ]
+  },
+  "rules": {
+    "tr": "&C<ç<<<Ç\n\t\t\t\t\t&G<ğ<<<Ğ\n\t\t\t\t\t&[before 1]i<ı<<<I\n\t\t\t\t\t&i<<<İ\n\t\t\t\t\t&O<ö<<<Ö\n\t\t\t\t\t&S<ş<<<Ş\n\t\t\t\t\t&U<ü<<<Ü",
+    "sr": "[reorder Cyrl]\n[suppressContractions [Ии]]",
+    "sr_Latn": "[import hr]",
+    "hr": "[reorder Latn Cyrl]\n\t\t\t\t&C<č<<<Č<ć<<<Ć\n\t\t\t\t&D<dž<<<ǆ<<<Dž<<<ǅ<<<DŽ<<<Ǆ<đ<<<Đ\n\t\t\t\t&L<lj<<<ǉ<<<Lj<<<ǈ<<<LJ<<<Ǉ\n\t\t\t\t&N<nj<<<ǌ<<<Nj<<<ǋ<<<NJ<<<Ǌ\n\t\t\t\t&S<š<<<Š\n\t\t\t\t&Z<ž<<<Ž",
+    "bs": "[import hr]",
+    "bs_Cyrl": "[import sr]",
+    "sl": "&C<č<<<Č<ć<<<Ć\n\t\t\t\t&D<đ<<<Đ\n\t\t\t\t&S<š<<<Š\n\t\t\t\t&Z<ž<<<Ž",
+    "mk": "[reorder Cyrl]\n[suppressContractions [Ии]]\n&ԃ<ѓ<<<Ѓ\n&ћ<ќ<<<Ќ",
+    "sq": "&[before 1]D<ç<<<Ç\n\t\t\t\t\t&[before 1]E<dh<<<Dh<<<DH\n\t\t\t\t\t&[before 1]F<ë<<<Ë\n\t\t\t\t\t&[before 1]H<gj<<<Gj<<<GJ\n\t\t\t\t\t&[before 1]M<ll<<<Ll<<<LL\n\t\t\t\t\t&[before 1]O<nj<<<Nj<<<NJ\n\t\t\t\t\t&[before 1]S<rr<<<Rr<<<RR\n\t\t\t\t\t&[before 1]T<sh<<<Sh<<<SH\n\t\t\t\t\t&[before 1]U<th<<<Th<<<TH\n\t\t\t\t\t&[before 1]Y<xh<<<Xh<<<XH\n\t\t\t\t\t&[before 1]Ʒ<zh<<<Zh<<<ZH",
+    "ro": "&A<ă<<<Ă<â<<<Â\n\t\t\t\t\t&I<î<<<Î\n\t\t\t\t\t&S<ş=ș<<<Ş=Ș\n\t\t\t\t\t&T<ţ=ț<<<Ţ=Ț"
+  },
+  "mappings": {
+    "ducet": 39749,
+    "cldr_overrides": 25,
+    "tr": 13,
+    "sr_Latn": 28,
+    "sl": 10,
+    "mk": 4,
+    "sq": 31,
+    "ro": 14
+  },
+  "tables": {
+    "collation_ducet_1": {
+      "bytes": 349065,
+      "sha256": "1b4edacf5bcdec2b20f3184b1b7ab187a460158ef668ed5753067cc58e225e72"
+    },
+    "collation_ducet_2": {
+      "bytes": 12454,
+      "sha256": "db2d26d824c016006613adcecfcdf6131d17228e18750ce3141bd6e8d44fa593"
+    },
+    "collation_ducet_3": {
+      "bytes": 136,
+      "sha256": "7807216379dd510fea7336eeba61c6f3a81c15f2d24b42336595e37aede21e6c"
+    },
+    "collation_cldr_1": {
+      "bytes": 153,
+      "sha256": "1ccf0360d4da4c6c96277211793e063f722f5c5fd4323ef555960b0ed02ac0d3"
+    },
+    "collation_cldr_2": {
+      "bytes": 78,
+      "sha256": "dd7c390a366016c322769efc6eb9c9e6f2c90e1ff9302c2dedde0ff116d012b9"
+    },
+    "collation_cldr_3": {
+      "bytes": 68,
+      "sha256": "9d50d2df67c5c11e06b2ab0a52f5c95c1808741cb42daa2c728d75b51c811430"
+    },
+    "collation_tr_1": {
+      "bytes": 108,
+      "sha256": "16115a40448800155ea378094752711d2820aa9b740f21bdb59370d6e18c04dc"
+    },
+    "collation_tr_2": {
+      "bytes": 143,
+      "sha256": "8a2e33e3e7059a8b44282f6ed4628d1e16d9a3be0da693d68df8b40785cd8cb2"
+    },
+    "collation_tr_3": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "collation_sr_latn_1": {
+      "bytes": 207,
+      "sha256": "a8462ecb571c3bd0ec812467d980413c4cc81e7d8a484956299414f3d1033630"
+    },
+    "collation_sr_latn_2": {
+      "bytes": 221,
+      "sha256": "330472ffc613222577a6f0d7db6a17f1bd88a705f7fa7bbc34321706e3177ee2"
+    },
+    "collation_sr_latn_3": {
+      "bytes": 51,
+      "sha256": "23aaf37a7034e3fb92c7c393fc204c6dbe3d36cbdb953985f8a81eaff6f3c9b3"
+    },
+    "collation_sl_1": {
+      "bytes": 72,
+      "sha256": "d2f8f4846ec68e0ba8c9a6b83b2a31ad54616c6ec515d27b5e2ed2f7de9b5433"
+    },
+    "collation_sl_2": {
+      "bytes": 104,
+      "sha256": "0d69b160197157e5269781dfaa0b22d358930fb696e93f6f878e14bacfa9f30d"
+    },
+    "collation_sl_3": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "collation_mk_1": {
+      "bytes": 36,
+      "sha256": "f95a452e2b6c466b888253710e1234ec8aae3a818934f671cc99b133bb781a82"
+    },
+    "collation_mk_2": {
+      "bytes": 52,
+      "sha256": "95327445ef8258bc87be6f16f8ddf4d77afb78e4cbf4e9fa7313229a4417b8e0"
+    },
+    "collation_mk_3": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "collation_sq_1": {
+      "bytes": 198,
+      "sha256": "08878b9e6196f77de7eb07ca1db4d2084ffb49cfa38005929877a6f669f75139"
+    },
+    "collation_sq_2": {
+      "bytes": 403,
+      "sha256": "01b5bd85ffb8a181d773b30342fb774f3b5f580db1c25b9c4d84e2bb48bc7593"
+    },
+    "collation_sq_3": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "collation_ro_1": {
+      "bytes": 72,
+      "sha256": "53a4190cc33a3c103b5adec6678e01ea8c9971a8ae00bb79133b48e07ace92fc"
+    },
+    "collation_ro_2": {
+      "bytes": 182,
+      "sha256": "17f641a3a2a9997a404d25a25128f9c888a4875fda68a2e5646b16a5f6a040fb"
+    },
+    "collation_ro_3": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "collation_elements": {
+      "bytes": 501852,
+      "sha256": "cca3e5f87211b4fe9d13ce31b81346cff08e55dff7cb76e011afdf532d5ec786"
+    },
+    "collation_implicit_ranges": {
+      "bytes": 368,
+      "sha256": "dded05daaf7e62a7bc49bed2c722bf416c5a866b9aef10adb2b780fc5c52d0cb"
+    }
+  }
+}

@@ -1,0 +1,95 @@
+import core
+import simd
+import test
+import text
+
+func tekst<T: core.Format>(_ value: T) -> text.String {
+    return test.expect_ok(text.format(consume value, allocator: core.system_allocator()))
+}
+func ocekuj(_ actual: text.String, _ expected: StaticString) {
+    test.expect_equal(actual, test.expect_ok(text.string(expected)))
+}
+func udvostruci<T: core.Numeric, const N: Int>(_ v: simd.Vector<T, N>) -> simd.Vector<T, N> {
+    return v + v * v - v / v
+}
+
+@test func comparisons_give_masks() {
+    let a: simd.Vector<f32, 4> = [1, 2, 3, 4]
+    let b: simd.Vector<f32, 4> = [4, 2, 1, 4]
+    ocekuj(tekst(simd.lanes_less(a, b)), "[true, false, false, false]")
+    ocekuj(tekst(simd.lanes_less_equal(a, b)), "[true, true, false, true]")
+    ocekuj(tekst(simd.lanes_greater(a, b)), "[false, false, true, false]")
+    ocekuj(tekst(simd.lanes_greater_equal(a, b)), "[false, true, true, true]")
+    ocekuj(tekst(simd.lanes_equal(a, b)), "[false, true, false, true]")
+    ocekuj(tekst(simd.lanes_not_equal(a, b)), "[true, false, true, false]")
+    ocekuj(tekst(simd.select(simd.lanes_less(a, b), a, b)), "[1.0, 2.0, 1.0, 4.0]")
+    test.expect_true(simd.any_lane(simd.lanes_less(a, b)), "some lane is less")
+    test.expect_false(simd.all_lanes(simd.lanes_less(a, b)), "not every lane is less")
+}
+@test func reductions_and_clamping() {
+    let v: simd.Vector<i32, 4> = [7, -3, 67, 0]
+    test.expect_equal(simd.sum_lanes(v), 71)
+    test.expect_equal(simd.min_lane(v), -3)
+    test.expect_equal(simd.max_lane(v), 67)
+    ocekuj(tekst(simd.lanes_min(v, [0; 4])), "[0, -3, 0, 0]")
+    ocekuj(tekst(simd.lanes_max(v, [0; 4])), "[7, 0, 67, 0]")
+    ocekuj(tekst(simd.lanes_clamp(v, lower: [0; 4], upper: [10; 4])), "[7, 0, 10, 0]")
+    test.expect_equal(simd.lane_count(v), 4)
+}
+@test func geometry() {
+    let x: simd.Vector<f64, 3> = [1, 0, 0]
+    let y: simd.Vector<f64, 3> = [0, 1, 0]
+    ocekuj(tekst(simd.cross(x, y)), "[0.0, 0.0, 1.0]")
+    test.expect_near(simd.dot(x, y), 0.0, tolerance: 0.0)
+    test.expect_near(x @ x, 1.0, tolerance: 0.0)
+    test.expect_near(simd.length(simd.Vector<f64, 2>(lanes: [3, 4])), 5.0, tolerance: 0.0)
+    ocekuj(tekst(simd.normalize(simd.Vector<f64, 2>(lanes: [3, 4]))), "[0.6, 0.8]")
+    ocekuj(tekst(simd.mix(x, y, 0.25)), "[0.75, 0.25, 0.0]")
+}
+@test func generic_code_uses_the_operator_protocols() {
+    let v: simd.Vector<i64, 3> = [1, 2, 3]
+    ocekuj(tekst(udvostruci(v)), "[1, 5, 11]")
+    let w: simd.Vector<f32, 2> = [0.5, 4]
+    ocekuj(tekst(udvostruci(w)), "[-0.25, 19.0]")
+}
+@test func integer_vectors_are_set_keys() {
+    var skup = core.hash_set<simd.Vector<i32, 2>>(capacity: 4)
+    test.expect_true(skup.insert([6, 7]), "new key")
+    test.expect_false(skup.insert([6, 7]), "same key")
+    test.expect_true(skup.insert([7, 6]), "other key")
+    test.expect_equal(skup.count(), 2)
+}
+@test func matrices_are_column_major() {
+    let m = simd.Matrix<f32, 2, 3>(columns: [[1, 2, 3], [4, 5, 6]])
+    ocekuj(tekst(m), "[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]")
+    ocekuj(tekst(m.transposed()), "[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]")
+    ocekuj(tekst(m.row(1)), "[2.0, 5.0]")
+    ocekuj(tekst(m.column(1)), "[4.0, 5.0, 6.0]")
+    ocekuj(tekst(m @ [1, 1]), "[5.0, 7.0, 9.0]")
+    ocekuj(tekst(m.apply([1, 1])), "[5.0, 7.0, 9.0]")
+    ocekuj(tekst(simd.Vector<f32, 3>(lanes: [1, 0, 1]) @ m), "[4.0, 10.0]")
+    ocekuj(tekst(m.transposed() @ m), "[[14.0, 32.0], [32.0, 77.0]]")
+    ocekuj(tekst(m.multiply(simd.Matrix<f32, 2, 2>.identity())), "[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]")
+    ocekuj(tekst(m + m - m), "[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]")
+    ocekuj(tekst(-(m * 2.0) / 4.0), "[[-0.5, -2.0], [-1.0, -2.5], [-1.5, -3.0]]")
+    ocekuj(tekst(simd.Matrix<f64, 3, 3>.identity()), "[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]")
+}
+@test func masks_give_bits_and_first_lanes() {
+    let a: simd.Vector<u8, 16> = [6, 7, 60, 7, 0, 67, 1, 2, 3, 4, 5, 6, 7, 8, 9, 67]
+    let sixty_seven = simd.lanes_equal(a, [67; 16])
+    test.expect_equal(simd.lane_bits(sixty_seven), UInt(0x8020))
+    test.expect_equal(simd.first_true_lane(sixty_seven), 5)
+    test.expect_equal(simd.first_true_lane(simd.lanes_equal(a, [200; 16])), 16)
+    let small: simd.Vector<f32, 3> = [1, 5, 2]
+    test.expect_equal(simd.lane_bits(simd.lanes_greater(small, [1.5; 3])), UInt(6))
+}
+@test func spans_load_and_store_vectors() {
+    var izmir = core.buffer_repeating(i32(0), count: 6)
+    simd.store(simd.Vector<i32, 2>(lanes: [60, 7]), into: izmir.mutable_span(), at: 4)
+    let back = simd.load<i32, 4>(izmir.span(), at: 2)
+    ocekuj(tekst(back), "[0, 0, 60, 7]")
+}
+@test(traps: "span slice out of bounds") func vector_loads_stay_within_the_span() {
+    let bursa = core.buffer_repeating(u8(1), count: 15)
+    let _ = simd.load<u8, 16>(bursa.span(), at: 0)
+}

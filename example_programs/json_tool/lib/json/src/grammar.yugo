@@ -1,0 +1,283 @@
+// The JSON grammar at the byte level (RFC 8259), as the specifications the scanners in
+// tokens.yugo are verified against. Erased from programs.
+
+// The four whitespace bytes.
+spec func is_space(_ byte: u8) -> Bool {
+    return byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+spec func is_decimal(_ byte: u8) -> Bool {
+    return b'0' <= byte && byte <= b'9'
+}
+
+// The value of a hexadecimal digit, or -1.
+spec func hex_value(_ byte: u8) -> MathInt {
+    if b'0' <= byte && byte <= b'9' {
+        return MathInt(byte) - 48
+    }
+    if b'A' <= byte && byte <= b'F' {
+        return MathInt(byte) - 55
+    }
+    if b'a' <= byte && byte <= b'f' {
+        return MathInt(byte) - 87
+    }
+    return -1
+}
+
+// The value of the n hex digits s[i ..< i + n] (0 outside s). Recursive definitions here
+// are opaque: queries that do not need them stay free of their axioms.
+@opaque
+spec func hex_digits(_ s: Seq<u8>, _ i: MathInt, _ n: MathInt) -> MathInt
+    decreases n
+{
+    if n <= 0 || i < 0 || i + n > s.count {
+        return 0
+    }
+    return hex_digits(s, i, n - 1) * 16 + hex_value(s[i + n - 1])
+}
+
+// Numbers: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?, as an automaton. States: 0 start,
+// 1 minus, 2 zero, 3 integer digits, 4 point, 5 fraction digits, 6 exponent mark,
+// 7 exponent sign, 8 exponent digits, 9 rejected.
+spec func number_step(_ state: MathInt, _ byte: u8) -> MathInt {
+    let digit = is_decimal(byte)
+    let mark = byte == b'e' || byte == b'E'
+    if state == 0 && byte == b'-' {
+        return 1
+    }
+    if (state == 0 || state == 1) && byte == b'0' {
+        return 2
+    }
+    if (state == 0 || state == 1) && digit {
+        return 3
+    }
+    if state == 3 && digit {
+        return 3
+    }
+    if (state == 2 || state == 3) && byte == b'.' {
+        return 4
+    }
+    if (state == 4 || state == 5) && digit {
+        return 5
+    }
+    if (state == 2 || state == 3 || state == 5) && mark {
+        return 6
+    }
+    if state == 6 && (byte == b'+' || byte == b'-') {
+        return 7
+    }
+    if (state == 6 || state == 7 || state == 8) && digit {
+        return 8
+    }
+    return 9
+}
+
+// The state after reading s[i ..< j] from the start. Opaque: preconditions that mention
+// it stay checkable for consistency; proofs reveal it.
+@opaque
+spec func number_state(_ s: Seq<u8>, _ i: MathInt, _ j: MathInt) -> MathInt
+    decreases j - i
+{
+    if i < 0 || j > s.count || j < i {
+        return 9
+    }
+    if j == i {
+        return 0
+    }
+    return number_step(number_state(s, i, j - 1), s[j - 1])
+}
+
+// A complete number ends in a zero, integer, fraction or exponent digit.
+spec func number_accepted(_ state: MathInt) -> Bool {
+    return state == 2 || state == 3 || state == 5 || state == 8
+}
+
+// Where a diagnostic points: within the input's count bytes.
+spec func range_within(_ range: Range, _ count: MathInt) -> Bool {
+    return 0 <= MathInt(range.start) && range.start <= range.end && MathInt(range.end) <= count
+}
+
+spec func diagnostic_within(_ problem: Diagnostic, _ count: MathInt) -> Bool {
+    switch problem.related {
+        case .none:
+            return range_within(problem.range, count)
+        case .some(let other):
+            return range_within(problem.range, count) && range_within(other, count)
+    }
+}
+
+spec func error_within<T>(_ outcome: Result<T, Diagnostic>, _ count: MathInt) -> Bool {
+    switch outcome {
+        case .ok(_):
+            return true
+        case .err(let problem):
+            return diagnostic_within(problem, count)
+    }
+}
+
+// A failure reports `range`, with nothing related.
+spec func fails_at<T>(_ outcome: Result<T, Diagnostic>, _ range: Range) -> Bool {
+    switch outcome {
+        case .ok(_):
+            return true
+        case .err(let problem):
+            return problem.range == range && problem.related == .none
+    }
+}
+
+// A string token stored pool bytes [start, end).
+spec func stores(_ outcome: Result<Range, Diagnostic>, _ start: MathInt, _ end: MathInt) -> Bool {
+    switch outcome {
+        case .ok(let range):
+            return MathInt(range.start) == start && MathInt(range.end) == end
+        case .err(_):
+            return true
+    }
+}
+
+// More digits keep the automaton in its integer, fraction or exponent digit state.
+proof func number_stays(_ s: Seq<u8>, _ a: MathInt, _ k: MathInt, _ m: MathInt)
+    requires 0 <= a && a <= k && k <= m && m <= s.count
+    requires forall (i: MathInt) { k <= i && i < m ==> is_decimal(s[i]) }
+    requires number_state(s, a, k) == 3 || number_state(s, a, k) == 5 ||
+        number_state(s, a, k) == 8
+    ensures number_state(s, a, m) == number_state(s, a, k)
+    decreases m - k
+{
+    reveal(number_state)
+    if m > k {
+        number_stays(s, a, k, m - 1)
+        assert(is_decimal(s[m - 1]))
+        assert(number_state(s, a, m) == number_step(number_state(s, a, m - 1), s[m - 1]))
+    }
+}
+
+// Four hex digits at s[i ..< i + 4].
+spec func hex4_valid(_ s: Seq<u8>, _ i: MathInt) -> Bool {
+    if i < 0 || i + 4 > s.count {
+        return false
+    }
+    return hex_value(s[i]) >= 0 && hex_value(s[i + 1]) >= 0 && hex_value(s[i + 2]) >= 0 &&
+        hex_value(s[i + 3]) >= 0
+}
+
+spec func is_scalar(_ value: MathInt) -> Bool {
+    return 0 <= value && value <= 1114111 && !(55296 <= value && value <= 57343)
+}
+
+// The scalar a short escape `\c` stands for, or -1.
+spec func short_escape(_ byte: u8) -> MathInt {
+    if byte == b'"' || byte == b'/' || byte == b'\\' {
+        return MathInt(byte)
+    }
+    if byte == b'b' {
+        return 8
+    }
+    if byte == b'f' {
+        return 12
+    }
+    if byte == b'n' {
+        return 10
+    }
+    if byte == b'r' {
+        return 13
+    }
+    if byte == b't' {
+        return 9
+    }
+    return -1
+}
+
+// The scalar the escape starting at the backslash s[i] stands for, or -1 when it is not
+// a valid escape: a short escape, \uXXXX outside the surrogates, or a high and a low
+// surrogate escape in a row.
+spec func escape_value(_ s: Seq<u8>, _ i: MathInt) -> MathInt {
+    if i < 0 || i + 2 > s.count {
+        return -1
+    }
+    if s[i + 1] != b'u' {
+        return short_escape(s[i + 1])
+    }
+    if !hex4_valid(s, i + 2) {
+        return -1
+    }
+    let first = hex_digits(s, i + 2, 4)
+    if 56320 <= first && first <= 57343 {
+        return -1
+    }
+    if first < 55296 || first > 56319 {
+        return first
+    }
+    if i + 8 > s.count || s[i + 6] != b'\\' || s[i + 7] != b'u' || !hex4_valid(s, i + 8) {
+        return -1
+    }
+    let second = hex_digits(s, i + 8, 4)
+    if second < 56320 || second > 57343 {
+        return -1
+    }
+    return 65536 + (first - 55296) * 1024 + second - 56320
+}
+
+// How many bytes that escape takes.
+spec func escape_length(_ s: Seq<u8>, _ i: MathInt) -> MathInt {
+    if i < 0 || i + 2 > s.count || s[i + 1] != b'u' {
+        return 2
+    }
+    let first = hex_digits(s, i + 2, 4)
+    if first < 55296 || first > 56319 {
+        return 6
+    }
+    return 12
+}
+
+// Line breaks in s[0 ..< j]: CR, and LF unless it follows CR.
+@opaque
+spec func breaks(_ s: Seq<u8>, _ j: MathInt) -> MathInt
+    decreases j
+{
+    if j <= 0 || j > s.count {
+        return 0
+    }
+    if s[j - 1] == b'\r' || (s[j - 1] == b'\n' && (j == 1 || s[j - 2] != b'\r')) {
+        return breaks(s, j - 1) + 1
+    }
+    return breaks(s, j - 1)
+}
+
+// The steps of the opaque definitions above, for loops that build them one byte at a time.
+proof func hex_digits_empty(_ s: Seq<u8>, _ i: MathInt)
+    ensures hex_digits(s, i, 0) == 0
+{
+    reveal(hex_digits)
+}
+
+proof func hex_digits_step(_ s: Seq<u8>, _ i: MathInt, _ n: MathInt)
+    requires 0 <= i && 0 <= n && i + n < s.count
+    ensures hex_digits(s, i, n + 1) == hex_digits(s, i, n) * 16 + hex_value(s[i + n])
+{
+    reveal(hex_digits)
+}
+
+proof func breaks_empty(_ s: Seq<u8>)
+    ensures breaks(s, 0) == 0
+{
+    reveal(breaks)
+}
+
+proof func breaks_step(_ s: Seq<u8>, _ j: MathInt)
+    requires 0 <= j && j < s.count
+    ensures (s[j] == b'\r' || (s[j] == b'\n' && (j == 0 || s[j - 1] != b'\r'))) ==>
+        breaks(s, j + 1) == breaks(s, j) + 1
+    ensures !(s[j] == b'\r' || (s[j] == b'\n' && (j == 0 || s[j - 1] != b'\r'))) ==>
+        breaks(s, j + 1) == breaks(s, j)
+{
+    reveal(breaks)
+}
+
+proof func hex_digits_four(_ s: Seq<u8>, _ i: MathInt)
+    requires 0 <= i && i + 4 <= s.count
+    ensures hex_digits(s, i, 4) == hex_value(s[i]) * 4096 + hex_value(s[i + 1]) * 256 +
+        hex_value(s[i + 2]) * 16 + hex_value(s[i + 3])
+{
+    reveal(hex_digits, 5)
+}

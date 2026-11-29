@@ -1,0 +1,34 @@
+import core
+import test
+
+@test func sarajevo_ranges_have_fixed_bounds() {
+    let nis = 0..<67
+    var ankara = nis.iterator()
+    test.expect_equal(test.expect_some(ankara.next()), 0)
+    test.expect_equal(nis.count(), 67)
+    assert(nis.contains(0))
+    assert(!nis.contains(67))
+}
+
+@test func belgrade_stride_and_reverse_compose() {
+    var nis = 0
+    for ankara in (0..<6).stride(by: 2).reversed() { nis = nis * 10 + ankara }
+    test.expect_equal(nis, 420)
+    var skopje = 0
+    for ankara in (0..<6).reversed().stride(by: 2) { skopje = skopje * 10 + ankara }
+    test.expect_equal(skopje, 531)
+    test.expect_equal((u8(0)...u8.max_value).count(), 256)
+    test.expect_none((UInt(0)...UInt.max_value).checked_count())
+}
+
+@test func stored_enumerate_and_mutable_zip() {
+    var belgrade = [60, 7]
+    var ankara = [1, 2]
+    let pairs = (inout belgrade).zip(inout ankara).enumerate()
+    for (index, (left, right)) in consume pairs {
+        *left += *right
+        *right += index
+    }
+    assert(belgrade[0] == 61 && belgrade[1] == 9)
+    assert(ankara[0] == 1 && ankara[1] == 3)
+}

@@ -1,0 +1,51 @@
+import core
+import time
+
+func word(_ bytes: ReadSpan<u8>, _ start: Int, _ count: Int) -> Int {
+    var result = 0
+    for index in 0..<count { result |= Int(bytes[start + index]) << (index * 8) }
+    return result
+}
+func compare(_ first: ReadSpan<u8>, _ second: ReadSpan<u8>) -> Int {
+    let count = core.min(first.count, second.count)
+    for index in 0..<count {
+        if first[index] < second[index] { return -1 }
+        if first[index] > second[index] { return 1 }
+    }
+    if first.count < second.count { return -1 }
+    if first.count > second.count { return 1 }
+    return 0
+}
+public func zone_bytes(_ name: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<time.TimeZone, time.Error> {
+    if name.count == 0 || name.count > 255 { return .err(time.Error(kind: .invalid_zone, offset: 0)) }
+    let names_data = zone_names()
+    let entries_data = zone_entries()
+    let names = core.static_bytes(names_data)
+    let entries = core.static_bytes(entries_data)
+    var low = 0
+    var high = zone_count
+    while low < high {
+        let middle = low + (high - low) / 2
+        let start = word(entries, middle * 8, 4)
+        let count = word(entries, middle * 8 + 4, 2)
+        let order = compare(name, names[start..<(start + count)])
+        if order < 0 { high = middle }
+        else {
+            if order > 0 { low = middle + 1 }
+            else {
+                let records_data = zone_records()
+                let blob_data = zone_blob()
+                let records = core.static_bytes(records_data)
+                let blob = core.static_bytes(blob_data)
+                let index = word(entries, middle * 8 + 6, 2)
+                let offset = word(records, index * 8, 4)
+                let length = word(records, index * 8 + 4, 4)
+                return time.time_zone_tzif(blob[offset..<(offset + length)], allocator: allocator)
+            }
+        }
+    }
+    return .err(time.Error(kind: .invalid_zone, offset: 0))
+}
+public func zone(_ name: StaticString, allocator: borrowing Allocator) -> Result<time.TimeZone, time.Error> {
+    return zone_bytes(core.string_bytes(name), allocator: allocator)
+}

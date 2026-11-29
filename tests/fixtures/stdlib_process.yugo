@@ -1,0 +1,140 @@
+import core
+import system
+
+struct OhridCapture {
+    var child: system.Child
+    var sent: Int = 0
+    var received: [Int; 2] = [0; 2]
+    var ended: [Bool; 2] = [false; 2]
+    var input_closed: Bool = false
+    var retired: Bool = false
+    deinit { if !self.retired { _ = self.child.terminate(force: true) } }
+    mutating func advance(_ input: ReadSpan<u8>) -> Result<Bool, system.Error> {
+        if self.retired { return .ok(false) }
+        var progressed = false
+        if !self.input_closed {
+            if self.sent == input.count {
+                self.child.close_input()?
+                self.input_closed = true
+                progressed = true
+            } else {
+                switch self.child.write_input(input[self.sent..<input.count]) {
+                    case .ok(let count): self.sent += count; progressed = count > 0
+                    case .err(let error): if error.kind != .would_block && error.kind != .interrupted { return .err(error) }
+                }
+            }
+        }
+        var bytes: [u8; 67] = [0; 67]
+        for stream in 0..<2 {
+            if self.ended[stream] { continue }
+            switch self.child.read_output(core.write_span(&bytes), error: stream == 1) {
+                case .err(let error): if error.kind != .would_block && error.kind != .interrupted { return .err(error) }
+                case .ok(let count):
+                    if count == 0 { self.ended[stream] = true; progressed = true }
+                    else {
+                        assert(count <= 67 && count <= input.count - self.received[stream])
+                        for index in 0..<count { assert(bytes[index] == input[self.received[stream] + index]) }
+                        self.received[stream] += count
+                        progressed = true
+                    }
+            }
+        }
+        if self.ended[0] && self.ended[1] {
+            if let status = self.child.try_wait()? {
+                assert(status.kind == .exited && status.code == 67)
+                assert(self.received[0] == input.count && self.received[1] == input.count)
+                self.retired = true
+                progressed = true
+            }
+        }
+        return .ok(progressed)
+    }
+}
+func ohrid_incremental_pool(_ command: system.Command, input: ReadSpan<u8>)
+    -> Result<(), system.Error> uses system.Process, system.Clock {
+    var prepared = command
+    prepared.stdin = .pipe
+    prepared.stdout = .pipe
+    prepared.stderr = .pipe
+    var jobs = core.buffer<OhridCapture>(capacity: 4)
+    for _ in 0..<4 {
+        var child = prepared.spawn(allocator: core.allocator())?
+        child.prepare_capture()?
+        var empty: [u8; 0] = []
+        assert(child.read_output(core.write_span(&empty))? == 0)
+        jobs.append(OhridCapture(child: consume child))
+    }
+    let started = system.Clock.monotonic()?
+    while true {
+        var retired = 0
+        var progressed = false
+        for index in 0..<4 {
+            let job = jobs.at_mut(index)
+            if job.pointee.advance(input)? { progressed = true }
+            if job.pointee.retired { retired += 1 }
+        }
+        if retired == 4 { break }
+        let now = system.Clock.monotonic()?
+        assert(now.seconds - started.seconds < 30)
+        if !progressed { system.Clock.sleep(seconds: 0, nanoseconds: 1000000)? }
+    }
+    return .ok(())
+}
+
+func exercise() -> Result<(), system.Error> uses system.Process, system.Environment, system.Clock {
+    let allocator = core.allocator()
+    let arguments = system.Environment.arguments(allocator: allocator)?
+    assert(arguments.count() == 2)
+    let echo = system.command("belgrade", arguments: ["echo"], allocator: allocator)?
+    let echo_arguments = echo.arguments.span()
+    let empty: [core.Array<u8>; 0] = []
+    var command = system.command_bytes(arguments[1].span(), arguments: echo_arguments[1..<2],
+        environment: core.read_span(empty), allocator: allocator)?
+    var input = core.buffer<u8>(capacity: 131072)
+    for i in 0..<131072 { input.append(u8(i % 251)) }
+    ohrid_incremental_pool(command, input: input.span())?
+    let captured = command.output(input: input.span(), max_bytes: 262144, allocator: allocator)?
+    assert(captured.status.kind == .exited && captured.status.code == 67)
+    assert(captured.stdout.count() == 131072 && captured.stderr.count() == 131072)
+    for i in 0..<131072 { assert(captured.stdout[i] == input[i] && captured.stderr[i] == input[i]) }
+    switch command.output(input: input.span(), max_bytes: 67, allocator: allocator) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .resource_exhausted)
+    }
+    let sleeper = system.command("belgrade", arguments: ["sleep"], allocator: allocator)?
+    let sleeper_arguments = sleeper.arguments.span()
+    command = system.command_bytes(arguments[1].span(), arguments: sleeper_arguments[1..<2],
+        environment: core.read_span(empty), allocator: allocator)?
+    switch command.output(input: core.string_bytes(""), timeout_nanoseconds: 20000000, allocator: allocator) {
+        case .ok(_): assert(false)
+        case .err(let error): assert(error.kind == .timed_out)
+    }
+    let early = system.command("belgrade", arguments: ["early"], allocator: allocator)?
+    let early_arguments = early.arguments.span()
+    command = system.command_bytes(arguments[1].span(), arguments: early_arguments[1..<2],
+        environment: core.read_span(empty), allocator: allocator)?
+    let partial = command.output(input: input.span(), allocator: allocator)?
+    assert(partial.status.code == 67 && partial.stdout.count() == 2)
+    assert(partial.stdout[0] == 54 && partial.stdout[1] == 55 && partial.stderr.count() == 0)
+    command = system.command_bytes(arguments[1].span(), arguments: sleeper_arguments[1..<2],
+        environment: core.read_span(empty), allocator: allocator)?
+    command.stdin = .null
+    command.stdout = .pipe
+    command.stderr = .null
+    var child = command.spawn(allocator: allocator)?
+    var pipe = child.take_stdout()?
+    switch child.take_stdout() { case .ok(_): assert(false); case .err(let error): assert(error.kind == .bad_descriptor) }
+    switch child.try_wait()? { case .none: {}; case .some(_): assert(false) }
+    child.terminate(force: true)?
+    let status = child.wait()?
+    assert(status.kind == .signaled && status.code == 9)
+    assert(child.wait()? == status)
+    pipe.close()?
+    return .ok(())
+}
+func main() -> Int {
+    switch exercise() {
+        case .ok(_): print("stdlib-process-ok"); return 67
+        case .err(let error): print(error); return 1
+    }
+}

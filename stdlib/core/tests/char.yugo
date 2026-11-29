@@ -1,0 +1,19 @@
+import core
+import test
+
+@test func accepts_scalar_values() {
+    test.expect_equal(test.expect_some(core.char_from_u32(0x43)), 'C')
+    test.expect_equal(test.expect_some(core.char_from_u32(0x161)), 'š')
+    test.expect_equal(test.expect_some(core.char_from_u32(0x11F)), 'ğ')
+    test.expect_equal(u32(test.expect_some(core.char_from_u32(0))), u32(0))
+    test.expect_equal(u32(test.expect_some(core.char_from_u32(0xD7FF))), u32(0xD7FF))
+    test.expect_equal(u32(test.expect_some(core.char_from_u32(0xE000))), u32(0xE000))
+    test.expect_equal(u32(test.expect_some(core.char_from_u32(0x10FFFF))), u32(0x10FFFF))
+}
+@test func rejects_surrogates_and_out_of_range_values() {
+    test.expect_none(core.char_from_u32(0xD800))
+    test.expect_none(core.char_from_u32(0xDBFF))
+    test.expect_none(core.char_from_u32(0xDFFF))
+    test.expect_none(core.char_from_u32(0x110000))
+    test.expect_none(core.char_from_u32(u32.max_value))
+}

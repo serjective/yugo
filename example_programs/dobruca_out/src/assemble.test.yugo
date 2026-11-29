@@ -1,0 +1,20 @@
+import test
+
+@test func varna_exposes_the_completed_record() {
+    switch assemble(true, 17, 67) {
+    case .ok(let kopru):
+        test.expect_equal(kopru.first, u8(17))
+        test.expect_equal(kopru.second, u8(67))
+    case .err(_):
+        test.fail("Dobruca returned an error on success")
+    }
+}
+
+@test func constantza_reports_failure_after_the_first_field() {
+    switch assemble(false, 17, 67) {
+    case .ok(_):
+        test.fail("Dobruca returned a record on failure")
+    case .err(let byte):
+        test.expect_equal(byte, u8(17))
+    }
+}

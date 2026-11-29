@@ -1,0 +1,38 @@
+import builtin
+import core
+
+public struct Field<const OFFSET: Int, const WIDTH: Int> {
+    @no_trap @no_alloc
+    public static func mask<T: core.UnsignedInteger>() -> T {
+        return Self.ones<T>() << T(OFFSET)
+    }
+    @no_trap @no_alloc
+    public static func max_value<T: core.UnsignedInteger>() -> T {
+        return Self.ones<T>()
+    }
+    @no_trap @no_alloc
+    public static func get<T: core.UnsignedInteger>(_ value: T) -> T {
+        return (value >> T(OFFSET)) & Self.ones<T>()
+    }
+    public static func set<T: core.UnsignedInteger>(_ value: T, to field: T) -> T {
+        let ones = Self.ones<T>()
+        if field > ones {
+            builtin.trap("bits.Field value does not fit the field")
+        }
+        return (value & ~(ones << T(OFFSET))) | (field << T(OFFSET))
+    }
+    @no_trap @no_alloc
+    public static func set_truncating<T: core.UnsignedInteger>(_ value: T, to field: T) -> T {
+        let ones = Self.ones<T>()
+        return (value & ~(ones << T(OFFSET))) | ((field & ones) << T(OFFSET))
+    }
+    static func ones<T: core.UnsignedInteger>() -> T {
+        const if WIDTH == 0 {
+            #error("a bits.Field needs a width of at least 1")
+        }
+        const if OFFSET + WIDTH > T.bit_width {
+            #error("the bits.Field does not fit its register type: OFFSET + WIDTH exceeds its bit width")
+        }
+        return T.max_value >> T(T.bit_width - WIDTH)
+    }
+}

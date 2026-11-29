@@ -1,0 +1,59 @@
+import core
+import Bytecode
+import io
+import system
+
+func report<W: io.Writer>(_ writer: inout W, _ source: ReadSpan<u8>, _ error: Bytecode.Diagnostic) -> Result<(), io.Error> {
+    let location = Bytecode.location(source, error.range.start)
+    io.write(&writer, location.line)?
+    io.write_literal<W>(&writer, ":")?
+    io.write(&writer, location.column)?
+    io.write_literal<W>(&writer, " [")?
+    io.write(&writer, error.range.start)?
+    io.write_literal<W>(&writer, ",")?
+    io.write(&writer, error.range.end)?
+    io.write_literal<W>(&writer, ") BC")?
+    io.write(&writer, error.code)?
+    io.write_literal<W>(&writer, ": ")?
+    io.write_literal<W>(&writer, Bytecode.message(error))?
+    return io.write_literal<W>(&writer, "\n")
+}
+func execute<W: io.Writer>(_ source: ReadSpan<u8>, _ out: inout W, _ err: inout W, _ allocator: borrowing Allocator) -> Result<Int, io.Error> {
+    switch Bytecode.compile(source, allocator: allocator) {
+    case .err(let error): report<W>(&err, source, error)?; return .ok(1)
+    case .ok(let program):
+        switch Bytecode.run(program, fuel: 1000000, allocator: allocator) {
+        case .err(let error): report<W>(&err, source, error)?; return .ok(1)
+        case .ok(let value): io.write(&out, value)?; io.write_literal<W>(&out, "\n")?; return .ok(0)
+        }
+    }
+}
+func run() -> Result<Int, io.Error> uses system.Input {
+    let allocator = core.system_allocator()
+    var reader = io.buffered_reader<io.Stdin>(io.stdin(), capacity: 4096, allocator: allocator)?
+    var out = io.buffered_writer<io.Output>(io.stdout(), capacity: 1024, allocator: allocator)?
+    var err = io.buffered_writer<io.Output>(io.stderr(), capacity: 1024, allocator: allocator)?
+    var status = 1
+    switch reader.read_all(max_bytes: 65536, allocator: allocator) {
+    case .err(let error):
+        switch error.kind {
+        case .limit: io.write_literal<io.BufferedWriter<io.Output>>(&err, "BC1100: source exceeds 65536 bytes\n")?
+        case .allocation: io.write_literal<io.BufferedWriter<io.Output>>(&err, "BC1105: allocation failed\n")?
+        default: io.write_literal<io.BufferedWriter<io.Output>>(&err, io.message(error))?; io.write_literal<io.BufferedWriter<io.Output>>(&err, "\n")?
+        }
+    case .ok(let source): status = execute<io.BufferedWriter<io.Output>>(source.span(), &out, &err, allocator)?
+    }
+    out.flush()?
+    err.flush()?
+    return .ok(status)
+}
+func main() -> Int {
+    switch run() {
+    case .ok(let status): return status
+    case .err(let error):
+        var err = io.stderr()
+        _ = io.write_literal<io.Output>(&err, io.message(error))
+        _ = io.write_literal<io.Output>(&err, "\n")
+        return 1
+    }
+}

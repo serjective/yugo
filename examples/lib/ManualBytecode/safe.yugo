@@ -1,0 +1,32 @@
+import raw
+
+// A safe owner around the explicit vector. Only this facade adds automatic
+// cleanup, and its views depend on the owner through a checked anchor.
+public noncopyable struct CheckedProgram {
+    private var code: raw.Vector<Instruction>
+    deinit {
+        unsafe {
+            self.code.clear()
+            raw.deallocate<Instruction>(self.code.pointer, count: self.code.capacity, allocator: self.code.allocator)
+        }
+    }
+    public safe func instructions() -> ReadSpan<Instruction> from self {
+        unsafe {
+            return raw.anchored_read_span<Instruction, CheckedProgram>(raw.as_const<Instruction>(self.code.pointer), anchor: self, count: self.code.count)
+        }
+    }
+    public safe func evaluate(fuel: Int) -> Result<Int, Error> {
+        unsafe { return run(self.code.span(), fuel: fuel, allocator: raw.system_allocator()) }
+    }
+}
+public safe func checked_compile(_ source: ReadSpan<u8>) -> Result<CheckedProgram, Error> {
+    unsafe {
+        var pointer: *u8 = nil
+        if source.count > 0 { pointer = &source[0] }
+        let view = raw.Span<u8>(pointer: pointer, count: source.count)
+        switch compile(view, allocator: raw.system_allocator()) {
+        case .err(let error): return .err(error)
+        case .ok(let code): return .ok(CheckedProgram(code: consume code))
+        }
+    }
+}

@@ -1,0 +1,41 @@
+import builtin
+import core
+
+// The thread-safe owners. `sync.Shared<T>` and `sync.Weak<T>` count atomically and are
+// Send and Sync when T is both; plain `Shared<T>` and `Weak<T>` stay on one thread. Inside
+// this module (and in core, which cannot import sync) they are spelled `AtomicShared<T>`
+// and `AtomicWeak<T>`. Each function mirrors the core one of the same name.
+
+@verify
+public func try_shared<T: ?Owned>(_ value: T, allocator: borrowing Allocator) -> Result<AtomicShared<T>, T> from value
+    ensures !core.succeeded(result) ==> result == .err(value)
+    ensures core.succeeded(result) ==> exists (owner: AtomicShared<T>) {
+        result == .ok(owner) && owner.pointee == value
+    }
+{
+    return builtin.atomic_try_shared<T>(consume value, allocator)
+}
+// Uses the contextual allocator and traps when allocation fails, after destroying value.
+public func shared<T>(_ value: T) -> AtomicShared<T> {
+    let current = core.allocator()
+    switch builtin.atomic_try_shared<T>(consume value, current) {
+    case .ok(let owner): return consume owner
+    case .err(let original):
+        drop(original)
+        builtin.trap("shared allocation failed")
+    }
+}
+public func downgrade<T: ?Sized>(_ owner: borrowing AtomicShared<T>) -> AtomicWeak<T> {
+    return builtin.atomic_downgrade<T>(owner)
+}
+public func upgrade<T: ?Sized>(_ owner: borrowing AtomicWeak<T>) -> Optional<AtomicShared<T>> {
+    return builtin.atomic_upgrade<T>(owner)
+}
+// Keeps the allocation and always succeeds.
+public func share_unique<T: ?Sized>(_ owner: Unique<T>) -> Result<AtomicShared<T>, Unique<T>> {
+    return builtin.atomic_share_unique<T>(consume owner)
+}
+// Succeeds only for the last strong handle; excludes racing weak upgrades.
+public func take_unique<T: ?Sized>(_ owner: AtomicShared<T>) -> Result<Unique<T>, AtomicShared<T>> {
+    return builtin.atomic_take_unique<T>(consume owner)
+}

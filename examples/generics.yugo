@@ -1,0 +1,25 @@
+protocol Measurement {
+    func measure() -> Int
+    func is_zero() -> Bool { return self.measure() == 0 }
+}
+
+protocol CopyableMeasurement: Measurement, Copyable {}
+
+struct Reading: CopyableMeasurement {
+    let value: Int
+    func measure() -> Int { return self.value }
+}
+
+func total<T: Measurement, const N: Int>(_ values: borrowing [T; N]) -> Int {
+    var sum = 0
+    for index in 0..<N { sum += values[index].measure() }
+    return sum
+}
+
+func main() -> Int {
+    let values = [Reading(value: 60), Reading(value: 7)]
+    let answer = total(values)
+    assert(!values[0].is_zero())
+    print(answer)
+    return answer
+}

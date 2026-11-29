@@ -1,0 +1,41 @@
+import core
+
+public protocol FlagSet: Copyable {
+    associatedtype Bits: core.UnsignedInteger
+    func bits() -> Self.Bits
+    static func from_bits(_ bits: Self.Bits) -> Self
+
+    static func empty() -> Self {
+        return Self.from_bits(Self.Bits.min_value)
+    }
+    func is_empty() -> Bool {
+        return self.bits() == Self.Bits.min_value
+    }
+    func contains(_ other: Self) -> Bool {
+        return self.bits() & other.bits() == other.bits()
+    }
+    func intersects(_ other: Self) -> Bool {
+        return self.bits() & other.bits() != Self.Bits.min_value
+    }
+    func union(_ other: Self) -> Self {
+        return Self.from_bits(self.bits() | other.bits())
+    }
+    func intersection(_ other: Self) -> Self {
+        return Self.from_bits(self.bits() & other.bits())
+    }
+    func subtracting(_ other: Self) -> Self {
+        return Self.from_bits(self.bits() & ~other.bits())
+    }
+    func toggling(_ other: Self) -> Self {
+        return Self.from_bits(self.bits() ^ other.bits())
+    }
+    mutating func insert(_ other: Self) {
+        self = Self.from_bits(self.bits() | other.bits())
+    }
+    mutating func remove(_ other: Self) {
+        self = Self.from_bits(self.bits() & ~other.bits())
+    }
+    mutating func toggle(_ other: Self) {
+        self = Self.from_bits(self.bits() ^ other.bits())
+    }
+}

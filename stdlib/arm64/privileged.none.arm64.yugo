@@ -1,0 +1,143 @@
+
+public enum SystemRegister {
+    case midr_el1
+    case mpidr_el1
+    case currentel
+    case ctr_el0
+    case id_aa64pfr0_el1
+    case id_aa64mmfr0_el1
+    case id_aa64isar0_el1
+    case par_el1
+    case daif
+    case sctlr_el1
+    case tcr_el1
+    case ttbr0_el1
+    case ttbr1_el1
+    case mair_el1
+    case vbar_el1
+    case esr_el1
+    case far_el1
+    case elr_el1
+    case spsr_el1
+    case tpidr_el1
+    case cpacr_el1
+    case cntkctl_el1
+    case cntv_ctl_el0
+    case cntv_cval_el0
+    case cntp_ctl_el0
+    case cntp_cval_el0
+    case icc_sre_el1
+    case icc_pmr_el1
+    case icc_igrpen1_el1
+    case icc_iar1_el1
+}
+public enum WritableRegister {
+    case daif
+    case sctlr_el1
+    case tcr_el1
+    case ttbr0_el1
+    case ttbr1_el1
+    case mair_el1
+    case vbar_el1
+    case esr_el1
+    case far_el1
+    case elr_el1
+    case spsr_el1
+    case tpidr_el1
+    case cpacr_el1
+    case cntkctl_el1
+    case cntv_ctl_el0
+    case cntv_cval_el0
+    case cntp_ctl_el0
+    case cntp_cval_el0
+    case icc_sre_el1
+    case icc_pmr_el1
+    case icc_igrpen1_el1
+    case icc_eoir1_el1
+}
+
+@no_trap @no_alloc public unsafe func read_system_register(_ register: SystemRegister) -> u64 {
+    switch register {
+    case .midr_el1: return asm("mrs {value}, midr_el1", value: out u64)
+    case .mpidr_el1: return asm("mrs {value}, mpidr_el1", value: out u64)
+    case .currentel: return asm("mrs {value}, currentel", value: out u64)
+    case .ctr_el0: return asm("mrs {value}, ctr_el0", value: out u64)
+    case .id_aa64pfr0_el1: return asm("mrs {value}, id_aa64pfr0_el1", value: out u64)
+    case .id_aa64mmfr0_el1: return asm("mrs {value}, id_aa64mmfr0_el1", value: out u64)
+    case .id_aa64isar0_el1: return asm("mrs {value}, id_aa64isar0_el1", value: out u64)
+    case .par_el1: return asm("mrs {value}, par_el1", value: out u64)
+    case .daif: return asm("mrs {value}, daif", value: out u64)
+    case .sctlr_el1: return asm("mrs {value}, sctlr_el1", value: out u64)
+    case .tcr_el1: return asm("mrs {value}, tcr_el1", value: out u64)
+    case .ttbr0_el1: return asm("mrs {value}, ttbr0_el1", value: out u64)
+    case .ttbr1_el1: return asm("mrs {value}, ttbr1_el1", value: out u64)
+    case .mair_el1: return asm("mrs {value}, mair_el1", value: out u64)
+    case .vbar_el1: return asm("mrs {value}, vbar_el1", value: out u64)
+    case .esr_el1: return asm("mrs {value}, esr_el1", value: out u64)
+    case .far_el1: return asm("mrs {value}, far_el1", value: out u64)
+    case .elr_el1: return asm("mrs {value}, elr_el1", value: out u64)
+    case .spsr_el1: return asm("mrs {value}, spsr_el1", value: out u64)
+    case .tpidr_el1: return asm("mrs {value}, tpidr_el1", value: out u64)
+    case .cpacr_el1: return asm("mrs {value}, cpacr_el1", value: out u64)
+    case .cntkctl_el1: return asm("mrs {value}, cntkctl_el1", value: out u64)
+    case .cntv_ctl_el0: return asm("mrs {value}, cntv_ctl_el0", value: out u64)
+    case .cntv_cval_el0: return asm("mrs {value}, cntv_cval_el0", value: out u64)
+    case .cntp_ctl_el0: return asm("mrs {value}, cntp_ctl_el0", value: out u64)
+    case .cntp_cval_el0: return asm("mrs {value}, cntp_cval_el0", value: out u64)
+    case .icc_sre_el1: return asm("mrs {value}, icc_sre_el1", value: out u64)
+    case .icc_pmr_el1: return asm("mrs {value}, icc_pmr_el1", value: out u64)
+    case .icc_igrpen1_el1: return asm("mrs {value}, icc_igrpen1_el1", value: out u64)
+    case .icc_iar1_el1: return asm("mrs {value}, icc_iar1_el1", value: out u64)
+    }
+}
+
+// MSR: sets the register; an `isb()` makes the change visible to later instructions.
+@no_trap @no_alloc public unsafe func write_system_register(_ register: WritableRegister, _ value: u64) {
+    switch register {
+    case .daif: asm("msr daif, {value}", value: in value)
+    case .sctlr_el1: asm("msr sctlr_el1, {value}", value: in value)
+    case .tcr_el1: asm("msr tcr_el1, {value}", value: in value)
+    case .ttbr0_el1: asm("msr ttbr0_el1, {value}", value: in value)
+    case .ttbr1_el1: asm("msr ttbr1_el1, {value}", value: in value)
+    case .mair_el1: asm("msr mair_el1, {value}", value: in value)
+    case .vbar_el1: asm("msr vbar_el1, {value}", value: in value)
+    case .esr_el1: asm("msr esr_el1, {value}", value: in value)
+    case .far_el1: asm("msr far_el1, {value}", value: in value)
+    case .elr_el1: asm("msr elr_el1, {value}", value: in value)
+    case .spsr_el1: asm("msr spsr_el1, {value}", value: in value)
+    case .tpidr_el1: asm("msr tpidr_el1, {value}", value: in value)
+    case .cpacr_el1: asm("msr cpacr_el1, {value}", value: in value)
+    case .cntkctl_el1: asm("msr cntkctl_el1, {value}", value: in value)
+    case .cntv_ctl_el0: asm("msr cntv_ctl_el0, {value}", value: in value)
+    case .cntv_cval_el0: asm("msr cntv_cval_el0, {value}", value: in value)
+    case .cntp_ctl_el0: asm("msr cntp_ctl_el0, {value}", value: in value)
+    case .cntp_cval_el0: asm("msr cntp_cval_el0, {value}", value: in value)
+    case .icc_sre_el1: asm("msr icc_sre_el1, {value}", value: in value)
+    case .icc_pmr_el1: asm("msr icc_pmr_el1, {value}", value: in value)
+    case .icc_igrpen1_el1: asm("msr icc_igrpen1_el1, {value}", value: in value)
+    case .icc_eoir1_el1: asm("msr icc_eoir1_el1, {value}", value: in value)
+    }
+}
+
+// WFI: waits for an interrupt (it may also return early).
+@no_trap @no_alloc public unsafe func wait_for_interrupt() { asm("wfi") }
+@no_trap @no_alloc public unsafe func wait_for_event() { asm("wfe") }
+@no_trap @no_alloc public unsafe func send_event() { asm("sev") }
+@no_trap @no_alloc public unsafe func send_event_local() { asm("sevl") }
+
+// Complete cache maintenance with dsb before relying on it.
+@no_trap @no_alloc public unsafe func clean_data_cache(_ address: UInt) { asm("dc cvac, {address}", address: in address) }
+@no_trap @no_alloc public unsafe func invalidate_data_cache(_ address: UInt) { asm("dc ivac, {address}", address: in address) }
+@no_trap @no_alloc public unsafe func clean_invalidate_data_cache(_ address: UInt) { asm("dc civac, {address}", address: in address) }
+@no_trap @no_alloc public unsafe func clean_data_cache_to_unification(_ address: UInt) { asm("dc cvau, {address}", address: in address) }
+// Instruction-cache maintenance requires dsb followed by isb.
+@no_trap @no_alloc public unsafe func invalidate_instruction_cache(_ address: UInt) { asm("ic ivau, {address}", address: in address) }
+@no_trap @no_alloc public unsafe func invalidate_all_instruction_caches() { asm("ic iallu") }
+@no_trap @no_alloc public unsafe func invalidate_all_instruction_caches_shared() { asm("ic ialluis") }
+
+// The page operand encodes VA >> 12 with ASID in bits 48-63. Follow TLB
+// maintenance with dsb(.ish) and isb.
+@no_trap @no_alloc public unsafe func invalidate_tlb_all() { asm("tlbi vmalle1") }
+@no_trap @no_alloc public unsafe func invalidate_tlb_all_shared() { asm("tlbi vmalle1is") }
+@no_trap @no_alloc public unsafe func invalidate_tlb_page(_ operand: UInt) { asm("tlbi vae1, {operand}", operand: in operand) }
+@no_trap @no_alloc public unsafe func invalidate_tlb_page_shared(_ operand: UInt) { asm("tlbi vae1is, {operand}", operand: in operand) }

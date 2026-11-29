@@ -1,0 +1,99 @@
+import core
+import sync
+import task
+import test
+
+struct Zvono: core.Wake {
+    let pozivi: sync.Shared<sync.Atomic<Int>>
+    func wake() {
+        let _ = self.pozivi.pointee.fetch_add(1, ordering: .sequentially_consistent)
+    }
+}
+func kontekst(_ pozivi: sync.Shared<sync.Atomic<Int>>) -> core.Context {
+    return core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(sync.shared(Zvono(pozivi: pozivi)))))
+}
+func spremno<T>(_ anketa: core.Poll<T>) -> Bool {
+    switch consume anketa {
+    case .ready(_):
+        return true
+    case .pending:
+        return false
+    }
+}
+async func sedam() -> Int {
+    return 7
+}
+
+@test func yield_now_wakes_then_completes() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let k = kontekst(pozivi)
+    var ustupi = task.yield_now()
+    unsafe {
+        test.expect_false(spremno(ustupi.poll(k)), "the first poll yields")
+        test.expect_equal(pozivi.pointee.load(ordering: .relaxed), 1)
+        test.expect_true(spremno(ustupi.poll(k)), "the second poll completes")
+    }
+}
+@test func sleep_is_ready_after_its_deadline() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let k = kontekst(pozivi)
+    var odmah = task.sleep(nanoseconds: 0)
+    var kasnije = task.sleep(nanoseconds: 60000000000)
+    unsafe {
+        test.expect_true(spremno(odmah.poll(k)), "a past deadline")
+        test.expect_false(spremno(kasnije.poll(k)), "a future deadline")
+    }
+}
+@test func cancelled_completes_after_cancel() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let k = kontekst(pozivi)
+    let token = task.cancellation_token()
+    var otkaz = token.cancelled()
+    unsafe {
+        test.expect_false(spremno(otkaz.poll(k)), "not cancelled yet")
+        token.cancel()
+        test.expect_true(pozivi.pointee.load(ordering: .relaxed) >= 1, "cancel wakes the waiter")
+        test.expect_true(spremno(otkaz.poll(k)), "cancelled")
+    }
+}
+@test func channel_futures_wait_for_space_and_values() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let k = kontekst(pozivi)
+    let (tx, rx) = task.channel<Int>(capacity: 1)
+    var prijem = rx.recv()
+    unsafe {
+        test.expect_false(spremno(prijem.poll(k)), "nothing sent")
+        var slanje = tx.send(67)
+        switch slanje.poll(k) {
+        case .ready(let ishod):
+            let _ = test.expect_ok(ishod)
+        case .pending:
+            test.fail("there is space")
+        }
+        test.expect_true(pozivi.pointee.load(ordering: .relaxed) >= 1, "the receiver was woken")
+        switch prijem.poll(k) {
+        case .ready(let vrijednost):
+            test.expect_equal(test.expect_some(vrijednost), 67)
+        case .pending:
+            test.fail("a value is queued")
+        }
+    }
+}
+@test func join_handles_poll_their_task() {
+    let pozivi = sync.shared(sync.atomic(0))
+    let k = kontekst(pozivi)
+    let bazen = task.executor(threads: 1)
+    var rucka = bazen.spawn(sedam())
+    var gotovo = false
+    while !gotovo {
+        unsafe {
+            switch rucka.poll(k) {
+            case .ready(let ishod):
+                test.expect_equal(test.expect_some(ishod), 7)
+                gotovo = true
+            case .pending:
+                task.block_on(task.sleep(nanoseconds: 100000))
+            }
+        }
+    }
+}

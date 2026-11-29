@@ -1,0 +1,84 @@
+import core
+import test
+import text
+import unicode
+
+func oblik(_ value: StaticString, _ form: unicode.Normalization) -> text.String {
+    return test.expect_ok(unicode.normalize(text.literal(value), form: form, max_bytes: 1024,
+        allocator: core.system_allocator()))
+}
+func s(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+func presavij(_ value: StaticString) -> text.String {
+    return test.expect_ok(unicode.case_fold(text.literal(value), max_bytes: 1024,
+        allocator: core.system_allocator()))
+}
+func isto(_ a: StaticString, _ b: StaticString) -> Bool {
+    return test.expect_ok(unicode.equal_caseless(text.literal(a), text.literal(b), max_bytes: 1024,
+        allocator: core.system_allocator()))
+}
+
+@test func canonical_forms_compose_and_decompose() {
+    test.expect_equal(oblik("e\u{301}", .nfc), s("\u{E9}"))
+    test.expect_equal(oblik("\u{E9}", .nfd), s("e\u{301}"))
+    test.expect_equal(oblik("Ž", .nfd), s("Z\u{30C}"))
+    test.expect_equal(oblik("Z\u{30C}", .nfc), s("Ž"))
+    test.expect_equal(oblik("Istanbul", .nfd), s("Istanbul"))
+}
+@test func canonical_ordering_sorts_combining_marks() {
+    test.expect_equal(oblik("a\u{301}\u{323}", .nfd), s("a\u{323}\u{301}"))
+    test.expect_equal(oblik("a\u{323}\u{301}", .nfd), s("a\u{323}\u{301}"))
+}
+@test func hangul_composes_algorithmically() {
+    test.expect_equal(oblik("한", .nfd), s("\u{1112}\u{1161}\u{11AB}"))
+    test.expect_equal(oblik("\u{1112}\u{1161}\u{11AB}", .nfc), s("한"))
+}
+@test func compatibility_forms_replace_compatibility_characters() {
+    test.expect_equal(oblik("\u{FB01}", .nfkc), s("fi"))
+    test.expect_equal(oblik("\u{FB01}", .nfc), s("\u{FB01}"))
+    test.expect_equal(oblik("\u{2460}", .nfkd), s("1"))
+    test.expect_equal(oblik("\u{1E9B}\u{323}", .nfkc), s("\u{1E69}"))
+}
+@test func normalize_bounds_its_output() {
+    let greska = test.expect_err(unicode.normalize(text.literal("Beograd"), form: .nfc, max_bytes: 3,
+        allocator: core.system_allocator()))
+    test.expect_equal(greska.kind, text.ErrorKind.limit)
+    let negativno = test.expect_err(unicode.normalize(text.literal("é"), form: .nfd, max_bytes: -1,
+        allocator: core.system_allocator()))
+    test.expect_equal(negativno, text.Error(kind: .limit, offset: 0))
+    test.expect_equal(test.expect_err(unicode.normalize(text.literal("\u{E9}\u{E9}"), form: .nfd,
+        max_bytes: 4, allocator: core.system_allocator())).kind, text.ErrorKind.limit)
+}
+@test func case_folding_is_full_and_locale_independent() {
+    test.expect_equal(presavij("SARAJEVO"), s("sarajevo"))
+    test.expect_equal(presavij("Straße"), s("strasse"))
+    test.expect_equal(presavij("ŠĐČĆŽ"), s("šđčćž"))
+    test.expect_equal(presavij("\u{130}"), s("i\u{307}"))
+    test.expect_equal(presavij("ΣΑΣ"), s("σασ"))
+    test.expect_equal(test.expect_err(unicode.case_fold(text.literal("ABC"), max_bytes: 2,
+        allocator: core.system_allocator())).kind, text.ErrorKind.limit)
+}
+@test func caseless_keys_compare_equivalent_text() {
+    let kljuc = test.expect_ok(unicode.caseless_key(text.literal("ÉCOLE"), max_bytes: 1024,
+        allocator: core.system_allocator()))
+    test.expect_equal(kljuc, s("e\u{301}cole"))
+    test.expect_true(isto("Straße", "STRASSE"), "sharp s")
+    test.expect_true(isto("\u{E9}", "E\u{301}"), "composed and decomposed")
+    test.expect_false(isto("Mostar", "Most"), "different words")
+}
+@test func canonical_equality_ignores_composition_only() {
+    test.expect_true(test.expect_ok(unicode.equal_canonical(text.literal("\u{E9}"), text.literal("e\u{301}"),
+        max_bytes: 1024, allocator: core.system_allocator())), "composed and decomposed")
+    test.expect_false(test.expect_ok(unicode.equal_canonical(text.literal("\u{E9}"), text.literal("\u{C9}"),
+        max_bytes: 1024, allocator: core.system_allocator())), "case still matters")
+}
+@test func contains_caseless_searches_keys() {
+    let sistem = core.system_allocator()
+    test.expect_true(test.expect_ok(unicode.contains_caseless(text.literal("Grüße aus BEOGRAD"),
+        text.literal("grüsse"), max_bytes: 1024, allocator: sistem)), "folded needle")
+    test.expect_true(test.expect_ok(unicode.contains_caseless(text.literal("Beograd"), text.literal(""),
+        max_bytes: 1024, allocator: sistem)), "the empty needle")
+    test.expect_false(test.expect_ok(unicode.contains_caseless(text.literal("Beograd"), text.literal("Zagreb"),
+        max_bytes: 1024, allocator: sistem)), "absent")
+}

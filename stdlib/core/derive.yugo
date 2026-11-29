@@ -1,0 +1,194 @@
+import builtin
+
+public enum Ordering: Equatable, Format { case less; case equal; case greater }
+
+public protocol Comparable: Equatable, ?Movable {
+    func compare(_ other: borrowing Self) -> Ordering {
+        const if #is_fixed_array(Self) {
+            for i in 0..<#array_count(Self) {
+                let order = derived_compare(self[i], other[i])
+                guard case .equal = order else { return order }
+            }
+            return .equal
+        } else {
+            const if #is_enum(Self) {
+                let mine = #case_index(of: self)
+                let theirs = #case_index(of: other)
+                if mine < theirs { return .less }
+                if mine > theirs { return .greater }
+                const for c in 0..<#case_count(Self) {
+                    const if #case_payload_count(Self, c) > 0 {
+                        if let a = #case_payload(of: self, c), let b = #case_payload(of: other, c) {
+                            return derived_compare(a.pointee, b.pointee)
+                        }
+                    }
+                }
+                return .equal
+            } else {
+                const for f in 0..<#field_count(Self) {
+                    let order = derived_compare(#field(self, f), #field(other, f))
+                    guard case .equal = order else { return order }
+                }
+                return .equal
+            }
+        }
+    }
+}
+
+func order_of(_ less: Bool, _ greater: Bool) -> Ordering {
+    if less { return .less }
+    if greater { return .greater }
+    return .equal
+}
+
+func compare_i8(_ first: borrowing i8, _ second: borrowing i8) -> Ordering { return order_of(first < second, first > second) }
+func compare_i16(_ first: borrowing i16, _ second: borrowing i16) -> Ordering { return order_of(first < second, first > second) }
+func compare_i32(_ first: borrowing i32, _ second: borrowing i32) -> Ordering { return order_of(first < second, first > second) }
+func compare_int(_ first: borrowing Int, _ second: borrowing Int) -> Ordering { return order_of(first < second, first > second) }
+func compare_u8(_ first: borrowing u8, _ second: borrowing u8) -> Ordering { return order_of(first < second, first > second) }
+func compare_u16(_ first: borrowing u16, _ second: borrowing u16) -> Ordering { return order_of(first < second, first > second) }
+func compare_u32(_ first: borrowing u32, _ second: borrowing u32) -> Ordering { return order_of(first < second, first > second) }
+func compare_uint(_ first: borrowing UInt, _ second: borrowing UInt) -> Ordering { return order_of(first < second, first > second) }
+func compare_bool(_ first: borrowing Bool, _ second: borrowing Bool) -> Ordering { return order_of(!first && second, first && !second) }
+func compare_char(_ first: borrowing Char, _ second: borrowing Char) -> Ordering { return order_of(first < second, first > second) }
+func compare_string(_ first: borrowing StaticString, _ second: borrowing StaticString) -> Ordering {
+    let order = builtin.compare_bytes(string_bytes(first), string_bytes(second))
+    return order_of(order < 0, order > 0)
+}
+
+func derived_equals<T: ?Movable>(_ a: borrowing T, _ b: borrowing T) -> Bool {
+    const if #conforms(T, Equatable) {
+        return a.equals(b)
+    } else {
+        const if #is_tuple(T) {
+            const for i in 0..<#field_count(T) {
+                if !derived_equals(#field(a, i), #field(b, i)) { return false }
+            }
+            return true
+        } else {
+            const if #is_fixed_array(T) {
+                for i in 0..<#array_count(T) {
+                    if !derived_equals(a[i], b[i]) { return false }
+                }
+                return true
+            } else {
+                if #case_index(of: a) != #case_index(of: b) { return false }
+                const for c in 0..<#case_count(T) {
+                    const if #case_payload_count(T, c) > 0 {
+                        if let x = #case_payload(of: a, c), let y = #case_payload(of: b, c) {
+                            return derived_equals(x.pointee, y.pointee)
+                        }
+                    }
+                }
+                return true
+            }
+        }
+    }
+}
+
+func derived_hash<T: ?Movable>(_ value: borrowing T, _ hasher: inout Hasher) {
+    const if #conforms(T, Hashable) {
+        value.hash_into(&hasher)
+    } else {
+        const if #is_tuple(T) {
+            const for i in 0..<#field_count(T) { derived_hash(#field(value, i), &hasher) }
+        } else {
+            const if #is_fixed_array(T) {
+                for i in 0..<#array_count(T) { derived_hash(value[i], &hasher) }
+            } else {
+                hasher.combine_uint(UInt(#case_index(of: value)))
+                const for c in 0..<#case_count(T) {
+                    const if #case_payload_count(T, c) > 0 {
+                        if let x = #case_payload(of: value, c) { derived_hash(x.pointee, &hasher) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+func derived_compare<T: ?Movable>(_ a: borrowing T, _ b: borrowing T) -> Ordering {
+    const if #conforms(T, Comparable) {
+        return a.compare(b)
+    } else {
+        const if #is_tuple(T) {
+            const for i in 0..<#field_count(T) {
+                let order = derived_compare(#field(a, i), #field(b, i))
+                guard case .equal = order else { return order }
+            }
+            return .equal
+        } else {
+            const if #is_fixed_array(T) {
+                for i in 0..<#array_count(T) {
+                    let order = derived_compare(a[i], b[i])
+                    guard case .equal = order else { return order }
+                }
+                return .equal
+            } else {
+                let mine = #case_index(of: a)
+                let theirs = #case_index(of: b)
+                if mine < theirs { return .less }
+                if mine > theirs { return .greater }
+                const for c in 0..<#case_count(T) {
+                    const if #case_payload_count(T, c) > 0 {
+                        if let x = #case_payload(of: a, c), let y = #case_payload(of: b, c) {
+                            return derived_compare(x.pointee, y.pointee)
+                        }
+                    }
+                }
+                return .equal
+            }
+        }
+    }
+}
+
+func put_type_name(_ name: StaticString, _ sink: inout any Sink) -> Result<(), FormatError> {
+    let bytes = string_bytes(name)
+    var end = 0
+    while end < bytes.count && bytes[end] != 60 { end += 1 }
+    return sink.put(builtin.slice_read<u8>(bytes, 0, end))
+}
+
+func derived_format<T: ?Owned & ?Movable>(_ value: borrowing T, _ sink: inout any Sink) -> Result<(), FormatError> {
+    const if #conforms(T, Format) {
+        return value.format(&sink)
+    } else {
+        const if #is_tuple(T) {
+            put_text("(", &sink)?
+            const for i in 0..<#field_count(T) {
+                const if i > 0 { put_text(", ", &sink)? }
+                derived_format(#field(value, i), &sink)?
+            }
+            return put_text(")", &sink)
+        } else {
+            const if #is_fixed_array(T) {
+                put_text("[", &sink)?
+                for i in 0..<#array_count(T) {
+                    if i > 0 { put_text(", ", &sink)? }
+                    derived_format(value[i], &sink)?
+                }
+                return put_text("]", &sink)
+            } else {
+                put_text(".", &sink)?
+                put_text(#case_name(of: value), &sink)?
+                const for c in 0..<#case_count(T) {
+                    const if #case_payload_count(T, c) > 0 {
+                        if let x = #case_payload(of: value, c) {
+                            put_text("(", &sink)?
+                            const for f in 0..<#case_payload_count(T, c) {
+                                const if f > 0 { put_text(", ", &sink)? }
+                                if string_bytes(#case_payload_label(T, c, f)).count > 0 {
+                                    put_text(#case_payload_label(T, c, f), &sink)?
+                                    put_text(": ", &sink)?
+                                }
+                                derived_format(#field(x.pointee, f), &sink)?
+                            }
+                            put_text(")", &sink)?
+                        }
+                    }
+                }
+                return .ok(())
+            }
+        }
+    }
+}

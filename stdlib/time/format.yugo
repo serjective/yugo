@@ -1,0 +1,170 @@
+import core
+
+scoped struct Digits {
+    let bytes: ReadSpan<u8>
+    func number(_ start: Int, _ count: Int) -> Result<Int, Error> {
+        if start > self.bytes.count || count > self.bytes.count - start { return .err(error(.invalid_syntax, self.bytes.count)) }
+        var value = 0
+        for index in start..<(start + count) {
+            let byte = self.bytes[index]
+            if byte < 48 || byte > 57 { return .err(error(.invalid_syntax, index)) }
+            value = value * 10 + Int(byte - 48)
+        }
+        return .ok(value)
+    }
+    func separator(_ index: Int, _ byte: u8) -> Result<(), Error> {
+        if index >= self.bytes.count { return .err(error(.invalid_syntax, self.bytes.count)) }
+        if self.bytes[index] != byte { return .err(error(.invalid_syntax, index)) }
+        return .ok(())
+    }
+}
+public func parse_date(_ bytes: ReadSpan<u8>) -> Result<Date, Error> {
+    if bytes.count != 10 { return .err(error(.invalid_syntax, core.min(bytes.count, 10))) }
+    let digits = Digits(bytes: bytes)
+    let year = digits.number(0, 4)?
+    digits.separator(4, 45)?
+    let month = digits.number(5, 2)?
+    digits.separator(7, 45)?
+    let day = digits.number(8, 2)?
+    if year == 0 { return .err(error(.out_of_range, 0)) }
+    if month < 1 || month > 12 { return .err(error(.out_of_range, 5)) }
+    if day < 1 || day > month_days(year, month) { return .err(error(.out_of_range, 8)) }
+    return date(year: year, month: month, day: day)
+}
+public func parse_time(_ bytes: ReadSpan<u8>) -> Result<TimeOfDay, Error> {
+    if bytes.count < 8 { return .err(error(.invalid_syntax, bytes.count)) }
+    if bytes.count > 18 { return .err(error(.precision_loss, 18)) }
+    let digits = Digits(bytes: bytes)
+    let hour = digits.number(0, 2)?
+    digits.separator(2, 58)?
+    let minute = digits.number(3, 2)?
+    digits.separator(5, 58)?
+    let second = digits.number(6, 2)?
+    if hour > 23 { return .err(error(.out_of_range, 0)) }
+    if minute > 59 { return .err(error(.out_of_range, 3)) }
+    if second == 60 { return .err(error(.unsupported_leap_second, 6)) }
+    if second > 59 { return .err(error(.out_of_range, 6)) }
+    var nanoseconds = 0
+    if bytes.count > 8 {
+        digits.separator(8, 46)?
+        if bytes.count == 9 { return .err(error(.invalid_syntax, 9)) }
+        nanoseconds = digits.number(9, bytes.count - 9)?
+        for _ in bytes.count..<18 { nanoseconds *= 10 }
+    }
+    return time_of_day(hour: hour, minute: minute, second: second, nanoseconds: nanoseconds)
+}
+public struct Rfc3339 {
+    public let local: DateTime
+    // none preserves the unknown local offset -00:00; its numerical offset is still zero.
+    public let offset: Optional<UtcOffset>
+    public func timestamp() -> Timestamp {
+        if let offset = self.offset { return self.local.timestamp(offset: offset) }
+        return self.local.timestamp(offset: utc())
+    }
+    public func format(allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+        var seconds = 0
+        var known = false
+        if let offset = self.offset { seconds = offset.seconds(); known = true }
+        if seconds % 60 != 0 { return .err(error(.precision_loss)) }
+        if seconds <= -86400 || seconds >= 86400 { return .err(error(.out_of_range)) }
+        var bytes = format_buffer(35, allocator)?
+        append_date(&bytes, self.local.date)
+        bytes.append(84)
+        append_time(&bytes, self.local.time)
+        if !known {
+            for byte in core.string_bytes("-00:00") { bytes.append(byte) }
+        } else if seconds == 0 {
+            bytes.append(90)
+        } else {
+            if seconds < 0 { bytes.append(45); seconds = -seconds } else { bytes.append(43) }
+            append_decimal(&bytes, seconds / 3600, 2)
+            bytes.append(58)
+            append_decimal(&bytes, seconds / 60 % 60, 2)
+        }
+        return format_freeze(consume bytes)
+    }
+}
+public func parse_rfc3339(_ bytes: ReadSpan<u8>) -> Result<Rfc3339, Error> {
+    if bytes.count < 20 { return .err(error(.invalid_syntax, bytes.count)) }
+    if bytes.count > 35 { return .err(error(.invalid_syntax, 35)) }
+    let date_bytes = core.slice_read(bytes, start: 0, count: 10)
+    guard case .some(let prefix) = date_bytes else { return .err(error(.invalid_syntax)) }
+    let date = parse_date(prefix)?
+    if bytes[10] != 84 && bytes[10] != 116 { return .err(error(.invalid_syntax, 10)) }
+    var suffix = 19
+    if bytes[suffix] == 46 {
+        suffix += 1
+        while suffix < bytes.count && bytes[suffix] >= 48 && bytes[suffix] <= 57 { suffix += 1 }
+    }
+    guard case .some(let time_bytes) = core.slice_read(bytes, start: 11, count: suffix - 11) else { return .err(error(.invalid_syntax, 11)) }
+    let time = switch parse_time(time_bytes) {
+        case .ok(let value): value
+        case .err(let cause): return .err(error(cause.kind, cause.offset + 11))
+    }
+    if suffix >= bytes.count { return .err(error(.invalid_syntax, suffix)) }
+    let local = DateTime(date: date, time: time)
+    if bytes[suffix] == 90 || bytes[suffix] == 122 {
+        if suffix + 1 != bytes.count { return .err(error(.invalid_syntax, suffix + 1)) }
+        return .ok(Rfc3339(local: local, offset: .some(utc())))
+    }
+    if bytes[suffix] != 43 && bytes[suffix] != 45 { return .err(error(.invalid_syntax, suffix)) }
+    if bytes.count != suffix + 6 { return .err(error(.invalid_syntax, core.min(bytes.count, suffix + 6))) }
+    let digits = Digits(bytes: bytes)
+    let hours = digits.number(suffix + 1, 2)?
+    digits.separator(suffix + 3, 58)?
+    let minutes = digits.number(suffix + 4, 2)?
+    if hours > 23 { return .err(error(.out_of_range, suffix + 1)) }
+    if minutes > 59 { return .err(error(.out_of_range, suffix + 4)) }
+    var seconds = hours * 3600 + minutes * 60
+    if bytes[suffix] == 45 {
+        if seconds == 0 { return .ok(Rfc3339(local: local, offset: .none)) }
+        seconds = -seconds
+    }
+    return .ok(Rfc3339(local: local, offset: .some(utc_offset(seconds: seconds)?)))
+}
+func format_buffer(_ capacity: Int, _ allocator: borrowing Allocator) -> Result<core.Buffer<u8>, Error> {
+    guard case .some(let bytes) = core.try_buffer<u8>(capacity: capacity, allocator: allocator) else { return .err(error(.allocation)) }
+    return .ok(consume bytes)
+}
+func format_freeze(_ bytes: core.Buffer<u8>) -> Result<core.Array<u8>, Error> {
+    switch core.try_freeze(consume bytes) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(error(.allocation))
+    }
+}
+func append_decimal(_ bytes: inout core.Buffer<u8>, _ value: Int, _ width: Int) {
+    var divisor = 1
+    for _ in 1..<width { divisor *= 10 }
+    while divisor > 0 { bytes.append(u8(value / divisor % 10 + 48)); divisor /= 10 }
+}
+func append_date(_ bytes: inout core.Buffer<u8>, _ value: Date) {
+    append_decimal(&bytes, value.year(), 4)
+    bytes.append(45)
+    append_decimal(&bytes, value.month(), 2)
+    bytes.append(45)
+    append_decimal(&bytes, value.day(), 2)
+}
+func append_time(_ bytes: inout core.Buffer<u8>, _ value: TimeOfDay) {
+    append_decimal(&bytes, value.hour(), 2)
+    bytes.append(58)
+    append_decimal(&bytes, value.minute(), 2)
+    bytes.append(58)
+    append_decimal(&bytes, value.second(), 2)
+    if value.nanoseconds() > 0 {
+        var fraction = value.nanoseconds()
+        var width = 9
+        while fraction % 10 == 0 { fraction /= 10; width -= 1 }
+        bytes.append(46)
+        append_decimal(&bytes, fraction, width)
+    }
+}
+public func format_date(_ value: Date, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+    var bytes = format_buffer(10, allocator)?
+    append_date(&bytes, value)
+    return format_freeze(consume bytes)
+}
+public func format_time(_ value: TimeOfDay, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+    var bytes = format_buffer(18, allocator)?
+    append_time(&bytes, value)
+    return format_freeze(consume bytes)
+}

@@ -1,0 +1,87 @@
+import core
+import system
+
+func dns_now() -> Result<Int, ResolveError> uses system.Clock {
+    switch net_now() { case .ok(let now): return .ok(now); case .err(let error): return .err(dns_transport(error)) }
+}
+func dns_remaining(_ deadline: Int) -> Result<Int, ResolveError> uses system.Clock {
+    let now = dns_now()?
+    if now >= deadline { return .err(dns_transport(net_error(.timed_out))) }
+    return .ok(deadline - now)
+}
+func dns_read_exact(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: Int) -> Result<(), ResolveError> uses system.Clock {
+    var offset = 0
+    while offset < bytes.count {
+        let remaining = dns_remaining(deadline)?
+        switch stream.read(inout bytes[offset..<bytes.count], timeout_nanoseconds: remaining) {
+            case .err(let error): return .err(dns_transport(error))
+            case .ok(let count):
+                if count <= 0 || count > bytes.count - offset { return .err(dns_error(.malformed_response, offset)) }
+                offset += count
+        }
+    }
+    return .ok(())
+}
+func dns_tcp(_ server: IpEndpoint, query: ReadSpan<u8>, name: borrowing DnsName,
+    kind: DnsQuestionType, id: u16, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    let remaining = dns_remaining(deadline)?
+    var stream: Stream = switch connect(.ip(server), timeout_nanoseconds: remaining, allocator: allocator) {
+        case .err(let error): return .err(dns_transport(error))
+        case .ok(let stream): consume stream
+    }
+    guard case .some(var framed) = core.try_buffer<u8>(capacity: query.count + 2, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    dns_append_word(&framed, query.count)
+    for byte in query { framed.append(byte) }
+    switch stream.write_all(framed.span(), timeout_nanoseconds: dns_remaining(deadline)?) {
+        case .err(let error): return .err(dns_transport(error))
+        case .ok(()): {}
+    }
+    var prefix: [u8; 2] = [0; 2]
+    dns_read_exact(&stream, core.write_span(&prefix), deadline: deadline)?
+    let size = Int(prefix[0]) * 256 + Int(prefix[1])
+    if size < 12 { return .err(dns_error(.malformed_response, 0)) }
+    guard case .some(var packet) = core.try_buffer<u8>(capacity: size, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    for _ in 0..<size { packet.append(0) }
+    dns_read_exact(&stream, packet.mutable_span(), deadline: deadline)?
+    let reply = parse_dns_reply(packet.span(), name: name, kind: kind, id: id, allocator: allocator)?
+    if reply.truncated { return .err(dns_error(.malformed_response, 2)) }
+    return .ok(reply)
+}
+func dns_udp(_ server: IpEndpoint, name: borrowing DnsName, kind: DnsQuestionType,
+    id: u16, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    let query = dns_query(name, kind: kind, id: id, allocator: allocator)?
+    let local: IpEndpoint = switch server {
+        case .v4(_): .v4(Ipv4Endpoint(address: Ipv4Address(octets: [0; 4]), port: 0))
+        case .v6(_): .v6(Ipv6Endpoint(address: Ipv6Address(octets: [0; 16]), port: 0))
+    }
+    var socket: Datagram = switch bind_datagram(.ip(local), allocator: allocator) {
+        case .err(let error): return .err(dns_transport(error))
+        case .ok(let socket): consume socket
+    }
+    switch socket.send(query.span(), to: .ip(server), timeout_nanoseconds: dns_remaining(deadline)?) {
+        case .err(let error): return .err(dns_transport(error))
+        case .ok(let count): if count != query.count() { return .err(dns_error(.server_failure, 0)) }
+    }
+    var packet: [u8; 512] = [0; 512]
+    // Bound even hostile traffic whose receive path stays continuously ready.
+    for _ in 0..<32 {
+        let received: Received = switch socket.receive(core.write_span(&packet), timeout_nanoseconds: dns_remaining(deadline)?) {
+            case .err(let error): return .err(dns_transport(error))
+            case .ok(let received): received
+        }
+        switch received.source { case .none: continue; case .some(let source): if source != .ip(server) { continue } }
+        if received.count < 12 || received.count > 512 { continue }
+        // A receive truncation still has to match ID/question/source before a TCP
+        // connection is attempted. Force the codec's question-only TC path.
+        if received.truncated { packet[2] = packet[2] | u8(2) }
+        let bytes = core.read_span(packet)
+        switch parse_dns_reply(bytes[0..<received.count], name: name, kind: kind, id: id, allocator: allocator) {
+            case .err(let error):
+                if error.kind != .malformed_response && error.kind != .response_mismatch { return .err(error) }
+            case .ok(let reply):
+                if reply.truncated { return dns_tcp(server, query: query.span(), name: name, kind: kind, id: id, deadline: deadline, allocator: allocator) }
+                return .ok(reply)
+        }
+    }
+    return .err(dns_error(.malformed_response, 0))
+}

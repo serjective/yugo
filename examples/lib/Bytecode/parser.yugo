@@ -1,0 +1,242 @@
+import core
+
+struct Symbol {
+    let name: Range
+    let slot: Int
+    let scope: Int
+}
+struct ParserState {
+    var cursor: Int
+    var scope: Int
+    var symbols: core.Buffer<Symbol>
+}
+func new_buffer<T>(_ capacity: Int, _ allocator: borrowing Allocator)
+    -> Result<core.Buffer<T>, Diagnostic> {
+    switch core.try_buffer<T>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(failure(1105, Range(start: 0, end: 0)))
+    case .some(let buffer): return .ok(consume buffer)
+    }
+}
+func emit(_ program: inout Program, _ op: Opcode, _ range: Range) -> Result<Int, Diagnostic> {
+    let index = program.code.count()
+    if index == 65536 { return .err(failure(1104, range)) }
+    switch program.code.try_append(Instruction(op: op, range: range)) {
+    case .err(_): return .err(failure(1105, range))
+    case .ok(_): return .ok(index)
+    }
+}
+func emit_constant(_ program: inout Program, _ value: Int, _ range: Range)
+    -> Result<(), Diagnostic> {
+    let index = program.constants.count()
+    switch program.constants.try_append(value) {
+    case .err(_): return .err(failure(1105, range))
+    case .ok(_): {}
+    }
+    emit(&program, .constant(index), range)?
+    return .ok(())
+}
+func patch(_ program: inout Program, _ index: Int, _ target: Int, _ conditional: Bool) {
+    let range = program.code.at(index).pointee.range
+    if conditional {
+        program.code.at_mut(index).pointee = Instruction(op: .jump_false(target), range: range)
+    } else {
+        program.code.at_mut(index).pointee = Instruction(op: .jump(target), range: range)
+    }
+}
+func expect_symbol(_ input: ParseInput, _ state: inout ParserState, _ symbol: Int, _ code: Int)
+    -> Result<(), Diagnostic> {
+    let token = input.tokens[state.cursor]
+    if !symbol_is(token, symbol) { return .err(failure(code, token.range)) }
+    state.cursor += 1
+    return .ok(())
+}
+func find_symbol(_ input: ParseInput, _ state: borrowing ParserState, _ name: Range)
+    -> Optional<Symbol> {
+    let wanted = Lexeme.make(input.source, name)
+    let symbols = state.symbols.span()
+    var index = symbols.count
+    while index > 0 {
+        index -= 1
+        let symbol = symbols[index]
+        if wanted.same_name(Lexeme.make(input.source, symbol.name)) { return .some(symbol) }
+    }
+    return .none
+}
+func precedence(_ token: Token) -> Int {
+    switch token.kind {
+    case .symbol(let symbol):
+        if symbol == 256 || symbol == 257 { return 1 }
+        if symbol == 60 || symbol == 62 || symbol == 258 || symbol == 259 { return 2 }
+        if symbol == 43 || symbol == 45 { return 3 }
+        if symbol == 42 || symbol == 47 || symbol == 37 { return 4 }
+        return 0
+    default: return 0
+    }
+}
+func binary_opcode(_ token: Token) -> Opcode {
+    switch token.kind {
+    case .symbol(let symbol):
+        if symbol == 43 { return .add }
+        if symbol == 45 { return .subtract }
+        if symbol == 42 { return .multiply }
+        if symbol == 47 { return .divide }
+        if symbol == 37 { return .remainder }
+        if symbol == 256 { return .equal }
+        if symbol == 257 { return .not_equal }
+        if symbol == 60 { return .less }
+        if symbol == 62 { return .greater }
+        if symbol == 258 { return .less_equal }
+        return .greater_equal
+    default: return .add // Only called after precedence returned a positive value.
+    }
+}
+func expression(_ input: ParseInput, _ state: inout ParserState, _ program: inout Program,
+    _ minimum: Int, _ depth: Int) -> Result<(), Diagnostic> {
+    let token = input.tokens[state.cursor]
+    if depth >= 64 { return .err(failure(1102, token.range)) }
+    state.cursor += 1
+    switch token.kind {
+    case .integer(let value): emit_constant(&program, value, token.range)?
+    case .name:
+        switch find_symbol(input, state, token.range) {
+        case .none: return .err(failure(1010, token.range))
+        case .some(let symbol): emit(&program, .load(symbol.slot), token.range)?
+        }
+    case .symbol(let symbol):
+        if symbol == 40 {
+            expression(input, &state, &program, 1, depth + 1)?
+            expect_symbol(input, &state, 41, 1007)?
+        } else {
+            if symbol != 45 && symbol != 33 && symbol != 43 {
+                return .err(failure(1003, token.range))
+            }
+            expression(input, &state, &program, 5, depth + 1)?
+            if symbol == 45 { emit(&program, .negate, token.range)? }
+            if symbol == 33 { emit(&program, .logical_not, token.range)? }
+        }
+    default: return .err(failure(1003, token.range))
+    }
+    while precedence(input.tokens[state.cursor]) >= minimum {
+        let operation = input.tokens[state.cursor]
+        let level = precedence(operation)
+        state.cursor += 1
+        expression(input, &state, &program, level + 1, depth + 1)?
+        emit(&program, binary_opcode(operation), operation.range)?
+    }
+    return .ok(())
+}
+func block(_ input: ParseInput, _ state: inout ParserState, _ program: inout Program,
+    _ depth: Int) -> Result<(), Diagnostic> {
+    if depth >= 64 { return .err(failure(1102, input.tokens[state.cursor].range)) }
+    expect_symbol(input, &state, 123, 1008)?
+    let outer_count = state.symbols.count()
+    state.scope += 1
+    while !symbol_is(input.tokens[state.cursor], 125) {
+        if is_end(input.tokens[state.cursor]) {
+            return .err(failure(1009, input.tokens[state.cursor].range))
+        }
+        statement(input, &state, &program, depth)?
+    }
+    state.cursor += 1
+    while state.symbols.count() > outer_count { state.symbols.pop() }
+    state.scope -= 1
+    return .ok(())
+}
+func declaration(_ input: ParseInput, _ state: inout ParserState, _ program: inout Program)
+    -> Result<(), Diagnostic> {
+    let name = input.tokens[state.cursor]
+    switch name.kind {
+    case .name: {}
+    default: return .err(failure(1004, name.range))
+    }
+    switch find_symbol(input, state, name.range) {
+    case .none: {}
+    case .some(let previous):
+        if previous.scope == state.scope { return .err(failure(1011, name.range)) }
+    }
+    if program.local_count == 256 { return .err(failure(1103, name.range)) }
+    state.cursor += 1
+    expect_symbol(input, &state, 61, 1005)?
+    // The initializer sees outer bindings, not its own newly declared slot.
+    expression(input, &state, &program, 1, 0)?
+    expect_symbol(input, &state, 59, 1006)?
+    let slot = program.local_count
+    program.local_count += 1
+    switch state.symbols.try_append(Symbol(name: name.range, slot: slot, scope: state.scope)) {
+    case .err(_): return .err(failure(1105, name.range))
+    case .ok(_): {}
+    }
+    emit(&program, .store(slot), name.range)?
+    return .ok(())
+}
+func statement(_ input: ParseInput, _ state: inout ParserState, _ program: inout Program,
+    _ depth: Int) -> Result<(), Diagnostic> {
+    let token = input.tokens[state.cursor]
+    state.cursor += 1
+    switch token.kind {
+    case .let_keyword: declaration(input, &state, &program)?
+    case .name:
+        switch find_symbol(input, state, token.range) {
+        case .none: return .err(failure(1010, token.range))
+        case .some(let symbol):
+            expect_symbol(input, &state, 61, 1005)?
+            expression(input, &state, &program, 1, 0)?
+            expect_symbol(input, &state, 59, 1006)?
+            emit(&program, .store(symbol.slot), token.range)?
+        }
+    case .return_keyword:
+        expression(input, &state, &program, 1, 0)?
+        expect_symbol(input, &state, 59, 1006)?
+        emit(&program, .result, token.range)?
+    case .if_keyword:
+        expect_symbol(input, &state, 40, 1013)?
+        expression(input, &state, &program, 1, 0)?
+        expect_symbol(input, &state, 41, 1007)?
+        let skip_true = emit(&program, .jump_false(0), token.range)?
+        block(input, &state, &program, depth + 1)?
+        switch input.tokens[state.cursor].kind {
+        case .else_keyword:
+            state.cursor += 1
+            let skip_false = emit(&program, .jump(0), token.range)?
+            let false_start = program.code.count()
+            patch(&program, skip_true, false_start, true)
+            block(input, &state, &program, depth + 1)?
+            let end = program.code.count()
+            patch(&program, skip_false, end, false)
+        default:
+            let end = program.code.count()
+            patch(&program, skip_true, end, true)
+        }
+    case .while_keyword:
+        let condition = program.code.count()
+        expect_symbol(input, &state, 40, 1013)?
+        expression(input, &state, &program, 1, 0)?
+        expect_symbol(input, &state, 41, 1007)?
+        let exit = emit(&program, .jump_false(0), token.range)?
+        block(input, &state, &program, depth + 1)?
+        emit(&program, .jump(condition), token.range)?
+        let end = program.code.count()
+        patch(&program, exit, end, true)
+    default: return .err(failure(1012, token.range))
+    }
+    return .ok(())
+}
+
+public func compile(_ source: ReadSpan<u8>, allocator: borrowing Allocator)
+    -> Result<Program, Diagnostic> {
+    let tokens = tokenize(source, allocator)?
+    let input = ParseInput.make(source, tokens.span())
+    if input.token_span().count == 0 { return .err(failure(1003, Range(start: 0, end: 0))) }
+    var state = ParserState(cursor: 0, scope: 0, symbols: new_buffer<Symbol>(8, allocator)?)
+    var program = Program(code: new_buffer<Instruction>(16, allocator)?,
+        constants: new_buffer<Int>(8, allocator)?, local_count: 0)
+    while !is_end(input.tokens[state.cursor]) {
+        statement(input, &state, &program, 0)?
+    }
+    // Falling off the source program returns zero. Branch targets patched to the
+    // current end of code therefore always acquire a valid instruction target.
+    let end = input.tokens[state.cursor].range
+    emit_constant(&program, 0, end)?
+    emit(&program, .result, end)?
+    return .ok(consume program)
+}

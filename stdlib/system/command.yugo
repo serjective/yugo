@@ -1,0 +1,387 @@
+import core
+import sync
+
+public enum Stdio: core.Equatable { case inherit; case null; case pipe }
+public enum ExitKind: core.Equatable, core.Format { case exited; case signaled }
+public struct ExitStatus: core.Equatable, core.Format {
+    public let kind: ExitKind
+    public let code: Int
+    public let core_dumped: Bool = false
+    public func success() -> Bool { return self.kind == .exited && self.code == 0 }
+}
+public struct CommandOutput {
+    public let status: ExitStatus
+    public let stdout: core.Array<u8>
+    public let stderr: core.Array<u8>
+}
+// Destruction must arrange reaping without waiting for an arbitrarily long-lived child.
+public protocol ChildBackend {
+    mutating func terminate_group(force: Bool) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func wait() -> Result<ExitStatus, Error>
+    mutating func try_wait() -> Result<Optional<ExitStatus>, Error>
+    mutating func terminate(force: Bool) -> Result<(), Error>
+    mutating func take_stdin() -> Result<File, Error>
+    mutating func take_stdout() -> Result<File, Error>
+    mutating func take_stderr() -> Result<File, Error>
+    mutating func prepare_capture() -> Result<(), Error>
+    mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, Error>
+    mutating func close_input() -> Result<(), Error>
+    mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool) -> Result<Int, Error>
+    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error>
+    mutating func close_output(error: Bool) -> Result<(), Error> { return .err(unsupported()) }
+}
+public struct Child {
+    public mutating func terminate_group(force: Bool = false) -> Result<(), Error> {
+        return self.backend_.pointee.terminate_group(force: force)
+    }
+    private var backend_: Unique<any ChildBackend & Send>
+    public mutating func wait() -> Result<ExitStatus, Error> { return self.backend_.pointee.wait() }
+    public mutating func try_wait() -> Result<Optional<ExitStatus>, Error> { return self.backend_.pointee.try_wait() }
+    public mutating func terminate(force: Bool = false) -> Result<(), Error> { return self.backend_.pointee.terminate(force: force) }
+    public mutating func take_stdin() -> Result<File, Error> { return self.backend_.pointee.take_stdin() }
+    public mutating func take_stdout() -> Result<File, Error> { return self.backend_.pointee.take_stdout() }
+    public mutating func take_stderr() -> Result<File, Error> { return self.backend_.pointee.take_stderr() }
+    public mutating func prepare_capture() -> Result<(), Error> {
+        return self.backend_.pointee.prepare_capture()
+    }
+    public mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, Error> {
+        return self.backend_.pointee.write_input(bytes)
+    }
+    public mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool = false) -> Result<Int, Error> {
+        return self.backend_.pointee.read_output(consume bytes, error: error)
+    }
+    public mutating func close_input() -> Result<(), Error> {
+        return self.backend_.pointee.close_input()
+    }
+    public mutating func close_output(error: Bool = false) -> Result<(), Error> {
+        return self.backend_.pointee.close_output(error: error)
+    }
+    // Attempt every close even on failure. Never terminate or release the child.
+    public mutating func close_pipes() -> Result<(), Error> {
+        var failure: Optional<Error> = .none
+        switch self.close_input() { case .ok(_): {}; case .err(let error): failure = .some(error) }
+        for stream in 0..<2 {
+            switch self.close_output(error: stream == 1) {
+                case .ok(_): {}
+                case .err(let error): if case .none = failure { failure = .some(error) }
+            }
+        }
+        switch failure { case .none: return .ok(()); case .some(let error): return .err(error) }
+    }
+    public mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error> {
+        if timeout_nanoseconds < 0 { return .err(invalid()) }
+        return self.backend_.pointee.wait_io(timeout_nanoseconds: timeout_nanoseconds)
+    }
+}
+public func child<B: ChildBackend & Send>(_ backend: B) -> Child {
+    return Child(backend_: Unique<any ChildBackend & Send>(core.unique(consume backend)))
+}
+func child_from_owner(_ backend: Unique<any ChildBackend & Send>) -> Child {
+    return Child(backend_: consume backend)
+}
+
+// A Command is Send: it holds thread-safe arrays, so it can be prepared on one thread and
+// spawned or recorded on another.
+public struct Command {
+    public let program: sync.Array<u8>
+    public let arguments: sync.Array<sync.Array<u8>>
+    public var environment: sync.Array<sync.Array<u8>>
+    public var directory: Optional<sync.Array<u8>>
+    public var search_directories: Optional<sync.Array<sync.Array<u8>>>
+    public var stdin: Stdio = .inherit
+    public var stdout: Stdio = .inherit
+    public var stderr: Stdio = .inherit
+    public var new_process_group: Bool = false
+
+    public mutating func inherit_environment(allocator: borrowing Allocator) -> Result<(), Error> uses Environment {
+        let inherited = Environment.variables(allocator: allocator)?
+        self.environment = sync_copy_byte_lists(inherited.span(), allocator)?
+        return .ok(())
+    }
+    public func spawn(allocator: borrowing Allocator) -> Result<Child, Error> uses Process {
+        validate_command(self)?
+        var direct = false
+        for byte in self.program.span() { if byte == 47 { direct = true } }
+        if !direct {
+            switch self.search_directories {
+                case .none: {}
+                case .some(let directories):
+                    var denied = false
+                    for directory in directories.span() {
+                        let prefix = directory.span()
+                        if prefix.count + self.program.count() + 1 >= 4096 { return .err(invalid()) }
+                        switch core.try_buffer<u8>(capacity: prefix.count + self.program.count() + 1, allocator: allocator) {
+                            case .none: return .err(allocation())
+                            case .some(var candidate):
+                                if !core.try_append_bytes(&candidate, prefix) { return .err(allocation()) }
+                                if prefix.count > 0 { candidate.append(47) }
+                                if !core.try_append_bytes(&candidate, self.program.span()) { return .err(allocation()) }
+                                let attempt = Command(program: sync_freeze_result(consume candidate)?, arguments: self.arguments,
+                                    environment: self.environment, directory: self.directory,
+                                    search_directories: .none,
+                                    stdin: self.stdin, stdout: self.stdout, stderr: self.stderr, new_process_group: self.new_process_group)
+                                switch Process.spawn(attempt, allocator: allocator) {
+                                    case .ok(let child): return .ok(consume child)
+                                    case .err(let failure):
+                                        if failure.kind == .permission { denied = true }
+                                        else if failure.kind != .not_found && failure.kind != .not_directory { return .err(failure) }
+                                }
+                        }
+                    }
+                    if denied { return .err(Error(kind: .permission, native_code: 0)) }
+                    return .err(Error(kind: .not_found, native_code: 0))
+            }
+        }
+        return Process.spawn(self, allocator: allocator)
+    }
+    // On error, discard partial capture and request termination; cleanup must not
+    // wait indefinitely past the shared deadline.
+    public func output(input: ReadSpan<u8>, max_bytes: Int = 1048576,
+        timeout_nanoseconds: Int = 30000000000, allocator: borrowing Allocator)
+        -> Result<CommandOutput, Error> uses Process, Clock {
+        if max_bytes < 0 || max_bytes > 67108864 || timeout_nanoseconds <= 0 {
+            return .err(invalid())
+        }
+        var command = self
+        command.stdin = .pipe
+        command.stdout = .pipe
+        command.stderr = .pipe
+        var child = command.spawn(allocator: allocator)?
+        let result = capture_child(&child, input: input, max_bytes: max_bytes,
+            timeout_nanoseconds: timeout_nanoseconds, allocator: allocator)
+        switch consume result {
+            case .ok(let output): return .ok(consume output)
+            case .err(let failure):
+                _ = child.terminate(force: true)
+                return .err(failure)
+        }
+    }
+}
+func process_now() -> Result<Int, Error> uses Clock {
+    let time = Clock.monotonic()?
+    if (time.seconds < 0) || (time.nanoseconds < 0) || (time.nanoseconds >= 1000000000) {
+        return .err(invalid())
+    }
+    if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 {
+        return .err(invalid())
+    }
+    return .ok(time.seconds * 1000000000 + time.nanoseconds)
+}
+func capture_child(_ child: inout Child, input: ReadSpan<u8>, max_bytes: Int,
+    timeout_nanoseconds: Int, allocator: borrowing Allocator) -> Result<CommandOutput, Error> uses Clock {
+    let started = process_now()?
+    if timeout_nanoseconds > 9223372036854775807 - started { return .err(invalid()) }
+    let deadline = started + timeout_nanoseconds
+    child.prepare_capture()?
+    guard case .some(var stdout) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(allocation()) }
+    guard case .some(var stderr) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(allocation()) }
+    var sent = 0
+    var input_closed = false
+    var stdout_closed = false
+    var stderr_closed = false
+    var completed: Optional<ExitStatus> = .none
+    var bytes: [u8; 4096] = [0; 4096]
+    while true {
+        let now = process_now()?
+        if now >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+        var progressed = false
+        if !input_closed {
+            if sent == input.count {
+                child.close_input()?
+                input_closed = true
+                progressed = true
+            } else {
+                guard case .some(let remaining) = core.slice_read(input, start: sent, count: input.count - sent) else {
+                    return .err(invalid())
+                }
+                switch child.write_input(remaining) {
+                    case .ok(let count):
+                        if count < 0 || count > remaining.count { return .err(invalid()) }
+                        sent += count
+                        progressed = count > 0
+                    case .err(let failure):
+                        if failure.kind == .broken_pipe {
+                            _ = child.close_input()
+                            input_closed = true
+                        } else if failure.kind != .would_block && failure.kind != .interrupted { return .err(failure) }
+                }
+            }
+        }
+        for stream in 0..<2 {
+            if (stream == 0 && !stdout_closed) || (stream == 1 && !stderr_closed) {
+                switch child.read_output(core.write_span(&bytes), error: stream == 1) {
+                    case .err(let failure):
+                        if failure.kind != .would_block && failure.kind != .interrupted { return .err(failure) }
+                    case .ok(let count):
+                        if count < 0 || count > 4096 { return .err(invalid()) }
+                        if count == 0 {
+                            if stream == 0 { stdout_closed = true } else { stderr_closed = true }
+                        } else {
+                            if count > max_bytes - stdout.count() - stderr.count() {
+                                return .err(Error(kind: .resource_exhausted, native_code: 0))
+                            }
+                            guard case .some(let chunk) = core.slice_read(core.read_span(bytes), start: 0, count: count)
+                            else { return .err(invalid()) }
+                            if stream == 0 {
+                                if !stdout.try_reserve(capacity: stdout.count() + count) { return .err(allocation()) }
+                                if !core.try_append_bytes(&stdout, chunk) { return .err(allocation()) }
+                            } else {
+                                if !stderr.try_reserve(capacity: stderr.count() + count) { return .err(allocation()) }
+                                if !core.try_append_bytes(&stderr, chunk) { return .err(allocation()) }
+                            }
+                            progressed = true
+                        }
+                }
+            }
+        }
+        completed = child.try_wait()?
+        switch completed {
+            case .none: {}
+            case .some(let status):
+                if stdout_closed && stderr_closed {
+                    return .ok(CommandOutput(status: status, stdout: freeze_result(consume stdout)?,
+                        stderr: freeze_result(consume stderr)?))
+                }
+        }
+        if !progressed {
+            var interval = deadline - now
+            if interval > 10000000 { interval = 10000000 }
+            switch child.wait_io(timeout_nanoseconds: interval) {
+                case .ok(_): {}
+                case .err(let failure): if failure.kind != .interrupted { return .err(failure) }
+            }
+        }
+    }
+}
+func validate_command(_ command: borrowing Command) -> Result<(), Error> {
+    if command.program.count() == 0 || command.program.count() >= 4096 ||
+        command.arguments.count() == 0 || command.arguments.count() > 4096 || command.environment.count() > 4096 {
+        return .err(invalid())
+    }
+    var size = command.program.count() + 1
+    for byte in command.program.span() { if byte == 0 { return .err(invalid()) } }
+    for list in [command.arguments, command.environment] {
+        for value in list.span() {
+            let count = value.count()
+            if count >= 1048576 - size { return .err(Error(kind: .resource_exhausted, native_code: 0)) }
+            size += count + 1
+            for byte in value.span() { if byte == 0 { return .err(invalid()) } }
+        }
+    }
+    switch command.directory {
+        case .none: {}
+        case .some(let path):
+            if path.count() == 0 || path.count() >= 4096 { return .err(invalid()) }
+            for byte in path.span() { if byte == 0 { return .err(invalid()) } }
+    }
+    switch command.search_directories {
+        case .none: {}
+        case .some(let paths):
+            if paths.count() > 256 { return .err(invalid()) }
+            for path in paths.span() {
+                if path.count() >= 4096 { return .err(invalid()) }
+                for byte in path.span() { if byte == 0 { return .err(invalid()) } }
+            }
+    }
+    return .ok(())
+}
+public func command_bytes(_ program: ReadSpan<u8>, arguments: ReadSpan<core.Array<u8>>,
+    environment: ReadSpan<core.Array<u8>>, allocator: borrowing Allocator) -> Result<Command, Error> {
+    if program.count == 0 || program.count >= 4096 || arguments.count >= 4096 || environment.count > 4096 {
+        return .err(invalid())
+    }
+    // The command keeps its own thread-safe copies of the bytes.
+    let executable = sync_copy_bytes(program, allocator)?
+    switch core.try_buffer<sync.Array<u8>>(capacity: arguments.count + 1, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var argv):
+            argv.append(executable)
+            for argument in arguments { argv.append(sync_copy_bytes(argument.span(), allocator)?) }
+            switch core.try_buffer<sync.Array<u8>>(capacity: environment.count, allocator: allocator) {
+                case .none: return .err(allocation())
+                case .some(var variables):
+                    for variable in environment { variables.append(sync_copy_bytes(variable.span(), allocator)?) }
+                    let result = Command(program: executable, arguments: sync_freeze_result(consume argv)?,
+                        environment: sync_freeze_result(consume variables)?, directory: .none, search_directories: .none)
+                    validate_command(result)?
+                    return .ok(result)
+            }
+    }
+}
+public func command<const N: Int>(_ program: StaticString, arguments: [StaticString; N],
+    allocator: borrowing Allocator) -> Result<Command, Error> {
+    if N >= 4096 { return .err(invalid()) }
+    switch core.try_buffer<core.Array<u8>>(capacity: N, allocator: allocator) {
+        case .none: return .err(allocation())
+        case .some(var argv):
+            var size = core.string_bytes(program).count + 1
+            if size <= 1 || size > 4096 { return .err(invalid()) }
+            for argument in arguments {
+                let bytes = core.string_bytes(argument)
+                if bytes.count >= 1048576 - size { return .err(Error(kind: .resource_exhausted, native_code: 0)) }
+                size += bytes.count + 1
+                argv.append(copy_path_bytes(bytes, bytes.count, allocator)?)
+            }
+            let empty: [core.Array<u8>; 0] = []
+            return command_bytes(core.string_bytes(program), arguments: argv.span(), environment: core.read_span(empty), allocator: allocator)
+    }
+}
+
+extension Child {
+    public mutating async func wait_async(timeout_nanoseconds: Int = 30000000000)
+        -> Result<ExitStatus, Error> uses Io {
+        let reactor = Io.reactor()?
+        let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
+        return await self.wait_until(reactor: reactor, deadline: deadline)
+    }
+    mutating async func wait_until(reactor: borrowing IoReactor, deadline: Int) -> Result<ExitStatus, Error> {
+        while true {
+            switch self.try_wait()? { case .some(let status): return .ok(status); case .none: {} }
+            let now = reactor.now()?
+            if now >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+            var next = deadline
+            if deadline - now > 10000000 { next = now + 10000000 }
+            let timer = reactor.at(next)?
+            switch await consume timer {
+                case .ok(_): {}
+                case .err(let error): if error.kind != .timed_out { return .err(error) }
+            }
+        }
+    }
+}
+
+extension Command {
+    public async func output_async(input: ReadSpan<u8>,
+        max_bytes: Int = 1048576, timeout_nanoseconds: Int = 30000000000,
+        allocator: borrowing Allocator) -> Result<CommandOutput, Error> uses Io, Process {
+        if max_bytes < 0 || max_bytes > 67108864 || timeout_nanoseconds <= 0 { return .err(invalid()) }
+        let reactor = Io.reactor()?
+        let budget = switch sync.try_shared(sync.atomic(0), allocator: allocator) {
+            case .err(_): return .err(allocation()); case .ok(let budget): budget
+        }
+        let wakers: [Optional<core.Waker>; 3] = [.none; 3]
+        let abort = switch sync.try_shared(CaptureAbort(state: sync.lock(CaptureAbortState(error: .none, wakers: wakers))), allocator: allocator) {
+            case .err(_): return .err(allocation()); case .ok(let abort): abort
+        }
+        var command = self
+        command.stdin = .pipe; command.stdout = .pipe; command.stderr = .pipe
+        var child = command.spawn(allocator: allocator)?
+        var completed = false
+        defer { if !completed { _ = child.terminate(force: true) } }
+        let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
+        var stdin = child.take_stdin()?
+        var stdout = child.take_stdout()?
+        var stderr = child.take_stderr()?
+        let (input_result, output_result, error_result) = await (
+            guard_capture(capture_input_async(&stdin, input, reactor: reactor, deadline: deadline), abort: abort, index: 0),
+            guard_capture(capture_output_async(&stdout, reactor: reactor, deadline: deadline, budget: budget, max_bytes: max_bytes, allocator: allocator), abort: abort, index: 1),
+            guard_capture(capture_output_async(&stderr, reactor: reactor, deadline: deadline, budget: budget, max_bytes: max_bytes, allocator: allocator), abort: abort, index: 2))
+        input_result?
+        let out = (consume output_result)?
+        let err = (consume error_result)?
+        let status = (await child.wait_until(reactor: reactor, deadline: deadline))?
+        let output = CommandOutput(status: status, stdout: freeze_result(consume out)?, stderr: freeze_result(consume err)?)
+        completed = true
+        return .ok(consume output)
+    }
+}

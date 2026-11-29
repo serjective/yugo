@@ -1,0 +1,161 @@
+import core
+import text
+import time
+
+public enum DateStyle: core.Equatable, core.Format { case short; case medium; case long; case full }
+func style_index(_ style: DateStyle) -> Int {
+    return switch style { case .short: 0; case .medium: 1; case .long: 2; case .full: 3 }
+}
+struct DateFields {
+    let year: Int; let month: Int; let day: Int; let weekday: Int
+    let hour: Int; let minute: Int; let second: Int; let offset: Optional<Int>
+}
+func date_fields(_ value: time.Date) -> DateFields {
+    return DateFields(year: value.year(), month: value.month(), day: value.day(), weekday: value.weekday(),
+        hour: 0, minute: 0, second: 0, offset: .none)
+}
+func clock_fields(_ value: time.TimeOfDay, _ offset: Optional<time.UtcOffset>) -> DateFields {
+    return DateFields(year: 1, month: 1, day: 1, weekday: 1,
+        hour: value.hour(), minute: value.minute(), second: value.second(),
+        offset: switch offset { case .some(let zone): .some(zone.seconds()); case .none: .none })
+}
+func date_pattern(_ output: inout FormatOutput, _ locale: Int, _ key: Int, _ value: DateFields) -> Result<(), Error> {
+    let (start, count) = format_range(locale, key)
+    let pool = cldr_text_pool()
+    let data = core.static_bytes(pool)
+    var position = start
+    let end = start + count
+    var quoted = false
+    while position < end {
+        let current = data[position]
+        if current == 39 {
+            if position + 1 < end && data[position + 1] == 39 { output.scalar(39)?; position += 2 }
+            else { quoted = !quoted; position += 1 }
+            continue
+        }
+        if !quoted && ((current >= 65 && current <= 90) || (current >= 97 && current <= 122)) {
+            var width = 1
+            while position + width < end && data[position + width] == current { width += 1 }
+            date_field(&output, locale, current, width, value)?
+            position += width
+        } else {
+            let step = switch text.decode_scalar(data, at: position) {
+                case .ok(let result): result
+                case .err(let cause): return .err(from_text_error(cause))
+            }
+            output.scalar(u32(step.value))?
+            position = step.next
+        }
+    }
+    return .ok(())
+}
+func date_field(_ output: inout FormatOutput, _ locale: Int, _ field: u8, _ width: Int, _ value: DateFields) -> Result<(), Error> {
+    switch field {
+        case 121: return output.digits(if width == 2 { value.year % 100 } else { value.year }, width)
+        case 77, 76:
+            if width <= 2 { return output.digits(value.month, width) }
+            let base = if field == 77 { cldr_month_format_abbreviated_1 } else { cldr_month_stand_alone_abbreviated_1 }
+            let group = if width == 3 { 0 } else if width == 4 { 1 } else { 2 }
+            return output.key(locale, base + group * 12 + value.month - 1)
+        case 100: return output.digits(value.day, width)
+        case 69:
+            let group = if width <= 3 { 0 } else if width == 4 { 1 } else if width == 5 { 2 } else { 3 }
+            return output.key(locale, cldr_day_format_abbreviated_mon + group * 7 + value.weekday - 1)
+        case 97:
+            let group = if width <= 3 { 0 } else if width == 4 { 1 } else { 2 }
+            return output.key(locale, cldr_period_abbreviated_am + group * 2 + (if value.hour < 12 { 0 } else { 1 }))
+        case 104: return output.digits(if value.hour % 12 == 0 { 12 } else { value.hour % 12 }, width)
+        case 72: return output.digits(value.hour, width)
+        case 109: return output.digits(value.minute, width)
+        case 115: return output.digits(value.second, width)
+        case 71: return output.key(locale, if width <= 3 { cldr_era_abbr } else if width == 4 { cldr_era_names } else { cldr_era_narrow })
+        case 122:
+            guard case .some(let seconds) = value.offset else { return .err(Error(kind: .invalid_option, offset: 0)) }
+            return localized_offset(&output, locale, seconds, width == 4)
+        case _: return .err(Error(kind: .invalid_option, offset: 0))
+    }
+}
+// Specific-zone names need a zone-name database. Explicit offsets use the CLDR GMT
+// fallback instead; retain historical second precision and never invent a zone name.
+func localized_offset(_ output: inout FormatOutput, _ locale: Int, _ seconds: Int, _ long: Bool) -> Result<(), Error> {
+    if seconds == 0 { return output.key(locale, cldr_gmt_zero_format) }
+    let (start, count) = format_range(locale, cldr_gmt_format)
+    let pool = cldr_text_pool()
+    let data = core.static_bytes(pool)
+    var position = start
+    while position < start + count {
+        if position + 2 < start + count && data[position] == 123 && data[position + 1] == 48 && data[position + 2] == 125 {
+            offset_hours(&output, locale, seconds, long)?
+            position += 3
+        } else {
+            let step = switch text.decode_scalar(data, at: position) {
+                case .ok(let value): value
+                case .err(let cause): return .err(from_text_error(cause))
+            }
+            output.scalar(u32(step.value))?
+            position = step.next
+        }
+    }
+    return .ok(())
+}
+func offset_hours(_ output: inout FormatOutput, _ locale: Int, _ seconds: Int, _ long: Bool) -> Result<(), Error> {
+    // The generator bounds hourFormat to +HH[:.]mm;[ ]-HH[:.]mm.
+    // Preserve the pattern's literal sign, prefix spacing, and separator.
+    let (start, count) = format_range(locale, cldr_hour_format)
+    let pool = cldr_text_pool()
+    let data = core.static_bytes(pool)
+    var position = start
+    if seconds < 0 {
+        while position < start + count && data[position] != 59 { position += 1 }
+        position += 1
+    }
+    while position < start + count && data[position] != 72 {
+        output.scalar(u32(data[position]))?
+        position += 1
+    }
+    let separator = u32(data[position + 2])
+    let magnitude = if seconds < 0 { -seconds } else { seconds }
+    output.digits(magnitude / 3600, if long { 2 } else { 1 })?
+    if long || magnitude % 3600 != 0 {
+        output.scalar(separator)?
+        output.digits(magnitude / 60 % 60, 2)?
+    }
+    if magnitude % 60 != 0 { output.scalar(separator)?; output.digits(magnitude % 60, 2)? }
+    return .ok(())
+}
+func date_format(_ locale: Int, _ value: time.Date, _ style: DateStyle, _ limit: Int,
+    _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    var output = make_output(limit, allocator)?
+    date_pattern(&output, locale, cldr_date_short + style_index(style), date_fields(value))?
+    return finish_output(&output)
+}
+func clock_format(_ locale: Int, _ value: time.TimeOfDay, _ style: DateStyle, _ offset: Optional<time.UtcOffset>,
+    _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    var output = make_output(limit, allocator)?
+    date_pattern(&output, locale, cldr_time_short + style_index(style), clock_fields(value, offset))?
+    return finish_output(&output)
+}
+func datetime_format(_ locale: Int, _ value: time.DateTime, _ style: DateStyle, _ offset: Optional<time.UtcOffset>,
+    _ limit: Int, _ allocator: borrowing Allocator) -> Result<text.String, Error> {
+    var output = make_output(limit, allocator)?
+    let index = style_index(style)
+    let (start, count) = format_range(locale, cldr_datetime_short + index)
+    let pool = cldr_text_pool()
+    let data = core.static_bytes(pool)
+    var position = start
+    while position < start + count {
+        if position + 2 < start + count && data[position] == 123 && data[position + 2] == 125 {
+            if data[position + 1] == 49 { date_pattern(&output, locale, cldr_date_short + index, date_fields(value.date))? }
+            else { date_pattern(&output, locale, cldr_time_short + index, clock_fields(value.time, offset))? }
+            position += 3
+        } else {
+            let step = switch text.decode_scalar(data, at: position) {
+                case .ok(let result): result
+                case .err(let cause): return .err(from_text_error(cause))
+            }
+            output.scalar(u32(step.value))?
+            position = step.next
+        }
+    }
+    return finish_output(&output)
+}

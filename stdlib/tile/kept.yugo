@@ -1,0 +1,80 @@
+import builtin
+import core
+import gpu
+
+// Stage between two group barriers so no copy overlaps a prior read or a later
+// load, regardless of call order.
+public struct Slot<T: core.Floating, const R: Int, const C: Int, const S: Int> {
+    let base: *mut T
+}
+public func slot_of<T: core.Floating, const R: Int, const C: Int, const S: Int>(
+    _ memory: GroupTile<T, R, C, S>) -> Slot<T, R, C, S> {
+    return Slot<T, R, C, S>(base: memory.base)
+}
+public func slot_read<T: core.Floating, const R: Int, const C: Int, const S: Int>(
+    _ slot: Slot<T, R, C, S>) -> GroupTileRead<T, R, C, S> {
+    return GroupTileRead<T, R, C, S>(base: slot.base)
+}
+func group_barrier<T>(_ base: *mut T) {
+    unsafe { builtin.raw_gpu_barrier(builtin.raw_erase<T>(base)) }
+}
+func copy_into<T: core.Floating, const R: Int, const C: Int, const S: Int>(
+    _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
+    _ t: gpu.ThreadInfo) {
+    let tile = GroupTile<T, R, C, S>(base: slot.base)
+    tile.copy(from: m.span, rows: rows, columns: m.columns, row: row, column: column,
+        local: t.local_index)
+}
+public func stage<T: core.Floating, const R: Int, const C: Int, const S: Int>(
+    _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
+    _ t: gpu.ThreadInfo) {
+    group_barrier(slot.base)
+    copy_into(slot, m, rows, row, column, t)
+    group_barrier(slot.base)
+}
+public func stage_pair<T: core.Floating, const R: Int, const C: Int, const S: Int, U: core.Floating,
+    const Q: Int, const D: Int, const V: Int>(
+        _ first: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
+        _ second: Slot<U, Q, D, V>, _ n: borrowing Matrix<U>, _ n_rows: Int, _ n_row: Int,
+        _ n_column: Int, _ t: gpu.ThreadInfo) {
+    group_barrier(first.base)
+    copy_into(first, m, rows, row, column, t)
+    copy_into(second, n, n_rows, n_row, n_column, t)
+    group_barrier(first.base)
+}
+// Edge blocks need staging to zero-fill out-of-matrix elements. Reused slots must hold
+// no unread block.
+public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const BC: Int,
+    T: core.Floating, const R: Int, const C: Int, const S: Int>(
+        _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
+        _ t: gpu.ThreadInfo) -> RegisterTile<T, Role, TR, TC> {
+    let gc = BC / (TC * side)
+    let s = Int(t.subgroup_index)
+    let r = (s / gc) * TR * side
+    let c = (s % gc) * TC * side
+    let columns = m.columns
+    if row >= 0 && column >= 0 && row + BR <= rows && column + BC <= columns &&
+        (row + BR) * columns <= m.span.count {
+        var tile = RegisterTile<T, Role, TR, TC>.zeros()
+        unsafe {
+            let first = builtin.raw_offset_const<T>(builtin.raw_span_base<T>(m.span),
+                (row + r) &* columns &+ column &+ c)
+            let down = columns &* side
+            const for i in 0..<TR {
+                const for j in 0..<TC {
+                    let at = builtin.raw_offset_const<T>(first, i &* down &+ j * side)
+                    tile.atoms[i][j] = builtin.raw_gpu_matrix_load<Fragment<T, Role>, T>(at, columns,
+                        false)
+                }
+            }
+        }
+        return tile
+    }
+    let tile = GroupTile<T, BR, BC, S>(base: slot.base)
+    group_barrier(slot.base)
+    tile.copy(from: m.span, rows: rows, columns: m.columns, row: row, column: column,
+        local: t.local_index)
+    group_barrier(slot.base)
+    let read = GroupTileRead<T, BR, BC, S>(base: slot.base)
+    return RegisterTile<T, Role, TR, TC>.load(read, row: r, column: c)
+}

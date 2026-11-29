@@ -1,0 +1,10 @@
+public effect Sleep {}
+
+public struct SleepAllowed: Sleep {
+    private let reserved_: ()
+}
+// Requires a sleepable thread/task context: interrupts enabled, no spin lock
+// held, and no active exception or interrupt handler.
+public unsafe func sleep_allowed() -> SleepAllowed {
+    return SleepAllowed(reserved_: ())
+}

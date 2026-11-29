@@ -1,0 +1,32 @@
+import gpu
+
+// y = a * x + y on the GPU. Every thread updates the element at its own
+// index; `yugoc --interpret` runs the same kernel in the GPU simulator.
+@kernel
+func sarajevo_saxpy(_ t: gpu.ThreadInfo, _ a: f32, _ x: ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    guard Int(i.value) < x.count else { return }
+    y.write(i, a * x[i.value] + y.read(i))
+}
+
+func mostar() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var xs = device.buffer<f32>(count: 4096)?
+    var ys = device.buffer<f32>(count: 4096)?
+    let x = xs.write()
+    let y = ys.write()
+    for i in 0..<4096 {
+        x[i] = f32(i % 64)
+        y[i] = 1.0
+    }
+    device.run(sarajevo_saxpy, grid: (4096, 1, 1), group: (256, 1, 1), (2.0, xs.read(), ys.write()))?
+    // Element 33 is 2 * 33 + 1.
+    return .ok(Int(ys.read()[33]))
+}
+
+func main() -> Int {
+    switch mostar() {
+    case .ok(let answer): return answer
+    case .err(_): return 1
+    }
+}

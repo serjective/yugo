@@ -1,0 +1,82 @@
+import core
+import time
+import system
+
+public enum Error: core.Format {
+    case calendar(time.Error)
+    case system(system.Error)
+}
+func calendar_result<T: ?Owned>(_ value: Result<T, time.Error>) -> Result<T, Error> from value {
+    switch consume value { case .ok(let result): return .ok(consume result); case .err(let cause): return .err(.calendar(cause)) }
+}
+func system_result<T: ?Owned>(_ value: Result<T, system.Error>) -> Result<T, Error> from value {
+    switch consume value { case .ok(let result): return .ok(consume result); case .err(let cause): return .err(.system(cause)) }
+}
+func system_error(_ kind: system.ErrorKind) -> Error { return .system(system.Error(kind: kind, native_code: 0)) }
+public func now() -> Result<time.Timestamp, Error> uses system.Clock {
+    let clock = system_result(system.Clock.wall())?
+    return calendar_result(time.timestamp(seconds: clock.seconds, nanoseconds: clock.nanoseconds))
+}
+public func sleep(_ duration: time.Duration) -> Result<(), Error> uses system.Clock {
+    if duration.is_negative() { return .err(system_error(.invalid)) }
+    return system_result(system.Clock.sleep(seconds: duration.seconds(), nanoseconds: duration.nanoseconds()))
+}
+public func zone_file(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<time.TimeZone, Error> uses system.Files {
+    var file = system_result(system.Files.open(path, mode: .read, allocator: allocator))?
+    let info = system_result(file.info())?
+    if info.kind != .regular { return .err(system_error(.invalid)) }
+    if info.size < 0 || info.size > 1048576 { return .err(system_error(.resource_exhausted)) }
+    guard case .some(var bytes) = core.try_buffer<u8>(capacity: info.size + 1, allocator: allocator) else { return .err(system_error(.allocation)) }
+    for _ in 0...info.size { bytes.append(0) }
+    var count = 0
+    var interruptions = 0
+    while count <= info.size {
+        let span = bytes.mutable_span()
+        switch file.read(inout span[count..<(info.size + 1)]) {
+            case .err(let cause):
+                if cause.kind != .interrupted || interruptions == 32 { return .err(.system(cause)) }
+                interruptions += 1
+            case .ok(let received):
+                if received < 0 || received > info.size + 1 - count { return .err(system_error(.invalid)) }
+                if received == 0 {
+                    let view = bytes.span()
+                    return calendar_result(time.time_zone_tzif(view[0..<count], allocator: allocator))
+                }
+                count += received
+        }
+    }
+    return .err(system_error(.resource_exhausted))
+}
+func zone_name_valid(_ name: ReadSpan<u8>) -> Bool {
+    if name.count == 0 || name.count > 255 { return false }
+    var component = 0
+    for byte in name {
+        if byte == 47 { if component == 0 { return false }; component = 0; continue }
+        if !((byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 || byte == 43 || byte == 45) { return false }
+        component += 1
+    }
+    return component > 0
+}
+public func local_zone(allocator: borrowing Allocator) -> Result<time.TimeZone, Error> uses system.Environment, system.Files {
+    let variables = system_result(system.Environment.variables(allocator: allocator))?
+    for variable in variables {
+        let bytes = variable.span()
+        if bytes.count < 3 || bytes[0] != 84 || bytes[1] != 90 || bytes[2] != 61 { continue }
+        var start = 3
+        if start == bytes.count { return .ok(time.fixed_zone(time.utc())) }
+        if bytes[start] == 58 { start += 1 }
+        if start == bytes.count { return .err(system_error(.invalid)) }
+        let name = bytes[start..<bytes.count]
+        if name[0] == 47 { return zone_file(name, allocator: allocator) }
+        switch time.time_zone_rule(name, allocator: allocator) {
+            case .ok(let zone): return .ok(consume zone)
+            case .err(let cause): if cause.kind == .allocation { return .err(.calendar(cause)) }
+        }
+        if !zone_name_valid(name) { return .err(system_error(.invalid)) }
+        guard case .some(var path) = core.try_buffer<u8>(capacity: name.count + 20, allocator: allocator) else { return .err(system_error(.allocation)) }
+        for byte in core.string_bytes("/usr/share/zoneinfo/") { path.append(byte) }
+        for byte in name { path.append(byte) }
+        return zone_file(path.span(), allocator: allocator)
+    }
+    return zone_file(core.string_bytes("/etc/localtime"), allocator: allocator)
+}

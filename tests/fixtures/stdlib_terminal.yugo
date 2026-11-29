@@ -1,0 +1,29 @@
+import core
+import system
+
+func ankara_file(_ arguments: borrowing core.Array<core.Array<u8>>, allocator: borrowing Allocator) -> Result<system.File, system.Error> uses system.Files {
+    if arguments.count() == 1 { return system.Files.standard(.output, allocator: allocator) }
+    return system.Files.open_with(arguments[1].span(), options: system.OpenOptions(access: .read_write), allocator: allocator)
+}
+func main() -> Int {
+    let allocator = core.allocator()
+    guard case .ok(let arguments) = system.Environment.arguments(allocator: allocator) else { return 1 }
+    assert(arguments.count() == 1 || arguments.count() == 2)
+    guard case .ok(let file) = ankara_file(arguments, allocator: allocator) else { return 2 }
+    guard case .ok(let detected) = file.is_terminal() else { return 3 }
+    assert(detected)
+    guard case .ok(let size) = file.terminal_size() else { return 4 }
+    assert(size.rows == 67 && size.columns == 89)
+    {
+        guard case .ok(var raw) = (consume file).raw_terminal() else { return 5 }
+        guard case .ok(let restored) = raw.release() else { return 6 }
+        guard case .ok(let settings) = restored.terminal_settings() else { return 7 }
+        assert(settings.echo() && settings.canonical() && settings.signals())
+        {
+            guard case .ok(var second) = (consume restored).raw_terminal() else { return 8 }
+            guard case .ok(let wrote) = second.write(core.string_bytes("balkan")) else { return 9 }
+            assert(wrote == 6)
+        }
+    }
+    return 67
+}

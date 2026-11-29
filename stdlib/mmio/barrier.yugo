@@ -1,0 +1,34 @@
+import builtin
+import sync
+import target
+
+// Volatile device accesses preserve compiler order, not hardware order against normal
+// memory. Drivers must supply the required barriers.
+
+@inline(.always)
+@no_trap @no_alloc
+public func dma_write_barrier() {
+    const if target.is_arm64 {
+        builtin.raw_arm64_dmb(2) // OSHST
+    } else {
+        sync.fence(.sequentially_consistent)
+    }
+}
+@inline(.always)
+@no_trap @no_alloc
+public func dma_read_barrier() {
+    const if target.is_arm64 {
+        builtin.raw_arm64_dmb(1) // OSHLD
+    } else {
+        sync.fence(.sequentially_consistent)
+    }
+}
+@inline(.always)
+@no_trap @no_alloc
+public func device_barrier() {
+    const if target.is_arm64 {
+        builtin.raw_arm64_dsb(15) // SY
+    } else {
+        sync.fence(.sequentially_consistent)
+    }
+}

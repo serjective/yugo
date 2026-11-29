@@ -1,0 +1,52 @@
+import core
+import gpu
+import test
+
+struct Lane { let total: u32; let below: u32; let ballot: u64; let shifted: u32; let first: u32 }
+@kernel
+func sinop_lanes(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<Lane>) {
+    let v = t.subgroup_lane + 1
+    out.write(t.global_index, Lane(total: gpu.subgroup_sum(v), below: gpu.subgroup_exclusive_sum(v),
+        ballot: gpu.subgroup_ballot(v % 2 == 0),
+        shifted: gpu.subgroup_shuffle_down(v, 1),
+        first: gpu.subgroup_broadcast_first(v * 67)))
+}
+@kernel
+func trabzon_extremes(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ out: gpu.GridWrite<f32>) {
+    let i = Int(t.global_index.value)
+    out.write(t.global_index, gpu.subgroup_max(x[i]) - gpu.subgroup_min(x[i]))
+}
+
+@test func subgroups_combine_their_lanes() {
+    let device = test.expect_ok(gpu.Device.system())
+    var lanes = test.expect_ok(device.buffer<Lane>(count: 40))
+    test.expect_ok(device.run(sinop_lanes, grid: (40, 1, 1), group: (40, 1, 1), lanes.write()))
+    let r = lanes.read()
+    test.expect_equal(r[0].total, 528)
+    test.expect_equal(r[35].total, 36)
+    test.expect_equal(r[5].below, 15)
+    test.expect_equal(r[0].ballot, 2863311530)
+    test.expect_equal(r[39].ballot, 170)
+    test.expect_equal(r[4].shifted, 6)
+    test.expect_equal(r[39].shifted, 8)
+    test.expect_equal(r[33].first, 67)
+}
+@test func subgroup_extremes_are_exact() {
+    let device = test.expect_ok(gpu.Device.system())
+    var xs = test.expect_ok(device.buffer<f32>(count: 64))
+    var ys = test.expect_ok(device.buffer<f32>(count: 64))
+    let w = xs.write()
+    for i in 0..<64 { w[i] = f32((i * 67) % 101) - 50.5 }
+    test.expect_ok(device.run(trabzon_extremes, grid: (64, 1, 1), group: (64, 1, 1),
+        (xs.read(), ys.write())))
+    let x = xs.read()
+    for s in 0..<2 {
+        var low = x[s * 32]
+        var high = x[s * 32]
+        for i in s * 32..<s * 32 + 32 {
+            if x[i] < low { low = x[i] }
+            if x[i] > high { high = x[i] }
+        }
+        test.expect_true(ys.read()[s * 32 + 7] == high - low, "the range of a subgroup")
+    }
+}

@@ -1,0 +1,82 @@
+import mmio
+import test
+
+@test func reads_and_writes_are_one_access_of_their_width() {
+    let blok = plovdiv()
+    mmio.Recorder.respond(0x167)
+    mmio.Recorder.respond(0x4367)
+    mmio.Recorder.respond(67)
+    mmio.Recorder.respond(0x67_0000_0043)
+    test.expect_equal(blok.register<u8, mmio.ReadOnly>(0x01).read(), u8(0x67))
+    test.expect_equal(blok.register<u16, mmio.ReadOnly>(0x02).read(), u16(0x4367))
+    test.expect_equal(blok.register<u32, mmio.ReadWrite>(0x04).read(), u32(67))
+    test.expect_equal(blok.register<u64, mmio.ReadWriteEffects>(0x08).read(), u64(0x67_0000_0043))
+    blok.register<u8, mmio.WriteOnly>(0x10).write(0x43)
+    blok.register<u16, mmio.WriteOnly>(0x12).write(0x4367)
+    blok.register<u32, mmio.ReadWrite>(0x14).write(67)
+    blok.register<u64, mmio.ReadWriteEffects>(0x18).write(0x67_0000_0043)
+    test.expect_equal(mmio.Recorder.count(), 8)
+    expect_loaded(0, 8, 0x4300_0001, 0x67)
+    expect_loaded(1, 16, 0x4300_0002, 0x4367)
+    expect_loaded(2, 32, 0x4300_0004, 67)
+    expect_loaded(3, 64, 0x4300_0008, 0x67_0000_0043)
+    expect_stored(4, 8, 0x4300_0010, 0x43)
+    expect_stored(5, 16, 0x4300_0012, 0x4367)
+    expect_stored(6, 32, 0x4300_0014, 67)
+    expect_stored(7, 64, 0x4300_0018, 0x67_0000_0043)
+}
+@test func modify_is_one_load_and_one_store() {
+    let kontrola = plovdiv().register<u32, mmio.ReadWrite>(0x30)
+    mmio.Recorder.respond(0x40)
+    kontrola.modify({ [] safe consuming (value: inout u32) -> () in value |= 3 })
+    test.expect_equal(mmio.Recorder.count(), 2)
+    expect_loaded(0, 32, 0x4300_0030, 0x40)
+    expect_stored(1, 32, 0x4300_0030, 0x43)
+}
+@test func clear_is_one_store_of_the_mask() {
+    let status = plovdiv().register<u32, mmio.WriteOneToClear>(0x44)
+    mmio.Recorder.respond(0x67)
+    test.expect_equal(status.read(), u32(0x67))
+    status.clear(0x04)
+    test.expect_equal(mmio.Recorder.count(), 2)
+    expect_stored(1, 32, 0x4300_0044, 0x04)
+}
+@test func registers_made_directly_keep_their_address() {
+    unsafe {
+        let registar = mmio.Register<u16, mmio.ReadWrite, mmio.Recorder>.at(mmio.VirtAddr(value: 0x66))
+        test.expect_equal(registar.address().offset(by: 1), mmio.VirtAddr(value: 0x67))
+        registar.write(67)
+    }
+    expect_stored(0, 16, 0x66, 67)
+}
+@test func unanswered_loads_read_zero_and_reset_forgets() {
+    let kontrola = plovdiv().register<u32, mmio.ReadWrite>(0x30)
+    test.expect_equal(kontrola.read(), u32(0))
+    mmio.Recorder.respond(67)
+    mmio.Recorder.reset()
+    test.expect_equal(mmio.Recorder.count(), 0)
+    test.expect_equal(kontrola.read(), u32(0))
+    test.expect_equal(mmio.Recorder.count(), 1)
+}
+@test(traps: "mmio.Recorder log is full") func the_log_is_bounded() {
+    let veri = plovdiv().register<u8, mmio.WriteOnly>(0)
+    for i in 0..<257 {
+        veri.write(u8(truncating: i))
+    }
+}
+@test(traps: "mmio.Recorder response queue is full") func the_queue_is_bounded() {
+    for _ in 0..<65 {
+        mmio.Recorder.respond(67)
+    }
+}
+@test(traps: "mmio.Recorder transfer index out of bounds") func transfers_are_checked() {
+    _ = mmio.Recorder.transfer(0)
+}
+@test func ordering_helpers_run_everywhere() {
+    let veri = plovdiv().register<u32, mmio.WriteOnly>(0x20)
+    mmio.dma_write_barrier()
+    veri.write(67)
+    mmio.dma_read_barrier()
+    mmio.device_barrier()
+    test.expect_equal(mmio.Recorder.count(), 1)
+}

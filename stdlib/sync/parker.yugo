@@ -1,0 +1,56 @@
+public struct Parker {
+    let state: Atomic<u32>
+    public func park() {
+        if !self.prepare() {
+            return
+        }
+        var parked = true
+        while parked {
+            wait(self.state, expected: 2, timeout_nanoseconds: -1)
+            parked = !self.claim()
+        }
+    }
+    public func park_timeout(nanoseconds: Int) -> Bool {
+        if !self.prepare() {
+            return true
+        }
+        let deadline = now() + nanoseconds
+        var remaining = nanoseconds
+        while remaining > 0 {
+            wait(self.state, expected: 2, timeout_nanoseconds: remaining)
+            if self.claim() {
+                return true
+            }
+            remaining = deadline - now()
+        }
+        // Withdraw; an unpark that raced with the timeout still counts.
+        return self.state.exchange(0, ordering: .acquiring) == 1
+    }
+    public func unpark() {
+        if self.state.exchange(1, ordering: .releasing) == 2 {
+            wake_one(self.state)
+        }
+    }
+    func prepare() -> Bool {
+        if self.claim() {
+            return false
+        }
+        switch self.state.compare_exchange(expected: 0, desired: 2, ordering: .acquiring,
+            failure_ordering: .acquiring) {
+        case .ok(_): return true
+        case .err(_):
+            self.state.store(0, ordering: .relaxed)
+            return false
+        }
+    }
+    func claim() -> Bool {
+        switch self.state.compare_exchange(expected: 1, desired: 0, ordering: .acquiring,
+            failure_ordering: .relaxed) {
+        case .ok(_): return true
+        case .err(_): return false
+        }
+    }
+}
+public func parker() -> Parker {
+    return Parker(state: atomic(u32(0)))
+}

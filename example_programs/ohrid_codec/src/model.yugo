@@ -1,0 +1,42 @@
+import core
+
+public enum Season: Encodable {
+    case spring
+    case summer
+    case winter(frozen: Bool)
+    public func encode<E: Encoder>(into encoder: inout E) {
+        switch self {
+            case .spring:
+                encoder.begin("spring", fields: 0)
+                encoder.end()
+            case .summer:
+                encoder.begin("summer", fields: 0)
+                encoder.end()
+            case .winter(let frozen):
+                encoder.begin("winter", fields: 1)
+                encoder.put_bool(frozen)
+                encoder.end()
+        }
+    }
+}
+
+public struct Town: Encodable {
+    public let population: Int
+    public let lakeside: Bool
+    public let season: Season
+    public func encode<E: Encoder>(into encoder: inout E) {
+        encoder.begin("town", fields: 3)
+        encoder.put_int(self.population)
+        encoder.put_bool(self.lakeside)
+        encoder.encode(self.season)
+        encoder.end()
+    }
+}
+
+public func lake_towns() -> List<Town> {
+    var towns = core.buffer<Town>(capacity: 3)
+    towns.append(Town(population: 38818, lakeside: true, season: .summer))
+    towns.append(Town(population: 63376, lakeside: true, season: .winter(frozen: false)))
+    towns.append(Town(population: 67, lakeside: false, season: .spring))
+    return List<Town>(items: consume towns)
+}

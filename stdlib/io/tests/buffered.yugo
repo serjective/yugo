@@ -1,0 +1,184 @@
+import core
+import io
+import test
+import text
+
+func citac_za(_ tekst: StaticString, _ kapacitet: Int) -> io.BufferedReader<io.MemoryReader> {
+    var podaci = core.buffer<u8>(capacity: 0)
+    let _ = core.try_append_span<u8>(&podaci, core.string_bytes(tekst))
+    let niz = core.freeze(consume podaci)
+    return test.expect_ok(io.buffered_reader(io.memory_reader(niz), capacity: kapacitet,
+        allocator: core.system_allocator()))
+}
+func linija(_ citac: inout io.BufferedReader<io.MemoryReader>, _ najvise: Int) -> Result<text.String?, io.Error> {
+    return citac.read_line(max_bytes: najvise, allocator: core.system_allocator())
+}
+func s(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+struct Kvar: io.Writer {
+    var primljeno: Int
+    var pokvaren: Bool
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        if self.pokvaren {
+            return .err(io.Error(kind: .os, native_code: 5, transferred: 0, offset: 0))
+        }
+        self.primljeno += source.count
+        return .ok(source.count)
+    }
+    mutating func flush() -> Result<(), io.Error> {
+        return .ok(())
+    }
+}
+
+@test func read_line_splits_lf_and_crlf() {
+    var citac = citac_za("Beograd\r\nNiš\n\nPirot", 4)
+    test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Beograd"))
+    test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Niš"))
+    test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s(""))
+    test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Pirot"))
+    test.expect_none(test.expect_ok(linija(&citac, 100)))
+}
+@test func empty_input_has_no_lines() {
+    var citac = citac_za("", 4)
+    test.expect_none(test.expect_ok(linija(&citac, 100)))
+}
+@test func line_limits_count_the_ending() {
+    var citac = citac_za("abc\ndef\n", 8)
+    test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 4))), s("abc"))
+    let greska = test.expect_err(linija(&citac, 3))
+    test.expect_equal(greska.kind, io.ErrorKind.limit)
+    test.expect_equal(greska.transferred, 3)
+    test.expect_equal(test.expect_err(linija(&citac, -1)).kind, io.ErrorKind.limit)
+}
+@test func peek_keeps_the_byte() {
+    var citac = citac_za("67", 1)
+    test.expect_equal(test.expect_some(test.expect_ok(citac.peek())), u8(54))
+    test.expect_equal(test.expect_some(test.expect_ok(citac.peek())), u8(54))
+    var bajt = [u8(0)]
+    test.expect_equal(test.expect_ok(citac.read(core.write_span(&bajt))), 1)
+    test.expect_equal(test.expect_some(test.expect_ok(citac.peek())), u8(55))
+    let _ = citac.read(core.write_span(&bajt))
+    test.expect_none(test.expect_ok(citac.peek()))
+}
+@test func read_all_and_read_text_collect_through_eof() {
+    var citac = citac_za("Kragujevac 67", 3)
+    let sve = test.expect_ok(citac.read_all(max_bytes: 100, allocator: core.system_allocator()))
+    test.expect_equal(sve.count(), 13)
+    var drugi = citac_za("Čačak", 2)
+    test.expect_equal(test.expect_ok(drugi.read_text(max_bytes: 100, allocator: core.system_allocator())), s("Čačak"))
+    var treci = citac_za("Kragujevac", 4)
+    let greska = test.expect_err(treci.read_all(max_bytes: 5, allocator: core.system_allocator()))
+    test.expect_equal(greska.kind, io.ErrorKind.limit)
+    test.expect_equal(greska.transferred, 5)
+    test.expect_equal(test.expect_some(test.expect_ok(treci.peek())), u8(106))
+}
+@test func read_text_rejects_invalid_utf8_with_its_offset() {
+    var podaci = core.buffer<u8>(capacity: 0)
+    podaci.append(0x41)
+    podaci.append(0xFF)
+    var citac = test.expect_ok(io.buffered_reader(io.memory_reader(core.freeze(consume podaci)), capacity: 4,
+        allocator: core.system_allocator()))
+    let greska = test.expect_err(citac.read_text(max_bytes: 10, allocator: core.system_allocator()))
+    test.expect_equal(greska.kind, io.ErrorKind.invalid_utf8)
+    test.expect_equal(greska.offset, 1)
+}
+@test func buffered_reader_needs_a_positive_capacity() {
+    let niz = core.array_from([u8(1)])
+    test.expect_equal(test.expect_err(io.buffered_reader(io.memory_reader(niz), capacity: 0,
+        allocator: core.system_allocator())).kind, io.ErrorKind.invalid_count)
+}
+@test func buffered_writer_holds_output_until_flush() -> Result<(), io.Error> {
+    var pisac = io.buffered_writer(Kvar(primljeno: 0, pokvaren: false), capacity: 8,
+        allocator: core.system_allocator())?
+    io.write_literal(&pisac, "Užice")?
+    test.expect_equal(pisac.pending_bytes(), 6)
+    test.expect_equal(pisac.underlying().pointee.primljeno, 0)
+    pisac.flush()?
+    test.expect_equal(pisac.pending_bytes(), 0)
+    test.expect_equal(pisac.underlying().pointee.primljeno, 6)
+    io.write_literal(&pisac, "Valjevo, Loznica, Šabac")?
+    test.expect_true(pisac.underlying().pointee.primljeno > 6, "drained while writing")
+    pisac.flush()?
+    test.expect_equal(pisac.underlying().pointee.primljeno, 6 + 24)
+    return .ok(())
+}
+@test func failed_flush_keeps_the_pending_suffix() {
+    var pisac = test.expect_ok(io.buffered_writer(Kvar(primljeno: 0, pokvaren: true), capacity: 16,
+        allocator: core.system_allocator()))
+    let _ = test.expect_ok(io.write_literal(&pisac, "Zaječar"))
+    let greska = test.expect_err(pisac.flush())
+    test.expect_equal(greska.native_code, 5)
+    test.expect_equal(pisac.pending_bytes(), 8)
+    pisac.underlying().pointee.pokvaren = false
+    let _ = test.expect_ok(pisac.flush())
+    test.expect_equal(pisac.pending_bytes(), 0)
+    test.expect_equal(pisac.underlying().pointee.primljeno, 8)
+}
+@test func buffered_writer_needs_a_positive_capacity() {
+    test.expect_equal(test.expect_err(io.buffered_writer(Kvar(primljeno: 0, pokvaren: false), capacity: -1,
+        allocator: core.system_allocator())).kind, io.ErrorKind.invalid_count)
+}
+@test func lines_cross_buffer_refills_at_every_capacity() {
+    for kapacitet in 1..<10 {
+        var citac = citac_za("Ohrid\r\nStruga\r\n\r\nBitola", kapacitet)
+        test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Ohrid"))
+        test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Struga"))
+        test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s(""))
+        test.expect_equal(test.expect_some(test.expect_ok(linija(&citac, 100))), s("Bitola"))
+        test.expect_none(test.expect_ok(linija(&citac, 100)))
+    }
+}
+@test func a_limit_before_the_newline_keeps_it() {
+    for kapacitet in 1..<6 {
+        var citac = citac_za("abc\nd\n", kapacitet)
+        let greska = test.expect_err(linija(&citac, 3))
+        test.expect_equal(greska.kind, io.ErrorKind.limit)
+        test.expect_equal(greska.transferred, 3)
+        test.expect_equal(test.expect_some(test.expect_ok(citac.peek())), u8(10))
+        var ostatak = citac_za("abc\n", kapacitet)
+        test.expect_equal(test.expect_some(test.expect_ok(linija(&ostatak, 4))), s("abc"))
+    }
+}
+@test func invalid_utf8_offsets_survive_refills() {
+    var podaci = core.buffer<u8>(capacity: 0)
+    podaci.append(0x41)
+    podaci.append(0x42)
+    podaci.append(0x43)
+    podaci.append(0xFF)
+    var citac = test.expect_ok(io.buffered_reader(io.memory_reader(core.freeze(consume podaci)), capacity: 2,
+        allocator: core.system_allocator()))
+    let greska = test.expect_err(citac.read_text(max_bytes: 10, allocator: core.system_allocator()))
+    test.expect_equal(greska.kind, io.ErrorKind.invalid_utf8)
+    test.expect_equal(greska.offset, 3)
+}
+struct Kratko: io.Writer {
+    var primljeno: Int
+    var pozivi: Int
+    let korak: Int
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, io.Error> {
+        self.pozivi += 1
+        var broj = source.count
+        if broj > self.korak { broj = self.korak }
+        self.primljeno += broj
+        return .ok(broj)
+    }
+    mutating func flush() -> Result<(), io.Error> {
+        return .ok(())
+    }
+}
+@test func large_writes_bypass_an_empty_buffer() -> Result<(), io.Error> {
+    var pisac = io.buffered_writer(Kratko(primljeno: 0, pozivi: 0, korak: 1000), capacity: 8,
+        allocator: core.system_allocator())?
+    io.write_literal(&pisac, "Valjevo, Loznica, Šabac")?
+    test.expect_equal(pisac.pending_bytes(), 0)
+    test.expect_equal(pisac.underlying().pointee.primljeno, 24)
+    test.expect_equal(pisac.underlying().pointee.pozivi, 1)
+    var kratki = io.buffered_writer(Kratko(primljeno: 0, pozivi: 0, korak: 5), capacity: 8,
+        allocator: core.system_allocator())?
+    io.write_literal(&kratki, "Novi")?
+    io.write_literal(&kratki, " Sad, Sremski Karlovci")?
+    kratki.flush()?
+    test.expect_equal(kratki.underlying().pointee.primljeno, 26)
+    return .ok(())
+}

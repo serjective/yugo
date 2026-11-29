@@ -1,0 +1,21 @@
+struct Resource {
+    let id: Int
+    deinit { print(self.id) }
+}
+
+func take(_ value: Resource) {
+    print(value.id + 100)
+}
+
+func main() {
+    let first = Resource(id: 1)
+    var second = Resource(id: 2)
+    second = Resource(id: 3)
+    take(consume first)
+    for i in 4...6 {
+        let _iteration = Resource(id: i)
+        if i == 5 { continue }
+        if i == 6 { break }
+    }
+    drop(second)
+}

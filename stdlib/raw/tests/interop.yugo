@@ -1,0 +1,99 @@
+import core
+import raw
+import test
+
+struct Racun {
+    var zivi: Int
+    var unisten: Int
+}
+unsafe func dodijeli(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    raw.from_void<Racun>(context).pointee.zivi += 1
+    let sistem = raw.system_allocator()
+    return sistem.allocate(nil, size, alignment)
+}
+unsafe func oslobodi(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<Racun>(context).pointee.zivi -= 1
+    let sistem = raw.system_allocator()
+    sistem.deallocate(nil, pointer, size, alignment)
+}
+unsafe func unisti(_ context: *mut Void) {
+    raw.from_void<Racun>(context).pointee.unisten += 1
+}
+struct Sat {
+    let otkucaji: Int
+}
+
+@test func borrowed_allocators_serve_raw_requests() {
+    let sistem = core.system_allocator()
+    unsafe {
+        let pozajmljen = raw.borrow_allocator(sistem)
+        let blok = test.expect_some(raw.allocate<Int>(count: 2, allocator: pozajmljen))
+        raw.initialize<Int>(blok, to: 67)
+        test.expect_equal(blok.pointee, 67)
+        raw.deallocate<Int>(blok, count: 2, allocator: pozajmljen)
+    }
+}
+@test func adopted_allocators_own_their_context() {
+    var racun = Racun(zivi: 0, unisten: 0)
+    unsafe {
+        let opis = raw.AllocatorRef(context: raw.erase<Racun>(&racun), allocate: dodijeli, deallocate: oslobodi)
+        let usvojen = test.expect_some(raw.adopt_allocator(opis, destroy: unisti))
+        let vlasnik = test.expect_ok(core.try_unique(67, allocator: usvojen))
+        test.expect_true(raw.from_void<Racun>(opis.context).pointee.zivi >= 1, "allocated through it")
+        test.expect_equal(vlasnik.pointee, 67)
+        drop(vlasnik)
+        drop(usvojen)
+    }
+    test.expect_equal(racun.zivi, 0)
+    test.expect_equal(racun.unisten, 1)
+    var drugi = Racun(zivi: 0, unisten: 0)
+    unsafe {
+        let neispravan = raw.AllocatorRef(context: raw.erase<Racun>(&drugi), allocate: nil, deallocate: oslobodi)
+        test.expect_none(raw.adopt_allocator(neispravan, destroy: unisti))
+    }
+    test.expect_equal(drugi.unisten, 0)
+}
+@test func unique_owners_detach_and_adopt() {
+    let vlasnik = core.unique(Sat(otkucaji: 67))
+    let zeton = raw.detach_unique(consume vlasnik)
+    let natrag = raw.adopt_unique(consume zeton)
+    test.expect_equal(natrag.pointee.otkucaji, 67)
+    raw.release_unique(raw.detach_unique(consume natrag))
+}
+@test func shared_owners_detach_retain_and_release() {
+    let dijeljen = core.shared(Sat(otkucaji: 67))
+    let slab = core.downgrade(dijeljen)
+    let zeton = raw.detach_shared(consume dijeljen)
+    let drugi = raw.retain_shared(zeton)
+    raw.release_shared(consume drugi)
+    let natrag = raw.adopt_shared(consume zeton)
+    test.expect_equal(test.expect_some(core.upgrade(slab)).pointee.otkucaji, 67)
+    drop(natrag)
+    test.expect_none(core.upgrade(slab))
+}
+@test func pointer_views_borrow_raw_storage() {
+    var niz = [60, 7, 0]
+    unsafe {
+        let pokazivac = raw.as_const<Int>(&niz[0])
+        test.expect_equal(raw.ref<Int>(pokazivac).pointee, 60)
+        let pogled = raw.read_span<Int>(pokazivac, count: 3)
+        test.expect_equal(pogled[1], 7)
+        let pisanje = raw.write_span<Int>(&niz[0], count: 3)
+        pisanje[2] = 67
+        raw.mut_ref<Int>(&niz[1]).pointee = 0
+    }
+    test.expect_equal(niz[2] + niz[1], 67)
+}
+@test func anchored_views_depend_on_their_anchor() {
+    var bafer = core.buffer_from([6, 7])
+    unsafe {
+        let pokazivac = raw.as_const<Int>(&bafer.at_mut(0).pointee)
+        test.expect_equal(raw.anchored_ref<Int, core.Buffer<Int>>(pokazivac, anchor: bafer).pointee, 6)
+        test.expect_equal(raw.anchored_read_span<Int, core.Buffer<Int>>(pokazivac, anchor: bafer, count: 2)[1], 7)
+        let pisac = raw.cast<Int, Int>(&bafer.at_mut(0).pointee)
+        raw.anchored_mut_ref<Int, core.Buffer<Int>>(pisac, anchor: &bafer).pointee = 60
+        let drugi = raw.cast<Int, Int>(&bafer.at_mut(1).pointee)
+        raw.anchored_write_span<Int, core.Buffer<Int>>(drugi, anchor: &bafer, count: 1)[0] = 7
+    }
+    test.expect_equal(bafer.at(0).pointee + bafer.at(1).pointee, 67)
+}

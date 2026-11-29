@@ -1,0 +1,77 @@
+import core
+
+@extern("C") unsafe func _yugo_sys_shared_memory(_ size: Int) -> Int
+// Descriptor recipients must coordinate raw access and prevent truncation while
+// any mapping remains in use.
+public struct SharedMemory {
+    private var descriptor_: Int
+    private let count_: Int
+    public func count() -> Int {
+        return self.count_
+    }
+    public func map(protection: Protection = .read_write) -> Result<FileMapping, Error> {
+        return self.map_range(offset: 0, size: self.count_, protection: protection)
+    }
+    public func map_range(offset: Int, size: Int, protection: Protection = .read_write)
+        -> Result<FileMapping, Error> {
+        if self.descriptor_ < 0 {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        if offset < 0 || size <= 0 || offset > self.count_ || size > self.count_ - offset {
+            return .err(invalid())
+        }
+        unsafe {
+            return map_file(
+                self.descriptor_,
+                offset: offset,
+                size: size,
+                mode: .shared,
+                protection: protection
+            )
+        }
+    }
+    public func borrow_descriptor() -> Result<BorrowedDescriptor<SharedMemory>, Error> from self {
+        if self.descriptor_ < 0 {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        unsafe {
+            return .ok(borrow_native_descriptor(self.descriptor_, owner: self))
+        }
+    }
+    public mutating func close() -> Result<(), Error> {
+        if self.descriptor_ < 0 {
+            return .err(Error(kind: .bad_descriptor, native_code: 0))
+        }
+        let descriptor = self.descriptor_
+        self.descriptor_ = -1
+        unsafe {
+            return close(descriptor)
+        }
+    }
+    deinit {
+        if self.descriptor_ >= 0 {
+            unsafe {
+                _ = close(self.descriptor_)
+            }
+        }
+    }
+}
+public func shared_memory(size: Int) -> Result<SharedMemory, Error> uses Files {
+    if size <= 0 {
+        return .err(invalid())
+    }
+    return Files.shared_memory(size: size)
+}
+func native_shared_memory(_ size: Int) -> Result<SharedMemory, Error> {
+    if size <= 0 {
+        return .err(invalid())
+    }
+    if !native_descriptors_supported() || !capabilities().file_mapping {
+        return .err(unsupported())
+    }
+    unsafe {
+        return .ok(
+            SharedMemory(descriptor_: amount(_yugo_sys_shared_memory(size))?, count_: size)
+        )
+    }
+}

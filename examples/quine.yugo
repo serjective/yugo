@@ -1,0 +1,15 @@
+let sarajevo: StaticString = #"""
+func main() {
+    print("let sarajevo: StaticString = #\"\"\"")
+    print(sarajevo)
+    print("\"\"\"#\n")
+    print(sarajevo)
+}
+"""#
+
+func main() {
+    print("let sarajevo: StaticString = #\"\"\"")
+    print(sarajevo)
+    print("\"\"\"#\n")
+    print(sarajevo)
+}

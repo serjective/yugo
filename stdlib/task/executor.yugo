@@ -1,0 +1,208 @@
+import builtin
+import core
+import sync
+
+protocol Runnable: core.Wake {
+    func run(_ me: sync.Shared<any Runnable & Send & Sync>)
+}
+protocol Joinable {
+    associatedtype Value
+    func join(_ context: borrowing core.Context) -> core.Poll<Optional<Self.Value>>
+    func abort()
+    func is_finished() -> Bool
+}
+
+// State: 0 idle, 1 scheduled, 2 running, 3 running/woken, 4 complete.
+// Self references are weak; wakers, queue entries, and the join handle keep the
+// task alive without creating a self-cycle.
+struct TaskCore<F: core.Future & Send>: Runnable, Joinable where F.Output: Send {
+    typealias Value = F.Output
+    let handlers: core.Contextual
+    let state: sync.Atomic<u32>
+    let aborted: sync.Atomic<Bool>
+    let future: UnsafeCell<Manual<F>>
+    let output: UnsafeCell<Optional<F.Output>>
+    let joiner: sync.Lock<Optional<core.Waker>>
+    let me: UnsafeCell<Uninit<sync.Weak<any Runnable & Send & Sync>>>
+    let queue: sync.Sender<sync.Shared<any Runnable & Send & Sync>>
+    unsafe func future_pointer() -> *mut F {
+        return builtin.raw_cast<Manual<F>, F>(builtin.raw_cell_pointer<Manual<F>>(self.future))
+    }
+    unsafe func me_pointer() -> *mut sync.Weak<any Runnable & Send & Sync> {
+        let cell = builtin.raw_cell_pointer<Uninit<sync.Weak<any Runnable & Send & Sync>>>(self.me)
+        return builtin.raw_cast<Uninit<sync.Weak<any Runnable & Send & Sync>>,
+            sync.Weak<any Runnable & Send & Sync>>(cell)
+    }
+    unsafe func output_pointer() -> *mut Optional<F.Output> {
+        return builtin.raw_cell_pointer<Optional<F.Output>>(self.output)
+    }
+    func run(_ me: sync.Shared<any Runnable & Send & Sync>) {
+        let previous = core.enter_contextual(self.handlers)
+        defer { core.leave_contextual(previous) }
+        self.state.store(2, ordering: .relaxed)
+        if self.aborted.load(ordering: .acquiring) {
+            unsafe { builtin.raw_destroy<F>(self.future_pointer()) }
+            self.complete(.none)
+            return
+        }
+        let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(me)))
+        unsafe {
+            switch (*self.future_pointer()).poll(context) {
+            case .ready(let value):
+                builtin.raw_destroy<F>(self.future_pointer())
+                self.complete(.some(consume value))
+                return
+            case .pending: {}
+            }
+        }
+        switch self.state.compare_exchange(expected: 2, desired: 0, ordering: .releasing,
+            failure_ordering: .acquiring) {
+        case .ok(_): {}
+        case .err(_):
+            self.state.store(1, ordering: .relaxed)
+            _ = self.queue.send(me)
+        }
+    }
+    func wake() {
+        var current = self.state.load(ordering: .acquiring)
+        while current == 0 || current == 2 {
+            switch self.state.compare_exchange(expected: current, desired: current + 1,
+                ordering: .acquiring, failure_ordering: .acquiring) {
+            case .ok(let previous):
+                if previous == 0 {
+                    unsafe {
+                        switch sync.upgrade(*self.me_pointer()) {
+                        case .some(let task): _ = self.queue.send(consume task)
+                        case .none: {}
+                        }
+                    }
+                }
+                return
+            case .err(let observed): current = observed
+            }
+        }
+    }
+    func complete(_ result: Optional<F.Output>) {
+        unsafe { builtin.raw_replace<Optional<F.Output>>(self.output_pointer(), consume result) }
+        self.state.store(4, ordering: .releasing)
+        let waiter = self.joiner.with { [] slot in core.replace(&slot, .none) }
+        switch consume waiter {
+        case .some(let waker): waker.wake()
+        case .none: {}
+        }
+    }
+    func take() -> Optional<F.Output> {
+        unsafe {
+            let taken = builtin.raw_take<Optional<F.Output>>(self.output_pointer())
+            builtin.raw_initialize<Optional<F.Output>>(self.output_pointer(), .none)
+            return consume taken
+        }
+    }
+    func join(_ context: borrowing core.Context) -> core.Poll<Optional<F.Output>> {
+        if self.state.load(ordering: .acquiring) == 4 {
+            return .ready(self.take())
+        }
+        let waker = context.waker
+        self.joiner.with { [w = waker] slot in slot = .some(w) }
+        // Completion may have raced with the registration.
+        if self.state.load(ordering: .acquiring) == 4 {
+            return .ready(self.take())
+        }
+        return .pending
+    }
+    func abort() {
+        self.aborted.store(true, ordering: .releasing)
+        self.wake()
+    }
+    func is_finished() -> Bool {
+        return self.state.load(ordering: .acquiring) == 4
+    }
+    deinit {
+        unsafe {
+            if self.state.load(ordering: .acquiring) != 4 {
+                builtin.raw_destroy<F>(self.future_pointer())
+            }
+            builtin.raw_destroy<sync.Weak<any Runnable & Send & Sync>>(self.me_pointer())
+        }
+    }
+}
+
+// Dropping the join handle detaches; the task keeps running.
+public struct JoinHandle<R: Send>: core.Future {
+    public typealias Output = Optional<R>
+    let task: sync.Shared<any Joinable<Value = R> & Send & Sync>
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Optional<R>> {
+        return self.task.pointee.join(context)
+    }
+    public func abort() {
+        self.task.pointee.abort()
+    }
+    public func is_finished() -> Bool {
+        return self.task.pointee.is_finished()
+    }
+}
+
+// Stop accepting wakes before joining workers. Waiting tasks remain alive until
+// their last waker drops.
+public struct Executor {
+    let queue: sync.Sender<sync.Shared<any Runnable & Send & Sync>>
+    var workers: core.Buffer<Thread<()>>
+    public func spawn<F: core.Future & Send>(_ future: F) -> JoinHandle<F.Output>
+    where F.Output: Send {
+        let task = sync.shared(TaskCore<F>(
+            handlers: core.capture_contextual(),
+            state: sync.atomic(u32(1)), aborted: sync.atomic(false),
+            future: builtin.raw_cell<Manual<F>>(builtin.raw_manual<F>(consume future)),
+            output: builtin.raw_cell<Optional<F.Output>>(.none),
+            joiner: sync.lock<Optional<core.Waker>>(.none),
+            me: builtin.raw_cell<Uninit<sync.Weak<any Runnable & Send & Sync>>>(
+                builtin.raw_uninit<sync.Weak<any Runnable & Send & Sync>>()),
+            queue: self.queue.clone()))
+        let runnable = sync.Shared<any Runnable & Send & Sync>(task)
+        unsafe {
+            builtin.raw_initialize<sync.Weak<any Runnable & Send & Sync>>(task.pointee.me_pointer(),
+                sync.downgrade(runnable))
+        }
+        _ = self.queue.send(runnable)
+        let joinable = sync.Shared<any Joinable<Value = F.Output> & Send & Sync>(task)
+        return JoinHandle<F.Output>(task: consume joinable)
+    }
+    public func threads() -> Int {
+        return self.workers.count()
+    }
+    deinit {
+        self.queue.close()
+        var joining = true
+        while joining {
+            switch self.workers.pop() {
+            case .some(let worker): core.join(consume worker)
+            case .none: joining = false
+            }
+        }
+    }
+}
+func run_tasks(_ tasks: sync.Receiver<sync.Shared<any Runnable & Send & Sync>>) -> () {
+    var open = true
+    while open {
+        switch tasks.recv() {
+        case .some(let task):
+            let me = task
+            task.pointee.run(me)
+        case .none: open = false
+        }
+    }
+    return ()
+}
+public func executor(threads: Int) -> Executor {
+    var count = threads
+    if count < 1 {
+        count = 1
+    }
+    let (sender, receiver) = sync.unbounded_channel<sync.Shared<any Runnable & Send & Sync>>()
+    var workers = core.buffer<Thread<()>>(capacity: count)
+    for _ in 0..<count {
+        workers.append(core.spawn<sync.Receiver<sync.Shared<any Runnable & Send & Sync>>, ()>(
+            run_tasks, receiver.clone()))
+    }
+    return Executor(queue: consume sender, workers: consume workers)
+}

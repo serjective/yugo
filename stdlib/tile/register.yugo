@@ -1,0 +1,201 @@
+import builtin
+import core
+import gpu
+import math
+
+public struct RegisterTile<T: core.Floating, Role, const R: Int, const C: Int> {
+    var atoms: [[Fragment<T, Role>; C]; R]
+    public typealias Scalar = T
+
+    public static func filled(_ value: T) -> RegisterTile<T, Role, R, C> {
+        return RegisterTile<T, Role, R, C>(atoms: [[Fragment<T, Role>.filled(value); C]; R])
+    }
+    public static func zeros() -> RegisterTile<T, Role, R, C> {
+        return RegisterTile<T, Role, R, C>.filled(0)
+    }
+    public func fragment(_ i: Int, _ j: Int) -> Fragment<T, Role> {
+        return self.atoms[i][j]
+    }
+    public mutating func set_fragment(_ i: Int, _ j: Int, _ fragment: Fragment<T, Role>) {
+        self.atoms[i][j] = fragment
+    }
+    public static func load<const Rows: Int, const Columns: Int, const Stride: Int>(
+        _ source: borrowing GroupTileRead<T, Rows, Columns, Stride>, row: Int, column: Int,
+        transposed: Bool = false) -> RegisterTile<T, Role, R, C> {
+        let rows = if transposed { C * side } else { R * side }
+        let columns = if transposed { R * side } else { C * side }
+        if row < 0 || column < 0 || row + rows > Rows || column + columns > Columns {
+            builtin.trap("register tile block out of bounds")
+        }
+        var tile = RegisterTile<T, Role, R, C>.filled(0)
+        unsafe {
+            if transposed {
+                const for i in 0..<R {
+                    const for j in 0..<C {
+                        tile.atoms[i][j] = source.load_unchecked<Role>(row + j * side, column + i * side, true)
+                    }
+                }
+            } else {
+                const for i in 0..<R {
+                    const for j in 0..<C {
+                        tile.atoms[i][j] = source.load_unchecked<Role>(row + i * side, column + j * side, false)
+                    }
+                }
+            }
+        }
+        return tile
+    }
+    public func add(_ other: borrowing RegisterTile<T, Role, R, C>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].add(other.atoms[i][j]) }
+        }
+        return result
+    }
+    public func subtract(_ other: borrowing RegisterTile<T, Role, R, C>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].subtract(other.atoms[i][j]) }
+        }
+        return result
+    }
+    public func multiply(_ other: borrowing RegisterTile<T, Role, R, C>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].multiply(other.atoms[i][j]) }
+        }
+        return result
+    }
+    public func scale(_ factor: T) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].scale(factor) }
+        }
+        return result
+    }
+    public func multiply_scalar(_ scalar: borrowing T) -> RegisterTile<T, Role, R, C> {
+        return self.scale(scalar)
+    }
+    public func maximum(_ other: RegisterTile<T, Role, R, C>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].maximum(other.atoms[i][j]) }
+        }
+        return result
+    }
+    public func replacing(_ value: T, with replacement: T) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].replacing(value, with: replacement) }
+        }
+        return result
+    }
+    public func exp2<E: ExpPolicy>() -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].exp2<E>() }
+        }
+        return result
+    }
+    public func convert<U: core.Floating, Q>() -> RegisterTile<U, Q, R, C> {
+        var result = RegisterTile<U, Q, R, C>.filled(0)
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].convert<U, Q>() }
+        }
+        return result
+    }
+    public func row_sum() -> RegisterTile<T, Role, R, 1> {
+        var result = RegisterTile<T, Role, R, 1>.filled(0)
+        const for i in 0..<R {
+            var total = self.atoms[i][0]
+            const for j in 1..<C { total = total.add(self.atoms[i][j]) }
+            result.atoms[i][0] = total.row_sum()
+        }
+        return result
+    }
+    public func row_max() -> RegisterTile<T, Role, R, 1> {
+        var result = RegisterTile<T, Role, R, 1>.filled(0)
+        const for i in 0..<R {
+            var best = self.atoms[i][0]
+            const for j in 1..<C { best = best.maximum(self.atoms[i][j]) }
+            result.atoms[i][0] = best.row_max()
+        }
+        return result
+    }
+    public func row_min() -> RegisterTile<T, Role, R, 1> {
+        var result = RegisterTile<T, Role, R, 1>.filled(0)
+        const for i in 0..<R {
+            var best = self.atoms[i][0]
+            const for j in 1..<C { best = best.minimum(self.atoms[i][j]) }
+            result.atoms[i][0] = best.row_min()
+        }
+        return result
+    }
+    public func subtract_rows(_ rows: RegisterTile<T, Role, R, 1>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].subtract(rows.atoms[i][0]) }
+        }
+        return result
+    }
+    public func multiply_rows(_ rows: RegisterTile<T, Role, R, 1>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].multiply(rows.atoms[i][0]) }
+        }
+        return result
+    }
+    public func divide_rows(_ rows: RegisterTile<T, Role, R, 1>) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C { result.atoms[i][j] = self.atoms[i][j].divide(rows.atoms[i][0]) }
+        }
+        return result
+    }
+    public func mask_outside(rows: Int, columns: Int, row: Int, column: Int, _ value: T)
+        -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C {
+                result.atoms[i][j] = self.atoms[i][j].mask_outside(
+                    rows: rows - row - i * side, columns: columns - column - j * side, value)
+            }
+        }
+        return result
+    }
+    public func mask_causal(query: Int, key: Int, _ value: T) -> RegisterTile<T, Role, R, C> {
+        var result = self
+        const for i in 0..<R {
+            const for j in 0..<C {
+                result.atoms[i][j] = self.atoms[i][j].mask_causal(query: query + i * side,
+                    key: key + j * side, value)
+            }
+        }
+        return result
+    }
+}
+
+extension RegisterTile: core.Add {}
+extension RegisterTile: core.Subtract {}
+extension RegisterTile: core.Multiply {}
+extension RegisterTile: core.MultiplyScalar {}
+
+public func mma<T: core.Floating, A: core.Floating, const M: Int, const K: Int, const N: Int>(
+    _ a: RegisterTile<T, Left, M, K>, _ b: RegisterTile<T, Right, K, N>,
+    _ acc: inout RegisterTile<A, Accumulator, M, N>) {
+    const for i in 0..<M {
+        const for j in 0..<N {
+            const for k in 0..<K { mma_fragment(a.atoms[i][k], b.atoms[k][j], &acc.atoms[i][j]) }
+        }
+    }
+}
+
+public protocol ExpPolicy {
+    static func exp2(_ x: f32) -> f32
+}
+public struct PreciseExp: ExpPolicy {
+    public static func exp2(_ x: f32) -> f32 { return math.exp2(x) }
+}
+public struct FastExp: ExpPolicy {
+    public static func exp2(_ x: f32) -> f32 { return math.fast_exp2(x) }
+}

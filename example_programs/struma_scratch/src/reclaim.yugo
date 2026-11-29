@@ -1,0 +1,28 @@
+import core
+
+struct Petrich {
+    let before: Int
+    let restored: Int
+    let remaining: Int
+    let parent: u64
+    let scratch: u64
+    let reused: u64
+}
+
+func reclaim(_ kept: u64, _ temporary: u64, _ reuse: u64) -> Result<Petrich, u8> {
+    var stone: [UInt; 14] = [0; 14]
+    region struma(over: &stone) {
+        let blagoevgrad = struma.new(kept)
+        let before = struma.remaining()
+        let petrich: u64
+        region sandanski(within: struma) {
+            guard case .ok(let melnik) = sandanski.try_new(temporary) else { return .err(2) }
+            petrich = melnik.pointee
+        }
+        let restored = struma.remaining()
+        let reclaimed: [u64; 9] = [reuse; 9]
+        guard case .ok(let kopru) = struma.try_new(reclaimed) else { return .err(3) }
+        return .ok(Petrich(before: before, restored: restored, remaining: struma.remaining(),
+            parent: blagoevgrad.pointee, scratch: petrich, reused: kopru.pointee[8]))
+    }
+}

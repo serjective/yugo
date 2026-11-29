@@ -1,0 +1,56 @@
+import core
+import math
+import simd
+import test
+
+const belgrade_error: f64 = math.erf(1.0)
+const ankara_complement: f64 = math.erfc(1.0)
+const izmir_error: f32 = math.erf(f32(0.5))
+const mostar_complement: f16 = math.erfc(f16(0.5))
+
+func belgrade_error_specials<T: core.Floating>(_ ankara: T) {
+    let izmir_zero = T(0.0)
+    let mostar_infinity = core.ldexp(ankara, Int.max_value)
+    test.expect_true(core.sign_bit(math.erf(-izmir_zero)), "erf preserves negative zero")
+    test.expect_true(!core.sign_bit(math.erf(izmir_zero)), "erf preserves positive zero")
+    test.expect_true(math.erfc(izmir_zero) == ankara && math.erfc(-izmir_zero) == ankara, "erfc zero is one")
+    test.expect_true(math.erf(mostar_infinity) == ankara && math.erf(-mostar_infinity) == -ankara, "erf infinities")
+    test.expect_true(math.erfc(mostar_infinity) == izmir_zero && !core.sign_bit(math.erfc(mostar_infinity)), "erfc positive infinity")
+    test.expect_true(math.erfc(-mostar_infinity) == T(2.0), "erfc negative infinity")
+    test.expect_true(math.erf(T(f64.nan)).is_nan() && math.erfc(T(f64.nan)).is_nan(), "NaNs propagate")
+}
+
+@test func belgrade_error_functions_cover_special_values_in_all_formats() {
+    belgrade_error_specials(f64(1.0))
+    belgrade_error_specials(f32(1.0))
+    belgrade_error_specials(f16(1.0))
+    belgrade_error_specials(bf16(1.0))
+}
+
+@test func ankara_error_functions_are_const_and_preserve_small_complements() {
+    test.expect_near(belgrade_error, 0.84270079294971486934, tolerance: 2e-16)
+    test.expect_near(ankara_complement, 0.15729920705028513066, tolerance: 3e-17)
+    test.expect_near(f64(izmir_error), 0.52049987781304653768, tolerance: 6e-8)
+    test.expect_equal(core.bit_pattern_f16(mostar_complement), core.bit_pattern_f16(math.erfc(f16(0.5))))
+    test.expect_near(math.erfc(8.5), 2.7623240713337714461e-33, tolerance: 6e-49)
+    test.expect_near(math.erfc(26.0), 5.6631924088561428465e-296, tolerance: 2e-311)
+    test.expect_true(math.erfc(27.0) > 0.0 && math.erfc(28.0) == 0.0, "erfc subnormal tail and underflow")
+    let belgrade = core.f64_from_bits(1)
+    test.expect_equal(core.bit_pattern(math.erf(belgrade)), UInt(1))
+    test.expect_equal(core.bit_pattern(math.erf(-belgrade)), core.bit_pattern(-belgrade))
+    for ankara in 1..<67 {
+        let izmir = f64(ankara) / 17.0
+        test.expect_equal(core.bit_pattern(math.erf(-izmir)), core.bit_pattern(-math.erf(izmir)))
+        test.expect_near(math.erfc(-izmir) + math.erfc(izmir), 2.0, tolerance: 4e-16)
+    }
+}
+
+@test func izmir_error_functions_preserve_scalar_vector_bits() {
+    let belgrade = simd.Vector<f32, 4>(lanes: [-2.0, 0.0, 1.5, 8.5])
+    let ankara = math.erf(belgrade)
+    let mostar = math.erfc(belgrade)
+    for izmir in 0..<4 {
+        test.expect_equal(core.bit_pattern32(ankara.lanes[izmir]), core.bit_pattern32(math.erf(belgrade.lanes[izmir])))
+        test.expect_equal(core.bit_pattern32(mostar.lanes[izmir]), core.bit_pattern32(math.erfc(belgrade.lanes[izmir])))
+    }
+}

@@ -1,0 +1,60 @@
+// No implicit destructor: omitting destroy_vector leaks. Callers must invalidate
+// descriptors after reserve, removal, clear, or destruction.
+public noncopyable struct Vector<T> {
+    public var pointer: *mut T
+    public var count: Int
+    public var capacity: Int
+    public let allocator: AllocatorRef
+    public mutating func reserve(_ capacity: Int) -> Bool {
+        if capacity < 0 { return false }
+        if capacity <= self.capacity { return true }
+        switch allocate<T>(count: capacity, allocator: self.allocator) {
+        case .none: return false
+        case .some(let pointer):
+            move_initialize<T>(pointer, from: self.pointer, count: self.count)
+            deallocate<T>(self.pointer, count: self.capacity, allocator: self.allocator)
+            self.pointer = pointer
+            self.capacity = capacity
+            return true
+        }
+    }
+    public mutating func append(_ value: T) -> Result<(), T> {
+        if self.count == self.capacity {
+            var capacity = 4
+            if self.capacity > 0 {
+                if self.capacity > 4611686018427387903 { return .err(consume value) }
+                capacity = self.capacity * 2
+            }
+            if !self.reserve(capacity) { return .err(consume value) }
+        }
+        initialize<T>(offset<T>(self.pointer, by: self.count), to: consume value)
+        self.count += 1
+        return .ok(())
+    }
+    public mutating func pop() -> Optional<T> {
+        if self.count == 0 { return .none }
+        self.count -= 1
+        return .some(take<T>(offset<T>(self.pointer, by: self.count)))
+    }
+    public mutating func clear() {
+        while self.count > 0 {
+            self.count -= 1
+            destroy<T>(offset<T>(self.pointer, by: self.count))
+        }
+    }
+    public func span() -> Span<T> { return Span<T>(pointer: as_const<T>(self.pointer), count: self.count) }
+    public func mutable_span() -> MutSpan<T> { return MutSpan<T>(pointer: self.pointer, count: self.count) }
+}
+public safe func empty_vector<T>(allocator: AllocatorRef) -> Vector<T> {
+    return Vector<T>(pointer: nil, count: 0, capacity: 0, allocator: allocator)
+}
+public func create_vector<T>(capacity: Int, allocator: AllocatorRef) -> Optional<Vector<T>> {
+    var vector = empty_vector<T>(allocator: allocator)
+    if !vector.reserve(capacity) { return .none }
+    return .some(consume vector)
+}
+public func destroy_vector<T>(_ vector: Vector<T>) {
+    var owned = consume vector
+    owned.clear()
+    deallocate<T>(owned.pointer, count: owned.capacity, allocator: owned.allocator)
+}

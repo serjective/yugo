@@ -1,0 +1,203 @@
+import core
+
+public enum Code: core.Equatable, core.Format {
+    case expected_value
+    case trailing_input
+    case expected_key
+    case expected_colon
+    case expected_separator
+    case invalid_utf8
+    case unterminated_string
+    case control_character
+    case invalid_escape
+    case invalid_surrogate
+    case invalid_number
+    case bom
+    case input_limit
+    case text_limit
+    case node_limit
+    case depth_limit
+    case allocation
+    case invalid_limits
+    case wrong_type
+    case integer_spelling
+    case number_range
+    case duplicate_key
+    case index_bounds
+}
+
+public struct Range: core.Equatable, core.Format {
+    public let start: Int
+    public let end: Int
+}
+
+public struct Diagnostic: core.Equatable, core.Format {
+    public let code: Code
+    public let range: Range
+    public let related: Optional<Range> = .none
+}
+
+@verify
+func failure(_ code: Code, _ start: Int, _ end: Int) -> Diagnostic
+    ensures result.code == code && result.range.start == start && result.range.end == end
+    ensures result.related == .none
+{
+    return Diagnostic(code: code, range: Range(start: start, end: end))
+}
+
+public func code_name(_ code: Code) -> StaticString {
+    switch code {
+        case .expected_value:
+            return "JSON1001"
+        case .trailing_input:
+            return "JSON1002"
+        case .expected_key:
+            return "JSON1003"
+        case .expected_colon:
+            return "JSON1004"
+        case .expected_separator:
+            return "JSON1005"
+        case .invalid_utf8:
+            return "JSON1006"
+        case .unterminated_string:
+            return "JSON1007"
+        case .control_character:
+            return "JSON1008"
+        case .invalid_escape:
+            return "JSON1009"
+        case .invalid_surrogate:
+            return "JSON1010"
+        case .invalid_number:
+            return "JSON1011"
+        case .bom:
+            return "JSON1012"
+        case .input_limit:
+            return "JSON1100"
+        case .text_limit:
+            return "JSON1101"
+        case .node_limit:
+            return "JSON1102"
+        case .depth_limit:
+            return "JSON1103"
+        case .allocation:
+            return "JSON1104"
+        case .invalid_limits:
+            return "JSON1105"
+        case .wrong_type:
+            return "JSON2001"
+        case .integer_spelling:
+            return "JSON2002"
+        case .number_range:
+            return "JSON2003"
+        case .duplicate_key:
+            return "JSON2004"
+        case .index_bounds:
+            return "JSON2005"
+    }
+}
+
+public func message(_ problem: Diagnostic) -> StaticString {
+    switch problem.code {
+        case .expected_value:
+            return "expected a JSON value"
+        case .trailing_input:
+            return "unexpected input after the JSON value"
+        case .expected_key:
+            return "expected a quoted object key"
+        case .expected_colon:
+            return "expected ':' after the object key"
+        case .expected_separator:
+            return "expected ',' or the closing delimiter"
+        case .invalid_utf8:
+            return "input must be valid UTF-8"
+        case .unterminated_string:
+            return "expected a closing quote"
+        case .control_character:
+            return "escape control characters inside strings"
+        case .invalid_escape:
+            return "invalid JSON string escape"
+        case .invalid_surrogate:
+            return "Unicode surrogate escapes must form a high/low pair"
+        case .invalid_number:
+            return "invalid JSON number spelling"
+        case .bom:
+            return "remove the UTF-8 byte order mark"
+        case .input_limit:
+            return "input byte limit exceeded"
+        case .text_limit:
+            return "stored text byte limit exceeded"
+        case .node_limit:
+            return "value node limit exceeded"
+        case .depth_limit:
+            return "container nesting limit exceeded"
+        case .allocation:
+            return "allocation failed"
+        case .invalid_limits:
+            return "limits must be nonnegative"
+        case .wrong_type:
+            return "JSON value has the wrong type for this operation"
+        case .integer_spelling:
+            return "integer conversion requires a plain integer token"
+        case .number_range:
+            return "number is outside the requested type's range"
+        case .duplicate_key:
+            return "object lookup is ambiguous: the key occurs more than once"
+        case .index_bounds:
+            return "array index is out of bounds"
+    }
+}
+
+public struct Location: core.Equatable, core.Format {
+    public let line: Int
+    public let column: Int
+}
+
+// One-based lines and byte columns. CRLF is one line break, as are lone CR and LF.
+@verify
+public func location(_ source: ReadSpan<u8>, _ offset: Int) -> Location
+    // One byte short of the largest span: on one of Int.max line breaks, line would overflow.
+    requires source.count < 9223372036854775807
+    ensures result.line >= 1 && result.column >= 1
+    ensures 0 <= offset && offset <= source.count ==>
+        MathInt(result.line) == 1 + breaks(snapshot(source), MathInt(offset))
+{
+    var end = offset
+    if end < 0 {
+        end = 0
+    }
+    if end > source.count {
+        end = source.count
+    }
+    var line = 1
+    var column = 1
+    var index = 0
+    proof { breaks_empty(snapshot(source)) }
+    while index < end
+        invariant 0 <= index && index <= end && end <= source.count
+        invariant MathInt(line) == 1 + breaks(snapshot(source), MathInt(index))
+        invariant 1 <= line && 1 <= column && MathInt(line) + MathInt(column) <= MathInt(index) + 2
+        decreases MathInt(end) - MathInt(index)
+    {
+        if source[index] == b'\r' {
+            line += 1
+            column = 1
+        } else if source[index] == b'\n' {
+            if index == 0 || source[index - 1] != b'\r' {
+                line += 1
+            }
+            column = 1
+        } else {
+            column += 1
+        }
+        proof { breaks_step(snapshot(source), MathInt(index)) }
+        index += 1
+    }
+    return Location(line: line, column: column)
+}
+
+public struct Limits {
+    public var input_bytes: Int = 16777216
+    public var text_bytes: Int = 16777216
+    public var nodes: Int = 1000000
+    public var depth: Int = 128
+}

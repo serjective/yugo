@@ -1,0 +1,44 @@
+import bare
+import core
+import mmio
+
+// The PL011 UART at 0x09000000 (QEMU virt), through typed registers: initialized (8 bits, no
+// parity, FIFOs on, transmit and receive enabled), then written a byte at a time.
+typealias KotorData = mmio.Register<u32, mmio.ReadWriteEffects, mmio.Direct>
+typealias KotorControl = mmio.Register<u32, mmio.ReadWrite, mmio.Direct>
+
+@no_trap @no_alloc
+unsafe func kotor_uart(_ offset: UInt) -> KotorControl {
+    return KotorControl.at(mmio.VirtAddr(value: 0x0900_0000 &+ offset))
+}
+unsafe func kotor_console_init() {
+    kotor_uart(0x30).write(0)          // UARTCR: off while it is set up
+    kotor_uart(0x44).write(0x7ff)      // UARTICR: no pending interrupts
+    kotor_uart(0x24).write(13)         // UARTIBRD, UARTFBRD: 115200 baud at 24 MHz
+    kotor_uart(0x28).write(1)
+    kotor_uart(0x2c).write(0x70)       // UARTLCR_H: 8 bits, FIFOs on
+    kotor_uart(0x30).write(0x301)      // UARTCR: UARTEN | TXE | RXE
+}
+@no_trap @no_alloc
+unsafe func kotor_uart_put(_ byte: u8) {
+    while kotor_uart(0x18).read() & 0x20 != 0 {}  // UARTFR: transmit FIFO full
+    KotorData.at(mmio.VirtAddr(value: 0x0900_0000)).write(u32(byte))
+}
+
+// The console, a function table in static data: interrupt handlers call through it, and the
+// @no_trap and @no_alloc checks follow the call to kotor_uart_put.
+struct KotorConsole {
+    let put: unsafe (u8) -> Void
+}
+static let kotor_console: KotorConsole = KotorConsole(put: kotor_uart_put)
+
+@no_trap @no_alloc
+unsafe func kotor_write(_ text: ReadSpan<u8>) {
+    for byte in text {
+        kotor_console.put(byte)
+    }
+}
+@no_trap @no_alloc
+unsafe func kotor_print(_ text: StaticString) {
+    kotor_write(core.string_bytes(text))
+}

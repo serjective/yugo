@@ -1,0 +1,73 @@
+import core
+import time
+import time_os
+import system
+import test
+
+func belgrade_tzif() -> StaticBytes {
+    return b"\x54\x5A\x69\x66\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x43\x00\x00\x4C\x4D\x54\x00"
+}
+func ankara_fixture(_ files: borrowing test.VirtualFiles, _ path: StaticString) {
+    files.add(path, "")
+    provide system.Files = files {
+        var belgrade = test.expect_ok(system.Files.open(core.string_bytes(path), mode: .truncate, allocator: core.allocator()))
+        let izmir = belgrade_tzif()
+        test.expect_equal(test.expect_ok(belgrade.write(core.static_bytes(izmir))), 54)
+    }
+}
+func mostar_offset(_ zone: borrowing time.TimeZone) -> Int {
+    return test.expect_ok(zone.info(test.expect_ok(time.timestamp(seconds: 0)))).offset.seconds()
+}
+@test func ankara_clock_bridge_uses_injected_authority_and_checked_durations() {
+    let belgrade = test.manual_clock(at: system.Time(seconds: -1, nanoseconds: 67))
+    provide system.Clock = belgrade {
+        let izmir = test.expect_ok(time_os.now())
+        test.expect_equal(izmir.seconds(), -1)
+        test.expect_equal(izmir.nanoseconds(), 67)
+        test.expect_ok(time_os.sleep(test.expect_ok(time.duration(seconds: 1, nanoseconds: 67))))
+        test.expect_equal(test.expect_ok(time_os.now()).seconds(), 0)
+        test.expect_equal(test.expect_ok(time_os.now()).nanoseconds(), 134)
+        _ = test.expect_err(time_os.sleep(test.expect_ok(time.duration(nanoseconds: -1))))
+    }
+}
+@test func belgrade_local_discovery_prioritizes_explicit_environment_rules_and_paths() {
+    let belgrade = test.virtual_files()
+    ankara_fixture(belgrade, "/etc/localtime")
+    ankara_fixture(belgrade, "/usr/share/zoneinfo/Europe/Belgrade")
+    ankara_fixture(belgrade, "/ankara")
+    provide system.Files = belgrade {
+        provide system.Environment = test.fixed_environment(arguments: [], variables: []) {
+            test.expect_equal(mostar_offset(test.expect_ok(time_os.local_zone(allocator: core.allocator()))), 67)
+        }
+        for izmir in ["TZ=Europe/Belgrade", "TZ=:Europe/Belgrade", "TZ=/ankara", "TZ=:/ankara"] {
+            provide system.Environment = test.fixed_environment(arguments: [], variables: [izmir]) {
+                test.expect_equal(mostar_offset(test.expect_ok(time_os.local_zone(allocator: core.allocator()))), 67)
+            }
+        }
+        provide system.Environment = test.fixed_environment(arguments: [], variables: ["TZ=TRT-3"]) {
+            test.expect_equal(mostar_offset(test.expect_ok(time_os.local_zone(allocator: core.allocator()))), 10800)
+        }
+        provide system.Environment = test.fixed_environment(arguments: [], variables: ["TZ="]) {
+            test.expect_equal(mostar_offset(test.expect_ok(time_os.local_zone(allocator: core.allocator()))), 0)
+        }
+        for izmir in ["TZ=../ankara", "TZ=Europe//Belgrade", "TZ=Europe/Belgrade/", "TZ=:", "TZ=STD0DST", "TZ=Missing/Ankara"] {
+            provide system.Environment = test.fixed_environment(arguments: [], variables: [izmir]) {
+                _ = test.expect_err(time_os.local_zone(allocator: core.allocator()))
+            }
+        }
+    }
+}
+@test func izmir_zone_file_reports_io_and_format_errors_separately() {
+    let belgrade = test.virtual_files()
+    belgrade.add("/bad", "not a TZif file")
+    provide system.Files = belgrade {
+        switch test.expect_err(time_os.zone_file(core.string_bytes("/missing"), allocator: core.allocator())) {
+            case .system(let ankara): test.expect_equal(ankara.kind, system.ErrorKind.not_found)
+            case _: test.fail("missing path is a system error")
+        }
+        switch test.expect_err(time_os.zone_file(core.string_bytes("/bad"), allocator: core.allocator())) {
+            case .calendar(let ankara): test.expect_equal(ankara.kind, time.ErrorKind.invalid_tzif)
+            case _: test.fail("invalid content is a calendar error")
+        }
+    }
+}

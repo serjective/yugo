@@ -1,0 +1,135 @@
+import builtin
+
+public enum LoadOrdering {
+    case relaxed; case acquiring; case sequentially_consistent
+}
+public enum StoreOrdering {
+    case relaxed; case releasing; case sequentially_consistent
+}
+public enum UpdateOrdering {
+    case relaxed; case acquiring; case releasing; case acquiring_and_releasing
+    case sequentially_consistent
+}
+func load_code(_ ordering: LoadOrdering) -> u32 {
+    switch ordering {
+    case .relaxed: return 0
+    case .acquiring: return 2
+    case .sequentially_consistent: return 5
+    }
+}
+func store_code(_ ordering: StoreOrdering) -> u32 {
+    switch ordering {
+    case .relaxed: return 0
+    case .releasing: return 3
+    case .sequentially_consistent: return 5
+    }
+}
+func update_code(_ ordering: UpdateOrdering) -> u32 {
+    switch ordering {
+    case .relaxed: return 0
+    case .acquiring: return 2
+    case .releasing: return 3
+    case .acquiring_and_releasing: return 4
+    case .sequentially_consistent: return 5
+    }
+}
+
+public struct Atomic<T: AtomicValue>: ZeroValid {
+    var storage: AtomicStorage<T>
+    public func load(ordering: LoadOrdering) -> T {
+        return builtin.raw_atomic_load<T>(self.storage, load_code(ordering))
+    }
+    public func store(_ value: T, ordering: StoreOrdering) {
+        builtin.raw_atomic_store<T>(self.storage, value, store_code(ordering))
+    }
+    public func exchange(_ value: T, ordering: UpdateOrdering) -> T {
+        return builtin.raw_atomic_exchange<T>(self.storage, value, update_code(ordering))
+    }
+    public func compare_exchange(
+        expected: T, desired: T, ordering: UpdateOrdering, failure_ordering: LoadOrdering
+    ) -> Result<T, T> {
+        let (previous, exchanged) = builtin.raw_atomic_compare_exchange<T>(
+            self.storage, expected, desired, update_code(ordering), load_code(failure_ordering))
+        if exchanged {
+            return .ok(previous)
+        }
+        return .err(previous)
+    }
+    // May fail spuriously even when the values match; use it inside retry loops.
+    public func compare_exchange_weak(
+        expected: T, desired: T, ordering: UpdateOrdering, failure_ordering: LoadOrdering
+    ) -> Result<T, T> {
+        let (previous, exchanged) = builtin.raw_atomic_compare_exchange_weak<T>(
+            self.storage, expected, desired, update_code(ordering), load_code(failure_ordering))
+        if exchanged {
+            return .ok(previous)
+        }
+        return .err(previous)
+    }
+    public func fetch_add(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_add<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_subtract(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_subtract<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_and(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_and<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_or(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_or<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_xor(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_xor<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_max(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_max<T>(self.storage, value, update_code(ordering))
+    }
+    public func fetch_min(_ value: T, ordering: UpdateOrdering) -> T where T: AtomicInteger {
+        return builtin.raw_atomic_fetch_min<T>(self.storage, value, update_code(ordering))
+    }
+    // Exclusive access needs no synchronization.
+    public mutating func value_mut() -> MutRef<T> from self {
+        return builtin.raw_atomic_mut_ref<T>(&self.storage)
+    }
+}
+public func atomic<T: AtomicValue>(_ value: T) -> Atomic<T> {
+    return Atomic<T>(storage: builtin.raw_atomic<T>(value))
+}
+// Consuming the only owner needs no synchronization with other threads.
+public func into_value<T: AtomicValue>(_ atomic: Atomic<T>) -> T {
+    return atomic.load(ordering: .relaxed)
+}
+
+public func fence(_ ordering: UpdateOrdering) {
+    builtin.raw_atomic_fence(update_code(ordering))
+}
+// Orders surrounding memory operations for the compiler only, as C's atomic_signal_fence:
+// for signal and interrupt handlers on this thread's CPU. No instruction is emitted.
+public func compiler_fence(_ ordering: UpdateOrdering) {
+    builtin.raw_compiler_fence(update_code(ordering))
+}
+public func spin_loop_hint() {
+    builtin.raw_spin_hint()
+}
+public func yield_thread() {
+    builtin.raw_thread_yield()
+}
+// This bypasses the Clock effect and must remain unsafe.
+public unsafe func monotonic_nanoseconds() -> Int {
+    return builtin.raw_monotonic_nanoseconds()
+}
+func now() -> Int { return builtin.raw_monotonic_nanoseconds() }
+public func available_parallelism() -> Int {
+    return builtin.raw_available_parallelism()
+}
+
+// Waits may return spuriously; always recheck the condition.
+public func wait(_ word: borrowing Atomic<u32>, expected: u32, timeout_nanoseconds: Int) -> Bool {
+    return builtin.raw_atomic_wait(word.storage, expected, timeout_nanoseconds)
+}
+public func wake_one(_ word: borrowing Atomic<u32>) {
+    builtin.raw_atomic_wake(word.storage, false)
+}
+public func wake_all(_ word: borrowing Atomic<u32>) {
+    builtin.raw_atomic_wake(word.storage, true)
+}

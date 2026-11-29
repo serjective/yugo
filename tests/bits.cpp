@@ -1,0 +1,143 @@
+#include "concurrency_support.h"
+#include <bit>
+#include <sstream>
+
+using namespace yugo;
+namespace {
+struct Width {
+    const char* name;
+    unsigned bits;
+    bool is_signed;
+};
+constexpr Width widths[] = {{"i8", 8, true},   {"u8", 8, false},   {"i16", 16, true},
+                            {"u16", 16, false}, {"i32", 32, true},  {"u32", 32, false},
+                            {"i64", 64, true},  {"u64", 64, false}};
+uint64_t mask(unsigned bits) {
+    return bits == 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
+}
+std::string decimal(uint64_t pattern, const Width& width) {
+    pattern &= mask(width.bits);
+    if (width.is_signed && (pattern >> (width.bits - 1)) & 1) {
+        return "-" + std::to_string((~pattern & mask(width.bits)) + 1);
+    }
+    return std::to_string(pattern);
+}
+uint64_t rotate(uint64_t value, int64_t amount, unsigned bits, bool left) {
+    auto shift = static_cast<unsigned>(static_cast<uint64_t>(amount) & (bits - 1));
+    if (!shift) {
+        return value;
+    }
+    auto result = left ? (value << shift) | (value >> (bits - shift))
+                       : (value >> shift) | (value << (bits - shift));
+    return result & mask(bits);
+}
+}
+
+TEST_CASE("bit operations match a reference on every integer width",
+          "[numeric-generics][bits][native]") {
+    std::ostringstream source, expected;
+    source << "import core\nfunc main() -> Int {\n";
+    const int64_t amounts[] = {0, 3, 8, -3, 69};
+    size_t index = 0;
+    for (const auto& width : widths) {
+        auto top = uint64_t{1} << (width.bits - 1);
+        const uint64_t patterns[] = {0,          1,   67, mask(width.bits), top,
+                                     0x5A3C'9F10'0E4D'7B21 & mask(width.bits), top | 1};
+        for (auto pattern : patterns) {
+            pattern &= mask(width.bits);
+            auto name = "sarajevo" + std::to_string(index++);
+            source << "    let " << name << ": " << width.name << " = " << decimal(pattern, width)
+                   << "\n";
+            auto show = [&](const std::string& call) {
+                source << "    print(core." << call << ")\n";
+            };
+            show("count_ones(" + name + ")");
+            expected << std::popcount(pattern) << "\n";
+            show("leading_zeros(" + name + ")");
+            expected << (pattern ? std::countl_zero(pattern) - (64 - width.bits) : width.bits)
+                     << "\n";
+            show("trailing_zeros(" + name + ")");
+            expected << (pattern ? std::countr_zero(pattern) : int(width.bits)) << "\n";
+            show("byte_swap(" + name + ")");
+            expected << decimal(__builtin_bswap64(pattern) >> (64 - width.bits), width) << "\n";
+            for (auto amount : amounts) {
+                auto spelled = amount < 0 ? "0 - " + std::to_string(-amount)
+                                          : std::to_string(amount);
+                show("rotate_left(" + name + ", by: " + spelled + ")");
+                expected << decimal(rotate(pattern, amount, width.bits, true), width) << "\n";
+                show("rotate_right(" + name + ", by: " + spelled + ")");
+                expected << decimal(rotate(pattern, amount, width.bits, false), width) << "\n";
+            }
+            show("is_power_of_two(" + name + ")");
+            bool power = std::popcount(pattern) == 1 &&
+                         !(width.is_signed && pattern == uint64_t{1} << (width.bits - 1));
+            expected << (power ? "true" : "false") << "\n";
+        }
+    }
+    source << "    return 67\n}\n";
+    INFO(source.str());
+    concurrency_test::execute(source.str(), {67, expected.str()});
+}
+
+TEST_CASE("bit operations are intrinsics, const-capable and integer-only",
+          "[numeric-generics][bits]") {
+    auto constant = concurrency_test::compile(R"(import core
+const mostar = core.count_ones(u8(0xF0)) + core.leading_zeros(u16(1)) + core.trailing_zeros(0)
+const tuzla: [Int; core.count_ones(u8(7))] = [67; 3]
+func main() -> Int {
+    return mostar - 83 + tuzla[2] + Int(core.rotate_left(u8(0x81), by: 1)) - 3
+}
+)");
+    INFO(constant->diagnostics.render_text(constant->sources));
+    REQUIRE(constant->ok());
+    auto run = mir::interpret(constant->module);
+    INFO(run.error);
+    REQUIRE(run.ok());
+    CHECK(run.result == 67);
+
+#ifdef YUGO_HAS_LLVM
+    auto intrinsics = concurrency_test::compile(R"(import core
+func bursa(_ x: u32, _ n: Int) -> Int { return core.count_ones(x) + core.leading_zeros(x) }
+func edirne(_ x: UInt, _ n: Int) -> UInt { return core.rotate_left(core.byte_swap(x), by: n) }
+func main() -> Int { return bursa(67, 1) + Int(edirne(0, 2)) }
+)");
+    REQUIRE(intrinsics->ok());
+    auto ir = concurrency_test::llvm_ir(*intrinsics, 0);
+    CHECK(ir.find("llvm.ctpop.i32") != std::string::npos);
+    CHECK(ir.find("llvm.ctlz.i32") != std::string::npos);
+    CHECK(ir.find("llvm.bswap.i64") != std::string::npos);
+    CHECK(ir.find("llvm.fshl.i64") != std::string::npos);
+#endif
+
+    auto floating = concurrency_test::compile("import core\nfunc main() -> Int { "
+                                              "return core.count_ones(6.7) }");
+    REQUIRE_FALSE(floating->ok());
+    CHECK(floating->diagnostics.all()[0].code == "E0250");
+    auto opaque =
+        concurrency_test::compile("import builtin\nfunc izmir<T: Copyable>(_ x: T) -> Int { "
+                                  "return builtin.raw_count_ones<T>(x) }");
+    REQUIRE_FALSE(opaque->ok());
+    CHECK(opaque->diagnostics.all()[0].code == "E0250");
+    CHECK(opaque->diagnostics.all()[0].message.find("IntegerBits") != std::string::npos);
+}
+
+TEST_CASE("MIR rejects bit operations on non-integer elements", "[mir][hardening][bits]") {
+    auto c = concurrency_test::compile(
+        "import builtin\nfunc main() -> Int { return builtin.raw_count_ones<u8>(67) }");
+    REQUIRE(c->ok());
+    auto& fn = c->module.functions[c->module.main.value];
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        for (auto& in : block.instructions) {
+            if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::CountOnes) {
+                in.element_type.value = mir::builtin(mir::Builtin::F64).value;
+                changed = true;
+            }
+        }
+    }
+    REQUIRE(changed);
+    Diagnostics diagnostics;
+    CHECK_FALSE(mir::verify(c->module, diagnostics));
+    REQUIRE_FALSE(diagnostics.all().empty());
+    CHECK(diagnostics.all()[0].message.find("raw operation differs") != std::string::npos);
+}

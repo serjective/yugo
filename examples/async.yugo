@@ -1,0 +1,88 @@
+// Async tasks at a Balkan bazaar: stalls send prices over an async channel, a
+// ledger task totals them, and a courier race shows select with a timeout.
+import core
+import task
+
+async func stall(_ orders: task.Sender<Int>, _ first: Int, _ count: Int) -> Int {
+    var sent = 0
+    for index in 0..<count {
+        await task.yield_now()
+        switch await orders.send(first + index) {
+        case .ok(_): sent += 1
+        case .err(_): return sent
+        }
+    }
+    return sent
+}
+
+async func ledger(_ orders: task.Receiver<Int>) -> Int {
+    var total = 0
+    var open = true
+    while open {
+        switch await orders.recv() {
+        case .some(let price): total += price
+        case .none: open = false
+        }
+    }
+    return total
+}
+
+// Borrows the caller's tariff table across its suspensions.
+async func tariff(_ rates: borrowing [Int; 3], _ day: Int) -> Int {
+    await task.sleep(nanoseconds: 100000)
+    return rates[day % 3]
+}
+
+async func courier(_ rounds: Int) -> Int {
+    var step = 0
+    while step < rounds {
+        await task.yield_now()
+        step += 1
+    }
+    return rounds
+}
+
+async func market(_ pool: borrowing task.Executor) -> Int {
+    let (orders, book) = task.channel<Int>(capacity: 4)
+    let sarajevo = pool.spawn(stall(orders.clone(), 10, 5))
+    let istanbul = pool.spawn(stall(orders.clone(), 20, 5))
+    drop(orders)
+    let total = pool.spawn(ledger(consume book))
+    let rates = [3, 1, 4]
+    let (monday, tuesday) = await (tariff(rates, 0), tariff(rates, 1))
+    var fastest = 0
+    select {
+    case let quick = await courier(1):
+        fastest = quick
+    case let slow = await courier(5):
+        fastest = slow
+    }
+    var late = 0
+    // A delivery promised in a minute times out after a millisecond.
+    switch await task.timeout(nanoseconds: 1000000, task.sleep(nanoseconds: 60000000000)) {
+    case .some(_): late = 1
+    case .none: late = 0
+    }
+    var sum = 0
+    switch await consume total {
+    case .some(let value): sum = value
+    case .none: return 0
+    }
+    var stalls = 0
+    switch await consume sarajevo {
+    case .some(let count): stalls += count
+    case .none: return 0
+    }
+    switch await consume istanbul {
+    case .some(let count): stalls += count
+    case .none: return 0
+    }
+    print(sum)
+    print(monday + tuesday)
+    return sum + monday + tuesday + fastest + stalls + late - 118
+}
+
+func main() -> Int {
+    let pool = task.executor(threads: 2)
+    return task.block_on(market(pool))
+}

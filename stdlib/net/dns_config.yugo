@@ -1,0 +1,149 @@
+import core
+import system
+import sync
+
+public enum AddressPreference: core.Equatable { case ipv4; case ipv6; case both }
+public struct HostEntry { public let name: DnsName; public let address: IpAddress }
+public struct DnsConfig {
+    public let servers: sync.Array<IpEndpoint>
+    public var hosts: sync.Array<HostEntry>
+    public var attempts: Int = 2
+    public var attempt_timeout_nanoseconds: Int = 1000000000
+    public var timeout_nanoseconds: Int = 5000000000
+    public var cache_capacity: Int = 256
+    public var maximum_ttl_seconds: Int = 86400
+}
+public func dns_config(_ servers: ReadSpan<IpEndpoint>, allocator: borrowing Allocator) -> Result<DnsConfig, ResolveError> {
+    if servers.count > 8 { return .err(dns_error(.invalid_config, 0)) }
+    guard case .some(var copied) = core.try_buffer<IpEndpoint>(capacity: servers.count, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    guard case .some(let hosts) = core.try_buffer<HostEntry>(capacity: 0, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    for server in servers { copied.append(server) }
+    return .ok(DnsConfig(servers: dns_freeze(consume copied)?, hosts: dns_freeze(consume hosts)?))
+}
+func dns_valid_config(_ config: borrowing DnsConfig) -> Bool {
+    if config.servers.count() > 8 || config.hosts.count() > 4096 || config.attempts < 1 || config.attempts > 4 || config.cache_capacity < 0 || config.cache_capacity > 1024 { return false }
+    if config.attempt_timeout_nanoseconds <= 0 || config.attempt_timeout_nanoseconds > 60000000000 || config.timeout_nanoseconds <= 0 || config.timeout_nanoseconds > 300000000000 || config.maximum_ttl_seconds < 0 || config.maximum_ttl_seconds > 604800 { return false }
+    for server in config.servers.span() {
+        switch server {
+            case .v4(let endpoint): if endpoint.port == 0 || endpoint.address.is_unspecified() || endpoint.address.is_multicast() { return false }
+            case .v6(let endpoint): if endpoint.port == 0 || endpoint.address.is_unspecified() || endpoint.address.is_multicast() || (endpoint.address.is_link_local() && endpoint.scope == 0) { return false }
+        }
+    }
+    return true
+}
+func dns_space(_ byte: u8) -> Bool { return byte == 32 || byte == 9 || byte == 13 }
+func dns_token_end(_ bytes: ReadSpan<u8>, _ start: Int, _ end: Int) -> Int {
+    var position = start
+    while position < end && !dns_space(bytes[position]) && bytes[position] != 35 { position += 1 }
+    return position
+}
+public func parse_hosts(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<sync.Array<HostEntry>, ResolveError> {
+    if bytes.count > 1048576 { return .err(dns_error(.invalid_config, 1048576)) }
+    guard case .some(var entries) = core.try_buffer<HostEntry>(capacity: 0, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var start = 0
+    while start < bytes.count {
+        var end = start
+        while end < bytes.count && bytes[end] != 10 { end += 1 }
+        var position = start
+        while position < end && dns_space(bytes[position]) { position += 1 }
+        let address_end = dns_token_end(bytes, position, end)
+        let address = parse_ip(bytes[position..<address_end])
+        switch address {
+            case .err(_): {}
+            case .ok(let address):
+                position = address_end
+                while position < end {
+                    while position < end && dns_space(bytes[position]) { position += 1 }
+                    if position == end || bytes[position] == 35 { break }
+                    let next = dns_token_end(bytes, position, end)
+                    switch dns_name(bytes[position..<next], allocator: allocator) {
+                        case .err(let error): if error.kind == .allocation { return .err(error) }
+                        case .ok(let name):
+                            if entries.count() >= 4096 { return .err(dns_error(.invalid_config, position)) }
+                            switch entries.try_append(HostEntry(name: name, address: address)) { case .ok(()): {}; case .err(_): return .err(dns_error(.allocation, position)) }
+                    }
+                    position = next
+                }
+        }
+        start = end + 1
+    }
+    return .ok(dns_freeze(consume entries)?)
+}
+func dns_server_literal(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<IpEndpoint, ResolveError> {
+    var ipv6 = false
+    for byte in bytes { if byte == 58 { ipv6 = true } }
+    if !ipv6 {
+        switch parse_ipv4(bytes) {
+            case .err(let error): return .err(dns_error(.invalid_config, error.offset))
+            case .ok(let address): return .ok(.v4(Ipv4Endpoint(address: address, port: 53)))
+        }
+    }
+    if bytes.count > 56 { return .err(dns_error(.invalid_config, 56)) }
+    guard case .some(var endpoint) = core.try_buffer<u8>(capacity: bytes.count + 5, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    endpoint.append(91)
+    for byte in bytes { endpoint.append(byte) }
+    for byte in core.string_bytes("]:53") { endpoint.append(byte) }
+    switch parse_endpoint(endpoint.span()) {
+        case .err(let error): return .err(dns_error(.invalid_config, error.offset))
+        case .ok(let address): return .ok(address)
+    }
+}
+public func parse_resolv_conf(_ bytes: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<sync.Array<IpEndpoint>, ResolveError> {
+    if bytes.count > 65536 { return .err(dns_error(.invalid_config, 65536)) }
+    guard case .some(var servers) = core.try_buffer<IpEndpoint>(capacity: 8, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var start = 0
+    while start < bytes.count {
+        var end = start
+        while end < bytes.count && bytes[end] != 10 { end += 1 }
+        var position = start
+        while position < end && dns_space(bytes[position]) { position += 1 }
+        let key_end = dns_token_end(bytes, position, end)
+        if dns_same_bytes(bytes[position..<key_end], core.string_bytes("nameserver")) {
+            position = key_end
+            while position < end && dns_space(bytes[position]) { position += 1 }
+            let next = dns_token_end(bytes, position, end)
+            switch dns_server_literal(bytes[position..<next], allocator: allocator) {
+                case .err(let error): if error.kind == .allocation { return .err(error) }
+                case .ok(let server):
+                    if servers.count() >= 8 { return .err(dns_error(.invalid_config, position)) }
+                    servers.append(server)
+            }
+        }
+        start = end + 1
+    }
+    return .ok(dns_freeze(consume servers)?)
+}
+func dns_transport(_ error: system.Error) -> ResolveError { return ResolveError(kind: .transport, native: .some(error)) }
+func dns_file(_ path: StaticString, limit: Int, allocator: borrowing Allocator) -> Result<sync.Array<u8>, ResolveError> uses system.Files {
+    var file: system.File = switch system.Files.open(core.string_bytes(path), mode: .read, allocator: allocator) {
+        case .err(let error): return .err(dns_transport(error))
+        case .ok(let file): consume file
+    }
+    guard case .some(var bytes) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(dns_error(.allocation, 0)) }
+    var buffer: [u8; 4096] = [0; 4096]
+    while true {
+        var count = 0
+        switch file.read(core.write_span(&buffer)) {
+            case .err(let error): if error.kind == .interrupted { continue }; return .err(dns_transport(error))
+            case .ok(let amount): count = amount
+        }
+        if count == 0 { break }
+        if count < 0 || count > 4096 || count > limit - bytes.count() { return .err(dns_error(.invalid_config, bytes.count())) }
+        if !bytes.try_reserve(capacity: bytes.count() + count) { return .err(dns_error(.allocation, bytes.count())) }
+        for i in 0..<count { bytes.append(buffer[i]) }
+    }
+    return .ok(dns_freeze(consume bytes)?)
+}
+// These file snapshots do not model NSS, mDNS, per-interface configuration,
+// search suffixes, or split DNS.
+public func discover_dns_config(allocator: borrowing Allocator) -> Result<DnsConfig, ResolveError> uses system.Files {
+    let resolv = dns_file("/etc/resolv.conf", limit: 65536, allocator: allocator)?
+    let servers = parse_resolv_conf(resolv.span(), allocator: allocator)?
+    var config = dns_config(servers.span(), allocator: allocator)?
+    switch dns_file("/etc/hosts", limit: 1048576, allocator: allocator) {
+        case .err(let error):
+            switch error.native { case .some(let native): if native.kind != .not_found { return .err(error) }; case .none: return .err(error) }
+        case .ok(let bytes): config.hosts = parse_hosts(bytes.span(), allocator: allocator)?
+    }
+    return .ok(config)
+}

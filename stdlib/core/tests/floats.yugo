@@ -1,0 +1,89 @@
+import core
+import test
+import text
+
+func kratko<T: core.Format>(_ value: T) -> text.String {
+    return test.expect_ok(text.format(consume value, allocator: core.system_allocator()))
+}
+func tekst_broja(_ value: StaticString) -> text.String {
+    return test.expect_ok(text.string(value))
+}
+func procitaj(_ value: StaticString) -> f64? {
+    return core.parse_float64(core.string_bytes(value))
+}
+func procitaj32(_ value: StaticString) -> f32? {
+    return core.parse_float32(core.string_bytes(value))
+}
+
+@test func bit_patterns_round_trip() {
+    test.expect_equal(core.bit_pattern(1.0), u64(0x3FF0_0000_0000_0000))
+    let znak: u64 = 0x8000_0000_0000_0000
+    test.expect_equal(core.bit_pattern(-0.0), znak)
+    test.expect_equal(core.bit_pattern32(f32(1.0)), u32(0x3F80_0000))
+    test.expect_equal(core.bit_pattern(core.f64_from_bits(u64(0x4050_C000_0000_0000))),
+        u64(0x4050_C000_0000_0000))
+    test.expect_near(core.f64_from_bits(u64(0x4050_C000_0000_0000)), 67.0, tolerance: 0.0)
+    test.expect_equal(core.bit_pattern32(core.f32_from_bits(u32(0x4286_0000))), u32(0x4286_0000))
+    test.expect_true(core.f64_from_bits(u64(0x7FF8_0000_0000_0001)).is_nan(), "a NaN payload")
+}
+@test func parsing_is_correctly_rounded() {
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("67"))), core.bit_pattern(67.0))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("0.1"))), u64(0x3FB9_9999_9999_999A))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("-6.7e1"))), core.bit_pattern(-67.0))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("5e-324"))), u64(1))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("1.7976931348623157e308"))),
+        u64(0x7FEF_FFFF_FFFF_FFFF))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("9007199254740993"))),
+        u64(0x4340_0000_0000_0000))
+    test.expect_equal(core.bit_pattern32(test.expect_some(procitaj32("0.1"))), u32(0x3DCC_CCCD))
+    test.expect_equal(core.bit_pattern32(test.expect_some(procitaj32("16777217"))), u32(0x4B80_0000))
+}
+@test func parsing_handles_overflow_and_underflow() {
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("1e400"))), core.bit_pattern(f64.infinity))
+    test.expect_equal(core.bit_pattern(test.expect_some(procitaj("1e-400"))), u64(0))
+    test.expect_equal(core.bit_pattern32(test.expect_some(procitaj32("1e39"))),
+        core.bit_pattern32(f32.infinity))
+}
+@test func parsing_rejects_invalid_text() {
+    test.expect_none(procitaj(""))
+    test.expect_none(procitaj("abc"))
+    test.expect_none(procitaj("6.7.1"))
+    test.expect_none(procitaj("1e"))
+    test.expect_none(procitaj(" 67"))
+    test.expect_none(procitaj32("--1"))
+}
+@test func shortest_text_round_trips() {
+    test.expect_equal(kratko(67.0), tekst_broja("67.0"))
+    test.expect_equal(kratko(0.1), tekst_broja("0.1"))
+    test.expect_equal(kratko(0.1 + 0.2), tekst_broja("0.30000000000000004"))
+    test.expect_equal(kratko(0.000001), tekst_broja("0.000001"))
+    test.expect_equal(kratko(0.0000001), tekst_broja("1e-7"))
+    test.expect_equal(kratko(1.0e21), tekst_broja("1e21"))
+    test.expect_equal(kratko(1.0e20), tekst_broja("100000000000000000000.0"))
+    test.expect_equal(kratko(core.f64_from_bits(u64(1))), tekst_broja("5e-324"))
+    test.expect_equal(kratko(-0.0), tekst_broja("-0.0"))
+    test.expect_equal(kratko(f32(0.1)), tekst_broja("0.1"))
+    test.expect_equal(kratko(f32(16777216.0)), tekst_broja("16777216.0"))
+}
+@test func sixteen_bit_formats_round_trip() {
+    let izmir: f16 = 0.1
+    let ankara: bf16 = 0.1
+    test.expect_equal(core.bit_pattern_f16(izmir), u16(0x2E66))
+    test.expect_equal(core.bit_pattern_bf16(ankara), u16(0x3DCD))
+    test.expect_equal(core.bit_pattern_f16(core.f16_from_bits(u16(0x7C01))), u16(0x7C01))
+    test.expect_equal(kratko(izmir), tekst_broja("0.1"))
+    test.expect_equal(kratko(ankara), tekst_broja("0.1"))
+    let largest: f16 = 65504
+    test.expect_equal(kratko(largest), tekst_broja("65500.0"))
+    test.expect_equal(kratko(core.f16_from_bits(u16(1))), tekst_broja("6e-8"))
+    test.expect_equal(kratko(core.bf16_from_bits(u16(1))), tekst_broja("9e-41"))
+    test.expect_equal(kratko(core.bf16_from_bits(u16(0x7F7F))), tekst_broja("3.39e38"))
+    let half = test.expect_some(core.parse_float16(core.string_bytes("1.00048828125")))
+    test.expect_equal(core.bit_pattern_f16(half), u16(0x3C00))
+    let above = test.expect_some(core.parse_float16(core.string_bytes("1.000488281250001")))
+    test.expect_equal(core.bit_pattern_f16(above), u16(0x3C01))
+    let brain = test.expect_some(core.parse_b_float16(core.string_bytes("67.25")))
+    test.expect_equal(core.bit_pattern_bf16(brain), u16(0x4286))
+    test.expect_true(core.is_infinite(test.expect_some(core.parse_float16(core.string_bytes("65520")))),
+        "65520 rounds to f16 infinity")
+}

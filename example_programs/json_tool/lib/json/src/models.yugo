@@ -1,0 +1,288 @@
+import core
+import text
+
+// Logical contracts for the executable JSON library. grammar.yugo defines the
+// byte grammar; these models describe results and state changes against it.
+spec model JsonBytes {
+    operation digit(_ byte: u8) -> Bool {
+        return is_decimal(byte)
+    }
+
+    operation hex(_ byte: u8) -> Optional<UInt> {
+        case .none where hex_value(byte) < 0 {}
+        case .some(let value) where hex_value(byte) >= 0 {
+            ensures MathInt(value) == hex_value(byte)
+        }
+    }
+
+    operation scalar_size(_ scalar: UInt) -> Int {
+        return where 1 <= result && result <= 4
+        ensures scalar < 0x80 ==> result == 1
+        ensures 0x80 <= scalar && scalar < 0x800 ==> result == 2
+        ensures 0x800 <= scalar && scalar < 0x10000 ==> result == 3
+        ensures 0x10000 <= scalar ==> result == 4
+    }
+
+    operation hex_character(_ nibble: u8) -> u8
+        requires nibble < 16
+    {
+        return where hex_value(result) == MathInt(nibble)
+        ensures result < b'A' || result > b'F'
+    }
+
+    operation escape(_ byte: u8) -> Escape
+        requires byte < 0x20 || byte == b'"' || byte == b'\\'
+    {
+        return where 2 <= result.count && result.count <= 6
+        ensures result.bytes[0] == b'\\'
+        ensures escape_value(snapshot(result.bytes), 0) == MathInt(byte)
+        ensures escape_length(snapshot(result.bytes), 0) == MathInt(result.count)
+    }
+}
+
+spec refinement JsonByteFunctions: JsonBytes {
+    bind is_digit to digit(byte)
+    bind hex_digit to hex(byte)
+    bind scalar_length to scalar_size(scalar)
+    bind hex_char to hex_character(nibble)
+    bind escape_byte to escape(byte)
+}
+
+// The input is immutable. Every operation accounts for the cursor on success and
+// failure; a scanner may consume a prefix before diagnosing malformed input.
+spec model JsonScanner {
+    state {
+        bytes: Seq<u8>
+        position: MathInt
+    }
+
+    operation whitespace()
+        requires 0 <= before.position && before.position <= before.bytes.count
+    {
+        preserve bytes
+        next position where before.position <= after.position &&
+            after.position <= before.bytes.count
+        ensures forall (i: MathInt) {
+            before.position <= i && i < after.position ==> is_space(before.bytes[i])
+        }
+        ensures after.position == before.bytes.count || !is_space(before.bytes[after.position])
+    }
+
+    operation hex_quad() -> Result<UInt, Diagnostic>
+        requires 0 <= before.position && before.position <= before.bytes.count
+    {
+        preserve bytes
+        next position where before.position <= after.position &&
+            after.position <= before.bytes.count
+        case .ok(let value) where hex4_valid(before.bytes, before.position) {
+            ensures after.position == before.position + 4
+            ensures 0 <= hex_digits(before.bytes, before.position, 4) &&
+                hex_digits(before.bytes, before.position, 4) < 65536
+            ensures MathInt(value) == hex_digits(before.bytes, before.position, 4)
+        }
+        case .err(let problem) where !hex4_valid(before.bytes, before.position) {
+            ensures diagnostic_within(problem, before.bytes.count)
+            ensures problem.code == .invalid_escape
+        }
+    }
+
+    operation escape() -> Result<UInt, Diagnostic>
+        requires 0 <= before.position && before.position < before.bytes.count
+        requires before.bytes[before.position] == b'\\'
+    {
+        preserve bytes
+        next position where before.position <= after.position &&
+            after.position <= before.bytes.count
+        case .ok(let scalar) where escape_value(before.bytes, before.position) >= 0 {
+            ensures is_scalar(escape_value(before.bytes, before.position))
+            ensures MathInt(scalar) == escape_value(before.bytes, before.position)
+            ensures after.position == before.position + escape_length(before.bytes, before.position)
+            ensures before.bytes[after.position - 1] < 0x80
+        }
+        case .err(let problem) where escape_value(before.bytes, before.position) < 0 {
+            ensures diagnostic_within(problem, before.bytes.count)
+            ensures problem.code == .invalid_escape || problem.code == .invalid_surrogate
+        }
+    }
+
+    operation digits() -> Result<(), Diagnostic>
+        requires 0 <= before.position && before.position <= before.bytes.count
+    {
+        preserve bytes
+        case .ok(_) {
+            next position where before.position < after.position &&
+                after.position <= before.bytes.count
+            ensures forall (i: MathInt) {
+                before.position <= i && i < after.position ==> is_decimal(before.bytes[i])
+            }
+            ensures after.position == before.bytes.count ||
+                !is_decimal(before.bytes[after.position])
+        }
+        case .err(let problem) where before.position == before.bytes.count ||
+            !is_decimal(before.bytes[before.position]) {
+            preserve position
+            ensures diagnostic_within(problem, before.bytes.count)
+            ensures problem.code == .invalid_number
+        }
+    }
+
+    operation number() -> Result<(), Diagnostic>
+        requires 0 <= before.position && before.position < before.bytes.count
+    {
+        preserve bytes
+        next position where before.position <= after.position &&
+            after.position <= before.bytes.count
+        case .ok(_) {
+            ensures number_accepted(number_state(before.bytes, before.position, after.position))
+            ensures before.position < after.position &&
+                is_decimal(before.bytes[after.position - 1])
+        }
+        case .err(let problem) {
+            ensures diagnostic_within(problem, before.bytes.count)
+            ensures problem.code == .invalid_number
+        }
+    }
+
+    operation literal(_ spelling: StaticString) -> Result<(), Diagnostic>
+        requires 0 <= before.position && before.position <= before.bytes.count
+    {
+        preserve bytes
+        next position where before.position <= after.position &&
+            after.position <= before.bytes.count &&
+            after.position - before.position <= spelling.count
+        ensures forall (i: MathInt) {
+            0 <= i && i < after.position - before.position ==>
+                before.bytes[before.position + i] == spelling[i]
+        }
+        case .ok(_) {
+            ensures after.position == before.position + spelling.count
+        }
+        case .err(let problem) {
+            ensures after.position - before.position < spelling.count
+            ensures after.position == before.bytes.count ||
+                before.bytes[after.position] != spelling[after.position - before.position]
+            ensures diagnostic_within(problem, before.bytes.count)
+            ensures problem.code == .expected_value
+        }
+    }
+}
+
+spec refinement JsonCursorScanners: JsonScanner {
+    state(_ cursor: Int) {
+        bytes = snapshot(input)
+        position = MathInt(cursor)
+    }
+    bind skip_space to whitespace() state cursor modifies cursor
+    bind hex_quad to hex_quad() state cursor modifies cursor
+    bind escape_scalar to escape() state cursor modifies cursor
+    bind number_digits to digits() state cursor modifies cursor
+    bind number_token to number() state cursor modifies cursor
+    bind literal_token to literal(spelling) state cursor modifies cursor
+}
+
+// Appends are atomic with respect to logical contents. Resource exhaustion is a
+// real outcome, and an over-limit request must fail with the supplied source range.
+spec model JsonTextPool {
+    state { bytes: Seq<u8> }
+
+    operation append(_ value: Seq<u8>, _ limit: Int, _ source: Range) -> Result<(), Diagnostic>
+        requires 0 <= limit
+        requires text.utf8(value)
+    {
+        case .ok(_) {
+            next bytes where after.bytes.count == before.bytes.count + value.count &&
+                after.bytes.count <= MathInt(limit)
+            ensures forall (i: MathInt) {
+                0 <= i && i < before.bytes.count ==>
+                    trigger(core.byte_at(after.bytes, i)) == core.byte_at(before.bytes, i)
+            }
+            ensures forall (i: MathInt) {
+                before.bytes.count <= i && i < after.bytes.count ==>
+                    trigger(core.byte_at(after.bytes, i)) ==
+                    core.byte_at(value, i - before.bytes.count)
+            }
+        }
+        case .err(let problem) {
+            preserve bytes
+            ensures problem.range == source && problem.related == .none
+            ensures (before.bytes.count + value.count > MathInt(limit) &&
+                    problem.code == .text_limit) ||
+                (before.bytes.count + value.count <= MathInt(limit) &&
+                        problem.code == .allocation)
+        }
+    }
+
+    operation append_scalar(_ scalar: UInt, _ limit: Int, _ source: Range)
+        -> Result<(), Diagnostic>
+        requires 0 <= limit && is_scalar(MathInt(scalar))
+    {
+        case .ok(_) {
+            next bytes where after.bytes.count == before.bytes.count +
+                text.encoding_length(MathInt(scalar)) && after.bytes.count <= MathInt(limit)
+            ensures forall (i: MathInt) {
+                0 <= i && i < before.bytes.count ==>
+                    trigger(core.byte_at(after.bytes, i)) == core.byte_at(before.bytes, i)
+            }
+            ensures text.scalar_encoded(after.bytes, before.bytes.count, after.bytes.count)
+            ensures text.encoded_value(after.bytes, before.bytes.count,
+                text.encoding_length(MathInt(scalar))) == MathInt(scalar)
+        }
+        case .err(let problem) {
+            preserve bytes
+            ensures problem.range == source && problem.related == .none
+            ensures (before.bytes.count + text.encoding_length(MathInt(scalar)) > MathInt(limit) &&
+                    problem.code == .text_limit) ||
+                (before.bytes.count + text.encoding_length(MathInt(scalar)) <= MathInt(limit) &&
+                        problem.code == .allocation)
+        }
+    }
+}
+
+spec refinement JsonPoolFunctions: JsonTextPool {
+    state(_ pool: text.MutableString) { bytes = text.string_content(pool) }
+    bind append_text to append(text.content(value), limit, source) state pool modifies pool
+    bind append_scalar to append_scalar(scalar, limit, source) state pool modifies pool
+}
+
+// These are parser resource/arena guarantees, not a complete document grammar.
+// Logical output contains no allocator, capacity, or ownership representation.
+spec model JsonParse {
+    struct Parsed {
+        let nodes: Seq<Node>
+        let bytes: Seq<u8>
+    }
+
+    operation parse(_ input: Seq<u8>, _ limits: Limits) -> Result<Parsed, Diagnostic> {
+        case .ok(let document) {
+            ensures 0 <= limits.input_bytes && 0 <= limits.text_bytes &&
+                0 <= limits.nodes && 0 <= limits.depth
+            ensures input.count <= MathInt(limits.input_bytes)
+            ensures 0 < document.nodes.count && document.nodes.count <= MathInt(limits.nodes)
+            ensures document.bytes.count <= MathInt(limits.text_bytes)
+            ensures text.utf8(document.bytes)
+            ensures arena_ok(document.nodes, input.count)
+        }
+        case .err(let problem) {
+            ensures diagnostic_within(problem, input.count)
+            ensures (limits.input_bytes < 0 || limits.text_bytes < 0 ||
+                    limits.nodes < 0 || limits.depth < 0) ==>
+                problem.code == .invalid_limits && problem.range.start == 0 &&
+                problem.range.end == 0
+        }
+    }
+}
+
+spec func parsed_content(_ outcome: Result<Document, Diagnostic>)
+    -> Result<JsonParse.Parsed, Diagnostic> {
+    switch outcome {
+        case .ok(let document):
+            return .ok(JsonParse.Parsed(nodes: core.contents(storage_of(document).nodes),
+                bytes: text.string_content(storage_of(document).pool)))
+        case .err(let problem):
+            return .err(problem)
+    }
+}
+
+spec refinement JsonParser: JsonParse {
+    bind parse to parse(snapshot(input), limits) returns parsed_content(result)
+}

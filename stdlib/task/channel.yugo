@@ -1,0 +1,158 @@
+import builtin
+import core
+import sync
+
+// Wake all waiters on changes so cancelling one cannot strand a value.
+struct Queue<T: Send> {
+    var items: core.Deque<T>
+    var receivers: core.Deque<core.Waker>
+    var senders: core.Deque<core.Waker>
+    let capacity: Int
+    var closed: Bool
+    var sending: Int
+    var receiving: Int
+}
+func wake_all(_ waiters: inout core.Deque<core.Waker>) {
+    var draining = true
+    while draining {
+        switch waiters.pop_front() {
+        case .some(let waker): waker.wake()
+        case .none: draining = false
+        }
+    }
+}
+
+public struct Sender<T: Send> {
+    let state: sync.Shared<Mutex<Queue<T>>>
+    public func send(_ value: T) -> Sending<T> {
+        return Sending<T>(state: self.state, value: .some(consume value))
+    }
+    public func try_send(_ value: T) -> Result<(), T> {
+        let held = core.lock_mutex(self.state.pointee)
+        if held.pointee.closed || held.pointee.receiving == 0 ||
+            (held.pointee.capacity >= 0 && held.pointee.items.count() >= held.pointee.capacity) {
+            return .err(consume value)
+        }
+        held.pointee.items.push_back(consume value)
+        wake_all(&held.pointee.receivers)
+        return .ok(())
+    }
+    public func clone() -> Sender<T> {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.sending += 1
+        return Sender<T>(state: self.state)
+    }
+    public func close() {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.closed = true
+        wake_all(&held.pointee.receivers)
+        wake_all(&held.pointee.senders)
+    }
+    deinit {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.sending -= 1
+        if held.pointee.sending == 0 {
+            wake_all(&held.pointee.receivers)
+        }
+    }
+}
+public struct Receiver<T: Send>: core.AsyncIterator {
+    public typealias Element = T
+    let state: sync.Shared<Mutex<Queue<T>>>
+    public func recv() -> Receiving<T> {
+        return Receiving<T>(state: self.state)
+    }
+    public unsafe mutating func poll_next(_ context: borrowing core.Context) -> core.AsyncNext<T> {
+        return receive_next<T>(self.state, context)
+    }
+    public func try_recv() -> Optional<T> {
+        let held = core.lock_mutex(self.state.pointee)
+        switch held.pointee.items.pop_front() {
+        case .some(let value):
+            wake_all(&held.pointee.senders)
+            return .some(consume value)
+        case .none: return .none
+        }
+    }
+    public func clone() -> Receiver<T> {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.receiving += 1
+        return Receiver<T>(state: self.state)
+    }
+    deinit {
+        let held = core.lock_mutex(self.state.pointee)
+        held.pointee.receiving -= 1
+        if held.pointee.receiving == 0 {
+            wake_all(&held.pointee.senders)
+        }
+    }
+}
+public struct Sending<T: Send>: core.Future {
+    public typealias Output = Result<(), T>
+    let state: sync.Shared<Mutex<Queue<T>>>
+    var value: Optional<T>
+    public unsafe mutating func poll(
+        _ context: borrowing core.Context
+    ) -> core.Poll<Result<(), T>> {
+        let held = core.lock_mutex(self.state.pointee)
+        let disconnected = held.pointee.closed || held.pointee.receiving == 0
+        if !disconnected && held.pointee.capacity >= 0 &&
+            held.pointee.items.count() >= held.pointee.capacity {
+            held.pointee.senders.push_back(context.waker)
+            return .pending
+        }
+        switch core.replace(&self.value, .none) {
+        case .some(let value):
+            if disconnected {
+                return .ready(.err(consume value))
+            }
+            held.pointee.items.push_back(consume value)
+            wake_all(&held.pointee.receivers)
+            return .ready(.ok(()))
+        case .none: builtin.trap("a completed send was polled again")
+        }
+    }
+}
+public struct Receiving<T: Send>: core.Future {
+    public typealias Output = Optional<T>
+    let state: sync.Shared<Mutex<Queue<T>>>
+    public unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Optional<T>> {
+        switch receive_next<T>(self.state, context) {
+        case .ready(let value): return .ready(.some(consume value))
+        case .pending: return .pending
+        case .done: return .ready(.none)
+        }
+    }
+}
+func receive_next<T: Send>(
+    _ state: borrowing sync.Shared<Mutex<Queue<T>>>, _ context: borrowing core.Context
+) -> core.AsyncNext<T> {
+    let held = core.lock_mutex(state.pointee)
+    switch held.pointee.items.pop_front() {
+    case .some(let value):
+        wake_all(&held.pointee.senders)
+        return .ready(consume value)
+    case .none:
+        if held.pointee.closed || held.pointee.sending == 0 {
+            return .done
+        }
+        held.pointee.receivers.push_back(context.waker)
+        return .pending
+    }
+}
+func open<T: Send>(_ capacity: Int) -> (Sender<T>, Receiver<T>) {
+    let state = sync.shared(core.mutex(Queue<T>(
+        items: core.deque<T>(capacity: 4), receivers: core.deque<core.Waker>(capacity: 2),
+        senders: core.deque<core.Waker>(capacity: 2), capacity: capacity, closed: false,
+        sending: 1, receiving: 1)))
+    return (Sender<T>(state: state), Receiver<T>(state: state))
+}
+public func channel<T: Send>(capacity: Int) -> (Sender<T>, Receiver<T>) {
+    if capacity < 1 {
+        builtin.trap("a bounded channel needs capacity of at least one")
+    }
+    return open<T>(capacity)
+}
+public func unbounded_channel<T: Send>() -> (Sender<T>, Receiver<T>) {
+    return open<T>(-1)
+}

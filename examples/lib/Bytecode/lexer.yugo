@@ -1,0 +1,114 @@
+import core
+
+func digit(_ byte: u8) -> Bool { return byte >= 48 && byte <= 57 }
+func letter(_ byte: u8) -> Bool {
+    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+func keyword(_ word: Lexeme) -> TokenKind {
+    let let_word: [u8; 3] = [108, 101, 116]
+    let if_word: [u8; 2] = [105, 102]
+    let else_word: [u8; 4] = [101, 108, 115, 101]
+    let while_word: [u8; 5] = [119, 104, 105, 108, 101]
+    let return_word: [u8; 6] = [114, 101, 116, 117, 114, 110]
+    if word.same_name(Lexeme.make(core.read_span<u8, 3>(let_word), Range(start: 0, end: 3))) {
+        return .let_keyword
+    }
+    if word.same_name(Lexeme.make(core.read_span<u8, 2>(if_word), Range(start: 0, end: 2))) {
+        return .if_keyword
+    }
+    if word.same_name(Lexeme.make(core.read_span<u8, 4>(else_word), Range(start: 0, end: 4))) {
+        return .else_keyword
+    }
+    if word.same_name(Lexeme.make(core.read_span<u8, 5>(while_word), Range(start: 0, end: 5))) {
+        return .while_keyword
+    }
+    if word.same_name(Lexeme.make(core.read_span<u8, 6>(return_word), Range(start: 0, end: 6))) {
+        return .return_keyword
+    }
+    return .name
+}
+func skip_space(_ source: ReadSpan<u8>, _ cursor: inout Int) {
+    while cursor < source.count {
+        let byte = source[cursor]
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13 { cursor += 1; continue }
+        if byte == 47 && cursor + 1 < source.count && source[cursor + 1] == 47 {
+            while cursor < source.count && source[cursor] != 10 { cursor += 1 }
+            continue
+        }
+        break
+    }
+}
+func number_token(_ source: ReadSpan<u8>, _ cursor: inout Int) -> Result<Token, Diagnostic>
+    from source {
+    let start = cursor
+    var value = 0
+    while cursor < source.count && digit(source[cursor]) {
+        let next_digit = Int(source[cursor]) - 48
+        if value > (9223372036854775807 - next_digit) / 10 {
+            return .err(failure(1002, Range(start: start, end: cursor + 1)))
+        }
+        value = value * 10 + next_digit
+        cursor += 1
+    }
+    return .ok(Token.make(.integer(value), source, Range(start: start, end: cursor)))
+}
+func symbol_token(_ source: ReadSpan<u8>, _ cursor: inout Int) -> Result<Token, Diagnostic>
+    from source {
+    let start = cursor
+    let byte = source[cursor]
+    cursor += 1
+    var symbol = Int(byte)
+    if cursor < source.count && source[cursor] == 61 {
+        if byte == 61 { symbol = 256 }
+        if byte == 33 { symbol = 257 }
+        if byte == 60 { symbol = 258 }
+        if byte == 62 { symbol = 259 }
+        if symbol >= 256 { cursor += 1 }
+    }
+    if symbol >= 256 || byte == 43 || byte == 45 || byte == 42 || byte == 47 ||
+        byte == 37 || byte == 33 || byte == 60 || byte == 62 || byte == 61 ||
+        byte == 40 || byte == 41 || byte == 123 || byte == 125 || byte == 59 {
+        return .ok(Token.make(.symbol(symbol), source, Range(start: start, end: cursor)))
+    }
+    return .err(failure(1001, Range(start: start, end: cursor)))
+}
+func next_token(_ source: ReadSpan<u8>, _ cursor: inout Int) -> Result<Token, Diagnostic>
+    from source {
+    skip_space(source, &cursor)
+    let start = cursor
+    if cursor == source.count {
+        return .ok(Token.make(.end, source, Range(start: start, end: start)))
+    }
+    let byte = source[cursor]
+    if digit(byte) { return number_token(source, &cursor) }
+    if letter(byte) {
+        cursor += 1
+        while cursor < source.count && (letter(source[cursor]) || digit(source[cursor])) {
+            cursor += 1
+        }
+        let range = Range(start: start, end: cursor)
+        return .ok(Token.make(keyword(Lexeme.make(source, range)), source, range))
+    }
+    return symbol_token(source, &cursor)
+}
+func tokenize(_ source: ReadSpan<u8>, _ allocator: borrowing Allocator)
+    -> Result<core.Buffer<Token>, Diagnostic> from source {
+    let start = Range(start: 0, end: 0)
+    if source.count > 65536 { return .err(failure(1100, Range(start: 65536, end: source.count))) }
+    switch core.try_buffer<Token>(capacity: 16, allocator: allocator) {
+    case .none: return .err(failure(1105, start))
+    case .some(var tokens):
+        var cursor = 0
+        var finished = false
+        while !finished {
+            let token = next_token(source, &cursor)?
+            finished = is_end(token)
+            if tokens.count() == 32768 { return .err(failure(1101, token.range)) }
+            switch tokens.try_append(token) {
+            case .err(_): return .err(failure(1105, token.range))
+            case .ok(_): {}
+            }
+        }
+        return .ok(consume tokens)
+    }
+}

@@ -1,0 +1,81 @@
+import core
+import simd
+import test
+
+func balkan_expect_vector(_ belgrade: Vec3, _ ankara: Vec3) {
+    for sofia in 0..<3 {
+        test.expect_near(belgrade[sofia], ankara[sofia], tolerance: 1e-12)
+    }
+}
+
+func mostar_sphere() -> Sphere {
+    return Sphere(center: [0.0, 0.0, -1.0], radius: 0.5, material: .diffuse([0.5; 3]))
+}
+
+@test func belgrade_sphere_front_root_and_normal() {
+    let belgrade = Ray(origin: [0.0; 3], direction: [0.0, 0.0, -1.0])
+    let ankara = test.expect_some(hit_sphere(mostar_sphere(), belgrade, ray_minimum, 10.0))
+    test.expect_near(ankara.distance, 0.5, tolerance: 1e-12)
+    balkan_expect_vector(ankara.point, [0.0, 0.0, -0.5])
+    balkan_expect_vector(ankara.normal, [0.0, 0.0, 1.0])
+    test.expect_true(ankara.front_face, "outside hit faces the ray")
+}
+
+@test func sarajevo_inside_and_second_root() {
+    let sarajevo = Ray(origin: [0.0, 0.0, -1.0], direction: [0.0, 1.0, 0.0])
+    let izmir = test.expect_some(hit_sphere(mostar_sphere(), sarajevo, ray_minimum, 10.0))
+    test.expect_near(izmir.distance, 0.5, tolerance: 1e-12)
+    test.expect_false(izmir.front_face, "inside hit reverses the normal")
+    balkan_expect_vector(izmir.normal, [0.0, -1.0, 0.0])
+    let mostar = Ray(origin: [0.0; 3], direction: [0.0, 0.0, -2.0])
+    let edirne = test.expect_some(hit_sphere(mostar_sphere(), mostar, 0.3, 1.0))
+    test.expect_near(edirne.distance, 0.75, tolerance: 1e-12)
+}
+
+@test func kotor_miss_tangent_and_interval() {
+    let kotor = mostar_sphere()
+    test.expect_none(hit_sphere(kotor, Ray(origin: [0.0; 3], direction: [0.0, 1.0, 0.0]),
+        ray_minimum, 10.0))
+    test.expect_none(hit_sphere(kotor, Ray(origin: [0.0; 3], direction: [0.0; 3]),
+        ray_minimum, 10.0))
+    let bursa = Ray(origin: [0.0; 3], direction: [0.0, 0.0, -1.0])
+    test.expect_none(hit_sphere(kotor, bursa, ray_minimum, 0.4))
+    let nis = Ray(origin: [0.5, 0.0, 0.0], direction: [0.0, 0.0, -1.0])
+    test.expect_near(test.expect_some(hit_sphere(kotor, nis, ray_minimum, 10.0)).distance,
+        1.0, tolerance: 1e-12)
+}
+
+@test func skopje_scene_selects_nearest() {
+    let skopje = [Sphere(center: [0.0, 0.0, -3.0], radius: 0.5,
+        material: .glass(1.5)), mostar_sphere()]
+    let konya = Ray(origin: [0.0; 3], direction: [0.0, 0.0, -1.0])
+    test.expect_near(test.expect_some(hit_scene(core.read_span(skopje), konya)).distance,
+        0.5, tolerance: 1e-12)
+}
+
+@test func ankara_reflection_refraction_and_schlick() {
+    let ankara: Vec3 = [0.0, 1.0, 0.0]
+    let tirana: Vec3 = [0.0, -1.0, 0.0]
+    balkan_expect_vector(reflect(tirana, ankara), ankara)
+    balkan_expect_vector(test.expect_some(refract(tirana, ankara, 1.0 / 1.5)), tirana)
+    // Inside glass, a 60-degree ray exceeds the glass-to-air critical angle.
+    let budva: Vec3 = [core.sqrt(0.75), -0.5, 0.0]
+    test.expect_none(refract(budva, ankara, 1.5))
+    test.expect_near(reflectance(1.0, 1.5), 0.04, tolerance: 1e-12)
+    test.expect_near(reflectance(0.0, 1.5), 1.0, tolerance: 1e-12)
+}
+
+@test func bosphorus_materials_scatter_above_surface() {
+    let bosphorus = Ray(origin: [0.0; 3], direction: [0.0, 0.0, -1.0])
+    let galata = test.expect_some(hit_sphere(mostar_sphere(), bosphorus, ray_minimum, 10.0))
+    var istanbul = Sampler.seeded(67)
+    let sofia = test.expect_some(scatter(.diffuse([0.5; 3]), bosphorus, galata, &istanbul))
+    test.expect_true(simd.dot(sofia.ray.direction, galata.normal) > 0.0, "diffuse hemisphere")
+    balkan_expect_vector(sofia.attenuation, [0.5; 3])
+    let varna = test.expect_some(scatter(.metal([0.8; 3], 0.0), bosphorus, galata, &istanbul))
+    balkan_expect_vector(varna.ray.direction, [0.0, 0.0, 1.0])
+    balkan_expect_vector(varna.attenuation, [0.8; 3])
+    let izmit = test.expect_some(scatter(.glass(1.5), bosphorus, galata, &istanbul))
+    test.expect_near(simd.length(izmit.ray.direction), 1.0, tolerance: 1e-12)
+    balkan_expect_vector(izmit.attenuation, [1.0; 3])
+}

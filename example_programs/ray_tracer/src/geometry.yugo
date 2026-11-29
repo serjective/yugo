@@ -1,0 +1,110 @@
+import core
+import simd
+import math
+
+typealias Vec3 = simd.Vector<f64, 3>
+const ray_minimum: f64 = 0.0001
+
+struct Ray {
+    let origin: Vec3
+    let direction: Vec3
+
+    func at(_ distance: f64) -> Vec3 {
+        return self.origin + self.direction * distance
+    }
+}
+
+struct Sphere {
+    let center: Vec3
+    let radius: f64
+    let material: Material
+}
+
+struct Hit {
+    let distance: f64
+    let point: Vec3
+    let normal: Vec3
+    let front_face: Bool
+    let material: Material
+}
+
+func hit_sphere(_ sphere: Sphere, _ ray: Ray, _ minimum: f64,
+    _ maximum: f64) -> Optional<Hit> {
+    let offset = ray.origin - sphere.center
+    let a = simd.dot(ray.direction, ray.direction)
+    if a <= 0.0 {
+        return .none
+    }
+    let half_b = simd.dot(offset, ray.direction)
+    let c = simd.dot(offset, offset) - sphere.radius * sphere.radius
+    let discriminant = half_b * half_b - a * c
+    if discriminant < 0.0 {
+        return .none
+    }
+    let root = core.sqrt(discriminant)
+    var distance = (-half_b - root) / a
+    if distance < minimum || distance > maximum {
+        distance = (-half_b + root) / a
+        if distance < minimum || distance > maximum {
+            return .none
+        }
+    }
+    let point = ray.at(distance)
+    let outward = (point - sphere.center) / sphere.radius
+    let front = simd.dot(ray.direction, outward) < 0.0
+    let normal = if front { outward } else { -outward }
+    return .some(Hit(distance: distance, point: point, normal: normal,
+        front_face: front, material: sphere.material))
+}
+
+func hit_scene(_ spheres: ReadSpan<Sphere>, _ ray: Ray) -> Optional<Hit> {
+    var closest = f64.infinity
+    var result: Optional<Hit> = .none
+    for sphere in spheres {
+        if let hit = hit_sphere(sphere, ray, ray_minimum, closest) {
+            closest = hit.distance
+            result = .some(hit)
+        }
+    }
+    return result
+}
+
+struct Camera {
+    let origin: Vec3
+    let upper_left: Vec3
+    let horizontal: Vec3
+    let vertical: Vec3
+
+    func ray(_ u: f64, _ v: f64) -> Ray {
+        let target = self.upper_left + self.horizontal * u - self.vertical * v
+        return Ray(origin: self.origin, direction: simd.normalize(target - self.origin))
+    }
+}
+
+func showcase_camera(_ width: Int, _ height: Int) -> Camera {
+    let origin: Vec3 = [3.2, 1.7, 3.8]
+    let target: Vec3 = [0.0, 0.05, -1.0]
+    let up: Vec3 = [0.0, 1.0, 0.0]
+    let backward = simd.normalize(origin - target)
+    let right = simd.normalize(simd.cross(up, backward))
+    let upward = simd.cross(backward, right)
+    let viewport_height = 2.0 * math.tan(35.0 * tau / 720.0)
+    let horizontal = right * (viewport_height * f64(width) / f64(height))
+    let vertical = upward * viewport_height
+    return Camera(origin: origin,
+        upper_left: origin - backward - horizontal * 0.5 + vertical * 0.5,
+        horizontal: horizontal, vertical: vertical)
+}
+
+func showcase_scene() -> [Sphere; 4] {
+    return [
+        Sphere(center: [0.0, -100.5, -1.0], radius: 100.0,
+            material: .diffuse([0.55, 0.55, 0.50])),
+        Sphere(center: [0.0, 0.0, -1.0], radius: 0.5,
+            material: .diffuse([0.65, 0.20, 0.10])),
+        Sphere(center: [1.1, 0.0, -1.0], radius: 0.5,
+            material: .metal([0.85, 0.65, 0.25], 0.12)),
+        Sphere(center: [-1.1, 0.0, -1.0], radius: 0.5,
+            material: .glass(1.5))
+    ]
+}

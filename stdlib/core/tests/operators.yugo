@@ -1,0 +1,105 @@
+import core
+import test
+import text
+
+struct Kompleksni: core.Add, core.Subtract, core.Multiply, core.Negate, core.Equatable, core.Format {
+    let re: Int
+    let im: Int
+    func add(_ other: borrowing Self) -> Self {
+        return Kompleksni(re: self.re + other.re, im: self.im + other.im)
+    }
+    func subtract(_ other: borrowing Self) -> Self {
+        return Kompleksni(re: self.re - other.re, im: self.im - other.im)
+    }
+    func multiply(_ other: borrowing Self) -> Self {
+        return Kompleksni(re: self.re * other.re - self.im * other.im,
+            im: self.re * other.im + self.im * other.re)
+    }
+    func negate() -> Self {
+        return Kompleksni(re: -self.re, im: -self.im)
+    }
+}
+struct Racun: core.Add, core.AddAssign, core.Equatable, core.Format {
+    var dinari: Int
+    func add(_ other: borrowing Self) -> Self {
+        return Racun(dinari: self.dinari + other.dinari)
+    }
+    mutating func add_assign(_ other: borrowing Self) {
+        self.dinari += other.dinari
+    }
+}
+func zbir_operatora<T: core.Add>(_ a: borrowing T, _ b: borrowing T) -> T {
+    return a + b
+}
+func proizvod<T: core.Multiply & core.Subtract>(_ a: borrowing T, _ b: borrowing T) -> T {
+    return a * b - b
+}
+
+@test func user_types_use_operators() {
+    let a = Kompleksni(re: 6, im: 7)
+    let b = Kompleksni(re: 1, im: -1)
+    test.expect_equal(a + b, Kompleksni(re: 7, im: 6))
+    test.expect_equal(a - b, Kompleksni(re: 5, im: 8))
+    test.expect_equal(a * b, Kompleksni(re: 13, im: 1))
+    test.expect_equal(-a, Kompleksni(re: -6, im: -7))
+    test.expect_true(a == a && a != b, "equality through equals")
+}
+@test func built_in_types_conform_to_the_protocols() {
+    test.expect_equal(zbir_operatora(60, 7), 67)
+    test.expect_near(zbir_operatora(6.5, 0.5), 7.0, tolerance: 0.0)
+    test.expect_equal(proizvod(u8(9), u8(7)), u8(56))
+    test.expect_equal(7.add(60), 67)
+    test.expect_equal(70.subtract(3), 67)
+    test.expect_equal(67.multiply(1), 67)
+    test.expect_equal(134.divide(2), 67)
+    test.expect_equal(167.remainder(100), 67)
+    test.expect_equal((-67).negate(), 67)
+}
+@test func generic_code_accepts_user_types() {
+    test.expect_equal(zbir_operatora(Racun(dinari: 60), Racun(dinari: 7)), Racun(dinari: 67))
+    test.expect_equal(proizvod(Kompleksni(re: 2, im: 0), Kompleksni(re: 3, im: 0)),
+        Kompleksni(re: 3, im: 0))
+}
+@test func compound_assignment_updates_in_place() {
+    var racun = Racun(dinari: 60)
+    racun += Racun(dinari: 7)
+    test.expect_equal(racun, Racun(dinari: 67))
+    var kompleksni = Kompleksni(re: 1, im: 1)
+    kompleksni += Kompleksni(re: 1, im: 1)
+    kompleksni *= kompleksni
+    test.expect_equal(kompleksni, Kompleksni(re: 0, im: 8))
+}
+@test func comparisons_use_equatable_and_comparable() {
+    test.expect_true(core.Ordering.less == core.Ordering.less, "Ordering is Equatable")
+    test.expect_true(core.Alignment.left != core.Alignment.right, "Alignment is Equatable")
+    let ankara: StaticString = "Ankara"
+    test.expect_true(ankara < "Antalya" && ankara >= "Ankara", "StaticString is Comparable")
+    let a = test.expect_ok(text.string("Bursa"))
+    let b = test.expect_ok(text.string("Bursa"))
+    test.expect_true(a == b, "text.String is Equatable")
+}
+
+struct Plata: core.MultiplyScalar, core.DivideScalar, core.MultiplyScalarAssign, core.Equatable, core.Format {
+    typealias Scalar = Int
+    var dinari: Int
+    func multiply_scalar(_ scalar: borrowing Int) -> Self { return Plata(dinari: self.dinari * scalar) }
+    func divide_scalar(_ scalar: borrowing Int) -> Self { return Plata(dinari: self.dinari / scalar) }
+    mutating func multiply_scalar_assign(_ scalar: borrowing Int) { self.dinari *= scalar }
+}
+func udvostruci<T: core.MultiplyScalar>(_ value: borrowing T, _ two: borrowing T.Scalar) -> T {
+    return two * value
+}
+@test func scalar_operands_scale_user_types() {
+    let plata = Plata(dinari: 30)
+    test.expect_equal(plata * 2, Plata(dinari: 60))
+    test.expect_equal(2 * plata / 3, Plata(dinari: 20))
+    test.expect_equal(3 * Plata(dinari: 7) * 3, Plata(dinari: 63))
+    test.expect_equal(udvostruci(plata, 2), Plata(dinari: 60))
+}
+@test func scalar_compound_assignment() {
+    var plata = Plata(dinari: 6)
+    plata *= 11
+    plata /= 2
+    plata *= 2
+    test.expect_equal(plata, Plata(dinari: 66))
+}

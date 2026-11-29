@@ -1,0 +1,47 @@
+import bare
+import core
+import mmio
+import test
+
+@test func addresses_offset_and_align() {
+    let fizicka = mmio.PhysAddr(value: 0x4000_0067)
+    test.expect_equal(fizicka.offset(by: 0x100), mmio.PhysAddr(value: 0x4000_0167))
+    test.expect_equal(fizicka.aligned_down(to: 0x1000), mmio.PhysAddr(value: 0x4000_0000))
+    test.expect_equal(fizicka.aligned_up(to: 0x1000), mmio.PhysAddr(value: 0x4000_1000))
+    test.expect_equal(fizicka.aligned_up(to: 1), fizicka)
+    test.expect_true(fizicka.offset(by: 0x19).is_aligned(to: 0x80), "0x4000_0080")
+    test.expect_false(fizicka.is_aligned(to: 2), "odd")
+    test.expect_equal(fizicka.identity_mapped(), mmio.VirtAddr(value: 0x4000_0067))
+    let virtuelna = mmio.VirtAddr(value: 0x67)
+    test.expect_equal(virtuelna.offset(by: 1).aligned_up(to: 16), mmio.VirtAddr(value: 0x70))
+    test.expect_equal(virtuelna.aligned_down(to: 16), mmio.VirtAddr(value: 0x60))
+    test.expect_true(virtuelna.aligned_down(to: 32).is_aligned(to: 32), "aligned")
+    let dma = mmio.DmaAddr(value: 0x8000_0000)
+    test.expect_equal(dma.offset(by: 0x67).aligned_down(to: 0x40), mmio.DmaAddr(value: 0x8000_0040))
+    test.expect_equal(dma.aligned_up(to: 4096), dma)
+    test.expect_true(dma.is_aligned(to: 0x8000_0000), "aligned to its own bit")
+}
+@test func addresses_compare_and_format() {
+    test.expect_less(mmio.PhysAddr(value: 0x43), mmio.PhysAddr(value: 0x67))
+    test.expect_less(mmio.VirtAddr(value: 0x43), mmio.VirtAddr(value: 0x67))
+    test.expect_less(mmio.DmaAddr(value: 0x43), mmio.DmaAddr(value: 0x67))
+    var tekst = bare.FixedString<64>.empty()
+    _ = tekst.write(mmio.PhysAddr(value: 0x4300_0067))
+    _ = tekst.append(" ")
+    _ = tekst.write(mmio.VirtAddr(value: 0))
+    _ = tekst.append(" ")
+    _ = tekst.write(mmio.DmaAddr(value: 0x67))
+    test.expect_true(same_text(tekst.bytes(), core.string_bytes("0x43000067 0x0 0x67")), "hex addresses")
+}
+@test(traps: "mmio address arithmetic leaves the address space") func an_offset_past_the_top_traps() {
+    _ = mmio.PhysAddr(value: u64.max_value - 0x42).offset(by: 0x43)
+}
+@test(traps: "mmio address arithmetic leaves the address space") func aligning_up_past_the_top_traps() {
+    _ = mmio.VirtAddr(value: UInt.max_value - 0x42).aligned_up(to: 0x1000)
+}
+@test(traps: "mmio alignment is not a power of two") func an_alignment_must_be_a_power_of_two() {
+    _ = mmio.DmaAddr(value: 0x67).is_aligned(to: 67)
+}
+@test(traps: "mmio alignment is not a power of two") func zero_is_not_an_alignment() {
+    _ = mmio.PhysAddr(value: 0x67).aligned_down(to: 0)
+}

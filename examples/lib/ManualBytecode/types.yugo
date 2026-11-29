@@ -1,0 +1,76 @@
+unsafe module
+import raw
+
+// Opcodes: push, add, sub, mul, div, dup, load, store, jump, jzero, ret.
+public struct Instruction { public var opcode: Int; public var argument: Int; public let line: Int }
+// Codes: 1 allocation, 2 syntax, 3 invalid operand, 4 invalid program,
+// 5 stack underflow, 6 fuel exhausted, 7 division error, 8 input/size limit.
+public struct Error { public let code: Int; public let line: Int }
+struct Token { let start: Int; let count: Int; let line: Int }
+struct Scanner {
+    let source: raw.Span<u8>
+    var cursor: Int
+    var line: Int
+    mutating func next() -> Optional<Token> {
+        while self.cursor < self.source.count {
+            let byte = self.source.at(self.cursor).pointee
+            if byte == 35 {
+                while self.cursor < self.source.count && self.source.at(self.cursor).pointee != 10 { self.cursor += 1 }
+            } else if byte == 32 || byte == 9 || byte == 13 || byte == 10 {
+                if byte == 10 { self.line += 1 }
+                self.cursor += 1
+            } else {
+                let start = self.cursor
+                while self.cursor < self.source.count {
+                    let current = self.source.at(self.cursor).pointee
+                    if current == 32 || current == 9 || current == 13 || current == 10 || current == 35 { break }
+                    self.cursor += 1
+                }
+                return .some(Token(start: start, count: self.cursor - start, line: self.line))
+            }
+        }
+        return .none
+    }
+}
+func same_name(_ left: Token, _ right: Token, _ source: raw.Span<u8>) -> Bool {
+    if left.count != right.count { return false }
+    for i in 0..<left.count {
+        if source.at(left.start + i).pointee != source.at(right.start + i).pointee { return false }
+    }
+    return true
+}
+func matches(_ token: Token, _ text: StaticString, _ source: raw.Span<u8>) -> Bool {
+    if token.count != raw.string_count(text) { return false }
+    let bytes = raw.string_bytes(text)
+    for i in 0..<token.count {
+        if source.at(token.start + i).pointee != raw.offset_const<u8>(bytes, by: i).pointee { return false }
+    }
+    return true
+}
+func required(_ scanner: inout Scanner) -> Result<Token, Error> {
+    switch scanner.next() {
+    case .none: return .err(Error(code: 2, line: scanner.line))
+    case .some(let token): return .ok(token)
+    }
+}
+func number(_ token: Token, _ source: raw.Span<u8>) -> Result<Int, Error> {
+    var index = 0
+    let negative = source.at(token.start).pointee == 45
+    if negative { index = 1 }
+    if index == token.count { return .err(Error(code: 3, line: token.line)) }
+    var limit = -9223372036854775807
+    if negative { limit = -9223372036854775808 }
+    let cutoff = limit / 10
+    let last = -(limit % 10)
+    var value = 0
+    while index < token.count {
+        let byte = source.at(token.start + index).pointee
+        if byte < 48 || byte > 57 { return .err(Error(code: 3, line: token.line)) }
+        let digit = Int(byte - 48)
+        if value < cutoff || (value == cutoff && digit > last) { return .err(Error(code: 3, line: token.line)) }
+        value = value * 10 - digit
+        index += 1
+    }
+    if negative { return .ok(value) }
+    return .ok(-value)
+}

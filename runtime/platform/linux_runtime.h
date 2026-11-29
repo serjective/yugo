@@ -1,0 +1,60 @@
+#ifndef YUGO_LINUX_RUNTIME_H
+#define YUGO_LINUX_RUNTIME_H
+#include "../platform.h"
+#include "linux_abi.h"
+namespace yugo::rt {
+struct FutexLock {
+    Atomic<uint32_t> state{0}; // 0 unlocked, 1 uncontended, 2 possibly waiting
+    bool try_lock() {
+        uint32_t expected = 0;
+        return state.compare_exchange_strong(expected, 1, acquire);
+    }
+    void lock() {
+        if (try_lock()) {
+            return;
+        }
+        while (state.exchange(2, acquire)) {
+            auto result =
+                linux_abi::call(linux_abi::Futex, linux_abi::address(state.address()), 128, 2);
+            if (result < 0 && result != -4 && result != -11) {
+                fail("futex wait failed");
+            }
+        }
+    }
+    void unlock() {
+        if (state.exchange(0, release) == 2) {
+            linux_abi::call(linux_abi::Futex, linux_abi::address(state.address()), 129, 1);
+        }
+    }
+};
+// The thread record addressed by tpidr_el0 (arm64) or FS (x86-64). YugoThread
+// starts with the same id, self pointer and contextual-effect block.
+struct ThreadIdentity {
+    uint32_t tid = 1;
+    void* identity = this; // FS:8 points back to this record on x86-64.
+    alignas(16) unsigned char context[128]{};
+};
+static_assert(__builtin_offsetof(ThreadIdentity, context) == 16);
+inline unsigned char* thread_identity() {
+    unsigned char* pointer;
+#if defined(__x86_64__)
+    __asm__ volatile("movq %%fs:8, %0" : "=r"(pointer));
+#else
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(pointer));
+#endif
+    return pointer;
+}
+inline uint32_t current_thread_id() {
+    return __atomic_load_n(reinterpret_cast<uint32_t*>(thread_identity()), __ATOMIC_RELAXED);
+}
+inline void initialize_thread(uint32_t* identity) {
+#if defined(__x86_64__)
+    if (linux_abi::call(linux_abi::ArchPrctl, 0x1002, linux_abi::address(identity)) != 0) {
+        fail("thread-local storage initialization failed");
+    }
+#else
+    __asm__ volatile("msr tpidr_el0, %0" : : "r"(identity) : "memory");
+#endif
+}
+}
+#endif

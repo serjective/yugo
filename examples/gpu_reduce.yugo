@@ -1,0 +1,35 @@
+// Sums per group on the GPU: subgroup sums, then group memory and a barrier combine them.
+// gpu.sum does the same over a whole buffer. Run natively, or with `yugoc --interpret` in
+// the GPU simulator; both print the same.
+import gpu
+
+@kernel
+func ankara_group_sums(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ sums: gpu.UnsafeGridWrite<f32>,
+    _ scratch: gpu.GroupWrite<f32, 256>) {
+    let i = Int(t.global_index.value)
+    // Threads past the data add 0 instead of returning: every thread reaches the barrier.
+    var v: f32 = 0.0
+    if i < x.count { v = x[i] }
+    let (total, _) = gpu.group_sum(v, consume scratch, t)
+    if t.local_index.value == 0 { unsafe { sums.write(Int(t.group_position.x), total) } }
+}
+
+func istanbul() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let count = 1000
+    var xs = device.buffer<f32>(count: count)?
+    let w = xs.write()
+    for i in 0..<count { w[i] = f32(i % 67) * 0.5 }
+    var sums = device.buffer<f32>(count: 4)?
+    device.run(ankara_group_sums, grid: (count, 1, 1), group: (256, 1, 1), (xs.read(), sums.write()))?
+    for g in 0..<4 { print(sums.read()[g]) }
+    print(gpu.sum(device, xs.read())?)
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch istanbul() {
+    case .ok(let code): return code
+    case .err(_): return 1
+    }
+}

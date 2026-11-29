@@ -1,0 +1,83 @@
+import core
+import io
+
+@extern("C") unsafe func _yugo_sys_debug_break()
+@extern("C") unsafe func _yugo_sys_trace_mark(_ label: *u8, _ count: Int)
+
+public func breakpoint() {
+    unsafe { _yugo_sys_debug_break() }
+}
+public func trace(_ label: StaticString) {
+    let bytes = core.string_bytes(label)
+    var pointer: *u8 = nil
+    unsafe {
+        if bytes.count != 0 { pointer = &bytes[0] }
+        _yugo_sys_trace_mark(pointer, bytes.count)
+    }
+}
+public func dump<T>(_ value: borrowing T) {
+    var out = io.stderr()
+    dump_value(&out, value)
+    let _ = out.write_literal("\n")
+}
+func dump_value<T>(_ out: inout io.Output, _ value: borrowing T) {
+    const if #is_integer(T) {
+        const if T == u8 || T == u16 || T == u32 || T == UInt {
+            let _ = io.write(&out, UInt(value))
+        } else {
+            let _ = io.write(&out, Int(value))
+        }
+    } else {
+        const if #is_bool(T) {
+            let _ = out.write_bool(value)
+        } else {
+            dump_composite(&out, value)
+        }
+    }
+}
+func dump_composite<T>(_ out: inout io.Output, _ value: borrowing T) {
+    const if T == StaticString {
+        let _ = out.write_literal("\"")
+        let _ = out.write_literal(value)
+        let _ = out.write_literal("\"")
+    } else {
+        const if #is_struct(T) || #is_tuple(T) {
+            dump_fields(&out, value)
+        } else {
+            dump_name<T>(&out)
+        }
+    }
+}
+func dump_fields<T>(_ out: inout io.Output, _ value: borrowing T) {
+    const if #is_tuple(T) {
+        let _ = out.write_literal("(")
+        const for field in 0..<#field_count(T) {
+            const if field > 0 {
+                let _ = out.write_literal(", ")
+            }
+            dump_value(&out, #field(value, field))
+        }
+        let _ = out.write_literal(")")
+    } else {
+        const if #conforms(T, Reflectable) {
+            let _ = out.write_literal(#qualified_type_name(T))
+            let _ = out.write_literal(" { ")
+            const for field in 0..<#field_count(T) {
+                const if field > 0 {
+                    let _ = out.write_literal(", ")
+                }
+                let _ = out.write_literal(#field_name(T, field))
+                let _ = out.write_literal(": ")
+                dump_value(&out, #field(value, field))
+            }
+            let _ = out.write_literal(" }")
+        } else {
+            dump_name<T>(&out)
+        }
+    }
+}
+func dump_name<T>(_ out: inout io.Output) {
+    let _ = out.write_literal("<")
+    let _ = out.write_literal(#qualified_type_name(T))
+    let _ = out.write_literal(">")
+}

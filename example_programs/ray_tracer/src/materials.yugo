@@ -1,0 +1,66 @@
+import core
+import simd
+
+enum Material {
+    case diffuse(Vec3)
+    case metal(Vec3, f64)
+    case glass(f64)
+}
+
+struct Scatter {
+    let ray: Ray
+    let attenuation: Vec3
+}
+
+func reflect(_ direction: Vec3, _ normal: Vec3) -> Vec3 {
+    return direction - normal * (2.0 * simd.dot(direction, normal))
+}
+
+// direction and normal are unit vectors; the normal opposes the incoming ray.
+func refract(_ direction: Vec3, _ normal: Vec3, _ ratio: f64) -> Optional<Vec3> {
+    let cosine = core.min(simd.dot(-direction, normal), 1.0)
+    let perpendicular = (direction + normal * cosine) * ratio
+    let remaining = 1.0 - simd.dot(perpendicular, perpendicular)
+    if remaining < 0.0 {
+        return .none
+    }
+    return .some(perpendicular - normal * core.sqrt(remaining))
+}
+
+func reflectance(_ cosine: f64, _ ratio: f64) -> f64 {
+    let base = (1.0 - ratio) / (1.0 + ratio)
+    let r0 = base * base
+    let x = 1.0 - cosine
+    return r0 + (1.0 - r0) * x * x * x * x * x
+}
+
+func scatter(_ material: Material, _ incoming: Ray, _ hit: Hit,
+    _ sampler: inout Sampler) -> Optional<Scatter> {
+    switch consume material {
+    case .diffuse(let albedo):
+        var direction = hit.normal + sampler.unit_direction()
+        if simd.dot(direction, direction) < 1e-24 {
+            direction = hit.normal
+        }
+        return .some(Scatter(ray: Ray(origin: hit.point, direction: simd.normalize(direction)),
+            attenuation: albedo))
+    case .metal(let albedo, let fuzz):
+        let direction = reflect(incoming.direction, hit.normal) + sampler.unit_direction() * fuzz
+        if simd.dot(direction, hit.normal) <= 0.0 {
+            return .none
+        }
+        return .some(Scatter(ray: Ray(origin: hit.point, direction: simd.normalize(direction)),
+            attenuation: albedo))
+    case .glass(let index):
+        let ratio = if hit.front_face { 1.0 / index } else { index }
+        let cosine = core.min(simd.dot(-incoming.direction, hit.normal), 1.0)
+        var direction = reflect(incoming.direction, hit.normal)
+        if let transmitted = refract(incoming.direction, hit.normal, ratio) {
+            if sampler.uniform() >= reflectance(cosine, ratio) {
+                direction = transmitted
+            }
+        }
+        return .some(Scatter(ray: Ray(origin: hit.point, direction: simd.normalize(direction)),
+            attenuation: [1.0; 3]))
+    }
+}

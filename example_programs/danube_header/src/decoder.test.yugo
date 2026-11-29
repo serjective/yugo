@@ -1,0 +1,82 @@
+import test
+import core
+
+@test func edirne_checks_truncation_before_content() {
+    let edirne: [u8; 4] = [0, 255, 255, 255]
+    var count: u8 = 0
+    while count < 4 {
+        switch decode(edirne, count) {
+        case .truncated: test.expect_true(count < 4, "incomplete header")
+        default: test.fail("short buffers are truncated before reading fields")
+        }
+        count = count + 1
+    }
+    switch decode(edirne, 4) {
+    case .bad_magic: return
+    default: test.fail("bad magic precedes flag validation")
+    }
+}
+
+@test func sofia_checks_every_flag_byte() {
+    var sofia: u16 = 0
+    while sofia < 256 {
+        let bytes: [u8; 4] = [67, u8(sofia), 255, 255]
+        switch decode(bytes, 4) {
+        case .ok(let header):
+            test.expect_true(sofia < 2, "only the urgency bit is defined")
+            test.expect_equal(header.length, 65535)
+            test.expect_equal(header.urgent, sofia == 1)
+        case .bad_flags: test.expect_true(sofia >= 2, "reserved flags are rejected")
+        default: test.fail("a complete header with correct magic has a flag result")
+        }
+        sofia = sofia + 1
+    }
+}
+
+@test func izmir_checks_all_high_bytes_and_length_edges() {
+    var izmir: u16 = 0
+    while izmir < 256 {
+        let bytes: [u8; 4] = [67, 0, u8(izmir), 67]
+        switch decode(bytes, 4) {
+        case .ok(let header):
+            test.expect_equal(header.length, izmir * 256 + 67)
+            test.expect_false(header.urgent, "zero flags")
+        default: test.fail("valid header")
+        }
+        izmir = izmir + 1
+    }
+}
+
+@test func edirne_reads_only_the_header_of_a_span() {
+    let sofia: [u8; 6] = [67, 1, 0, 67, 255, 255]
+    let (header, consumed) = decode_span(core.read_span(sofia))
+    test.expect_equal(consumed, u8(4))
+    switch header {
+    case .ok(let value): test.expect_equal(value.length, u16(67))
+    default: test.fail("header should decode")
+    }
+    let short: [u8; 3] = [67, 1, 67]
+    let (truncated, unchanged) = decode_span(core.read_span(short))
+    test.expect_equal(unchanged, u8(0))
+    switch truncated {
+    case .truncated: {}
+    default: test.fail("short view must be truncated")
+    }
+    let empty: [u8; 0] = []
+    let (missing, unused) = decode_span(core.read_span(empty))
+    test.expect_equal(unused, u8(0))
+    switch missing {
+    case .truncated: return
+    default: test.fail("empty view must be truncated")
+    }
+}
+
+@test func skopje_decodes_a_window_at_a_nonzero_offset() {
+    let sofia: [u8; 6] = [255, 67, 1, 0, 67, 255]
+    let (header, consumed) = decode_window(sofia)
+    test.expect_equal(consumed, u8(4))
+    switch header {
+    case .ok(let value): test.expect_equal(value.length, u16(67))
+    default: test.fail("header should decode from the interior window")
+    }
+}

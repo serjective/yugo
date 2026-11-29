@@ -1,0 +1,36 @@
+{
+  "source": "Python standard-library encodings mapping codecs",
+  "policy": "Strict mappings; undefined bytes are not C1 controls.",
+  "tables": {
+    "iso8859_2": {
+      "codec": "iso8859_2",
+      "decode_sha256": "7905c614ac0a095f61d34ddd4e048bea762d94d9668b20f71e16361962ae04f5",
+      "encode_sha256": "5db0b811868d74762808c91e2614dcb105e1d19e0ac82386eae1047c48cb6771"
+    },
+    "iso8859_9": {
+      "codec": "iso8859_9",
+      "decode_sha256": "bd9555ab8c65243d301a7ce1e497192490b901b950cc561a550cf72770a67372",
+      "encode_sha256": "5ec98d8cceb593168dde35f7e502981631726c5e095b83bcbf4aa07d8635647a"
+    },
+    "windows1250": {
+      "codec": "cp1250",
+      "decode_sha256": "01c69c85ef6f1e389b68d0589cc83743cf78aecde3583409982c5f4eb267cefc",
+      "encode_sha256": "331cce172899c78acd814a800f640b27a536f9a154370bd07e39de138dd1fdc9"
+    },
+    "windows1251": {
+      "codec": "cp1251",
+      "decode_sha256": "9a1b125c494a5410074c8196066788a5ae40b8d8d280711c7aa4368b316d17e6",
+      "encode_sha256": "26c789894dcf641e4bb1733ffc359e4eee65cdf2a48b166387b339c5e23dfb0b"
+    },
+    "windows1252": {
+      "codec": "cp1252",
+      "decode_sha256": "36420b3e71acacd942cf39542880db83f5f2bd156532c36ca1b130f763c8eab4",
+      "encode_sha256": "f6cd2677915acbee5286844867f0641063602dea74cfb0048848484aad05da5c"
+    },
+    "windows1254": {
+      "codec": "cp1254",
+      "decode_sha256": "e9c399f80ab92a8cef974bcd9949fb2a0670a45e0b70f475bba23ada1da4af4c",
+      "encode_sha256": "0c67853cbf7098b80bcfce7fbbd83e4c932ed8da317ccf734eb997cea3986a1c"
+    }
+  }
+}

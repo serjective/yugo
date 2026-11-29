@@ -1,0 +1,313 @@
+import builtin
+import core
+import sync
+import system
+import text
+
+func invalid() -> system.Error { return system.Error(kind: .invalid, native_code: 0) }
+func time_of(_ nanoseconds: Int) -> system.Time {
+    return system.Time(seconds: nanoseconds / 1000000000, nanoseconds: nanoseconds % 1000000000)
+}
+
+public struct FixedClock: system.Clock {
+    public let at: system.Time
+    public func monotonic() -> Result<system.Time, system.Error> { return .ok(self.at) }
+    public func wall() -> Result<system.Time, system.Error> { return .ok(self.at) }
+    public func sleep(seconds: Int, nanoseconds: Int) -> Result<(), system.Error> {
+        return .ok(())
+    }
+    public func share() -> sync.Shared<any system.Clock & Send & Sync> {
+        return sync.Shared<any system.Clock & Send & Sync>(sync.shared(FixedClock(at: self.at)))
+    }
+}
+public struct ManualClock: system.Clock {
+    private let nanoseconds_: sync.Shared<sync.Atomic<Int>>
+    public func advance(seconds: Int, nanoseconds: Int) {
+        _ = self.nanoseconds_.pointee.fetch_add(seconds * 1000000000 + nanoseconds,
+            ordering: .relaxed)
+    }
+    public func monotonic() -> Result<system.Time, system.Error> {
+        return .ok(time_of(self.nanoseconds_.pointee.load(ordering: .relaxed)))
+    }
+    public func wall() -> Result<system.Time, system.Error> { return self.monotonic() }
+    public func sleep(seconds: Int, nanoseconds: Int) -> Result<(), system.Error> {
+        if seconds < 0 || nanoseconds < 0 || nanoseconds >= 1000000000 { return .err(invalid()) }
+        self.advance(seconds: seconds, nanoseconds: nanoseconds)
+        return .ok(())
+    }
+    public func share() -> sync.Shared<any system.Clock & Send & Sync> {
+        return sync.Shared<any system.Clock & Send & Sync>(
+            sync.shared(ManualClock(nanoseconds_: self.nanoseconds_)))
+    }
+}
+public func manual_clock(at: system.Time) -> ManualClock {
+    let start = at.seconds * 1000000000 + at.nanoseconds
+    return ManualClock(nanoseconds_: sync.shared(sync.atomic(start)))
+}
+
+public struct SeededEntropy: system.Entropy {
+    private var state_: UInt
+    mutating func next() -> UInt {
+        self.state_ = self.state_ &+ 0x9E3779B97F4A7C15
+        var z = self.state_
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+    public mutating func fill(_ destination: WriteSpan<u8>) -> Result<(), system.Error> {
+        var index = 0
+        while index < destination.count {
+            var word = self.next()
+            var lane = 0
+            while lane < 8 && index < destination.count {
+                destination[index] = u8(word & 0xFF)
+                word = word >> 8
+                lane += 1
+                index += 1
+            }
+        }
+        return .ok(())
+    }
+    public mutating func split() -> Unique<any system.Entropy & Send> {
+        return Unique<any system.Entropy & Send>(core.unique(SeededEntropy(state_: self.next())))
+    }
+}
+public func seeded_entropy(seed: UInt) -> SeededEntropy { return SeededEntropy(state_: seed) }
+
+func copy_bytes(_ bytes: ReadSpan<u8>) -> sync.Array<u8> {
+    var copy = core.buffer<u8>(capacity: bytes.count)
+    for i in 0..<bytes.count { copy.append(bytes[i]) }
+    return sync.freeze(consume copy)
+}
+func same_bytes(_ left: ReadSpan<u8>, _ right: ReadSpan<u8>) -> Bool {
+    if left.count != right.count { return false }
+    for i in 0..<left.count { if left[i] != right[i] { return false } }
+    return true
+}
+struct VirtualFile: system.FileBackend {
+    mutating func read_vectored(_ buffers: borrowing system.IoSlicesMut, offset: Int) -> Result<Int, system.Error> {
+        var bytes = io_storage(buffers.remaining())?
+        var count = 0
+        if offset == -1 { count = self.read(bytes.mutable_span())? }
+        else { count = self.read_at(bytes.mutable_span(), offset: offset)? }
+        io_scatter(bytes, count: count, into: buffers)?
+        return .ok(count)
+    }
+    mutating func write_vectored(_ buffers: borrowing system.IoSlices, offset: Int) -> Result<Int, system.Error> {
+        let bytes = io_gather(buffers)?
+        if offset == -1 { return self.write(bytes.span()) }
+        return self.write_at(bytes.span(), offset: offset)
+    }
+    let data: sync.Shared<sync.Lock<core.Buffer<u8>>>
+    var position: Int
+    let reading: Bool
+    let writing: Bool
+    let appending: Bool
+    var open: Bool
+    func refused() -> system.Error { return system.Error(kind: .bad_descriptor, native_code: 0) }
+    mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, system.Error> {
+        if !self.open || !self.reading { return .err(self.refused()) }
+        let count = self.data.pointee.with { [d = consume destination, p = self.position] data in
+            var n = data.count() - p
+            if n > d.count { n = d.count }
+            if n < 0 { n = 0 }
+            for i in 0..<n { d[i] = data.at(p + i).pointee }
+            return n
+        }
+        self.position += count
+        return .ok(count)
+    }
+    mutating func write(_ source: ReadSpan<u8>) -> Result<Int, system.Error> {
+        if !self.open || !self.writing { return .err(self.refused()) }
+        if source.count == 0 { return .ok(0) }
+        let end = self.data.pointee.with { [s = source, p = self.position, a = self.appending] data in
+            var at = p
+            if a { at = data.count() }
+            if at > 67108864 || s.count > 67108864 - at { return -1 }
+            if !data.try_reserve(capacity: at + s.count) { return -2 }
+            while data.count() < at { data.append(0) }
+            for i in 0..<s.count {
+                if at + i < data.count() {
+                    data.at_mut(at + i).pointee = s[i]
+                } else {
+                    data.append(s[i])
+                }
+            }
+            return at + s.count
+        }
+        if end == -1 { return .err(system.Error(kind: .resource_exhausted, native_code: 0)) }
+        if end == -2 { return .err(system.Error(kind: .allocation, native_code: 0)) }
+        self.position = end
+        return .ok(source.count)
+    }
+    mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, system.Error> {
+        if !self.open || !self.reading { return .err(self.refused()) }
+        if offset < 0 { return .err(invalid()) }
+        let saved = self.position
+        self.position = offset
+        let result = self.read(consume destination)
+        self.position = saved
+        return result
+    }
+    mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, system.Error> {
+        if !self.open || !self.writing { return .err(self.refused()) }
+        if offset < 0 || self.appending { return .err(invalid()) }
+        let saved = self.position
+        self.position = offset
+        let result = self.write(source)
+        self.position = saved
+        return result
+    }
+    mutating func resize(size: Int) -> Result<(), system.Error> {
+        if !self.open || !self.writing { return .err(self.refused()) }
+        if size < 0 { return .err(invalid()) }
+        if size > 67108864 { return .err(system.Error(kind: .resource_exhausted, native_code: 0)) }
+        return self.data.pointee.with { [size] (data) -> Result<(), system.Error> in
+            if size < data.count() { data.truncate(count: size) }
+            if !data.try_reserve(capacity: size) {
+                return .err(system.Error(kind: .allocation, native_code: 0))
+            }
+            while data.count() < size { data.append(0) }
+            return .ok(())
+        }
+    }
+    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> {
+        if !self.open { return .err(self.refused()) }
+        var base = 0
+        switch origin {
+            case .start: base = 0
+            case .current: base = self.position
+            case .end:
+                base = self.data.pointee.with { [] data in data.count() }
+        }
+        if offset < -base || (offset > 0 && base > 9223372036854775807 - offset) { return .err(invalid()) }
+        self.position = base + offset
+        return .ok(self.position)
+    }
+    func info() -> Result<system.FileInfo, system.Error> {
+        if !self.open { return .err(self.refused()) }
+        let size = self.data.pointee.with { [] data in data.count() }
+        return .ok(system.FileInfo(size: size, modified_seconds: 0, modified_nanoseconds: 0,
+            kind: .regular))
+    }
+    func sync() -> Result<(), system.Error> {
+        if !self.open { return .err(self.refused()) }
+        return .ok(())
+    }
+    mutating func close() -> Result<(), system.Error> {
+        if !self.open { return .err(self.refused()) }
+        self.open = false
+        return .ok(())
+    }
+}
+
+// Recorded exit returns so tests can inspect the code; execution continues afterward.
+public struct RecordedProcess: system.Process {
+    private let process_id_: Int
+    private let code_: sync.Shared<sync.Atomic<Int>>
+    public func id() -> Int { return self.process_id_ }
+    public func exit(_ code: i32) { self.code_.pointee.store(Int(code), ordering: .relaxed) }
+    public func exit_code() -> Optional<i32> {
+        let code = self.code_.pointee.load(ordering: .relaxed)
+        if code == -1 { return .none }
+        return .some(i32(code))
+    }
+    public func share() -> sync.Shared<any system.Process & Send & Sync> {
+        return sync.Shared<any system.Process & Send & Sync>(
+            sync.shared(RecordedProcess(process_id_: self.process_id_, code_: self.code_)))
+    }
+}
+public func recorded_process(id: Int) -> RecordedProcess {
+    return RecordedProcess(process_id_: id, code_: sync.shared(sync.atomic(-1)))
+}
+public struct FixedEnvironment: system.Environment {
+    private let argument_list_: sync.Array<StaticString>
+    private let variable_list_: sync.Array<StaticString>
+    func entries(_ list: borrowing sync.Array<StaticString>, _ allocator: borrowing Allocator)
+        -> Result<core.Array<core.Array<u8>>, system.Error> {
+        let failed = system.Error(kind: .allocation, native_code: 0)
+        switch core.try_buffer<core.Array<u8>>(capacity: list.count(), allocator: allocator) {
+            case .none: return .err(failed)
+            case .some(var entries):
+                for i in 0..<list.count() {
+                    let bytes = core.string_bytes(list.at(i).pointee)
+                    switch core.try_buffer<u8>(capacity: bytes.count, allocator: allocator) {
+                        case .none: return .err(failed)
+                        case .some(var entry):
+                            if !core.try_append_bytes(&entry, bytes) { return .err(failed) }
+                            entries.append(core.freeze(consume entry))
+                    }
+                }
+                return .ok(core.freeze(consume entries))
+        }
+    }
+    public func arguments(allocator: borrowing Allocator)
+        -> Result<core.Array<core.Array<u8>>, system.Error> {
+        return self.entries(self.argument_list_, allocator)
+    }
+    public func variables(allocator: borrowing Allocator)
+        -> Result<core.Array<core.Array<u8>>, system.Error> {
+        return self.entries(self.variable_list_, allocator)
+    }
+    public func share() -> sync.Shared<any system.Environment & Send & Sync> {
+        return sync.Shared<any system.Environment & Send & Sync>(sync.shared(
+            FixedEnvironment(argument_list_: self.argument_list_, variable_list_: self.variable_list_)))
+    }
+}
+public func fixed_environment<const A: Int, const V: Int>(arguments: [StaticString; A],
+    variables: [StaticString; V])
+    -> FixedEnvironment {
+    return FixedEnvironment(argument_list_: sync.array_from(arguments),
+        variable_list_: sync.array_from(variables))
+}
+public struct FixedInput: system.Input {
+    private let data_: StaticString
+    private let cursor_: sync.Shared<sync.Atomic<Int>>
+    public func read(_ destination: WriteSpan<u8>) -> Result<Int, system.Error> {
+        let bytes = core.string_bytes(self.data_)
+        let start = self.cursor_.pointee.fetch_add(destination.count, ordering: .relaxed)
+        if start >= bytes.count { return .ok(0) }
+        var count = bytes.count - start
+        if count > destination.count { count = destination.count }
+        for i in 0..<count { destination[i] = bytes[start + i] }
+        return .ok(count)
+    }
+    public func share() -> sync.Shared<any system.Input & Send & Sync> {
+        return sync.Shared<any system.Input & Send & Sync>(
+            sync.shared(FixedInput(data_: self.data_, cursor_: self.cursor_)))
+    }
+}
+public func fixed_input(_ data: StaticString) -> FixedInput {
+    return FixedInput(data_: data, cursor_: sync.shared(sync.atomic(0)))
+}
+
+struct Capture: core.ConsoleWriter {
+    let output: sync.Shared<sync.Lock<core.Buffer<u8>>>
+    func write(_ stream: core.ConsoleStream, _ bytes: ReadSpan<u8>) {
+        switch stream {
+            case .output:
+                self.output.pointee.with { [b = bytes] data in
+                    for i in 0..<b.count { data.append(b[i]) }
+                }
+            case .error:
+                if bytes.count > 0 {
+                    unsafe { builtin.raw_console_write(2, builtin.raw_span_base<u8>(bytes), bytes.count) }
+                }
+        }
+    }
+}
+public func capture_output<F: ?Owned & CallOnce<() -> Void>>(_ body: F) -> text.String {
+    let output = sync.shared(sync.lock(core.buffer<u8>(capacity: 64)))
+    provide core.Console = core.console(Capture(output: output)) {
+        (consume body)()
+    }
+    let bytes = output.pointee.with { [] data in core.replace(&data, core.buffer<u8>(capacity: 0)) }
+    switch text.from_buffer(consume bytes) {
+        case .err(_): builtin.trap("capture_output: the output is not UTF-8")
+        case .ok(let captured):
+            switch text.share(consume captured) {
+                case .ok(let shared): return shared
+                case .err(_): builtin.trap("capture_output: allocation failed")
+            }
+    }
+}

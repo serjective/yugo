@@ -1,0 +1,206 @@
+import core
+import system
+import text
+import builtin
+
+@inline func decode_input(_ buffer: core.Buffer<u8>) -> Result<text.String, Error> {
+    switch text.from_buffer(consume buffer) {
+    case .err(let failure):
+        let (problem, _) = consume failure
+        return .err(Error(kind: .invalid_utf8, native_code: 0, transferred: 0, offset: problem.offset))
+    case .ok(let decoded):
+        switch text.share(consume decoded) {
+        case .err(_): return .err(error(.allocation))
+        case .ok(let string): return .ok(string)
+        }
+    }
+}
+public struct BufferedReader<R: Reader>: Reader {
+    private var inner_: R
+    private var storage_: core.Buffer<u8>
+    private var start_: Int
+    private var end_: Int
+    func available() -> Int { return self.end_ - self.start_ }
+    mutating func fill() -> Result<(), Error> {
+        if self.start_ != self.end_ { return .ok(()) }
+        let destination = self.storage_.mutable_span()
+        let capacity = destination.count
+        let count = self.inner_.read(consume destination)?
+        if count < 0 || count > capacity { return .err(error(.invalid_count)) }
+        self.start_ = 0
+        self.end_ = count
+        return .ok(())
+    }
+    public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
+        if destination.count == 0 { return .ok(0) }
+        self.fill()?
+        var count = destination.count
+        if count > self.available() { count = self.available() }
+        let source = self.storage_.span()
+        for i in 0..<count { destination[i] = source[self.start_ + i] }
+        self.start_ += count
+        return .ok(count)
+    }
+    public mutating func peek() -> Result<Optional<u8>, Error> {
+        self.fill()?
+        if self.start_ == self.end_ { return .ok(.none) }
+        let data = self.storage_.span()
+        return .ok(.some(data[self.start_]))
+    }
+    mutating func collect(_ limit: Int, _ line: Bool, _ allocator: borrowing Allocator) -> Result<Optional<core.Buffer<u8>>, Error> {
+        if limit < 0 { return .err(error(.limit)) }
+        var initial = limit
+        if initial > 256 { initial = 256 }
+        switch core.try_buffer<u8>(capacity: initial, allocator: allocator) {
+        case .none: return .err(error(.allocation))
+        case .some(var output):
+            var count = 0
+            while true {
+                switch self.fill() {
+                case .err(let failure): return .err(progress(failure, count))
+                case .ok(_): {}
+                }
+                if self.start_ == self.end_ {
+                    if count == 0 && line { return .ok(.none) }
+                    return .ok(.some(consume output))
+                }
+                var stop = self.end_
+                if stop - self.start_ > limit - count { stop = self.start_ + (limit - count) }
+                let data = self.storage_.span()
+                var run = self.start_
+                if line {
+                    var near = stop
+                    if near - run > 16 { near = run + 16 }
+                    while run < near && data[run] != 10 { run += 1 }
+                    if run == near && run < stop {
+                        run = builtin.find_byte(builtin.slice_read<u8>(data, 0, stop), run, 10)
+                    }
+                } else {
+                    run = stop
+                }
+                if run > self.start_ {
+                    if !core.try_append_bytes(&output, builtin.slice_read<u8>(data, self.start_, run - self.start_)) {
+                        return .err(progress(error(.allocation), count))
+                    }
+                    count += run - self.start_
+                    self.start_ = run
+                }
+                if run < stop {
+                    self.start_ += 1
+                    count += 1
+                    let written = output.span()
+                    var keep = written.count
+                    if keep > 0 && written[keep - 1] == 13 { keep -= 1 }
+                    output.truncate(count: keep)
+                    return .ok(.some(consume output))
+                }
+                if stop < self.end_ { return .err(progress(error(.limit), count)) }
+            }
+        }
+    }
+    public mutating func read_all(max_bytes: Int, allocator: borrowing Allocator) -> Result<core.Buffer<u8>, Error> {
+        switch self.collect(max_bytes, false, allocator)? {
+        case .none: builtin.trap("invalid read_all state")
+        case .some(let data): return .ok(consume data)
+        }
+    }
+    public mutating func read_text(max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> {
+        return decode_input(self.read_all(max_bytes: max_bytes, allocator: allocator)?)
+    }
+    public mutating func read_line(max_bytes: Int, allocator: borrowing Allocator) -> Result<Optional<text.String>, Error> {
+        switch self.collect(max_bytes, true, allocator)? {
+        case .none: return .ok(.none)
+        case .some(let data): return .ok(.some(decode_input(consume data)?))
+        }
+    }
+}
+public func buffered_reader<R: Reader>(_ reader: R, capacity: Int, allocator: borrowing Allocator) -> Result<BufferedReader<R>, Error> {
+    if capacity <= 0 { return .err(error(.invalid_count)) }
+    switch core.try_buffer<u8>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(error(.allocation))
+    case .some(var storage):
+        if !core.try_resize_buffer<u8>(&storage, count: capacity, fill: 0) { return .err(error(.allocation)) }
+        return .ok(BufferedReader<R>(inner_: consume reader, storage_: consume storage, start_: 0, end_: 0))
+    }
+}
+
+public struct BufferedWriter<W: Writer>: Writer {
+    private var inner_: W
+    private var storage_: core.Buffer<u8>
+    private let capacity_: Int
+    // Explicit flush is required to observe failures; destruction makes one best effort.
+    deinit { let result = self.flush(); drop(result) }
+    mutating func discard_prefix(_ count: Int) {
+        let data = self.storage_.mutable_span()
+        let remaining = data.count - count
+        for i in 0..<remaining { data[i] = data[i + count] }
+        self.storage_.truncate(count: remaining)
+    }
+    mutating func drain() -> Result<(), Error> {
+        let data = self.storage_.span()
+        var offset = 0
+        var failed = false
+        var failure = error(.no_progress)
+        while offset < data.count && !failed {
+            switch self.inner_.write(builtin.slice_read<u8>(data, offset, data.count - offset)) {
+            case .err(let problem): failure = problem; failed = true
+            case .ok(let count):
+                if count < 0 || count > data.count - offset { failure = error(.invalid_count); failed = true }
+                else if count == 0 { failure = error(.no_progress); failed = true }
+                else { offset += count }
+            }
+        }
+        self.discard_prefix(offset)
+        if failed { return .err(progress(failure, offset)) }
+        return .ok(())
+    }
+    public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
+        if source.count == 0 { return .ok(0) }
+        if self.storage_.count() == self.capacity_ {
+            switch self.drain() { case .err(let failure): return .err(progress(failure, 0)); case .ok(_): {} }
+        }
+        if self.storage_.count() == 0 && source.count > self.capacity_ {
+            // More than the buffer holds: copying it would only split the same write.
+            switch self.inner_.write(source) {
+            case .err(let failure): return .err(progress(failure, 0))
+            case .ok(let count):
+                if count < 0 || count > source.count { return .err(error(.invalid_count)) }
+                return .ok(count)
+            }
+        }
+        var count = self.capacity_ - self.storage_.count()
+        if count > source.count { count = source.count }
+        if !core.try_append_bytes(&self.storage_, builtin.slice_read<u8>(source, 0, count)) { return .err(error(.allocation)) }
+        return .ok(count)
+    }
+    public mutating func flush() -> Result<(), Error> {
+        let count = self.storage_.count()
+        self.drain()?
+        switch self.inner_.flush() {
+        case .ok(_): return .ok(())
+        case .err(let failure): return .err(progress(failure, count))
+        }
+    }
+    public func pending_bytes() -> Int { return self.storage_.count() }
+    public mutating func underlying() -> MutRef<W> from self { return inout self.inner_ }
+}
+public func buffered_writer<W: Writer>(_ writer: W, capacity: Int, allocator: borrowing Allocator) -> Result<BufferedWriter<W>, Error> {
+    if capacity <= 0 { return .err(error(.invalid_count)) }
+    switch core.try_buffer<u8>(capacity: capacity, allocator: allocator) {
+    case .none: return .err(error(.allocation))
+    case .some(let storage): return .ok(BufferedWriter<W>(inner_: consume writer, storage_: consume storage, capacity_: capacity))
+    }
+}
+public func read_file(_ path: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<core.Buffer<u8>, Error> uses system.Files {
+    let file = open(path, mode: .read, allocator: allocator)?
+    var reader = buffered_reader<File>(consume file, capacity: 4096, allocator: allocator)?
+    return reader.read_all(max_bytes: max_bytes, allocator: allocator)
+}
+public func read_text_file(_ path: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> uses system.Files {
+    return decode_input(read_file(path, max_bytes: max_bytes, allocator: allocator)?)
+}
+public func write_file(_ path: text.View, _ data: ReadSpan<u8>, mode: OpenMode, allocator: borrowing Allocator) -> Result<(), Error> uses system.Files {
+    var file = open(path, mode: mode, allocator: allocator)?
+    write_all<File>(&file, data)?
+    return file.close()
+}

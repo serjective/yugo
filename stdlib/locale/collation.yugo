@@ -1,0 +1,326 @@
+import core
+import text
+import unicode
+
+public enum CollationStrength: core.Equatable, core.Format { case primary; case secondary; case tertiary; case quaternary; case identical }
+public enum Alternate: core.Equatable, core.Format { case non_ignorable; case shifted }
+public struct Collator: core.Equatable {
+    private let locale_: Int
+    private let strength_: CollationStrength
+    private let alternate_: Alternate
+    public func key(_ input: text.View, max_bytes: Int, max_input_bytes: Int = 1048576,
+        max_work: Int = 67108864, allocator: borrowing Allocator) -> Result<SortKey, Error> {
+        return collation_key(input, self, max_bytes, max_input_bytes, max_work, allocator)
+    }
+    public func compare(_ left: text.View, _ right: text.View, max_bytes: Int, max_input_bytes: Int = 1048576,
+        max_work: Int = 67108864, allocator: borrowing Allocator) -> Result<core.Ordering, Error> {
+        let a = self.key(left, max_bytes: max_bytes, max_input_bytes: max_input_bytes, max_work: max_work, allocator: allocator)?
+        let b = self.key(right, max_bytes: max_bytes, max_input_bytes: max_input_bytes, max_work: max_work, allocator: allocator)?
+        return a.compare(b)
+    }
+}
+// Untailored DUCET is explicit and independent of the CLDR root locale.
+public func ducet(strength: CollationStrength = .tertiary, alternate: Alternate = .non_ignorable) -> Collator {
+    return Collator(locale_: -1, strength_: strength, alternate_: alternate)
+}
+public struct SortKey {
+    private let collator_: Collator
+    private let bytes_: core.Array<u8>
+    public func bytes() -> ReadSpan<u8> from self { return self.bytes_.span() }
+    public func compare(_ other: borrowing SortKey) -> Result<core.Ordering, Error> {
+        if self.collator_ != other.collator_ { return .err(Error(kind: .invalid_option, offset: 0)) }
+        let order = core.compare_bytes(self.bytes_.span(), other.bytes_.span())
+        return .ok(if order < 0 { .less } else if order > 0 { .greater } else { .equal })
+    }
+}
+struct CollationMatch { let offset: Int; let count: Int; let children: Bool }
+struct CollationScalar { let value: u32; let combining: Int; var used: Bool; var next_group: Int }
+struct CollationWork {
+    var remaining: Int
+    mutating func spend(_ amount: Int) -> Result<(), Error> {
+        if amount > self.remaining { return .err(Error(kind: .limit, offset: 0)) }
+        self.remaining -= amount
+        return .ok(())
+    }
+}
+func collation_table(_ kind: Int, _ count: Int) -> StaticBytes {
+    if kind == 1 { return switch count { case 1: collation_cldr_1(); case 2: collation_cldr_2(); case _: collation_cldr_3() } }
+    if kind == 2 { return switch count { case 1: collation_tr_1(); case 2: collation_tr_2(); case _: collation_tr_3() } }
+    if kind == 3 { return switch count { case 1: collation_sr_latn_1(); case 2: collation_sr_latn_2(); case _: collation_sr_latn_3() } }
+    if kind == 4 { return switch count { case 1: collation_sl_1(); case 2: collation_sl_2(); case _: collation_sl_3() } }
+    if kind == 5 { return switch count { case 1: collation_mk_1(); case 2: collation_mk_2(); case _: collation_mk_3() } }
+    if kind == 6 { return switch count { case 1: collation_sq_1(); case 2: collation_sq_2(); case _: collation_sq_3() } }
+    if kind == 7 { return switch count { case 1: collation_ro_1(); case 2: collation_ro_2(); case _: collation_ro_3() } }
+    return switch count { case 1: collation_ducet_1(); case 2: collation_ducet_2(); case _: collation_ducet_3() }
+}
+func collation_find(_ kind: Int, _ key: [u32; 3], _ count: Int, _ work: inout CollationWork) -> Result<CollationMatch, Error> {
+    let table = collation_table(kind, count)
+    let bytes = core.static_bytes(table)
+    let stride = count * 4 + 5
+    var low = 0
+    var high = bytes.count / stride
+    while low < high {
+        work.spend(1)?
+        let middle = low + (high - low) / 2
+        var comparison = 0
+        for index in 0..<count {
+            let scalar = u32(data_word(bytes, middle * stride + index * 4))
+            if scalar < key[index] { comparison = -1; break }
+            if scalar > key[index] { comparison = 1; break }
+        }
+        if comparison < 0 { low = middle + 1 } else if comparison > 0 { high = middle }
+        else {
+            let position = middle * stride + count * 4
+            let flags = bytes[position + 4]
+            return .ok(CollationMatch(offset: data_word(bytes, position), count: Int(flags & 127), children: (flags & 128) != 0))
+        }
+    }
+    return .ok(CollationMatch(offset: 0, count: 0, children: false))
+}
+func collation_tailoring(_ locale: Int) -> Int {
+    return switch locale {
+        case locale_tr: 2
+        case locale_sr_latn, locale_bs_latn, locale_hr, locale_sr_latn_me: 3
+        case locale_sl: 4
+        case locale_mk: 5
+        case locale_sq: 6
+        case locale_ro: 7
+        case _: 0
+    }
+}
+func collation_cyrillic_first(_ locale: Int) -> Bool {
+    return locale == locale_sr_cyrl || locale == locale_bs_cyrl ||
+        locale == locale_mk || locale == locale_sr_cyrl_me
+}
+func collation_lookup(_ locale: Int, _ key: [u32; 3], _ count: Int, _ work: inout CollationWork) -> Result<CollationMatch, Error> {
+    let suppress = collation_cyrillic_first(locale) && (key[0] == 0x418 || key[0] == 0x438)
+    if suppress && count > 1 {
+        return .ok(CollationMatch(offset: 0, count: 0, children: false))
+    }
+    var result = collation_find(0, key, count, &work)?
+    if locale >= 0 {
+        let cldr = collation_find(1, key, count, &work)?
+        result = CollationMatch(offset: if cldr.count > 0 { cldr.offset } else { result.offset },
+            count: if cldr.count > 0 { cldr.count } else { result.count }, children: cldr.children || result.children)
+    }
+    let tailoring = collation_tailoring(locale)
+    if tailoring != 0 {
+        let tailored = collation_find(tailoring, key, count, &work)?
+        result = CollationMatch(offset: if tailored.count > 0 { tailored.offset } else { result.offset },
+            count: if tailored.count > 0 { tailored.count } else { result.count }, children: tailored.children || result.children)
+    }
+    if suppress {
+        result = CollationMatch(offset: result.offset, count: result.count, children: false)
+    }
+    return .ok(result)
+}
+func reordered_primary(_ primary: Int, _ locale: Int) -> Int {
+    let cyrillic = collation_cyrillic_first(locale)
+    if !cyrillic && collation_tailoring(locale) != 3 { return primary }
+    let destination = if cyrillic { collation_latn_start } else { collation_grek_start }
+    if primary >= collation_cyrl_start && primary < collation_cyrl_end {
+        return destination + primary - collation_cyrl_start
+    }
+    if primary >= destination && primary < collation_cyrl_start {
+        return primary + collation_cyrl_end - collation_cyrl_start
+    }
+    return primary
+}
+func collation_buffer(_ allocator: borrowing Allocator) -> Result<core.Buffer<u8>, Error> {
+    guard case .some(let result) = core.try_buffer<u8>(capacity: 0, allocator: allocator)
+    else { return .err(Error(kind: .allocation, offset: 0)) }
+    return .ok(consume result)
+}
+func append_weight(_ output: inout core.Buffer<u8>, _ weight: Int, _ limit: inout Int) -> Result<(), Error> {
+    if weight == 0 { return .ok(()) }
+    if limit < 4 { return .err(Error(kind: .limit, offset: 0)) }
+    let bytes: [u8; 4] = [u8((weight >> 24) & 255), u8((weight >> 16) & 255), u8((weight >> 8) & 255), u8(weight & 255)]
+    if !core.try_append_bytes(&output, core.read_span(bytes)) { return .err(Error(kind: .allocation, offset: 0)) }
+    limit -= 4
+    return .ok(())
+}
+struct CollationBuilder {
+    var primary: core.Buffer<u8>; var secondary: core.Buffer<u8>
+    var tertiary: core.Buffer<u8>; var quaternary: core.Buffer<u8>
+    var remaining: Int
+    let locale: Int
+    let levels: Int
+    let shifted: Bool
+    var after_variable: Bool
+    mutating func emit(_ primary: Int, _ secondary: Int, _ tertiary: Int) -> Result<(), Error> {
+        let first = if self.locale < 0 { collation_ducet_variable_start } else { collation_cldr_variable_start }
+        let last = if self.locale < 0 { collation_ducet_variable_end } else { collation_cldr_variable_end }
+        if self.shifted && primary >= first && primary <= last {
+            self.after_variable = true
+            if self.levels >= 4 { append_weight(&self.quaternary, primary, &self.remaining)? }
+            return .ok(())
+        }
+        if self.shifted && self.after_variable && primary == 0 { return .ok(()) }
+        if primary != 0 { self.after_variable = false }
+        append_weight(&self.primary, reordered_primary(primary, self.locale), &self.remaining)?
+        if self.levels >= 2 { append_weight(&self.secondary, secondary, &self.remaining)? }
+        if self.levels >= 3 { append_weight(&self.tertiary, tertiary, &self.remaining)? }
+        if self.levels >= 4 && self.shifted && (primary != 0 || secondary != 0 || tertiary != 0) {
+            append_weight(&self.quaternary, 0xFFFFFF, &self.remaining)?
+        }
+        return .ok(())
+    }
+}
+func implicit_elements(_ output: inout CollationBuilder, _ scalar: u32, _ work: inout CollationWork) -> Result<(), Error> {
+    let table = collation_implicit_ranges()
+    let bytes = core.static_bytes(table)
+    var low = 0
+    var high = bytes.count / 16
+    while low < high {
+        work.spend(1)?
+        let middle = low + (high - low) / 2
+        if data_word(bytes, middle * 16 + 4) < Int(scalar) { low = middle + 1 } else { high = middle }
+    }
+    var base = 0xFBC0
+    var origin = 0
+    if low < bytes.count / 16 && data_word(bytes, low * 16) <= Int(scalar) {
+        base = data_word(bytes, low * 16 + 8)
+        origin = data_word(bytes, low * 16 + 12)
+    }
+    let first = if origin != 0 { base } else { base + (Int(scalar) >> 15) }
+    let second = if origin != 0 { (Int(scalar) - origin) | 0x8000 } else { (Int(scalar) & 0x7FFF) | 0x8000 }
+    output.emit(first * 256, 0x20, 2 * 256)?
+    return output.emit(second * 256, 0, 0)
+}
+func collation_elements_for(_ output: inout CollationBuilder, _ values: inout core.Buffer<CollationScalar>,
+    _ work: inout CollationWork) -> Result<(), Error> {
+    let elements = collation_elements()
+    let data = core.static_bytes(elements)
+    var position = 0
+    while position < values.count() {
+        if values[position].used { position += 1; continue }
+        work.spend(1)?
+        var key: [u32; 3] = [0; 3]
+        var best_key: [u32; 3] = [0; 3]
+        var positions: [Int; 3] = [0; 3]
+        var best_count = 1
+        var best_end = position + 1
+        var best = CollationMatch(offset: 0, count: 0, children: false)
+        var cursor = position
+        for length in 1..<4 {
+            while cursor < values.count() && values[cursor].used { cursor += 1 }
+            if cursor == values.count() { break }
+            key[length - 1] = values[cursor].value
+            positions[length - 1] = cursor
+            let match = collation_lookup(output.locale, key, length, &work)?
+            if length == 1 || match.count > 0 {
+                best = match; best_key = key; best_count = length; best_end = cursor + 1
+            }
+            if !match.children { break }
+            cursor += 1
+        }
+        for index in 0..<best_count { values.at_mut(positions[index]).pointee.used = true }
+        cursor = best_end
+        var blocked = 0
+        while best.children && best_count < 3 && cursor < values.count() {
+            work.spend(1)?
+            if values[cursor].used { cursor += 1; continue }
+            let combining = values[cursor].combining
+            if combining == 0 { break }
+            if combining <= blocked { cursor = values[cursor].next_group; continue }
+            best_key[best_count] = values[cursor].value
+            let extended = collation_lookup(output.locale, best_key, best_count + 1, &work)?
+            if extended.count > 0 {
+                best = extended
+                best_count += 1
+                values.at_mut(cursor).pointee.used = true
+                cursor += 1
+            } else {
+                blocked = combining
+                cursor = values[cursor].next_group
+            }
+        }
+        if best.count == 0 { implicit_elements(&output, values[position].value, &work)? }
+        else {
+            work.spend(best.count)?
+            for index in 0..<best.count {
+                let start = (best.offset + index) * 12
+                output.emit(data_word(data, start), data_word(data, start + 4), data_word(data, start + 8))?
+            }
+        }
+        position += 1
+    }
+    return .ok(())
+}
+func collation_scalars(_ normalized: text.View, _ work: inout CollationWork,
+    _ allocator: borrowing Allocator) -> Result<core.Buffer<CollationScalar>, Error> {
+    guard case .some(var values) = core.try_buffer<CollationScalar>(capacity: 0, allocator: allocator)
+    else { return .err(Error(kind: .allocation, offset: 0)) }
+    var position = 0
+    while position < text.byte_count(normalized) {
+        work.spend(1)?
+        let (value, next) = next_scalar(normalized, position)?
+        let scalar = CollationScalar(value: value, combining: case_property(value).combining, used: false, next_group: values.count() + 1)
+        switch values.try_append(scalar) {
+            case .ok(_): {}
+            case .err(_): return .err(Error(kind: .allocation, offset: 0))
+        }
+        position = next
+    }
+    var index = values.count() - 1
+    while index > 0 {
+        if values[index - 1].combining != 0 && values[index - 1].combining == values[index].combining {
+            let end = values[index].next_group
+            values.at_mut(index - 1).pointee.next_group = end
+        }
+        index -= 1
+    }
+    return .ok(consume values)
+}
+func collation_key(_ input: text.View, _ collator: Collator, _ max_bytes: Int, _ max_input: Int,
+    _ max_work: Int, _ allocator: borrowing Allocator) -> Result<SortKey, Error> {
+    if max_bytes < 0 || max_input < 0 || max_work < 0 || text.byte_count(input) > max_input {
+        return .err(Error(kind: .limit, offset: 0))
+    }
+    if text.byte_count(input) > Int.max_value / 4 { return .err(Error(kind: .limit, offset: 0)) }
+    let normalization_limit = text.byte_count(input) * 4
+    var work = CollationWork(remaining: max_work)
+    work.spend(text.byte_count(input))?
+    let normalized = switch unicode.normalize(input, form: .nfd, max_bytes: normalization_limit, allocator: allocator) {
+        case .ok(let value): consume value
+        case .err(let cause): return .err(from_text_error(cause))
+    }
+    var values = collation_scalars(normalized.view(), &work, allocator)?
+    let levels = switch collator.strength_ { case .primary: 1; case .secondary: 2; case .tertiary: 3; case _: 4 }
+    let identical = collator.strength_ == .identical
+    let separators = (levels - 1 + (if identical { 1 } else { 0 })) * 4
+    if max_bytes < separators { return .err(Error(kind: .limit, offset: 0)) }
+    var output = CollationBuilder(primary: collation_buffer(allocator)?, secondary: collation_buffer(allocator)?,
+        tertiary: collation_buffer(allocator)?, quaternary: collation_buffer(allocator)?, remaining: max_bytes - separators,
+        locale: collator.locale_, levels: levels, shifted: collator.alternate_ == .shifted, after_variable: false)
+    collation_elements_for(&output, &values, &work)?
+    var key = collation_buffer(allocator)?
+    let zero: [u8; 4] = [0; 4]
+    if !core.try_append_bytes(&key, output.primary.span()) { return .err(Error(kind: .allocation, offset: 0)) }
+    for level in 2..<(levels + 1) {
+        if !core.try_append_bytes(&key, core.read_span(zero)) { return .err(Error(kind: .allocation, offset: 0)) }
+        let appended = switch level {
+            case 2: core.try_append_bytes(&key, output.secondary.span())
+            case 3: core.try_append_bytes(&key, output.tertiary.span())
+            case _: core.try_append_bytes(&key, output.quaternary.span())
+        }
+        if !appended { return .err(Error(kind: .allocation, offset: 0)) }
+    }
+    if identical {
+        if !core.try_append_bytes(&key, core.read_span(zero)) { return .err(Error(kind: .allocation, offset: 0)) }
+        for index in 0..<values.count() {
+            work.spend(1)?
+            let value = values[index].value
+            let weight = if collator.locale_ >= 0 && value == 0xFFFE { 1 } else { Int(value) + 2 }
+            append_weight(&key, weight, &output.remaining)?
+        }
+    }
+    switch core.try_freeze(consume key) {
+        case .ok(let bytes): return .ok(SortKey(collator_: collator, bytes_: consume bytes))
+        case .err(_): return .err(Error(kind: .allocation, offset: 0))
+    }
+}
+
+func make_collator(_ locale: Int, _ strength: CollationStrength, _ alternate: Alternate) -> Collator {
+    return Collator(locale_: locale, strength_: strength, alternate_: alternate)
+}

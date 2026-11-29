@@ -1,0 +1,42 @@
+[package]
+name = "vardar8"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2
+
+[proof]
+roots = ["vardar8.run67"]
+
+[proof.lean]
+project = "proofs/lean"
+claims = [
+  { theorem = "Instructions:Vardar.adc_refines", goal = "Goals:Vardar.AdcRefines", digest = "728e6f0c3e3d7f388e86ca4a98b405e9558893314d3588a2adcbb6d77b80344f" },
+  { theorem = "Instructions:Vardar.mask_refines", goal = "Goals:Vardar.MaskRefines", digest = "51286c2fb6910bd908cb9880bb5b3d5c5effc70ecefd74f3f8d1b9f3df512e87" },
+  { theorem = "Instructions:Vardar.lsr_refines", goal = "Goals:Vardar.LsrRefines", digest = "2ebe8c50da6e6b26a2fa9cd10a5d5bd6e31d08af8d5db616fef3d2e8e9eb391c" },
+  { theorem = "Instructions:Vardar.mul_refines", goal = "Goals:Vardar.MulRefines", digest = "035dce40b4cb361305cd319c1dd328ae2dd6bdaa512574d088cb34ca15650d97" },
+  { theorem = "Instructions:Vardar.inc_refines", goal = "Goals:Vardar.IncRefines", digest = "3baf6386f19183331fa0c13379405fd125753b0821416b33f99723a974ec909a" },
+  { theorem = "Instructions:Vardar.jmp_refines", goal = "Goals:Vardar.JmpRefines", digest = "fc4d1ef621a7bb117b8f73603a58dbf909bc6abc27e752af72434c71d69bcb28" },
+  { theorem = "Proofs:Vardar.step_refines", goal = "Goals:Vardar.StepRefines", digest = "7e6ebcf2344df5d8f8ac63c1275287c9f183ceab5e7a45e870d50dc5578ec4ed" },
+  { theorem = "Proofs:Vardar.run_refines", goal = "Goals:Vardar.RunRefines", digest = "d1d90e8e9ba99cad687b0f1c9b15b475ceb546e525bc76b3b4cc39c6a748fcae" },
+  { theorem = "BoundedRunner:Vardar.runner_refines", goal = "Goals:Vardar.RunnerRefines", digest = "072d9d9bf55ab78818135d4f326539adc06a9c0539312473f345162da82afe44" },
+  { theorem = "Runner:Vardar.runner_completes", goal = "Goals:Vardar.RunnerCompletes", digest = "67328cf7ebb7a15cbe70214124417f0500c87032dd173b2beb425193bb33ef72" }
+]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+  { theorem = "Proofs:adc_refines", goal = "Goals:adc_refines_goal", digest = "7816b2f6e2c78b3ae9d0f1e4864772e053ef44771b93a8edc05d57b232f284f1" },
+  { theorem = "Proofs:mask_refines", goal = "Goals:mask_refines_goal", digest = "8cbd402d86cf3d07de4e320df7a7434322cb2f817bfbee1b98af6ddf74705db4" },
+  { theorem = "Proofs:lsr_refines", goal = "Goals:lsr_refines_goal", digest = "1e16c15b23ec214d0757145ca106e8d0a92308d492650c05c8de0fc1b028907b" },
+  { theorem = "Proofs:mul_refines", goal = "Goals:mul_refines_goal", digest = "2a30d8f57d7319e8bf2adfcff686c7ba1452605d9acd6acb263f05f0bf3b2b20" },
+  { theorem = "Proofs:inc_refines", goal = "Goals:inc_refines_goal", digest = "59111982323a5c173dfaf4883b9335ae70773a543a4ffbcc9f3adbec8f73fb37" },
+  { theorem = "Proofs:jmp_refines", goal = "Goals:jmp_refines_goal", digest = "301763d2ee7a051fdc80c48eb3f62cf68bcad301edad81cfeb0a26881e1300f0" },
+  { theorem = "Proofs:step_refines", goal = "Goals:step_refines_goal", digest = "42a21b37f652150da4ecc022a97e0ab8e75a28160e2c057c3ef680de36c9d694" },
+  { theorem = "Proofs:run_refines", goal = "Goals:run_refines_goal", digest = "986040281a7290f24c9a194b8323ecfcfa3a47ab9f32ff5f0650324f2977ec5e" },
+  { theorem = "BoundedRunner:runner_refines", goal = "Goals:runner_refines_goal", digest = "a1d7544c3cf3cf5e53cf4a582dccd9926755e156944d9fbadba100d8307ef6f5" },
+  { theorem = "Runner:runner_completes", goal = "Goals:runner_completes_goal", digest = "d1a276e98c3305ce509d18cb25bd7b0fb8c3f08c53dbcd0a2fe08882beea9a77" }
+]

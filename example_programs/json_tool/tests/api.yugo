@@ -1,0 +1,25 @@
+import core
+import io
+import json
+import test
+import text
+
+// This external consumer exercises only the library's public API and effect grant.
+@test func sarajevo_public_library_round_trip() {
+    let sarajevo = test.expect_ok(json.parse(core.string_bytes("{\"İzmir\":[67,-0,1.2300]}"),
+        limits: json.Limits(), allocator: core.system_allocator()))
+    let varna = test.expect_some(test.expect_ok(sarajevo.root().lookup(text.literal("İzmir"))))
+    test.expect_equal(test.expect_ok(varna.count()), 3)
+    var edirne = test.expect_ok(varna.elements())
+    var nis = 0
+    while let sofia = edirne.next() {
+        test.expect_equal(sofia.kind(), json.Kind.number)
+        nis += 1
+    }
+    test.expect_equal(nis, 3)
+    var bursa = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.system_allocator()))
+    test.expect_ok(json.format(sarajevo, to: &bursa, options: json.FormatOptions(compact: true),
+        allocator: core.system_allocator()))
+    test.expect_true(text.equal(test.expect_ok(text.validate(bursa.bytes())),
+        text.literal("{\"İzmir\":[67,-0,1.2300]}")), "lossless public round trip")
+}

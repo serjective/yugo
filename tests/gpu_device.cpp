@@ -1,0 +1,473 @@
+#include "gpu_support.h"
+#include "yugo/driver.h"
+#include "yugo/msl.h"
+#include <sstream>
+
+using namespace yugo;
+using gpu_test::compile_source;
+using gpu_test::find;
+
+namespace {
+std::string kernel_with(const std::string& helpers, const std::string& body) {
+    return "import core\nimport gpu\n" + helpers +
+           "\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ y: "
+           "gpu.GridWrite<f32>) "
+           "{\n" +
+           body + "\n}\nfunc main() {}\n";
+}
+}
+
+TEST_CASE("device code is checked against the GPU profile with its call chain",
+          "[gpu][device][diagnostics]") {
+    struct Case {
+        std::string helpers, body, code, message;
+    };
+    std::vector<Case> cases{
+        {"func budva(_ n: Int) -> Int { var b: core.Buffer<Int> = [1, 2]\n return b.count() + n }",
+         "y.write(t.global_index, f32(budva(67)))", "E0603", "cannot exist on the GPU"},
+        {"func budva() { print(67) }", "budva()", "E0603", "print is not available on the GPU"},
+        {"func budva(_ n: Int) -> Int { if n == 0 { return 67 }\n return budva(n - 1) }",
+         "y.write(t.global_index, f32(budva(3)))", "E0605", "cannot recurse"},
+        {"func budva(_ v: f32) -> f32 { let wide = f64(v)\n return f32(wide * 2.0) }",
+         "y.write(t.global_index, budva(x[0]))", "E0604", "f64 is not available on metal3.1"},
+        {"let ohrid: Int = 67\nfunc budva() -> Int { return ohrid }",
+         "y.write(t.global_index, f32(budva()))", "E0603", "global variables are not available"},
+        {"@extern(\"C\") unsafe func budva_c() -> i32\nfunc budva() -> i32 { unsafe { return "
+         "budva_c() } }",
+         "y.write(t.global_index, f32(budva()))", "E0603", "foreign function"},
+        {"func budva(_ f: (Int) -> Int) -> Int { return f(67) }\nfunc plus(_ v: Int) -> Int { "
+         "return v + 1 }",
+         "y.write(t.global_index, f32(budva(plus)))", "E0603", "function pointers"},
+        {"func budva(_ n: Int) -> Int { become plus(n) }\nfunc plus(_ v: Int) -> Int { "
+         "return v + 1 }",
+         "y.write(t.global_index, f32(budva(67)))", "E0603", "guaranteed tail calls"},
+    };
+    for (const auto& ohrid : cases) {
+        INFO(ohrid.helpers);
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        auto compilation = compile_source(kernel_with(ohrid.helpers, ohrid.body), options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto diagnostic = find(*compilation, ohrid.code);
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message.find(ohrid.message) != std::string::npos);
+        REQUIRE(!diagnostic->labels.empty());
+        CHECK(diagnostic->labels.back().message == "reached from kernel Main.kotor");
+        CHECK(compilation->sources.text(diagnostic->labels.back().span) == "kotor");
+    }
+}
+
+TEST_CASE("entry points get stable symbols and a binding model", "[gpu][device]") {
+    mir::Module module;
+    for (const char* name : {"Main.izmir", "Main.izmir<f32>", "Main_izmir_f32_", "Main.pec"}) {
+        mir::Entry entry;
+        entry.name = name;
+        module.entries.push_back(entry);
+    }
+    auto symbols = device::entry_symbols(module);
+    REQUIRE(symbols.size() == 4);
+    CHECK(symbols[0] == "yugo_kernel_Main_izmir");
+    CHECK(symbols[1] == "yugo_kernel_Main_izmir_f32_");
+    CHECK(symbols[2] == "yugo_kernel_Main_izmir_f32__2");
+    CHECK(symbols[3] == "yugo_kernel_Main_pec");
+    auto c =
+        compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ scale: f32, "
+                       "_ x: ReadSpan<f32>, _ y: gpu.GridWrite<u16>, _ g: gpu.GroupWrite<f32, "
+                       "64>) {\n    y.write(t.global_index, u16(x[0] * scale))\n}\nfunc main() "
+                       "{}\n");
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    REQUIRE(c->device);
+    auto entries = device::reflect(c->module, *c->device);
+    REQUIRE(entries.size() == 1);
+    const auto& entry = entries[0];
+    CHECK(entry.symbol == c->device->symbols[0]);
+    // (f32, ReadSpan<f32>, WriteSpan<u16>), placed by alignment: the spans at 0 and 16, the
+    // f32 at 32, then tail padding to 40.
+    CHECK(entry.argument_size == 40);
+    CHECK(entry.argument_alignment == 8);
+    REQUIRE(entry.resources.size() == 2);
+    CHECK(entry.resources[0].offset == 0);
+    CHECK(entry.resources[0].element_size == 4);
+    CHECK_FALSE(entry.resources[0].writable);
+    CHECK(entry.resources[1].offset == 16);
+    CHECK(entry.resources[1].element_size == 2);
+    CHECK(entry.resources[1].writable);
+    CHECK(entry.group_capacity == 64);
+    CHECK_FALSE(entry.full_subgroups);
+}
+
+TEST_CASE("GPU vectors hold 2 to 4 lanes", "[gpu][device][vector][diagnostics]") {
+    // Metal's vector types end at 4 lanes; 8- and 16-lane vectors stay on the CPU.
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto compilation = compile_source(kernel_with("import simd\nfunc budva(_ x: f32) -> f32 {\n"
+                                                  "    let v = simd.Vector<f32, 8>(lanes: [x; 8])\n"
+                                                  "    return v.lanes[7]\n}",
+                                                  "y.write(t.global_index, budva(x[0]))"),
+                                      options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    auto diagnostic = find(*compilation, "E0604");
+    REQUIRE(diagnostic);
+    CHECK(diagnostic->message ==
+          "'simd.Vector<f32, 8>' is not available on metal3.1: GPU vectors hold 2 to 4 lanes");
+    CHECK(compilation->sources.text(diagnostic->span) ==
+          "let v = simd.Vector<f32, 8>(lanes: [x; 8])");
+    CHECK(diagnostic->labels.back().message == "reached from kernel Main.kotor");
+    REQUIRE(diagnostic->notes.size() == 1);
+    CHECK(diagnostic->notes[0] == "use vectors of at most 4 lanes, or an array, in device code");
+    auto wide = compile_source("import gpu\nimport simd\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, "
+                               "_ x: ReadSpan<simd.Vector<u8, 16>>, _ y: "
+                               "gpu.GridWrite<simd.Vector<u8, 4>>) {}\nfunc main() {}\n",
+                               options);
+    auto parameter = find(*wide, "E0604");
+    REQUIRE(parameter);
+    CHECK(parameter->message.starts_with("'simd.Vector<u8, 16>' is not available"));
+    CHECK(wide->diagnostics.all().size() == 1);
+}
+
+TEST_CASE("call chains name every call from the kernel", "[gpu][device][diagnostics]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto compilation = compile_source(
+        kernel_with("func izmir() { print(67) }\nfunc edirne() { izmir() }\nfunc bursa() { "
+                    "edirne() }",
+                    "bursa()"),
+        options);
+    auto diagnostic = find(*compilation, "E0603");
+    REQUIRE(diagnostic);
+    REQUIRE(diagnostic->labels.size() == 4);
+    CHECK(diagnostic->labels[0].message == "called from Main.edirne");
+    CHECK(diagnostic->labels[1].message == "called from Main.bursa");
+    CHECK(diagnostic->labels[2].message == "called from Main.kotor");
+    CHECK(compilation->sources.text(diagnostic->labels[2].span) == "bursa()");
+}
+
+TEST_CASE("without a GPU target only target-independent rules apply", "[gpu][device]") {
+    CompileOptions options;
+    options.target.triple = "arm64-linux";
+    auto compilation =
+        compile_source(kernel_with("func budva(_ v: f32) -> f32 { return f32(f64(v) * 2.0) }",
+                                   "y.write(t.global_index, budva(x[0]))"),
+                       options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    CHECK(compilation->ok());
+    CHECK(compilation->module.devices.empty());
+    REQUIRE(compilation->device);
+}
+
+TEST_CASE("address spaces specialize helpers and reject mixed pointers", "[gpu][device]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto valid = compile_source(
+        kernel_with("func first(_ s: ReadSpan<f32>) -> f32 { return s[0] }",
+                    "let local: [f32; 2] = [1.0, 2.0]\n"
+                    "y.write(t.global_index, first(core.read_span(local)) + first(x))"),
+        options);
+    INFO(valid->diagnostics.render_text(valid->sources));
+    REQUIRE(valid->ok());
+    REQUIRE(valid->device);
+    size_t first = 0;
+    for (const auto& instance : valid->device->instances) {
+        first += valid->module.functions[instance.function.value].name == "Main.first";
+    }
+    CHECK(first == 2);
+    auto source = msl::emit(valid->module, *valid->device, valid->sources).source;
+    CHECK(source.find("device const float* ptr;") != std::string::npos);
+    CHECK(source.find("thread const float* ptr;") != std::string::npos);
+    auto mixed = compile_source(
+        kernel_with("func pick(_ a: ReadSpan<f32>, _ b: ReadSpan<f32>, _ first: Bool) -> "
+                    "ReadSpan<f32> from (a, b) {\n if first { return a }\n return b }",
+                    "let local: [f32; 2] = [1.0, 2.0]\n"
+                    "let s = pick(core.read_span(local), x, t.global_index.value == 0)\n"
+                    "y.write(t.global_index, s[0])"),
+        options);
+    auto conflict = find(*mixed, "E0606");
+    INFO(mixed->diagnostics.render_text(mixed->sources));
+    REQUIRE(conflict);
+    CHECK(conflict->message.find("both GPU buffer memory and a thread's own memory") !=
+          std::string::npos);
+    REQUIRE(conflict->labels.size() == 1);
+    CHECK(conflict->labels[0].message == "points into a thread's own memory here");
+}
+
+TEST_CASE("GPU atomics are checked for their element, operation and memory",
+          "[gpu][device][diagnostics]") {
+    struct Case {
+        std::string helpers, body, code, message;
+    };
+    std::vector<Case> cases{
+        {"", "let _ = a.fetch_min(0, 1.5)", "E0604",
+         "atomic minimum of f32 is not available on metal3.1"},
+        {"", "let _ = a.fetch_and(0, 1.5)", "E0603", "atomic and needs integer elements"},
+        {"func budva() -> i32 {\n var local: i32 = 0\n unsafe {\n let p: *mut i32 = &local\n "
+         "return builtin.raw_gpu_atomic<i32>(0, p, 67) } }",
+         "let _ = budva()", "E0603", "need GPU buffer or group memory, not a thread's own memory"},
+        {"func budva(_ p: *mut i64) -> i64 {\n unsafe { return builtin.raw_gpu_atomic<i64>(0, p, "
+         "67) "
+         "} }",
+         "var v: i64 = 0\nunsafe { let _ = budva(&v) }", "E0604",
+         "64-bit atomics are not available on metal3.1"},
+        {"func budva(_ p: *mut u32, _ kind: u32) -> u32 {\n unsafe { return "
+         "builtin.raw_gpu_atomic<u32>(kind, p, 67) } }",
+         "var v: u32 = 0\nlet kind: u32 = if b.count() == 0 { 1 } else { 2 }\nunsafe { let _ = "
+         "budva(&v, kind) }",
+         "E0603", "operation must be a literal code"},
+    };
+    for (const auto& ohrid : cases) {
+        INFO(ohrid.helpers << ohrid.body);
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        auto compilation = compile_source(
+            "import builtin\nimport gpu\n" + ohrid.helpers +
+                "\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ a: gpu.AtomicSpan<f32>, _ b: "
+                "gpu.AtomicSpan<u32>) {\n" +
+                ohrid.body + "\n}\nfunc main() {}\n",
+            options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto diagnostic = find(*compilation, ohrid.code);
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message.find(ohrid.message) != std::string::npos);
+        REQUIRE(!diagnostic->labels.empty());
+        CHECK(diagnostic->labels.back().message == "reached from kernel Main.kotor");
+    }
+}
+
+TEST_CASE("GPU atomics emit relaxed MSL atomics in their address space", "[gpu][device]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto compilation = compile_source(std::string(gpu_test::atomics_program) + "func main() {}\n",
+                                      options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    auto source = msl::emit(compilation->module, *compilation->device, compilation->sources).source;
+    CHECK(source.find("atomic_fetch_add_explicit((device atomic_uint*)") != std::string::npos);
+    CHECK(source.find("atomic_fetch_sub_explicit((device atomic_float*)") != std::string::npos);
+    CHECK(source.find("yugo_compare_exchange((device atomic_int*)") != std::string::npos);
+    CHECK(source.find("memory_order_relaxed") != std::string::npos);
+    CHECK(source.find("[[thread_index_in_threadgroup]]") != std::string::npos);
+}
+
+TEST_CASE("group memory is checked against the GPU target", "[gpu][device][group][diagnostics]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto large = compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ a: "
+                                "gpu.GroupWrite<u32, 4096>, _ b: gpu.GroupAtomics<u32, 4097>) "
+                                "{}\nfunc main() {}\n",
+                                options);
+    auto size = find(*large, "E0604");
+    REQUIRE(size);
+    CHECK(size->message == "kernel Main.kotor needs 32772 bytes of group memory; metal3.1 has 32768");
+    CHECK(large->sources.text(size->span) == "kotor");
+    // Metal has f32 atomics only in GPU buffers.
+    auto floats = compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ a: "
+                                 "gpu.GroupAtomics<f32, 64>) {\n let _ = a.fetch_add(0, 1.5)\n}\n"
+                                 "func main() {}\n",
+                                 options);
+    auto group_float = find(*floats, "E0604");
+    REQUIRE(group_float);
+    CHECK(group_float->message == "f32 atomics in group memory are not available on metal3.1");
+    CHECK(group_float->labels.back().message == "reached from kernel Main.kotor");
+    auto mixed = compile_source(
+        "import core\nimport gpu\nfunc pick(_ a: ReadSpan<f32>, _ b: ReadSpan<f32>, _ first: Bool) "
+        "-> ReadSpan<f32> from (a, b) {\n if first { return a }\n return b }\n@kernel\nfunc "
+        "kotor(_ t: gpu.ThreadInfo, _ y: gpu.GridWrite<f32>, _ s: gpu.GroupWrite<f32, 64>) {\n"
+        "let r = gpu.barrier(consume s)\nlet local: [f32; 2] = [1.0, 2.0]\nlet v = "
+        "pick(core.read_span(local), r.span(), t.global_index.value == 0)\ny.write(t.global_index, "
+        "v[0])\n}\nfunc main() {}\n",
+        options);
+    INFO(mixed->diagnostics.render_text(mixed->sources));
+    auto conflict = find(*mixed, "E0606");
+    REQUIRE(conflict);
+    CHECK(conflict->message.find("both group memory and a thread's own memory") !=
+          std::string::npos);
+}
+
+TEST_CASE("one helper specializes for thread, buffer and group memory",
+          "[gpu][device][group]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto compilation = compile_source(R"(import core
+import gpu
+func first(_ s: ReadSpan<f32>) -> f32 { return s[0] }
+@kernel
+func kotor(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ y: gpu.GridWrite<f32>,
+           _ scratch: gpu.GroupWrite<f32, 64>) {
+    let local: [f32; 2] = [1.0, 2.0]
+    scratch.write(t.local_index, x[0])
+    let r = gpu.barrier(consume scratch)
+    y.write(t.global_index, first(core.read_span(local)) + first(x) + first(r.span()))
+}
+func main() {}
+)",
+                                      options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    size_t instances = 0;
+    for (const auto& instance : compilation->device->instances) {
+        instances += compilation->module.functions[instance.function.value].name == "Main.first";
+    }
+    CHECK(instances == 3);
+    auto source = msl::emit(compilation->module, *compilation->device, compilation->sources).source;
+    CHECK(source.find("threadgroup const float* ptr;") != std::string::npos);
+    CHECK(source.find("device const float* ptr;") != std::string::npos);
+    CHECK(source.find("thread const float* ptr;") != std::string::npos);
+}
+
+TEST_CASE("group memory emits zeroed threadgroup arrays and barriers", "[gpu][device][group]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto compilation = compile_source(std::string(gpu_test::group_program) + "func main() {}\n",
+                                      options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    auto source = msl::emit(compilation->module, *compilation->device, compilation->sources).source;
+    CHECK(source.find("threadgroup uint yugo_g2[64];") != std::string::npos);
+    CHECK(source.find("for (uint e = yugo_index; e < 64u; e += yugo_extent.x * yugo_extent.y * "
+                      "yugo_extent.z) { yugo_g2[e] = {}; }") != std::string::npos);
+    CHECK(source.find("threadgroup_barrier(mem_flags::mem_threadgroup);") != std::string::npos);
+    CHECK(source.find("atomic_fetch_add_explicit((threadgroup atomic_uint*)") != std::string::npos);
+}
+
+TEST_CASE("subgroup operations are checked for their values and the GPU",
+          "[gpu][device][subgroup][diagnostics]") {
+    auto source =
+        std::string("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ y: "
+                    "gpu.GridWrite<u32>) {\n let all = gpu.subgroup_sum(t.subgroup_lane == "
+                    "0)\n let v: u32 = if all { 1 } else { 0 }\n y.write(t.global_index, v)\n}"
+                    "\nfunc main() {}\n");
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    auto boolean = compile_source(source, options);
+    auto diagnostic = find(*boolean, "E0603");
+    REQUIRE(diagnostic);
+    CHECK(diagnostic->message == "subgroup sum takes i32, u32 or f32 values, not 'Bool'");
+    CHECK(diagnostic->labels.back().message == "reached from kernel Main.kotor");
+    // Vulkan's subgroup width varies by device.
+    CompileOptions vulkan;
+    vulkan.target.triple = "arm64-linux";
+    vulkan.devices.push_back(DeviceTarget("vulkan1.3"));
+    auto varying = compile_source(
+        "import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ y: gpu.GridWrite<u32>) {\n "
+        "y.write(t.global_index, gpu.subgroup_sum(t.subgroup_lane))\n}\nfunc main() {}\n",
+        vulkan);
+    INFO(varying->diagnostics.render_text(varying->sources));
+    auto width = find(*varying, "E0604");
+    REQUIRE(width);
+    CHECK(width->message == "subgroup operations need a fixed subgroup width; vulkan1.3's varies");
+}
+
+TEST_CASE("structured control flow nests blocks and loops", "[gpu][device][structure]") {
+    using K = device::Structured::Kind;
+    auto function = [](std::vector<std::pair<mir::TermKind, std::pair<uint32_t, uint32_t>>> edges) {
+        mir::Function result;
+        result.blocks.resize(edges.size() + 1);
+        for (size_t b = 0; b < edges.size(); ++b) {
+            auto& terminator = result.blocks[b + 1].terminator;
+            terminator.kind = edges[b].first;
+            terminator.first = mir::BlockId{edges[b].second.first};
+            terminator.second = mir::BlockId{edges[b].second.second};
+        }
+        return result;
+    };
+    auto diamond = function({{mir::TermKind::Branch, {2, 3}},
+                             {mir::TermKind::Jump, {4, 0}},
+                             {mir::TermKind::Jump, {4, 0}},
+                             {mir::TermKind::Return, {0, 0}}});
+    std::string error;
+    auto tree = device::structure(diamond, error);
+    REQUIRE(error.empty());
+    REQUIRE(tree.body.size() == 3);
+    CHECK(tree.body[0].kind == K::Block);
+    CHECK(tree.body[1].kind == K::Code);
+    CHECK(tree.body[1].block.value == 4);
+    REQUIRE(tree.body[0].body.size() == 2);
+    const auto& choice = tree.body[0].body[1];
+    CHECK(choice.kind == K::If);
+    CHECK(choice.body.back().kind == K::Break);
+    CHECK(choice.body.back().depth == 0);
+    auto loop = function({{mir::TermKind::Jump, {2, 0}},
+                          {mir::TermKind::Branch, {3, 4}},
+                          {mir::TermKind::Jump, {2, 0}},
+                          {mir::TermKind::Return, {0, 0}}});
+    tree = device::structure(loop, error);
+    REQUIRE(error.empty());
+    REQUIRE(tree.body.size() == 2);
+    CHECK(tree.body[1].kind == K::Loop);
+    auto tangled = function({{mir::TermKind::Branch, {2, 3}},
+                             {mir::TermKind::Jump, {3, 0}},
+                             {mir::TermKind::Jump, {2, 0}}});
+    tree = device::structure(tangled, error);
+    CHECK(error.find("irreducible control flow") != std::string::npos);
+}
+
+TEST_CASE("--emit-msl needs kernels and a Metal target", "[gpu][device][diagnostics]") {
+    TempDirectory sarajevo;
+    auto plain = sarajevo.path() / "plain.yugo";
+    auto kernel = sarajevo.path() / "kernel.yugo";
+    std::string error;
+    REQUIRE(write_file(plain, "func main() {}", error));
+    REQUIRE(write_file(
+        kernel, "import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo) {}\nfunc main() {}", error));
+    auto run = [&](std::vector<std::string> arguments) {
+        std::ostringstream out, err;
+        auto code = run_driver(arguments, out, err);
+        return std::make_pair(code, err.str());
+    };
+    auto [none, none_text] = run({"--emit-msl", plain.string()});
+    CHECK(none == 1);
+    CHECK(none_text.find("needs a program with GPU entry points") != std::string::npos);
+    auto [cuda, cuda_text] = run({"--emit-msl", "--gpu-target=sm_90", kernel.string()});
+    CHECK(cuda == 1);
+    CHECK(cuda_text.find("needs a Metal GPU target") != std::string::npos);
+    auto [metal, metal_text] = run({"--emit-msl", "--target=arm64-macos", kernel.string()});
+    INFO(metal_text);
+    CHECK(metal == 0);
+}
+
+TEST_CASE("16-bit floats need the device's support", "[gpu][device][diagnostics][f16]") {
+    for (std::string type : {"f16", "bf16"}) {
+        CompileOptions vulkan;
+        vulkan.target.triple = "arm64-linux";
+        vulkan.devices.push_back(DeviceTarget("vulkan1.3"));
+        auto missing =
+            compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: "
+                           "ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {\n    let izmir = " +
+                               type +
+                               "(x[0])\n    y.write(t.global_index, f32(izmir))\n}\n"
+                               "func main() {}\n",
+                           vulkan);
+        INFO(missing->diagnostics.render_text(missing->sources));
+        auto unavailable = find(*missing, "E0604");
+        REQUIRE(unavailable);
+        CHECK(unavailable->message == type + " is not available on vulkan1.3");
+        CHECK(missing->sources.text(unavailable->span) == "let izmir = " + type + "(x[0])");
+        REQUIRE(unavailable->notes.size() == 1);
+        CHECK(unavailable->notes[0].find("no 16-bit float arithmetic") != std::string::npos);
+        CompileOptions metal;
+        metal.target.triple = "arm64-macos";
+        auto subgroup =
+            compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: ReadSpan<" +
+                               type + ">, _ y: gpu.GridWrite<" + type +
+                               ">) {\n    y.write(t.global_index, gpu.subgroup_sum(x[0]))\n}\nfunc "
+                               "main() {}\n",
+                           metal);
+        INFO(subgroup->diagnostics.render_text(subgroup->sources));
+        auto sum = find(*subgroup, "E0603");
+        REQUIRE(sum);
+        CHECK(sum->message == "subgroup sums of '" + type + "' values would round at every step");
+        REQUIRE(sum->notes.size() == 1);
+        CHECK(sum->notes[0].starts_with("widen to f32 first"));
+        auto moved = compile_source(
+            "import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: ReadSpan<" + type +
+                ">, _ y: gpu.GridWrite<" + type +
+                ">) {\n    let v = gpu.subgroup_max(x[0])\n    let w = gpu.subgroup_shuffle_xor(v, "
+                "mask: 3)\n    y.write(t.global_index, gpu.subgroup_broadcast(gpu.subgroup_min(w), "
+                "lane: 1))\n}\nfunc main() {}\n",
+            metal);
+        INFO(moved->diagnostics.render_text(moved->sources));
+        CHECK(moved->ok());
+    }
+}

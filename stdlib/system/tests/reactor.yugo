@@ -1,0 +1,227 @@
+import core
+import raw
+import sync
+import system
+import task
+import test
+
+struct IzmirBatch {
+    let first: system.ReactorEvent
+    let second: system.ReactorEvent
+    let count: Int
+}
+func izmir_event(_ token: u64, _ bits: u32) -> system.ReactorEvent {
+    return system.ReactorEvent(token: token, events: bits, error: 0)
+}
+struct IzmirQueue {
+    let send: sync.Sender<IzmirBatch>
+    let receive: sync.Receiver<IzmirBatch>
+    let clock: test.ManualClock
+    let token: sync.Atomic<u64>
+    let removed: sync.Atomic<Int>
+    let arm_failure: sync.Atomic<Int>
+    let wake_failure: sync.Atomic<Int>
+    func emit(_ first: system.ReactorEvent, _ second: system.ReactorEvent, count: Int = 2) {
+        _ = test.expect_ok(self.send.send(IzmirBatch(first: first, second: second, count: count)))
+    }
+}
+func izmir_queue(_ clock: test.ManualClock) -> sync.Shared<IzmirQueue> {
+    let (send, receive) = sync.unbounded_channel<IzmirBatch>()
+    return sync.shared(IzmirQueue(send: consume send, receive: consume receive, clock: clock,
+        token: sync.atomic(u64(0)), removed: sync.atomic(0), arm_failure: sync.atomic(0),
+        wake_failure: sync.atomic(0)))
+}
+struct IzmirBackend: system.ReactorBackend {
+    let queue: sync.Shared<IzmirQueue>
+    func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> {
+        if self.queue.pointee.arm_failure.load(ordering: .relaxed) != 0 {
+            return .err(system.Error(kind: .permission, native_code: 0))
+        }
+        self.queue.pointee.token.store(token, ordering: .relaxed)
+        return .ok(())
+    }
+    func remove(descriptor: Int) -> Result<(), system.Error> {
+        self.queue.pointee.removed.fetch_add(1, ordering: .relaxed)
+        return .ok(())
+    }
+    func wake() -> Result<(), system.Error> {
+        if self.queue.pointee.wake_failure.load(ordering: .relaxed) != 0 {
+            return .err(system.Error(kind: .invalid, native_code: 0))
+        }
+        self.queue.pointee.emit(izmir_event(0, 0), izmir_event(0, 0), count: 1)
+        return .ok(())
+    }
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+        switch self.queue.pointee.receive.recv_timeout(nanoseconds: timeout_nanoseconds) {
+            case .some(let batch):
+                output[0] = batch.first
+                output[1] = batch.second
+                return .ok(batch.count)
+            case .none:
+                // Keep idle time still; short waits are the timers under test.
+                if timeout_nanoseconds < 1000000000 {
+                    self.queue.pointee.clock.advance(seconds: 0, nanoseconds: timeout_nanoseconds)
+                }
+                return .ok(0)
+        }
+    }
+}
+func izmir_reactor(_ queue: sync.Shared<IzmirQueue>, capacity: Int = 1) -> system.IoReactor {
+    provide system.Clock = queue.pointee.clock {
+        return test.expect_ok(system.reactor_from_backend(IzmirBackend(queue: queue),
+            capacity: capacity, allocator: core.allocator()))
+    }
+}
+func izmir_watch(_ reactor: borrowing system.IoReactor) -> system.IoReady {
+    unsafe {
+        return test.expect_ok(reactor.watch_descriptor(67, readable: true, writable: true,
+            deadline: 67000000000))
+    }
+}
+
+@test func izmir_reactor_generation_capacity_and_split_readiness() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let queue = izmir_queue(clock)
+    let reactor = izmir_reactor(queue)
+    test.expect_equal(reactor.capacity(), 1)
+    let first = izmir_watch(reactor)
+    let stale = queue.pointee.token.load(ordering: .relaxed)
+    test.expect_equal(reactor.pending(), 1)
+    test.expect_equal(test.expect_err(reactor.at(67)).kind, system.ErrorKind.resource_exhausted)
+    drop(first)
+    test.expect_equal(reactor.pending(), 0)
+    test.expect_equal(queue.pointee.removed.load(ordering: .relaxed), 1)
+    let second = izmir_watch(reactor)
+    let current = queue.pointee.token.load(ordering: .relaxed)
+    test.expect_true(stale != current, "slot reuse changes its generation")
+    queue.pointee.emit(izmir_event(stale, 8), izmir_event(0, 0))
+    queue.pointee.emit(izmir_event(current, 1), izmir_event(current, 2))
+    let readiness = test.expect_ok(task.block_on(consume second))
+    test.expect_true(readiness.readable && readiness.writable && !readiness.error,
+        "split kernel events merge and stale events do not complete a new registration")
+    test.expect_equal(reactor.pending(), 0)
+    test.expect_equal(queue.pointee.removed.load(ordering: .relaxed), 2)
+    reactor.shutdown()
+}
+
+struct MostarWake: core.Wake {
+    let reactor: system.IoReactor
+    let dropped: sync.Shared<sync.Atomic<Int>>
+    func wake() { _ = self.reactor.pending() }
+    deinit {
+        _ = self.reactor.pending()
+        self.dropped.pointee.fetch_add(1, ordering: .relaxed)
+    }
+}
+@test func mostar_reactor_destroys_reentrant_wakers_outside_its_lock() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let queue = izmir_queue(clock)
+    let reactor = izmir_reactor(queue)
+    let dropped = sync.shared(sync.atomic(0))
+    var first = izmir_watch(reactor)
+    let context = core.context(core.waker(sync.Shared<any core.Wake & Send & Sync>(
+        sync.shared(MostarWake(reactor: reactor, dropped: dropped)))))
+    unsafe {
+        switch first.poll(context) { case .pending: {}; case .ready(_): test.fail("not ready yet") }
+    }
+    drop(context)
+    test.expect_equal(dropped.pointee.load(ordering: .relaxed), 0)
+    drop(first)
+    test.expect_equal(dropped.pointee.load(ordering: .relaxed), 1)
+    reactor.shutdown()
+}
+
+@test func ankara_reactor_timers_close_and_deadline_validation() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let queue = izmir_queue(clock)
+    let reactor = izmir_reactor(queue)
+    test.expect_equal(test.expect_err(reactor.deadline(timeout_nanoseconds: -1)).kind, system.ErrorKind.invalid)
+    test.expect_equal(test.expect_err(reactor.at(-1)).kind, system.ErrorKind.invalid)
+    _ = test.expect_ok(task.block_on(reactor.delay_async(nanoseconds: 67)))
+    test.expect_equal(test.expect_ok(reactor.now()), 67)
+    test.expect_equal(test.expect_err(task.block_on(test.expect_ok(reactor.at(0)))).kind, system.ErrorKind.timed_out)
+    let pending = izmir_watch(reactor)
+    reactor.close()
+    test.expect_equal(test.expect_err(task.block_on(consume pending)).kind, system.ErrorKind.cancelled)
+    test.expect_equal(test.expect_err(reactor.at(67)).kind, system.ErrorKind.cancelled)
+    test.expect_equal(reactor.pending(), 0)
+    reactor.shutdown()
+    reactor.shutdown()
+}
+
+@test func edirne_reactor_rejects_whole_malformed_batches_and_impossible_counts() {
+    for invalid_count in [false, true] {
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let queue = izmir_queue(clock)
+        let reactor = izmir_reactor(queue)
+        let ready = izmir_watch(reactor)
+        let token = queue.pointee.token.load(ordering: .relaxed)
+        if invalid_count {
+            queue.pointee.emit(izmir_event(token, 1), izmir_event(0, 0), count: 65)
+        } else {
+            queue.pointee.emit(izmir_event(token, 1), izmir_event(0, 1))
+        }
+        test.expect_equal(test.expect_err(task.block_on(consume ready)).kind, system.ErrorKind.invalid)
+        test.expect_equal(test.expect_err(reactor.at(67)).kind, system.ErrorKind.cancelled)
+        test.expect_equal(queue.pointee.removed.load(ordering: .relaxed), 1)
+        reactor.shutdown()
+    }
+}
+
+@test func skopje_reactor_rolls_back_failed_registration() {
+    let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+    let queue = izmir_queue(clock)
+    let reactor = izmir_reactor(queue)
+    queue.pointee.arm_failure.store(1, ordering: .relaxed)
+    unsafe {
+        test.expect_equal(test.expect_err(reactor.watch_descriptor(67, readable: true,
+            writable: false, deadline: 67)).kind, system.ErrorKind.permission)
+    }
+    test.expect_equal(reactor.pending(), 0)
+    queue.pointee.arm_failure.store(0, ordering: .relaxed)
+    queue.pointee.wake_failure.store(1, ordering: .relaxed)
+    unsafe {
+        test.expect_equal(test.expect_err(reactor.watch_descriptor(67, readable: true,
+            writable: false, deadline: 67000000000)).kind, system.ErrorKind.invalid)
+    }
+    test.expect_equal(reactor.pending(), 0)
+    test.expect_equal(queue.pointee.removed.load(ordering: .relaxed), 1)
+    queue.pointee.wake_failure.store(0, ordering: .relaxed)
+    reactor.shutdown()
+}
+
+struct BursaBudget { var remaining: Int; var live: Int }
+unsafe func bursa_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<BursaBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    let memory = raw.system_allocator().allocate(nil, size, alignment)
+    if memory != nil { budget.pointee.remaining -= 1; budget.pointee.live += 1 }
+    return memory
+}
+unsafe func bursa_free(_ context: *mut Void, _ memory: *mut Void, _ size: UInt, _ alignment: UInt) {
+    raw.from_void<BursaBudget>(context).pointee.live -= 1
+    raw.system_allocator().deallocate(nil, memory, size, alignment)
+}
+unsafe func bursa_destroy(_ context: *mut Void) {}
+@test func bursa_reactor_allocation_failures_release_every_owner() {
+    var complete = false
+    var failures = 0
+    for limit in 0..<67 {
+        var budget = BursaBudget(remaining: limit, live: 0)
+        let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))
+        let queue = izmir_queue(clock)
+        unsafe {
+            let allocator = test.expect_some(core.make_allocator(raw.erase(&budget),
+                allocate: bursa_allocate, deallocate: bursa_free, destroy: bursa_destroy))
+            provide system.Clock = clock {
+                switch system.reactor_from_backend(IzmirBackend(queue: queue), capacity: 1, allocator: allocator) {
+                    case .err(let error): test.expect_equal(error.kind, system.ErrorKind.allocation); failures += 1
+                    case .ok(let reactor): reactor.shutdown(); complete = true
+                }
+            }
+        }
+        test.expect_equal(budget.live, 0)
+        if complete { break }
+    }
+    test.expect_true(complete && failures >= 6, "each fallible owner allocation rejected once")
+}

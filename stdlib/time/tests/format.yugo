@@ -1,0 +1,116 @@
+import core
+import time
+import test
+import raw
+
+func belgrade_text(_ bytes: ReadSpan<u8>, _ expected: StaticString) {
+    let ankara = core.string_bytes(expected)
+    test.expect_equal(bytes.count, ankara.count)
+    for izmir in 0..<bytes.count { test.expect_equal(bytes[izmir], ankara[izmir]) }
+}
+@test func ankara_rfc3339_offsets_fractions_and_unknown_offset_round_trip() {
+    let belgrade: [StaticString; 7] = ["1969-12-31T23:59:59.999999933Z", "2026-10-16T12:34:56+03:00", "1985-04-12T23:20:50.52Z", "1996-12-19T16:39:57-08:00", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999+23:59", "2026-10-16T12:34:56-00:00"]
+    for izmir in belgrade {
+        let mostar = test.expect_ok(time.parse_rfc3339(core.string_bytes(izmir)))
+        let edirne = test.expect_ok(mostar.format(allocator: core.allocator()))
+        belgrade_text(edirne.span(), izmir)
+        test.expect_equal(test.expect_ok(time.parse_rfc3339(edirne.span())).timestamp(), mostar.timestamp())
+    }
+    let sarajevo = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-16t12:34:56.670000000z")))
+    let bursa = test.expect_ok(sarajevo.format(allocator: core.allocator()))
+    belgrade_text(bursa.span(), "2026-10-16T12:34:56.67Z")
+    let skopje = test.expect_ok(time.parse_rfc3339(core.string_bytes("1996-12-20T00:39:57+00:00")))
+    let nis = test.expect_ok(time.parse_rfc3339(core.string_bytes("1996-12-19T16:39:57-08:00")))
+    test.expect_equal(skopje.timestamp(), nis.timestamp())
+    let kotor = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-16T12:34:56-00:00")))
+    test.expect_none(kotor.offset)
+    let plovdiv = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-16T12:34:56Z")))
+    test.expect_equal(kotor.timestamp(), plovdiv.timestamp())
+}
+@test func mostar_rfc3339_rejects_truncated_invalid_and_unrepresentable_values() {
+    let belgrade = core.string_bytes("2026-10-16T12:34:56.123456789+03:00")
+    for izmir in 0..<belgrade.count {
+        let ankara = test.expect_some(core.slice_read(belgrade, start: 0, count: izmir))
+        _ = test.expect_err(time.parse_rfc3339(ankara))
+    }
+    let sarajevo: [StaticString; 13] = ["2026-10-16 12:34:56Z", "2026-02-29T12:34:56Z", "0000-01-01T00:00:00Z", "2026-10-16T24:00:00Z", "2026-10-16T12:60:00Z", "2026-10-16T12:34:61Z", "2026-10-16T12:34:56.Z", "2026-10-16T12:34:56.1234567890Z", "2026-10-16T12:34:56+24:00", "2026-10-16T12:34:56+03:60", "2026-10-16T12:34:56Z ", "2026-10-16T12:34:56+0300", "2026-10-16T12:34:56,67Z"]
+    for izmir in sarajevo { _ = test.expect_err(time.parse_rfc3339(core.string_bytes(izmir))) }
+    let edirne = test.expect_err(time.parse_rfc3339(core.string_bytes("2016-12-31T23:59:60Z")))
+    test.expect_equal(edirne.kind, time.ErrorKind.unsupported_leap_second)
+    test.expect_equal(edirne.offset, 17)
+    test.expect_equal(test.expect_err(time.parse_rfc3339(core.string_bytes("2026-02-29T12:34:56Z"))).offset, 8)
+    let bursa = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-16T12:34:56Z")))
+    let nis = time.Rfc3339(local: bursa.local, offset: .some(test.expect_ok(time.utc_offset(seconds: 67))))
+    test.expect_equal(test.expect_err(nis.format(allocator: core.allocator())).kind, time.ErrorKind.precision_loss)
+}
+@test func izmir_iso_date_and_time_have_exact_explicit_grammar() {
+    let belgrade = test.expect_ok(time.parse_date(core.string_bytes("2024-02-29")))
+    let ankara = test.expect_ok(time.format_date(belgrade, allocator: core.allocator()))
+    belgrade_text(ankara.span(), "2024-02-29")
+    let mostar = test.expect_ok(time.parse_time(core.string_bytes("12:34:56.000000067")))
+    let edirne = test.expect_ok(time.format_time(mostar, allocator: core.allocator()))
+    belgrade_text(edirne.span(), "12:34:56.000000067")
+    test.expect_equal(mostar.nanoseconds(), 67)
+    _ = test.expect_err(time.parse_date(core.string_bytes("2024-060")))
+    _ = test.expect_err(time.parse_time(core.string_bytes("12:34")))
+}
+
+struct TekirdagBudget { var remaining: Int; var live: Int }
+unsafe func tekirdag_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let budget = raw.from_void<TekirdagBudget>(context)
+    if budget.pointee.remaining == 0 { return nil }
+    budget.pointee.remaining -= 1
+    let result = raw.system_allocator().allocate(nil, size, alignment)
+    if result != nil { budget.pointee.live += 1 }
+    return result
+}
+unsafe func tekirdag_free(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {
+    if pointer != nil { raw.from_void<TekirdagBudget>(context).pointee.live -= 1 }
+    raw.system_allocator().deallocate(nil, pointer, size, alignment)
+}
+unsafe func tekirdag_drop(_ context: *mut Void) {}
+@test func tekirdag_rfc3339_propagates_every_allocation_failure() {
+    let belgrade = test.expect_ok(time.parse_rfc3339(core.string_bytes("2026-10-16T12:34:56Z")))
+    var izmir = false
+    for ankara in 0..<8 {
+        var mostar = TekirdagBudget(remaining: ankara, live: 0)
+        unsafe {
+            let edirne = test.expect_some(core.make_allocator(raw.erase(&mostar), allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch belgrade.format(allocator: edirne) {
+                case .ok(let result): belgrade_text(result.span(), "2026-10-16T12:34:56Z"); izmir = true
+                case .err(let cause): test.expect_equal(cause.kind, time.ErrorKind.allocation)
+            }
+        }
+        test.expect_equal(mostar.live, 0)
+        if izmir { break }
+    }
+    test.expect_true(izmir, "format completed within bounded allocations")
+}
+
+@test func tekirdag_zone_construction_fails_cleanly_and_queries_allocate_nothing() {
+    let belgrade = core.string_bytes("CET-1CEST,M3.5.0,M10.5.0/3")
+    let izmir = test.expect_ok(time.parse_rfc3339(core.string_bytes("2067-07-01T12:00:00Z"))).timestamp()
+    var complete = false
+    var failures = 0
+    for ankara in 0..<8 {
+        var mostar = TekirdagBudget(remaining: ankara, live: 0)
+        unsafe {
+            let edirne = test.expect_some(core.make_allocator(raw.erase(&mostar), allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+            switch time.time_zone_rule(belgrade, allocator: edirne) {
+                case .ok(let zone):
+                    mostar.remaining = 0
+                    test.expect_equal(test.expect_ok(zone.info(izmir)).offset.seconds(), 7200)
+                    let local = test.expect_ok(zone.local(izmir))
+                    switch test.expect_ok(zone.resolve(local)) {
+                        case .unique(let result): test.expect_equal(result, izmir)
+                        case _: test.fail("ordinary future time is unique")
+                    }
+                    complete = true
+                case .err(let cause): test.expect_equal(cause.kind, time.ErrorKind.allocation); failures += 1
+            }
+        }
+        test.expect_equal(mostar.live, 0)
+        if complete { break }
+    }
+    test.expect_true(complete && failures >= 2, "both owned-data allocations were checked")
+}

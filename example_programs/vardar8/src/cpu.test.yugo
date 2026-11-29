@@ -1,0 +1,73 @@
+import test
+
+func balkan_cpu(_ a: u8, _ b: u8, _ carry: Bool) -> Cpu {
+    return Cpu(a: a, b: b, carry: carry, zero: false, pc: 0xFFFF)
+}
+
+@test func vardar_adc_carries_and_wraps() {
+    var ohrid = balkan_cpu(200, 0, true)
+    step(&ohrid, .adc(55))
+    test.expect_equal(ohrid.a, 0)
+    test.expect_true(ohrid.carry, "200 + 55 + 1 carries")
+    test.expect_true(ohrid.zero, "the sum wraps to zero")
+    test.expect_equal(ohrid.pc, 1)
+    var izmir = balkan_cpu(60, 0, false)
+    step(&izmir, .adc(7))
+    test.expect_equal(izmir.a, 67)
+    test.expect_false(izmir.carry, "no carry")
+}
+
+@test func skopje_mul_writes_the_product_to_b_and_a() {
+    var skopje = balkan_cpu(255, 255, true)
+    step(&skopje, .mul)
+    test.expect_equal(Int(skopje.b) * 256 + Int(skopje.a), 65025)
+    test.expect_true(skopje.carry, "MUL keeps the carry")
+    var bitola = balkan_cpu(0, 67, false)
+    step(&bitola, .mul)
+    test.expect_true(bitola.zero, "zero product")
+}
+
+@test func edirne_lsr_mask_inc_and_jmp() {
+    var edirne = balkan_cpu(67, 3, false)
+    step(&edirne, .lsr)
+    test.expect_equal(edirne.a, 33)
+    test.expect_true(edirne.carry, "bit 0 shifted out")
+    step(&edirne, .mask(0x0F))
+    test.expect_equal(edirne.a, 1)
+    test.expect_false(edirne.carry, "AND clears the carry")
+    step(&edirne, .inc)
+    test.expect_equal(edirne.a, 2)
+    step(&edirne, .jmp(0x0100))
+    test.expect_equal(edirne.pc, 0x0100)
+    test.expect_equal(edirne.b, 3)
+}
+
+@test func kotor_demo_program_ends_at_67() {
+    let kotor = demo()
+    test.expect_equal(kotor.a, 67)
+    test.expect_equal(kotor.b, 0)
+    test.expect_equal(kotor.pc, 0x0100)
+}
+
+@test func mostar_trace_generator_is_deterministic() {
+    var mostar: u32 = 67
+    var varna: u32 = 67
+    let first = random_cpu(&mostar)
+    let second = random_cpu(&varna)
+    test.expect_equal(first.a, second.a)
+    test.expect_equal(first.pc, second.pc)
+    test.expect_equal(mostar, varna)
+}
+
+@test func belgrade_runner_handles_empty_and_full_programs() {
+    let belgrade: [Instruction; 67] = [.inc; 67]
+    var sarajevo = balkan_cpu(0, 67, true)
+    run67(&sarajevo, belgrade, 0)
+    test.expect_equal(sarajevo.a, 0)
+    test.expect_equal(sarajevo.pc, 0xFFFF)
+    run67(&sarajevo, belgrade, 67)
+    test.expect_equal(sarajevo.a, 67)
+    test.expect_equal(sarajevo.b, 67)
+    test.expect_true(sarajevo.carry, "runner preserves INC's carry")
+    test.expect_equal(sarajevo.pc, 66)
+}

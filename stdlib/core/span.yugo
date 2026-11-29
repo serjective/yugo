@@ -1,0 +1,33 @@
+import builtin
+
+@verify
+public func read_span<T: ?Owned, const N: Int>(_ values: borrowing [T; N]) -> ReadSpan<T> from values
+    ensures result.count == N
+    ensures snapshot(result) == snapshot(values)
+{
+    return builtin.read_span(values)
+}
+@verify
+public func write_span<T: ?Owned, const N: Int>(_ values: inout [T; N]) -> WriteSpan<T> from values
+    ensures result.count == N
+    ensures snapshot(result) == snapshot(values)
+{
+    return builtin.write_span(&values)
+}
+@verify
+public func split_write<T>(_ view: WriteSpan<T>, at index: Int) -> (WriteSpan<T>, WriteSpan<T>) from view
+    requires 0 <= index && index <= view.count
+    ensures result.0.count == index
+    ensures result.1.count == view.count - index
+    ensures forall (i: MathInt) { 0 <= i && i < MathInt(index) ==> result.0[i] == view[i] }
+    ensures forall (i: MathInt) { 0 <= i && i < MathInt(result.1.count) ==> result.1[i] == view[i + MathInt(index)] }
+{
+    return builtin.split_write(consume view, index)
+}
+@verify
+public func read_only<T: ?Owned>(_ view: WriteSpan<T>) -> ReadSpan<T> from view
+    ensures result.count == view.count
+    ensures snapshot(result) == snapshot(view)
+{
+    return builtin.read_only(consume view)
+}

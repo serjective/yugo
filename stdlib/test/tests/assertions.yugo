@@ -1,0 +1,111 @@
+import core
+import io
+import test
+import text
+
+enum Greska: core.Equatable, core.Format { case prazno; case daleko(Int) }
+struct Kapija { let broj: Int }
+
+@test func equal_values_pass() {
+    test.expect_equal(67, 60 + 7)
+    test.expect_equal(true, !false)
+    test.expect_equal('k', 'k')
+    test.expect_equal(Greska.daleko(67), Greska.daleko(67))
+    test.expect_not_equal(Greska.prazno, Greska.daleko(67))
+}
+@test(traps: "expect_equal failed: left 66, right 67") func expect_equal_shows_both_values() {
+    test.expect_equal(66, 67)
+}
+@test(traps: "expect_not_equal failed: both are .daleko(67)") func expect_not_equal_shows_the_value() {
+    test.expect_not_equal(Greska.daleko(67), Greska.daleko(67))
+}
+@test(traps: "zagreb is not ready") func fail_traps_with_its_message() {
+    test.fail("zagreb is not ready")
+}
+
+@test func conditions_pass() {
+    test.expect_true(67 > 60, "ordering")
+    test.expect_false(67 < 60, "ordering")
+}
+@test(traps: "expect_true failed: the bridge in mostar") func expect_true_shows_the_message() {
+    test.expect_true(false, "the bridge in mostar")
+}
+@test(traps: "expect_false failed: the tower in galata") func expect_false_shows_the_message() {
+    test.expect_false(true, "the tower in galata")
+}
+
+@test func optionals_unwrap() {
+    let ohrid: Int? = .some(67)
+    test.expect_equal(test.expect_some(ohrid), 67)
+    let prespa: Int? = .none
+    test.expect_none(prespa)
+}
+@test(traps: "expect_some failed: the value is .none") func expect_some_fails_on_none() {
+    let prespa: Int? = .none
+    let _ = test.expect_some(prespa)
+}
+@test(traps: "expect_none failed: the value is .some(.daleko(67))") func expect_none_shows_the_value() {
+    let ohrid: Greska? = .some(.daleko(67))
+    test.expect_none(ohrid)
+}
+@test(traps: "expect_none failed: the value is .some(a value of type Kapija)")
+func expect_none_names_an_unformatted_type() {
+    let kapija: Kapija? = .some(Kapija(broj: 67))
+    test.expect_none(kapija)
+}
+
+@test func results_unwrap() {
+    let uspjeh: Result<Int, Greska> = .ok(67)
+    test.expect_equal(test.expect_ok(uspjeh), 67)
+    let neuspjeh: Result<Int, Greska> = .err(.daleko(67))
+    test.expect_equal(test.expect_err(neuspjeh), Greska.daleko(67))
+}
+@test func results_unwrap_views() {
+    let tekst = text.literal("sarajevo")
+    let pocetak = test.expect_ok(text.slice(tekst, range: text.ByteRange(start: 0, end: 4)))
+    test.expect_equal(text.byte_count(pocetak), 4)
+}
+@test(traps: "expect_ok failed: the result is .err(.prazno)") func expect_ok_shows_the_error() {
+    let neuspjeh: Result<Int, Greska> = .err(.prazno)
+    let _ = test.expect_ok(neuspjeh)
+}
+@test(traps: "expect_err failed: the result is .ok(67)") func expect_err_shows_the_value() {
+    let uspjeh: Result<Int, Greska> = .ok(67)
+    let _ = test.expect_err(uspjeh)
+}
+
+@test func near_floats_pass() {
+    test.expect_near(0.1 + 0.2, 0.3, tolerance: 0.000000001)
+    test.expect_near(67.0, 67.0, tolerance: 0.0)
+}
+@test(traps: "expect_near failed: left 1.0, right 2.0, tolerance 0.5") func expect_near_shows_the_values() {
+    test.expect_near(1.0, 2.0, tolerance: 0.5)
+}
+@test(traps: "expect_near failed") func expect_near_rejects_nan() {
+    test.expect_near(f64.nan, f64.nan, tolerance: 1.0)
+}
+
+@test func ordered_values_pass() {
+    test.expect_less(60, 67)
+    test.expect_less('a', 'b')
+}
+@test(traps: "expect_less failed: left 67 is not less than right 67") func expect_less_rejects_equal_values() {
+    test.expect_less(67, 67)
+}
+
+@test func scratch_paths_are_writable() -> Result<(), io.Error> {
+    let path = test.scratch_path("kotor.txt")
+    let allocator = core.system_allocator()
+    let bay: StaticString = "kotor 67"
+    io.write_file(path.view(), core.string_bytes(bay), mode: .create_new, allocator: allocator)?
+    let back = io.read_text_file(path.view(), max_bytes: 64, allocator: allocator)?
+    test.expect_equal(back, test.expect_ok(text.string("kotor 67")))
+    return .ok(())
+}
+@test func scratch_directories_are_fresh_for_each_test() {
+    let path = test.scratch_path("kotor.txt")
+    let allocator = core.system_allocator()
+    let bay: StaticString = "67"
+    let _ = test.expect_ok(io.write_file(path.view(), core.string_bytes(bay), mode: .create_new,
+        allocator: allocator))
+}

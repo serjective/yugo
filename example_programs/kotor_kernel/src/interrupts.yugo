@@ -1,0 +1,64 @@
+import arm64
+import bare
+import core
+
+// Timer interrupts: the virtual timer
+// fires every millisecond until 67 ticks. The handler never traps or allocates: it counts
+// with wrapping arithmetic, records each tick in a fixed ring the main loop drains, logs every
+// tenth through the console's function table, and rearms the timer.
+static var kotor_ticks: u64 = 0
+static var kotor_period: u64 = 0
+typealias KotorEvents = bare.RingBuffer<u64, 16>
+static let kotor_events: arm64.IrqSpinLock<KotorEvents> = arm64.irq_spin_lock(KotorEvents.empty())
+let kotor_tick_goal: u64 = 67
+
+@no_trap @no_alloc @export("C", name: "yugo_env_arm64_exception")
+unsafe func kotor_exception(_ frame: *mut arm64.ExceptionFrame) {
+    switch frame.pointee.kind() {
+        case .irq: kotor_interrupt()
+        default: kotor_fault(frame)
+    }
+}
+@no_trap @no_alloc
+unsafe func kotor_interrupt() {
+    switch arm64.gic3_acknowledge() {
+        case .some(let intid):
+            if intid == arm64.VirtualTimer.interrupt() {
+                kotor_tick()
+            }
+            arm64.gic3_end(intid)
+        case .none: {}
+    }
+}
+@no_trap @no_alloc
+unsafe func kotor_tick() {
+    kotor_ticks &+= 1
+    let tick = kotor_ticks
+    kotor_events.with({ [tick] safe consuming (events: inout KotorEvents) -> () in
+        _ = events.push_back(tick)
+    })
+    if tick % 10 == 0 {
+        var line = bare.FixedString<32>.empty()
+        _ = line.append("kotor tick ")
+        _ = line.write(tick)
+        _ = line.append("\n")
+        kotor_write(line.bytes())
+    }
+    if tick < kotor_tick_goal {
+        arm64.VirtualTimer.arm(after: kotor_period)
+    } else {
+        arm64.VirtualTimer.disable()
+    }
+}
+// Any other exception: its class and fault address, then the class as the exit status.
+@no_trap @no_alloc
+unsafe func kotor_fault(_ frame: *mut arm64.ExceptionFrame) -> Never {
+    var line = bare.FixedString<64>.empty()
+    _ = line.append("kotor fault class=0x")
+    _ = line.write(core.hex(frame.pointee.esr >> 26))
+    _ = line.append(" far=0x")
+    _ = line.write(core.hex(frame.pointee.far))
+    _ = line.append("\n")
+    kotor_write(line.bytes())
+    arm64.semihosting_exit(Int(truncating: frame.pointee.esr >> 26))
+}

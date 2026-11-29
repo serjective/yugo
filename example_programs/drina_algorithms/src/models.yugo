@@ -1,0 +1,167 @@
+import core
+
+// A heap is a sequence and a stable comparator contract. The model does not promise
+// that allocation succeeds: success and failure are separate, exhaustive outcomes.
+spec model DrinaHeap<T, F: Call<(T, T) -> Bool>> {
+    state {
+        values: Seq<T>
+        less: F
+    }
+
+    predicate ordered(_ values: Seq<T>, _ less: F) {
+        return (forall (x: T, y: T) { less.requires(x, y) }) &&
+            (forall (x: T, y: T) {
+                less.ensures(x, y, true) != less.ensures(x, y, false)
+            }) &&
+            (forall (x: T, y: T) {
+                trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+            }) &&
+            (forall (x: T, y: T, z: T) {
+                less.ensures(x, y, true) && less.ensures(y, z, true) ==>
+                    less.ensures(x, z, true)
+            }) &&
+            (forall (x: T, y: T, z: T) {
+                less.ensures(x, y, false) && less.ensures(y, z, false) ==>
+                    less.ensures(x, z, false)
+            }) &&
+            (forall (p: MathInt, c: MathInt) {
+                0 <= p && (c == 2 * p + 1 || c == 2 * p + 2) && c < values.count ==>
+                    less.ensures(trigger(values[c]), trigger(values[p]), false)
+            })
+    }
+
+    invariant ordered(before.values, before.less)
+
+    operation push(_ value: T) -> Bool {
+        case true {
+            next values where ordered(after.values, before.less) &&
+                after.values.count == before.values.count + 1 &&
+                forall (x: T) {
+                    trigger(occurrences(after.values, x, after.values.count)) ==
+                        occurrences(before.values, x, before.values.count) + indicator(value, x)
+                }
+            preserve less
+        }
+        case false { preserve values, less }
+    }
+
+    operation pop_min() -> Optional<T> {
+        case .none where before.values.count == 0 {
+            preserve values, less
+        }
+        case .some(let minimum) where before.values.count > 0 {
+            next values where ordered(after.values, before.less) &&
+                after.values.count == before.values.count - 1 &&
+                forall (x: T) {
+                    trigger(occurrences(after.values, x, after.values.count)) +
+                        indicator(minimum, x) == occurrences(before.values, x, before.values.count)
+                }
+            preserve less
+            ensures minimum == before.values[0]
+            ensures forall (k: MathInt) {
+                0 <= k && k < before.values.count ==>
+                    before.less.ensures(trigger(before.values[k]), minimum, false)
+            }
+        }
+    }
+}
+
+spec refinement DrinaHeapBuffer<T, F>: DrinaHeap<T, F> {
+    state(_ heap: core.Buffer<T>) {
+        values = core.contents(heap)
+        less = less
+    }
+    bind heap_try_push to push(value) state heap modifies heap
+    bind heap_pop_min to pop_min() state heap modifies heap
+}
+
+// Follow the parent chain. The decreasing index is independent of the heap's
+// height, and transitivity propagates the parent ordering all the way to the root.
+proof func heap_root_minimum<T, F: Call<(T, T) -> Bool>>(
+    _ values: Seq<T>, _ less: F, _ k: MathInt)
+    requires DrinaHeap.ordered(values, less)
+    requires 0 <= k && k < values.count
+    ensures less.ensures(values[k], values[0], false)
+    decreases k
+{
+    if k == 0 {
+        assert(less.ensures(values[0], values[0], false))
+        return
+    }
+    let p = (k - 1) / 2
+    assert(0 <= p && p < k)
+    assert(k == 2 * p + 1 || k == 2 * p + 2)
+    heap_root_minimum(values, less, p)
+    assert(less.ensures(values[k], values[p], false))
+}
+
+// A quantified wrapper lets clients use the full minimum guarantee without a
+// runtime traversal or assuming an unproved induction over arbitrary indices.
+proof func heap_all_minimum<T, F: Call<(T, T) -> Bool>>(_ values: Seq<T>, _ less: F)
+    requires DrinaHeap.ordered(values, less)
+    requires values.count > 0
+    ensures forall (k: MathInt) {
+        0 <= k && k < values.count ==> less.ensures(trigger(values[k]), values[0], false)
+    }
+{
+    // The verifier checks this loop as induction over a symbolic prefix.
+    var k: MathInt = 0
+    while k < values.count
+        invariant 0 <= k && k <= values.count
+        invariant forall (i: MathInt) {
+            0 <= i && i < k ==> less.ensures(trigger(values[i]), values[0], false)
+        }
+        decreases values.count - k
+    {
+        heap_root_minimum(values, less, k)
+        k = k + 1
+    }
+}
+
+spec model DrinaMerge<T, F: Call<(T, T) -> Bool>> {
+    predicate sorted(_ values: Seq<T>, _ less: F) {
+        return forall (i: MathInt, j: MathInt) {
+            0 <= i && j == i + 1 && j < values.count ==>
+                less.ensures(trigger(values[j]), trigger(values[i]), false)
+        }
+    }
+
+    operation merge(_ a: Seq<T>, _ b: Seq<T>, _ less: F) -> Result<Seq<T>, MergeError>
+        requires a.count <= 1000000000 && b.count <= 1000000000
+        requires forall (x: T, y: T) { less.requires(x, y) }
+        requires forall (x: T, y: T) {
+            trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+        }
+        requires sorted(a, less) && sorted(b, less)
+    {
+        case .err(_) {}
+        case .ok(let merged) {
+            ensures sorted(merged, less)
+            ensures merged.count == a.count + b.count
+            ensures forall (x: T) {
+                trigger(occurrences(merged, x, merged.count)) ==
+                    occurrences(a, x, a.count) + occurrences(b, x, b.count)
+            }
+        }
+    }
+}
+
+spec func merge_contents<T>(_ value: Optional<core.Buffer<T>>) -> Result<Seq<T>, MergeError> {
+    switch value {
+    case .none: return .err(.allocation_failed)
+    case .some(let buffer): return .ok(core.contents(buffer))
+    }
+}
+
+spec func merge_result_contents<T>(_ value: Result<core.Buffer<T>, MergeError>)
+    -> Result<Seq<T>, MergeError> {
+    switch value {
+    case .err(let error): return .err(error)
+    case .ok(let buffer): return .ok(core.contents(buffer))
+    }
+}
+
+spec refinement DrinaMergeBuffer<T, F>: DrinaMerge<T, F> {
+    bind try_merge_by to merge(snapshot(a), snapshot(b), less) returns merge_contents(result)
+    bind try_merge_result_by to merge(snapshot(a), snapshot(b), less) returns merge_result_contents(result)
+}

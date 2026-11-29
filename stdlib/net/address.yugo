@@ -1,0 +1,180 @@
+import core
+
+public enum AddressErrorKind: core.Equatable, core.Format {
+    case invalid_character; case invalid_number; case out_of_range
+    case too_few_parts; case too_many_parts; case invalid_compression
+    case invalid_port; case invalid_scope
+}
+public struct AddressError: core.Equatable, core.Format {
+    public let kind: AddressErrorKind
+    public let offset: Int
+}
+public struct Ipv4Address: core.Equatable {
+    public let octets: [u8; 4]
+    public func is_unspecified() -> Bool { return self.octets == [0, 0, 0, 0] }
+    public func is_loopback() -> Bool { return self.octets[0] == 127 }
+    public func is_multicast() -> Bool { return self.octets[0] >= 224 && self.octets[0] <= 239 }
+    public func format(allocator: borrowing Allocator) -> Optional<core.Array<u8>> {
+        guard case .some(var bytes) = core.try_buffer<u8>(capacity: 15, allocator: allocator) else { return .none }
+        for i in 0..<4 {
+            if i > 0 { bytes.append(46) }
+            let value = Int(self.octets[i])
+            if value >= 100 { bytes.append(u8(value / 100 + 48)) }
+            if value >= 10 { bytes.append(u8(value / 10 % 10 + 48)) }
+            bytes.append(u8(value % 10 + 48))
+        }
+        switch core.try_freeze(consume bytes) { case .ok(let result): return .some(consume result); case .err(_): return .none }
+    }
+}
+public struct Ipv6Address: core.Equatable {
+    public let octets: [u8; 16]
+    public func is_unspecified() -> Bool {
+        for byte in self.octets { if byte != 0 { return false } }
+        return true
+    }
+    public func is_loopback() -> Bool {
+        for i in 0..<15 { if self.octets[i] != 0 { return false } }
+        return self.octets[15] == 1
+    }
+    public func is_multicast() -> Bool { return self.octets[0] == 255 }
+    public func is_link_local() -> Bool { return self.octets[0] == 254 && (self.octets[1] & 192) == 128 }
+    public func format(allocator: borrowing Allocator) -> Optional<core.Array<u8>> {
+        var words: [Int; 8] = [0; 8]
+        for i in 0..<8 { words[i] = Int(self.octets[i * 2]) * 256 + Int(self.octets[i * 2 + 1]) }
+        var best_start = -1
+        var best_count = 1
+        var index = 0
+        while index < 8 {
+            if words[index] != 0 { index += 1; continue }
+            let start = index
+            while index < 8 && words[index] == 0 { index += 1 }
+            if index - start > best_count { best_start = start; best_count = index - start }
+        }
+        guard case .some(var bytes) = core.try_buffer<u8>(capacity: 39, allocator: allocator) else { return .none }
+        index = 0
+        while index < 8 {
+            if index == best_start {
+                bytes.append(58); bytes.append(58)
+                index += best_count
+            } else {
+                if index > 0 && index != best_start + best_count { bytes.append(58) }
+                var divisor = 4096
+                while divisor > 1 && words[index] / divisor == 0 { divisor /= 16 }
+                while divisor > 0 {
+                    let digit = words[index] / divisor % 16
+                    if digit < 10 { bytes.append(u8(digit + 48)) } else { bytes.append(u8(digit + 87)) }
+                    divisor /= 16
+                }
+                index += 1
+            }
+        }
+        switch core.try_freeze(consume bytes) { case .ok(let result): return .some(consume result); case .err(_): return .none }
+    }
+}
+public enum IpAddress: core.Equatable { case v4(Ipv4Address); case v6(Ipv6Address) }
+
+func address_error(_ kind: AddressErrorKind, _ offset: Int) -> AddressError { return AddressError(kind: kind, offset: offset) }
+public func parse_ipv4(_ bytes: ReadSpan<u8>) -> Result<Ipv4Address, AddressError> {
+    if bytes.count > 15 { return .err(address_error(.too_many_parts, 15)) }
+    var octets: [u8; 4] = [0; 4]
+    var position = 0
+    for part in 0..<4 {
+        let start = position
+        var value = 0
+        while position < bytes.count && bytes[position] != 46 {
+            let byte = bytes[position]
+            if byte < 48 || byte > 57 { return .err(address_error(.invalid_character, position)) }
+            if position > start && bytes[start] == 48 { return .err(address_error(.invalid_number, start)) }
+            value = value * 10 + Int(byte - 48)
+            if value > 255 { return .err(address_error(.out_of_range, position)) }
+            position += 1
+        }
+        if position == start { return .err(address_error(.invalid_number, position)) }
+        octets[part] = u8(value)
+        if part < 3 {
+            if position == bytes.count { return .err(address_error(.too_few_parts, position)) }
+            position += 1
+        }
+    }
+    if position != bytes.count { return .err(address_error(.too_many_parts, position)) }
+    return .ok(Ipv4Address(octets: octets))
+}
+func hex_digit(_ byte: u8) -> Int {
+    if byte >= 48 && byte <= 57 { return Int(byte - 48) }
+    if byte >= 65 && byte <= 70 { return Int(byte - 65) + 10 }
+    if byte >= 97 && byte <= 102 { return Int(byte - 97) + 10 }
+    return -1
+}
+public func parse_ipv6(_ bytes: ReadSpan<u8>) -> Result<Ipv6Address, AddressError> {
+    if bytes.count > 45 { return .err(address_error(.too_many_parts, 45)) }
+    if bytes.count == 0 { return .err(address_error(.too_few_parts, 0)) }
+    var words: [Int; 8] = [0; 8]
+    var count = 0
+    var position = 0
+    var compressed = -1
+    if bytes[0] == 58 {
+        if bytes.count < 2 || bytes[1] != 58 { return .err(address_error(.invalid_compression, 0)) }
+        compressed = 0
+        position = 2
+    }
+    while position < bytes.count {
+        if count == 8 { return .err(address_error(.too_many_parts, position)) }
+        let start = position
+        var dotted = false
+        while position < bytes.count && bytes[position] != 58 {
+            if bytes[position] == 46 { dotted = true }
+            position += 1
+        }
+        if position == start { return .err(address_error(.invalid_compression, start)) }
+        if dotted {
+            if count > 6 || position != bytes.count { return .err(address_error(.too_many_parts, start)) }
+            guard case .some(let tail) = core.slice_read(bytes, start: start, count: position - start) else { return .err(address_error(.invalid_number, start)) }
+            switch parse_ipv4(tail) {
+                case .err(let error): return .err(address_error(error.kind, start + error.offset))
+                case .ok(let address):
+                    words[count] = Int(address.octets[0]) * 256 + Int(address.octets[1])
+                    words[count + 1] = Int(address.octets[2]) * 256 + Int(address.octets[3])
+                    count += 2
+            }
+            break
+        }
+        if position - start > 4 { return .err(address_error(.out_of_range, start)) }
+        var value = 0
+        for i in start..<position {
+            let digit = hex_digit(bytes[i])
+            if digit < 0 { return .err(address_error(.invalid_character, i)) }
+            value = value * 16 + digit
+        }
+        words[count] = value
+        count += 1
+        if position == bytes.count { break }
+        position += 1
+        if position == bytes.count { return .err(address_error(.invalid_compression, position - 1)) }
+        if bytes[position] == 58 {
+            if compressed >= 0 { return .err(address_error(.invalid_compression, position)) }
+            compressed = count
+            position += 1
+        }
+    }
+    if compressed < 0 {
+        if count != 8 { return .err(address_error(.too_few_parts, bytes.count)) }
+    } else {
+        if count == 8 { return .err(address_error(.invalid_compression, bytes.count)) }
+        let zeros = 8 - count
+        var index = count
+        while index > compressed { index -= 1; words[index + zeros] = words[index] }
+        for i in compressed..<(compressed + zeros) { words[i] = 0 }
+    }
+    var octets: [u8; 16] = [0; 16]
+    for i in 0..<8 { octets[i * 2] = u8(words[i] / 256); octets[i * 2 + 1] = u8(words[i] % 256) }
+    return .ok(Ipv6Address(octets: octets))
+}
+public func parse_ip(_ bytes: ReadSpan<u8>) -> Result<IpAddress, AddressError> {
+    if bytes.count > 45 { return .err(address_error(.too_many_parts, 45)) }
+    for byte in bytes {
+        if byte == 58 {
+            switch parse_ipv6(bytes) { case .ok(let address): return .ok(.v6(address)); case .err(let error): return .err(error) }
+        }
+    }
+    switch parse_ipv4(bytes) { case .ok(let address): return .ok(.v4(address)); case .err(let error): return .err(error) }
+}

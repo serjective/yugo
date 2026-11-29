@@ -1,0 +1,332 @@
+import core
+
+public enum Encoding: core.Equatable, core.Format {
+    case utf8; case utf16_le; case utf16_be; case utf32_le; case utf32_be
+    case ascii; case iso8859_1; case iso8859_2; case iso8859_9
+    case windows1250; case windows1251; case windows1252; case windows1254
+}
+public enum Policy: core.Equatable, core.Format { case strict; case replacement }
+public enum Status: core.Equatable, core.Format { case input_exhausted; case output_full; case finished; case failed }
+public enum ErrorKind: core.Equatable, core.Format {
+    case invalid_sequence; case truncated_sequence; case invalid_scalar; case unmappable
+    case finished; case offset_overflow; case allocation; case limit
+}
+public struct Error: core.Equatable, core.Format { public let kind: ErrorKind; public let offset: Int }
+public struct Progress {
+    public let read: Int
+    public let written: Int
+    public let status: Status
+    public let error: Optional<Error>
+}
+func progress(_ read: Int, _ written: Int, _ status: Status) -> Progress {
+    return Progress(read: read, written: written, status: status, error: .none)
+}
+func failed(_ read: Int, _ written: Int, _ error: Error) -> Progress {
+    return Progress(read: read, written: written, status: .failed, error: .some(error))
+}
+func scalar_valid(_ value: u32) -> Bool {
+    return value <= 0x10FFFF && !(value >= 0xD800 && value <= 0xDFFF)
+}
+func word32(_ bytes: ReadSpan<u8>, _ offset: Int) -> u32 {
+    return u32(bytes[offset]) | (u32(bytes[offset + 1]) << 8) |
+        (u32(bytes[offset + 2]) << 16) | (u32(bytes[offset + 3]) << 24)
+}
+func forward_table(_ encoding: Encoding) -> StaticBytes {
+    switch encoding {
+        case .iso8859_2: return decode_iso8859_2()
+        case .iso8859_9: return decode_iso8859_9()
+        case .windows1250: return decode_windows1250()
+        case .windows1251: return decode_windows1251()
+        case .windows1252: return decode_windows1252()
+        case .windows1254: return decode_windows1254()
+        default: return b""
+    }
+}
+func reverse_table(_ encoding: Encoding) -> StaticBytes {
+    switch encoding {
+        case .iso8859_2: return encode_iso8859_2()
+        case .iso8859_9: return encode_iso8859_9()
+        case .windows1250: return encode_windows1250()
+        case .windows1251: return encode_windows1251()
+        case .windows1252: return encode_windows1252()
+        case .windows1254: return encode_windows1254()
+        default: return b""
+    }
+}
+func legacy_scalar(_ encoding: Encoding, _ byte: u8) -> u32 {
+    if byte < 0x80 || encoding == .iso8859_1 { return u32(byte) }
+    if encoding == .ascii { return 0xFFFFFFFF }
+    let table = forward_table(encoding)
+    return word32(core.static_bytes(table), (Int(byte) - 128) * 4)
+}
+func legacy_byte(_ encoding: Encoding, _ scalar: u32) -> Int {
+    if scalar < 0x80 { return Int(scalar) }
+    if encoding == .ascii { return -1 }
+    if encoding == .iso8859_1 { return if scalar < 256 { Int(scalar) } else { -1 } }
+    let table = reverse_table(encoding)
+    let data = core.static_bytes(table)
+    var low = 0
+    var high = data.count / 5
+    while low < high {
+        let middle = low + (high - low) / 2
+        if word32(data, middle * 5) < scalar { low = middle + 1 } else { high = middle }
+    }
+    if low == data.count / 5 || word32(data, low * 5) != scalar { return -1 }
+    return Int(data[low * 5 + 4])
+}
+// A nonzero used count is one complete scalar or one maximal invalid subpart.
+// A zero count requests another byte. The buffer always contains at most four bytes.
+struct Unit { let scalar: u32; let used: Int; let valid: Bool }
+func need_byte() -> Unit { return Unit(scalar: 0, used: 0, valid: false) }
+func invalid(_ used: Int) -> Unit { return Unit(scalar: 0xFFFD, used: used, valid: false) }
+func unit(_ value: u32, _ used: Int) -> Unit { return Unit(scalar: value, used: used, valid: true) }
+func inspect(_ encoding: Encoding, _ pending: borrowing [u8; 4], _ count: Int) -> Unit {
+    if count == 0 { return need_byte() }
+    if encoding == .utf8 {
+        let first = pending[0]
+        if first < 0x80 { return unit(u32(first), 1) }
+        var length = 0
+        var scalar: u32 = 0
+        if first >= 0xC2 && first <= 0xDF { length = 2; scalar = u32(first & 0x1F) }
+        else if first >= 0xE0 && first <= 0xEF { length = 3; scalar = u32(first & 0x0F) }
+        else if first >= 0xF0 && first <= 0xF4 { length = 4; scalar = u32(first & 7) }
+        else { return invalid(1) }
+        for index in 1..<length {
+            if index >= count { return need_byte() }
+            let byte = pending[index]
+            if byte < 0x80 || byte > 0xBF { return invalid(index) }
+            if index == 1 && ((first == 0xE0 && byte < 0xA0) || (first == 0xED && byte > 0x9F) ||
+                    (first == 0xF0 && byte < 0x90) || (first == 0xF4 && byte > 0x8F)) { return invalid(1) }
+            scalar = scalar * 64 + u32(byte & 0x3F)
+        }
+        return unit(scalar, length)
+    }
+    if encoding == .utf16_le || encoding == .utf16_be {
+        if count < 2 { return need_byte() }
+        let little = encoding == .utf16_le
+        let first = if little { u32(pending[0]) | (u32(pending[1]) << 8) }
+        else { (u32(pending[0]) << 8) | u32(pending[1]) }
+        if first < 0xD800 || first > 0xDFFF { return unit(first, 2) }
+        if first >= 0xDC00 { return invalid(2) }
+        if count < 4 { return need_byte() }
+        let second = if little { u32(pending[2]) | (u32(pending[3]) << 8) }
+        else { (u32(pending[2]) << 8) | u32(pending[3]) }
+        if second < 0xDC00 || second > 0xDFFF { return invalid(2) }
+        return unit(0x10000 + (first - 0xD800) * 1024 + second - 0xDC00, 4)
+    }
+    if encoding == .utf32_le || encoding == .utf32_be {
+        if count < 4 { return need_byte() }
+        var scalar: u32 = 0
+        for index in 0..<4 {
+            let byte = if encoding == .utf32_be { pending[index] } else { pending[3 - index] }
+            scalar = (scalar << 8) | u32(byte)
+        }
+        if !scalar_valid(scalar) { return invalid(4) }
+        return unit(scalar, 4)
+    }
+    let scalar = legacy_scalar(encoding, pending[0])
+    if scalar == 0xFFFFFFFF { return invalid(1) }
+    return unit(scalar, 1)
+}
+
+public struct Decoder {
+    private let encoding_: Encoding
+    private let policy_: Policy
+    private var pending_: [u8; 4]
+    private var count_: Int
+    private var offset_: Int
+    private var finished_: Bool
+    private var error_: Optional<Error>
+
+    public func offset() -> Int { return self.offset_ }
+    public mutating func reset() {
+        self.count_ = 0
+        self.offset_ = 0
+        self.finished_ = false
+        self.error_ = .none
+    }
+    public mutating func decode(_ input: ReadSpan<u8>, into output: WriteSpan<u32>, final: Bool = false) -> Progress {
+        if let error = self.error_ { return failed(0, 0, error) }
+        if self.finished_ {
+            if input.count == 0 { return progress(0, 0, .finished) }
+            return failed(0, 0, Error(kind: .finished, offset: self.offset_))
+        }
+        var read = 0
+        var written = 0
+        while true {
+            if read == input.count && self.count_ == 0 {
+                if final { self.finished_ = true; return progress(read, written, .finished) }
+                return progress(read, written, .input_exhausted)
+            }
+            if written == output.count { return progress(read, written, .output_full) }
+            var next = inspect(self.encoding_, self.pending_, self.count_)
+            var kind: ErrorKind = .invalid_sequence
+            if next.used == 0 {
+                if read < input.count {
+                    if self.offset_ == Int.max_value {
+                        let error = Error(kind: .offset_overflow, offset: self.offset_)
+                        self.error_ = .some(error)
+                        return failed(read, written, error)
+                    }
+                    self.pending_[self.count_] = input[read]
+                    self.count_ += 1
+                    self.offset_ += 1
+                    read += 1
+                    continue
+                }
+                if !final { return progress(read, written, .input_exhausted) }
+                next = invalid(self.count_)
+                kind = .truncated_sequence
+            }
+            if !next.valid && self.policy_ == .strict {
+                let error = Error(kind: kind, offset: self.offset_ - self.count_)
+                self.error_ = .some(error)
+                return failed(read, written, error)
+            }
+            output[written] = next.scalar
+            written += 1
+            for index in next.used..<self.count_ { self.pending_[index - next.used] = self.pending_[index] }
+            self.count_ -= next.used
+        }
+    }
+}
+public func decoder(_ encoding: Encoding, policy: Policy = .strict) -> Decoder {
+    return Decoder(encoding_: encoding, policy_: policy, pending_: [0, 0, 0, 0],
+        count_: 0, offset_: 0, finished_: false, error_: .none)
+}
+
+func encode_scalar(_ encoding: Encoding, _ scalar: u32, _ bytes: inout [u8; 4]) -> Int {
+    if encoding == .utf8 {
+        if scalar < 0x80 { bytes[0] = u8(scalar); return 1 }
+        if scalar < 0x800 {
+            bytes[0] = u8(0xC0 | (scalar >> 6)); bytes[1] = u8(0x80 | (scalar & 63)); return 2
+        }
+        if scalar < 0x10000 {
+            bytes[0] = u8(0xE0 | (scalar >> 12)); bytes[1] = u8(0x80 | ((scalar >> 6) & 63))
+            bytes[2] = u8(0x80 | (scalar & 63)); return 3
+        }
+        bytes[0] = u8(0xF0 | (scalar >> 18)); bytes[1] = u8(0x80 | ((scalar >> 12) & 63))
+        bytes[2] = u8(0x80 | ((scalar >> 6) & 63)); bytes[3] = u8(0x80 | (scalar & 63)); return 4
+    }
+    if encoding == .utf16_le || encoding == .utf16_be {
+        var first = scalar
+        var second: u32 = 0
+        var length = 2
+        if scalar >= 0x10000 {
+            first = 0xD800 + ((scalar - 0x10000) >> 10)
+            second = 0xDC00 + ((scalar - 0x10000) & 1023)
+            length = 4
+        }
+        let low = if encoding == .utf16_le { 0 } else { 1 }
+        bytes[low] = u8(first & 255); bytes[1 - low] = u8(first >> 8)
+        bytes[2 + low] = u8(second & 255); bytes[3 - low] = u8(second >> 8)
+        return length
+    }
+    if encoding == .utf32_le || encoding == .utf32_be {
+        for index in 0..<4 {
+            let shift = if encoding == .utf32_le { index * 8 } else { (3 - index) * 8 }
+            bytes[index] = u8((scalar >> u32(shift)) & 255)
+        }
+        return 4
+    }
+    let byte = legacy_byte(encoding, scalar)
+    if byte < 0 { return 0 }
+    bytes[0] = u8(byte)
+    return 1
+}
+public struct Encoder {
+    private let encoding_: Encoding
+    private let policy_: Policy
+    private var offset_: Int
+    private var finished_: Bool
+    private var error_: Optional<Error>
+
+    public func offset() -> Int { return self.offset_ }
+    public mutating func reset() {
+        self.offset_ = 0
+        self.finished_ = false
+        self.error_ = .none
+    }
+    public mutating func encode(_ input: ReadSpan<u32>, into output: WriteSpan<u8>, final: Bool = false) -> Progress {
+        if let error = self.error_ { return failed(0, 0, error) }
+        if self.finished_ {
+            if input.count == 0 { return progress(0, 0, .finished) }
+            return failed(0, 0, Error(kind: .finished, offset: self.offset_))
+        }
+        var read = 0
+        var written = 0
+        while read < input.count {
+            if written == output.count { return progress(read, written, .output_full) }
+            var scalar = input[read]
+            var kind: ErrorKind = .unmappable
+            let valid = scalar_valid(scalar)
+            if !valid { scalar = 0xFFFD; kind = .invalid_scalar }
+            var bytes: [u8; 4] = [0, 0, 0, 0]
+            var length = encode_scalar(self.encoding_, scalar, &bytes)
+            if !valid || length == 0 {
+                if self.policy_ == .strict {
+                    let error = Error(kind: kind, offset: self.offset_)
+                    self.error_ = .some(error)
+                    return failed(read, written, error)
+                }
+                if length == 0 { bytes[0] = 0x3F; length = 1 }
+            }
+            if length > output.count - written { return progress(read, written, .output_full) }
+            if self.offset_ == Int.max_value {
+                let error = Error(kind: .offset_overflow, offset: self.offset_)
+                self.error_ = .some(error)
+                return failed(read, written, error)
+            }
+            for index in 0..<length { output[written + index] = bytes[index] }
+            written += length
+            read += 1
+            self.offset_ += 1
+        }
+        if final { self.finished_ = true; return progress(read, written, .finished) }
+        return progress(read, written, .input_exhausted)
+    }
+}
+public func encoder(_ encoding: Encoding, policy: Policy = .strict) -> Encoder {
+    return Encoder(encoding_: encoding, policy_: policy, offset_: 0, finished_: false, error_: .none)
+}
+
+public func transcode(_ input: ReadSpan<u8>, from source: Encoding, to destination: Encoding,
+    policy: Policy = .strict, max_bytes: Int, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
+    if max_bytes < 0 { return .err(Error(kind: .limit, offset: 0)) }
+    var capacity = input.count
+    if capacity > max_bytes { capacity = max_bytes }
+    if capacity > 4096 { capacity = 4096 }
+    guard case .some(var output) = core.try_buffer<u8>(capacity: capacity, allocator: allocator)
+    else { return .err(Error(kind: .allocation, offset: 0)) }
+    var decoding = decoder(source, policy: policy)
+    var encoding = encoder(destination, policy: policy)
+    var read = 0
+    while true {
+        let start = decoding.offset_ - decoding.count_
+        var scalar: [u32; 1] = [0]
+        guard case .some(let remaining) = core.slice_read(input, start: read, count: input.count - read)
+        else { return .err(Error(kind: .offset_overflow, offset: read)) }
+        let decoded = decoding.decode(remaining, into: core.write_span(&scalar), final: true)
+        read += decoded.read
+        if let error = decoded.error { return .err(error) }
+        if decoded.written != 0 {
+            var bytes: [u8; 4] = [0; 4]
+            let encoded = encoding.encode(core.read_span(scalar), into: core.write_span(&bytes))
+            if let error = encoded.error { return .err(Error(kind: error.kind, offset: start)) }
+            if encoded.written > max_bytes - output.count() { return .err(Error(kind: .limit, offset: start)) }
+            let needed = output.count() + encoded.written
+            if needed > output.capacity() {
+                var grown = max_bytes
+                if output.capacity() <= max_bytes / 2 { grown = output.capacity() * 2 }
+                if grown < needed { grown = needed }
+                if !output.try_reserve(capacity: grown) { return .err(Error(kind: .allocation, offset: start)) }
+            }
+            for index in 0..<encoded.written { output.append(bytes[index]) }
+        }
+        if decoded.status == .finished { break }
+    }
+    switch core.try_freeze(consume output) {
+        case .ok(let result): return .ok(consume result)
+        case .err(_): return .err(Error(kind: .allocation, offset: read))
+    }
+}

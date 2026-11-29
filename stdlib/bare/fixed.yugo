@@ -1,0 +1,214 @@
+import builtin
+import core
+
+// UnsafeCell permits forming borrowed views; the asserted Sync bound must match T.
+
+public struct FixedVector<T, const N: Int>: core.MutableContiguousCollection, core.MutableIterable, core.ContiguousIterable {
+    public typealias Element = T
+    public typealias Cursor = Int
+    public typealias MutableElement = T
+    private var storage_: UnsafeCell<Uninit<[T; N]>>
+    private var count_: Int
+    @no_trap @no_alloc public safe static func empty() -> FixedVector<T, N> {
+        return FixedVector<T, N>(storage_: builtin.raw_cell<Uninit<[T; N]>>(builtin.raw_uninit<[T; N]>()),
+            count_: 0)
+    }
+    @no_trap @no_alloc public safe func count() -> Int { return self.count_ }
+    @no_trap @no_alloc public safe func capacity() -> Int { return N }
+    @no_trap @no_alloc public safe func is_empty() -> Bool { return self.count_ == 0 }
+    @no_trap @no_alloc public safe func is_full() -> Bool { return self.count_ == N }
+    @no_trap @no_alloc public safe mutating func push(_ value: T) -> Result<(), T> {
+        if self.count_ == N {
+            return .err(consume value)
+        }
+        unsafe { builtin.raw_initialize<T>(builtin.raw_offset<T>(self.base(), self.count_), consume value) }
+        self.count_ &+= 1
+        return .ok(())
+    }
+    @no_trap @no_alloc public safe mutating func pop() -> Optional<T> {
+        if self.count_ == 0 {
+            return .none
+        }
+        self.count_ &-= 1
+        unsafe { return .some(builtin.raw_take<T>(builtin.raw_offset<T>(self.base(), self.count_))) }
+    }
+    @no_alloc public safe mutating func swap_remove(at index: Int) -> T {
+        if index < 0 || index >= self.count_ {
+            builtin.trap("bare.FixedVector index out of bounds")
+        }
+        self.count_ -= 1
+        unsafe {
+            let removed = builtin.raw_take<T>(builtin.raw_offset<T>(self.base(), index))
+            if index != self.count_ {
+                let last = builtin.raw_take<T>(builtin.raw_offset<T>(self.base(), self.count_))
+                builtin.raw_initialize<T>(builtin.raw_offset<T>(self.base(), index), consume last)
+            }
+            return consume removed
+        }
+    }
+    public safe mutating func clear() {
+        while self.count_ > 0 {
+            self.count_ -= 1
+            unsafe { builtin.raw_destroy<T>(builtin.raw_offset<T>(self.base(), self.count_)) }
+        }
+    }
+    @no_trap @no_alloc public safe func span() -> ReadSpan<T> from self {
+        unsafe {
+            return builtin.raw_anchored_read_span<T, FixedVector<T, N>>(
+                builtin.raw_as_const<T>(self.base()), self, self.count_)
+        }
+    }
+    @no_trap @no_alloc public safe mutating func mutable_span() -> WriteSpan<T> from self {
+        unsafe {
+            let count = self.count_
+            let base = self.base()
+            return builtin.raw_anchored_write_span<T, FixedVector<T, N>>(base, &self, count)
+        }
+    }
+    @no_alloc public safe func at(_ index: Int) -> Ref<T> from self {
+        let view = self.span()
+        return borrow view[index]
+    }
+    @no_alloc public safe mutating func at_mut(_ index: Int) -> MutRef<T> from self {
+        let view = self.mutable_span()
+        return inout view[index]
+    }
+    @no_trap @no_alloc public safe func make_cursor() -> Int { return 0 }
+    @no_alloc public safe func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.count_ {
+            return .none
+        }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    @no_alloc public safe mutating func next_mut(_ cursor: inout Int) -> Optional<MutRef<T>> from self {
+        if cursor < 0 || cursor >= self.count_ {
+            return .none
+        }
+        let index = cursor
+        cursor += 1
+        return .some(self.at_mut(index))
+    }
+    unsafe func base() -> *mut T {
+        return builtin.raw_cast<Uninit<[T; N]>, T>(builtin.raw_cell_pointer<Uninit<[T; N]>>(self.storage_))
+    }
+    deinit {
+        self.clear()
+    }
+}
+unsafe extension FixedVector: Sync where T: Sync {}
+
+public struct RingBuffer<T, const N: Int> {
+    private var storage_: UnsafeCell<Uninit<[T; N]>>
+    private var head_: Int
+    private var count_: Int
+    @no_trap @no_alloc public safe static func empty() -> RingBuffer<T, N> {
+        return RingBuffer<T, N>(storage_: builtin.raw_cell<Uninit<[T; N]>>(builtin.raw_uninit<[T; N]>()),
+            head_: 0, count_: 0)
+    }
+    @no_trap @no_alloc public safe func count() -> Int { return self.count_ }
+    @no_trap @no_alloc public safe func capacity() -> Int { return N }
+    @no_trap @no_alloc public safe func is_empty() -> Bool { return self.count_ == 0 }
+    @no_trap @no_alloc public safe func is_full() -> Bool { return self.count_ == N }
+    @no_trap @no_alloc public safe mutating func push_back(_ value: T) -> Result<(), T> {
+        if self.count_ == N {
+            return .err(consume value)
+        }
+        let slot = (self.head_ &+ self.count_) % N
+        unsafe { builtin.raw_initialize<T>(builtin.raw_offset<T>(self.base(), slot), consume value) }
+        self.count_ &+= 1
+        return .ok(())
+    }
+    @no_trap @no_alloc public safe mutating func pop_front() -> Optional<T> {
+        if self.count_ == 0 {
+            return .none
+        }
+        let slot = self.head_
+        self.head_ = (self.head_ &+ 1) % N
+        self.count_ &-= 1
+        unsafe { return .some(builtin.raw_take<T>(builtin.raw_offset<T>(self.base(), slot))) }
+    }
+    @no_trap @no_alloc public safe func front() -> Optional<Ref<T>> from self {
+        if self.count_ == 0 {
+            return .none
+        }
+        unsafe {
+            let pointer = builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base(), self.head_))
+            return .some(builtin.raw_anchored_ref<T, RingBuffer<T, N>>(pointer, self))
+        }
+    }
+    public safe mutating func clear() {
+        while self.count_ > 0 {
+            _ = self.pop_front()
+        }
+    }
+    unsafe func base() -> *mut T {
+        return builtin.raw_cast<Uninit<[T; N]>, T>(builtin.raw_cell_pointer<Uninit<[T; N]>>(self.storage_))
+    }
+    deinit {
+        self.clear()
+    }
+}
+unsafe extension RingBuffer: Sync where T: Sync {}
+
+public struct FixedString<const N: Int>: core.Sink {
+    private var bytes_: [u8; N]
+    private var count_: Int
+    private var overflowed_: Bool
+    @no_alloc public safe static func empty() -> FixedString<N> {
+        return FixedString<N>(bytes_: [0; N], count_: 0, overflowed_: false)
+    }
+    @no_alloc public safe func count() -> Int { return self.count_ }
+    @no_alloc public safe func capacity() -> Int { return N }
+    @no_alloc public safe func overflowed() -> Bool { return self.overflowed_ }
+    @no_trap @no_alloc public safe func bytes() -> ReadSpan<u8> from self {
+        unsafe {
+            return builtin.raw_anchored_read_span<u8, FixedString<N>>(self.base(), self, self.count_)
+        }
+    }
+    @no_alloc public safe mutating func clear() {
+        self.count_ = 0
+        self.overflowed_ = false
+    }
+    @no_trap @no_alloc public safe mutating func append(_ text: StaticString) -> Bool {
+        return self.add(core.string_bytes(text))
+    }
+    public safe mutating func write<F: core.Format>(_ value: borrowing F) -> Bool {
+        let sink = MutRef<any core.Sink>(inout self)
+        switch value.format(&sink.pointee) {
+            case .ok(_): return true
+            case .err(_): return false
+        }
+    }
+    @no_trap @no_alloc public safe mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), core.FormatError> {
+        if self.add(bytes) {
+            return .ok(())
+        }
+        return .err(core.FormatError(code: 1))
+    }
+    private safe mutating func add(_ bytes: ReadSpan<u8>) -> Bool {
+        var length = bytes.count
+        let room = N &- self.count_
+        let fits = length <= room
+        unsafe {
+            let source = builtin.raw_span_base<u8>(bytes)
+            if !fits {
+                // Back off to a character boundary: never keep part of a UTF-8 sequence.
+                length = room
+                while length > 0 &&
+                    (builtin.raw_read_copy<u8>(builtin.raw_offset_const<u8>(source, length)) & 0xc0) == 0x80 {
+                    length &-= 1
+                }
+                self.overflowed_ = true
+            }
+            let destination = builtin.raw_cast<[u8; N], u8>(&self.bytes_)
+            builtin.raw_copy_bytes(builtin.raw_offset<u8>(destination, self.count_), source, length)
+        }
+        self.count_ &+= length
+        return fits
+    }
+    unsafe func base() -> *u8 {
+        return builtin.raw_cast_const<[u8; N], u8>(&self.bytes_)
+    }
+}

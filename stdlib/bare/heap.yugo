@@ -1,0 +1,55 @@
+unsafe module
+import builtin
+import core
+
+public protocol Heap {
+    associatedtype Flags: BitwiseCopyable
+    @allocates
+    safe static func allocate(size: UInt, alignment: UInt, flags: Self.Flags) -> *mut u8
+    // A block allocate returned, with the same size and alignment.
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt)
+}
+
+public struct AllocError: core.Equatable {}
+
+public struct System: Heap {
+    public typealias Flags = ()
+    public safe static func allocate(size: UInt, alignment: UInt, flags: ()) -> *mut u8 {
+        unsafe { return builtin.raw_from_void<u8>(builtin.raw_system_allocate(size, alignment)) }
+    }
+    public unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {
+        builtin.raw_system_deallocate(builtin.raw_erase<u8>(pointer), size, alignment)
+    }
+}
+
+safe func array_size<T: ?Movable>(_ count: Int) -> Optional<UInt> {
+    let stride = builtin.raw_stride<T>()
+    if count < 0 || (stride != 0 && count > 9223372036854775807 / stride) {
+        return .none
+    }
+    if count * stride == 0 {
+        return .some(1)
+    }
+    return .some(UInt(count * stride))
+}
+safe func allocate_array<T: ?Movable, A: Heap>(_ count: Int, flags: A.Flags) -> Optional<*mut T> {
+    switch array_size<T>(count) {
+        case .none:
+            return .none
+        case .some(let size):
+            let block = A.allocate(size: size, alignment: UInt(builtin.raw_alignment<T>()), flags: flags)
+            if block == nil {
+                return .none
+            }
+            unsafe { return .some(builtin.raw_cast<u8, T>(block)) }
+    }
+}
+// `pointer` holds `count` values' storage from allocate_array<T, A>.
+unsafe func deallocate_array<T: ?Movable, A: Heap>(_ pointer: *mut T, _ count: Int) {
+    var size = count * builtin.raw_stride<T>()
+    if size == 0 {
+        size = 1
+    }
+    A.deallocate(builtin.raw_cast<T, u8>(pointer), size: UInt(size),
+        alignment: UInt(builtin.raw_alignment<T>()))
+}

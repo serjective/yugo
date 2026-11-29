@@ -1,0 +1,101 @@
+import core
+import simd
+import sync
+
+enum RenderMode { case sequential; case parallel }
+
+struct RenderOptions {
+    var width: Int = 320
+    var height: Int = 180
+    var samples: Int = 32
+    var max_bounces: Int = 12
+    var seed: u64 = 67
+    var mode: RenderMode = .parallel
+}
+
+struct Pixel: core.Equatable, core.Format {
+    let red: u8
+    let green: u8
+    let blue: u8
+}
+
+func sky(_ direction: Vec3) -> Vec3 {
+    let blend = 0.5 * (direction.y + 1.0)
+    let white: Vec3 = [1.0; 3]
+    let blue: Vec3 = [0.5, 0.7, 1.0]
+    return white * (1.0 - blend) + blue * blend
+}
+
+func radiance(_ first: Ray, _ scene: ReadSpan<Sphere>, _ limit: Int,
+    _ sampler: inout Sampler) -> Vec3 {
+    var ray = first
+    var throughput: Vec3 = [1.0; 3]
+    for _ in 0..<limit {
+        guard let hit = hit_scene(scene, ray) else {
+            return throughput * sky(ray.direction)
+        }
+        guard let scattered = scatter(hit.material, ray, hit, &sampler) else {
+            return [0.0; 3]
+        }
+        throughput *= scattered.attenuation
+        ray = scattered.ray
+    }
+    return [0.0; 3]
+}
+
+func color_byte(_ linear: f64) -> u8 {
+    // Keep conversion defined even if a future scene introduces invalid arithmetic.
+    if !core.is_finite(linear) || linear <= 0.0 {
+        return 0
+    }
+    return u8(256.0 * core.min(core.sqrt(linear), 0.999))
+}
+
+func render_pixel(_ index: Int, _ options: RenderOptions, _ camera: Camera,
+    _ scene: ReadSpan<Sphere>) -> Pixel {
+    let column = index % options.width
+    let row = index / options.width
+    var total: Vec3 = [0.0; 3]
+    for sample in 0..<options.samples {
+        var sampler = sample_stream(options.seed, index, sample)
+        let u = (f64(column) + sampler.uniform()) / f64(options.width)
+        let v = (f64(row) + sampler.uniform()) / f64(options.height)
+        total += radiance(camera.ray(u, v), scene, options.max_bounces, &sampler)
+    }
+    let average = total / f64(options.samples)
+    return Pixel(red: color_byte(average.r), green: color_byte(average.g),
+        blue: color_byte(average.b))
+}
+
+// Both modes use identical arithmetic and sample order. Workers own disjoint pixels.
+func render_into(_ pixels: WriteSpan<Pixel>, _ options: RenderOptions,
+    _ camera: Camera, _ scene: ReadSpan<Sphere>, grain: Int = 64) {
+    switch options.mode {
+    case .sequential:
+        for index in 0..<pixels.count {
+            pixels[index] = render_pixel(index, options, camera, scene)
+        }
+    case .parallel:
+        sync.parallel_for(consume pixels, grain: grain) { [options, camera, scene] chunk, offset in
+            for index in 0..<chunk.count {
+                chunk[index] = render_pixel(offset + index, options, camera, scene)
+            }
+        }
+    }
+}
+
+func make_image(_ options: RenderOptions) -> Result<core.Buffer<Pixel>, AppError> {
+    let count = validated_pixel_count(options)?
+    let allocator = core.system_allocator()
+    guard var pixels = core.try_buffer<Pixel>(capacity: count, allocator: allocator) else {
+        return .err(.allocation)
+    }
+    for _ in 0..<count {
+        // Capacity was reserved once, so appending these Copyable pixels cannot grow.
+        pixels.append(Pixel(red: 0, green: 0, blue: 0))
+    }
+    let scene = showcase_scene()
+    let camera = showcase_camera(options.width, options.height)
+    render_into(pixels.mutable_span(), options, camera, core.read_span(scene))
+    return .ok(consume pixels)
+}

@@ -1,0 +1,465 @@
+import builtin
+
+public protocol IndexedCollection {
+    associatedtype Element
+    func count() -> Int
+    func at(_ index: Int) -> Ref<Self.Element> from self
+}
+public protocol MutableIndexedCollection: IndexedCollection {
+    mutating func at_mut(_ index: Int) -> MutRef<Self.Element> from self
+}
+public protocol ContiguousCollection: IndexedCollection {
+    func span() -> ReadSpan<Self.Element> from self
+}
+public protocol MutableContiguousCollection: ContiguousCollection, MutableIndexedCollection {
+    mutating func mutable_span() -> WriteSpan<Self.Element> from self
+}
+// Conformers promise cursor/span order agrees; optimized iteration relies on this law,
+// but memory safety must not.
+public protocol ContiguousIterable: ContiguousCollection, Iterable where Self.Cursor == Int {}
+public protocol KeyedCollection {
+    associatedtype Key
+    associatedtype Value
+    func at_key(_ key: borrowing Self.Key) -> Ref<Self.Value> from self
+}
+public protocol MutableKeyedCollection: KeyedCollection {
+    mutating func at_key_mut(_ key: borrowing Self.Key) -> MutRef<Self.Value> from self
+    mutating func set_at_key(_ key: Self.Key, _ value: Self.Value) {
+        let slot = self.at_key_mut(key)
+        slot.pointee = consume value
+    }
+}
+
+// T may be a Copyable read-only view: the buffer then holds views and is scoped; such a
+// buffer does not conform to the collection protocols (iterate its span() instead).
+public struct Buffer<T: ?Owned>: MutableContiguousCollection, MutableIterable, ConsumingIterable, ContiguousIterable {
+    public typealias Element = T
+    public typealias Cursor = Int
+    public typealias MutableElement = T
+    public typealias OwnedIterator = BufferIterator<T>
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.count() { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    public mutating func next_mut(_ cursor: inout Int) -> Optional<MutRef<T>> from self {
+        if cursor < 0 || cursor >= self.count() { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at_mut(index))
+    }
+    public static func into_iter(_ value: Self) -> BufferIterator<T> from value {
+        return BufferIterator<T>(buffer_: consume value)
+    }
+    private var storage_: Storage<T>
+
+    @verify
+    public func count() -> Int
+        ensures MathInt(result) == contents(self).count
+    { return builtin.storage_count<T>(self.storage_) }
+    @verify
+    public func capacity() -> Int
+        ensures MathInt(result) == reserved(self)
+    { return builtin.storage_capacity<T>(self.storage_) }
+    @verify
+    public func allocator() -> Allocator { return builtin.storage_allocator<T>(self.storage_) }
+    @verify
+    public func span() -> ReadSpan<T> from self
+        ensures snapshot(result) == contents(self)
+    { return builtin.storage_read<T>(self.storage_) }
+    @verify
+    public mutating func mutable_span() -> WriteSpan<T> from self
+        ensures snapshot(result) == contents(self)
+    {
+        return builtin.storage_write<T>(&self.storage_)
+    }
+    @verify
+    public func at(_ index: Int) -> Ref<T> from self
+        requires 0 <= index && MathInt(index) < contents(self).count
+        ensures result.pointee == contents(self)[MathInt(index)]
+    {
+        let view = self.span()
+        return borrow view[index]
+    }
+    @verify
+    public mutating func at_mut(_ index: Int) -> MutRef<T> from self
+        requires 0 <= index && MathInt(index) < contents(self).count
+        ensures result.pointee == contents(self)[MathInt(index)]
+    {
+        let view = self.mutable_span()
+        return inout view[index]
+    }
+    // Allocation may always fail: both outcomes are specified.
+    @verify
+    public mutating func try_reserve(capacity: Int) -> Bool
+        modifies self
+        ensures contents(self) == contents(old(self))
+        ensures result ==> reserved(self) >= MathInt(capacity)
+        ensures !result ==> reserved(self) == reserved(old(self))
+        ensures !result ==> self == old(self)
+    {
+        if capacity < 0 { return false }
+        if capacity <= self.capacity() { return true }
+        let allocator = self.allocator()
+        switch builtin.storage_allocate<T>(capacity, allocator) {
+        case .none: return false
+        case .some(var replacement):
+            assert(builtin.storage_move<T>(&self.storage_, &replacement))
+            self.storage_ = consume replacement
+            return true
+        }
+    }
+    @verify
+    public mutating func try_append(_ value: T) -> Result<(), T> from value
+        modifies self
+        ensures succeeded(result) ==> contents(self) == contents(old(self)).appending(value)
+        ensures !succeeded(result) ==> contents(self) == contents(old(self))
+        ensures !succeeded(result) ==> result == .err(value)
+        ensures contents(old(self)).count < reserved(old(self)) ==>
+            succeeded(result) && reserved(self) == reserved(old(self))
+        ensures succeeded(result) ==> forall (i: MathInt) {
+            0 <= i && i < contents(old(self)).count ==>
+                trigger(same_at(contents(self), contents(old(self)), i))
+        }
+    {
+        if self.count() < self.capacity() {
+            return builtin.storage_append<T>(&self.storage_, consume value)
+        }
+        return self.grow_and_append(consume value)
+    }
+    // try_append when the storage is full, out of line so the common path inlines into
+    // every caller's loop.
+    @verify
+    @cold
+    @inline(.never)
+    private mutating func grow_and_append(_ value: T) -> Result<(), T> from value
+        modifies self
+        ensures succeeded(result) ==> contents(self) == contents(old(self)).appending(value)
+        ensures !succeeded(result) ==> contents(self) == contents(old(self))
+        ensures !succeeded(result) ==> result == .err(value)
+        ensures contents(old(self)).count < reserved(old(self)) ==>
+            succeeded(result) && reserved(self) == reserved(old(self))
+        ensures succeeded(result) ==> forall (i: MathInt) {
+            0 <= i && i < contents(old(self)).count ==>
+                trigger(same_at(contents(self), contents(old(self)), i))
+        }
+    {
+        let count = self.count()
+        if count < self.capacity() {
+            return builtin.storage_append<T>(&self.storage_, consume value)
+        }
+        // Full: double the capacity (at least 4) first. Separate returns keep each path's
+        // proof obligation free of the other's state.
+        var next = 4
+        if count > 0 {
+            if count > 4611686018427387903 { return .err(consume value) }
+            next = count * 2
+        }
+        if !self.try_reserve(capacity: next) { return .err(consume value) }
+        return builtin.storage_append<T>(&self.storage_, consume value)
+    }
+    // Verified callers must stay within reserved capacity because growth can fail and trap.
+    @verify
+    public mutating func append(_ value: T)
+        requires contents(self).count < reserved(self)
+        modifies self
+        ensures contents(self) == contents(old(self)).appending(value)
+        ensures reserved(self) == reserved(old(self))
+        ensures forall (i: MathInt) {
+            0 <= i && i < contents(old(self)).count ==>
+                trigger(same_at(contents(self), contents(old(self)), i))
+        }
+    {
+        switch self.try_append(consume value) {
+        case .ok(_): return
+        case .err(_):
+            // The program stops here; the value is not destroyed first.
+            builtin.trap("buffer growth failed")
+        }
+    }
+    @verify
+    public mutating func pop() -> Optional<T> from self
+        modifies self
+        ensures contents(old(self)).count == 0 ==> result == .none
+        ensures contents(old(self)).count == 0 ==> contents(self) == contents(old(self))
+        ensures contents(old(self)).count > 0 ==>
+            result == .some(contents(old(self))[contents(old(self)).count - 1])
+        ensures contents(old(self)).count > 0 ==>
+            contents(self) == contents(old(self)).dropping_last()
+    { return builtin.storage_pop<T>(&self.storage_) }
+    public mutating func truncate(count: Int) {
+        if !builtin.storage_truncate<T>(&self.storage_, count) {
+            builtin.trap("negative buffer count")
+        }
+    }
+    public mutating func clear() { self.truncate(count: 0) }
+}
+
+public spec func contents<T>(_ buffer: Buffer<T>) -> Seq<T> { return snapshot(buffer.storage_) }
+public spec func reserved<T>(_ buffer: Buffer<T>) -> MathInt {
+    return MathInt(buffer.storage_.capacity)
+}
+// Wrapping equality in a predicate lets trigger matching accept every index shape.
+public spec func same_at<T>(_ after: Seq<T>, _ before: Seq<T>, _ i: MathInt) -> Bool {
+    if i < 0 || i >= before.count || i >= after.count {
+        return false
+    }
+    return after[i] == before[i]
+}
+public spec func has_value<T>(_ value: Optional<T>) -> Bool {
+    switch value {
+    case .some(_): return true
+    case .none: return false
+    }
+}
+public spec func succeeded<T, E>(_ result: Result<T, E>) -> Bool {
+    switch result {
+    case .ok(_): return true
+    case .err(_): return false
+    }
+}
+
+@verify
+public func try_buffer<T: ?Owned>(capacity: Int, allocator: borrowing Allocator) -> Optional<Buffer<T>> from ()
+    ensures has_value(result) ==> capacity >= 0
+    ensures has_value(result) ==> exists (created: Buffer<T>) {
+        result == .some(created) && contents(created).count == 0 &&
+            reserved(created) == MathInt(capacity)
+    }
+{
+    switch builtin.storage_allocate<T>(capacity, allocator) {
+    case .none: return .none
+    case .some(let storage): return .some(Buffer<T>(storage_: consume storage))
+    }
+}
+// All-zero values, not field defaults. The storage primitive publishes its live
+// count only after every element is initialized; no per-element append is needed.
+public func try_buffer_zeroed<T: ?Owned & ZeroValid>(count: Int, allocator: borrowing Allocator) -> Optional<Buffer<T>> from () {
+    switch builtin.storage_allocate_zeroed<T>(count, allocator) {
+        case .none: return .none
+        case .some(let storage): return .some(Buffer<T>(storage_: consume storage))
+    }
+}
+public func buffer_zeroed<T: ?Owned & ZeroValid>(count: Int) -> Buffer<T> from () {
+    let current = allocator()
+    switch try_buffer_zeroed<T>(count: count, allocator: current) {
+        case .some(let result): return consume result
+        case .none: builtin.trap("zero-filled buffer allocation failed")
+    }
+}
+public func buffer<T: ?Owned>(capacity: Int) -> Buffer<T> from () {
+    let current = allocator()
+    switch try_buffer<T>(capacity: capacity, allocator: current) {
+    case .some(let result): return consume result
+    case .none: builtin.trap("buffer allocation failed")
+    }
+}
+public func try_buffer_repeating<T: Copyable>(_ value: T, count: Int, allocator: borrowing Allocator) -> Optional<Buffer<T>> {
+    switch try_buffer<T>(capacity: count, allocator: allocator) {
+    case .none: return .none
+    case .some(var result):
+        // The capacity is count, so filling cannot fail.
+        let _ = try_resize_buffer<T>(&result, count: count, fill: value)
+        return .some(consume result)
+    }
+}
+public func buffer_repeating<T: Copyable>(_ value: T, count: Int) -> Buffer<T> {
+    let current = allocator()
+    switch try_buffer_repeating<T>(value, count: count, allocator: current) {
+    case .some(let result): return consume result
+    case .none: builtin.trap("buffer allocation failed")
+    }
+}
+
+func try_extend_uninit_slots<T: ?Owned>(_ slots: inout Buffer<Uninit<T>>, _ count: Int) -> Bool {
+    return builtin.storage_extend_uninit<T>(&slots.storage_, count)
+}
+
+@verify
+@inline public func try_append_bytes(_ buffer: inout Buffer<u8>, _ view: ReadSpan<u8>) -> Bool
+    modifies buffer
+    ensures result ==> contents(buffer).count == contents(old(buffer)).count + MathInt(view.count)
+    ensures result ==> forall (i: MathInt) {
+        0 <= i && i < contents(old(buffer)).count ==>
+            trigger(byte_at(contents(buffer), i)) == byte_at(contents(old(buffer)), i)
+    }
+    ensures result ==> forall (i: MathInt) {
+        contents(old(buffer)).count <= i && i < contents(buffer).count ==>
+            trigger(byte_at(contents(buffer), i)) ==
+                byte_at(snapshot(view), i - contents(old(buffer)).count)
+    }
+    ensures !result ==> buffer == old(buffer)
+{
+    let count = buffer.count()
+    if view.count > 9223372036854775807 - count { return false }
+    let required = count + view.count
+    if required > buffer.capacity() {
+        var capacity = required
+        if buffer.capacity() <= 4611686018427387903 && buffer.capacity() * 2 > capacity {
+            capacity = buffer.capacity() * 2
+        }
+        if capacity < 4 { capacity = 4 }
+        if !buffer.try_reserve(capacity: capacity) { return false }
+    }
+    if !builtin.storage_append_bytes(&buffer.storage_, view) {
+        builtin.trap("buffer growth failed")
+    }
+    return true
+}
+
+func append_reserved_bytes(_ buffer: inout Buffer<u8>, _ view: ReadSpan<u8>) -> Bool {
+    if view.count > buffer.capacity() - buffer.count() { return false }
+    return builtin.storage_append_bytes(&buffer.storage_, view)
+}
+
+public func buffer_from<T, const N: Int>(_ values: [T; N]) -> Buffer<T> {
+    var result = buffer<T>(capacity: N)
+    for value in consume values {
+        result.append(consume value)
+    }
+    return consume result
+}
+public func array_from<T, const N: Int>(_ values: [T; N]) -> Array<T> {
+    return freeze<T>(buffer_from(consume values))
+}
+
+public struct Array<T: ?Owned>: ContiguousCollection, Iterable, ContiguousIterable {
+    public typealias Cursor = Int
+    public func make_cursor() -> Int { return 0 }
+    public func next(_ cursor: inout Int) -> Optional<Ref<T>> from self {
+        if cursor < 0 || cursor >= self.count() { return .none }
+        let index = cursor
+        cursor += 1
+        return .some(self.at(index))
+    }
+    public typealias Element = T
+    private let buffer_: Shared<Buffer<T>>
+
+    @verify
+    public func count() -> Int
+        ensures MathInt(result) == array_contents(self).count
+    { return self.buffer_.pointee.count() }
+    @verify
+    public func allocator() -> Allocator { return self.buffer_.pointee.allocator() }
+    @verify
+    public func span() -> ReadSpan<T> from self
+        ensures snapshot(result) == array_contents(self)
+    { return self.buffer_.pointee.span() }
+    @verify
+    public func at(_ index: Int) -> Ref<T> from self
+        requires 0 <= index && MathInt(index) < array_contents(self).count
+        ensures result.pointee == array_contents(self)[MathInt(index)]
+    { return self.buffer_.pointee.at(index) }
+}
+public spec func array_contents<T>(_ array: Array<T>) -> Seq<T> {
+    return contents(array.buffer_.pointee)
+}
+@verify
+public func try_freeze<T: ?Owned>(_ buffer: Buffer<T>) -> Result<Array<T>, Buffer<T>> from buffer
+    ensures !succeeded(result) ==> result == .err(buffer)
+    ensures succeeded(result) ==> exists (frozen: Array<T>) {
+        result == .ok(frozen) && array_contents(frozen) == contents(buffer)
+    }
+{
+    let allocator = buffer.allocator()
+    switch try_shared<Buffer<T>>(consume buffer, allocator: allocator) {
+    case .ok(let owner): return .ok(Array<T>(buffer_: consume owner))
+    case .err(let original): return .err(consume original)
+    }
+}
+public func freeze<T: ?Owned>(_ buffer: Buffer<T>) -> Array<T> from buffer {
+    switch try_freeze<T>(consume buffer) {
+    case .ok(let array): return consume array
+    case .err(let original):
+        drop(original)
+        builtin.trap("array freeze allocation failed")
+    }
+}
+public func try_copy_to_buffer<T: Copyable>(_ array: borrowing Array<T>, allocator: borrowing Allocator) -> Optional<Buffer<T>> {
+    return try_copy_span_to_buffer<T>(array.span(), allocator: allocator)
+}
+// A new buffer holding copies of a span's elements; .none when allocation fails.
+public func try_copy_span_to_buffer<T: Copyable>(_ view: ReadSpan<T>, allocator: borrowing Allocator) -> Optional<Buffer<T>> {
+    switch try_buffer<T>(capacity: view.count, allocator: allocator) {
+    case .none: return .none
+    case .some(var result):
+        const if T == u8 {
+            let _ = append_reserved_bytes(&result, view)
+        } else {
+            for index in 0..<view.count { result.append(view[index]) }
+        }
+        return .some(consume result)
+    }
+}
+// For sync's conversions between Array and sync.Array, which exchange the buffer's owner
+// without copying elements.
+package func array_owner<T>(_ array: Array<T>) -> Shared<Buffer<T>> {
+    let owner = array.buffer_
+    return consume owner
+}
+package func array_of_owner<T>(_ owner: Shared<Buffer<T>>) -> Array<T> {
+    return Array<T>(buffer_: consume owner)
+}
+public func copy_to_buffer<T: Copyable>(_ array: borrowing Array<T>) -> Buffer<T> {
+    let allocator = array.allocator()
+    switch try_copy_to_buffer<T>(array, allocator: allocator) {
+    case .some(let result): return consume result
+    case .none: builtin.trap("array copy allocation failed")
+    }
+}
+
+public struct BufferIterator<T: ?Owned>: Iterator {
+    public typealias Element = T
+    private var buffer_: Buffer<T>
+    public mutating func next() -> Optional<T> from self { return builtin.storage_pop_front<T>(&self.buffer_.storage_) }
+}
+
+func collection_span_equals<T: Equatable>(_ a: ReadSpan<T>, _ b: ReadSpan<T>) -> Bool {
+    const if T == u8 {
+        return builtin.bytes_equal(a, b)
+    } else {
+        if a.count != b.count { return false }
+        for i in 0..<a.count {
+            if !a[i].equals(b[i]) { return false }
+        }
+        return true
+    }
+}
+func collection_span_hash<T: Hashable>(_ a: ReadSpan<T>, _ hasher: inout Hasher) {
+    hasher.combine_uint(UInt(a.count))
+    for i in 0..<a.count { a[i].hash_into(&hasher) }
+}
+extension Buffer: Equatable where T: Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        return collection_span_equals<T>(self.span(), other.span())
+    }
+}
+extension Buffer: Hashable where T: Hashable {
+    public func hash_into(_ hasher: inout Hasher) { collection_span_hash<T>(self.span(), &hasher) }
+}
+extension Buffer: Format where T: Format {
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        let view = self.span()
+        put_text("[", &sink)?
+        for i in 0..<view.count {
+            if i > 0 { put_text(", ", &sink)? }
+            view[i].format(&sink)?
+        }
+        return put_text("]", &sink)
+    }
+}
+extension Array: Equatable where T: Equatable {
+    public func equals(_ other: borrowing Self) -> Bool {
+        return self.buffer_.pointee.equals(other.buffer_.pointee)
+    }
+}
+extension Array: Hashable where T: Hashable {
+    public func hash_into(_ hasher: inout Hasher) { self.buffer_.pointee.hash_into(&hasher) }
+}
+extension Array: Format where T: Format {
+    public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
+        return self.buffer_.pointee.format(&sink)
+    }
+}

@@ -1,0 +1,71 @@
+import core
+import locale
+import text
+import time
+import test
+
+func belgrade_formatted_equal(_ value: borrowing text.String, _ expected: StaticString) {
+    test.expect_true(text.equal(value.view(), text.literal(expected)), "localized text matches")
+}
+@test func ankara_numbers_round_binary_values_and_group_by_locale() {
+    let belgrade = test.expect_ok(locale.named("en-US"))
+    let izmir = test.expect_ok(locale.named("tr"))
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(1234567.125, max_bytes: 67, allocator: core.allocator())), "1,234,567.125")
+    belgrade_formatted_equal(test.expect_ok(izmir.format_number(-1234567.125, max_bytes: 67, allocator: core.allocator())), "-1.234.567,125")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(1.25, min_fraction: 1, max_fraction: 1, max_bytes: 67, allocator: core.allocator())), "1.2")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(1.75, min_fraction: 1, max_fraction: 1, max_bytes: 67, allocator: core.allocator())), "1.8")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(67.0, min_fraction: 2, grouping: false, max_bytes: 67, allocator: core.allocator())), "67.00")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(-0.0, max_bytes: 67, allocator: core.allocator())), "-0")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_integer(Int.min_value, max_bytes: 67, allocator: core.allocator())), "-9,223,372,036,854,775,808")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_integer(UInt.max_value, grouping: false, max_bytes: 67, allocator: core.allocator())), "18446744073709551615")
+}
+@test func izmir_currency_uses_explicit_codes_digits_symbols_and_spacing() {
+    let belgrade = test.expect_ok(locale.named("en-US"))
+    let ankara = test.expect_ok(locale.named("tr"))
+    let mostar = test.expect_ok(locale.named("sr-Latn"))
+    let edirne = test.expect_ok(locale.named("en-GH"))
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_currency(-67.125, code: "USD", accounting: true, max_bytes: 67, allocator: core.allocator())), "($67.12)")
+    belgrade_formatted_equal(test.expect_ok(ankara.format_currency(67.125, code: "TRY", max_bytes: 67, allocator: core.allocator())), "₺67,12")
+    belgrade_formatted_equal(test.expect_ok(mostar.format_currency(-67.125, code: "RSD", max_bytes: 67, allocator: core.allocator())), "-67\u{A0}RSD")
+    belgrade_formatted_equal(test.expect_ok(edirne.format_currency(67.0, code: "GHS", max_bytes: 67, allocator: core.allocator())), "GH₵67.00")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_currency(67.125, code: "BHD", max_bytes: 67, allocator: core.allocator())), "BHD\u{A0}67.125")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_currency(67.5, code: "JPY", max_bytes: 67, allocator: core.allocator())), "¥68")
+    belgrade_formatted_equal(test.expect_ok(locale.root().format_currency(67.0, code: "USD", max_bytes: 67, allocator: core.allocator())), "US$\u{A0}67.00")
+    test.expect_equal(test.expect_err(belgrade.format_currency(67.0, code: "usd", max_bytes: 67, allocator: core.allocator())).kind, locale.ErrorKind.invalid_currency)
+    test.expect_equal(test.expect_err(belgrade.format_currency(67.0, code: "ZZZ", max_bytes: 67, allocator: core.allocator())).kind, locale.ErrorKind.invalid_currency)
+}
+@test func mostar_gregorian_dates_use_inherited_names_and_styles() {
+    let belgrade = test.expect_ok(time.date(year: 2026, month: 10, day: 16))
+    let ankara = test.expect_ok(locale.named("tr"))
+    let izmir = test.expect_ok(locale.named("en-GB"))
+    let mostar = test.expect_ok(locale.named("sr-Cyrl"))
+    let edirne = test.expect_ok(locale.named("sr-Latn"))
+    belgrade_formatted_equal(test.expect_ok(ankara.format_date(belgrade, style: .full, max_bytes: 100, allocator: core.allocator())), "16 Ekim 2026 Cuma")
+    belgrade_formatted_equal(test.expect_ok(izmir.format_date(belgrade, style: .short, max_bytes: 100, allocator: core.allocator())), "16/10/2026")
+    belgrade_formatted_equal(test.expect_ok(mostar.format_date(belgrade, style: .long, max_bytes: 100, allocator: core.allocator())), "16. октобар 2026.")
+    belgrade_formatted_equal(test.expect_ok(edirne.format_date(belgrade, style: .long, max_bytes: 100, allocator: core.allocator())), "16. oktobar 2026.")
+    belgrade_formatted_equal(test.expect_ok(locale.root().format_date(test.expect_ok(time.date(year: 1, month: 1, day: 1)), style: .short, max_bytes: 67, allocator: core.allocator())), "1-01-01")
+}
+@test func edirne_clock_formats_require_offsets_for_zone_fields() {
+    let belgrade = test.expect_ok(locale.named("en-US"))
+    let ankara = test.expect_ok(time.time_of_day(hour: 14, minute: 5, second: 9))
+    let izmir = test.expect_ok(time.utc_offset(seconds: 10800))
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_time(ankara, style: .short, max_bytes: 67, allocator: core.allocator())), "2:05\u{202F}PM")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_time(ankara, style: .long, offset: .some(izmir), max_bytes: 67, allocator: core.allocator())), "2:05:09\u{202F}PM GMT+3")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_time(ankara, style: .full, offset: .some(izmir), max_bytes: 67, allocator: core.allocator())), "2:05:09\u{202F}PM GMT+03:00")
+    test.expect_equal(test.expect_err(belgrade.format_time(ankara, style: .long, max_bytes: 67, allocator: core.allocator())).kind, locale.ErrorKind.invalid_option)
+    let mostar = time.DateTime(date: test.expect_ok(time.date(year: 2026, month: 10, day: 16)), time: ankara)
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_datetime(mostar, style: .short, max_bytes: 67, allocator: core.allocator())), "10/16/26, 2:05\u{202F}PM")
+    let edirne = test.expect_ok(time.utc_offset(seconds: -67))
+    belgrade_formatted_equal(test.expect_ok(locale.root().format_time(ankara, style: .long, offset: .some(edirne), max_bytes: 67, allocator: core.allocator())), "14:05:09 GMT-0:01:07")
+}
+@test func sarajevo_formatting_checks_options_and_output_budgets() {
+    let belgrade = locale.root()
+    test.expect_equal(test.expect_err(belgrade.format_number(67.0, min_fraction: 4, max_fraction: 3, max_bytes: 67, allocator: core.allocator())).kind, locale.ErrorKind.invalid_option)
+    test.expect_equal(test.expect_err(belgrade.format_number(67.0, max_fraction: 768, max_bytes: 67, allocator: core.allocator())).kind, locale.ErrorKind.invalid_option)
+    test.expect_equal(test.expect_err(belgrade.format_number(67.0, max_bytes: 1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+    test.expect_equal(test.expect_err(belgrade.format_integer(67, max_bytes: -1, allocator: core.allocator())).kind, locale.ErrorKind.limit)
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(f64.infinity, max_bytes: 67, allocator: core.allocator())), "∞")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(-f64.infinity, max_bytes: 67, allocator: core.allocator())), "-∞")
+    belgrade_formatted_equal(test.expect_ok(belgrade.format_number(f64.nan, max_bytes: 67, allocator: core.allocator())), "NaN")
+}

@@ -1,0 +1,50 @@
+import core
+import locale
+import text
+import time
+import raw
+
+func belgrade_locale(_ index: Int) -> Result<locale.Locale, locale.Error> {
+    let names: [StaticString; 18] = ["root", "en-US", "en-GB", "en-GH", "tr", "sr-Cyrl", "sr-Latn", "ak", "ak-GH",
+        "bs-Latn", "bs-Cyrl", "hr", "sl", "mk", "sr-Cyrl-ME", "sr-Latn-ME", "sq", "ro"]
+    return locale.named(names[index])
+}
+unsafe func belgrade_copy(_ result: Result<text.String, locale.Error>, _ output: *mut u8) -> Int {
+    switch consume result {
+        case .ok(let value):
+            let bytes = text.bytes(value.view())
+            for index in 0..<bytes.count { raw.offset(output, by: index).pointee = bytes[index] }
+            return bytes.count
+        case .err(_): return -3
+    }
+}
+@export("C", name: "belgrade_number")
+unsafe func belgrade_number(_ identifier: Int, _ kind: Int, _ value: f64, _ minimum: Int,
+    _ maximum: Int, _ grouping: Int, _ currency: Int, _ output: *mut u8, _ capacity: Int) -> Int {
+    let selected = switch belgrade_locale(identifier) { case .ok(let result): result; case .err(_): return -1 }
+    let codes: [StaticString; 18] = ["USD", "GBP", "EUR", "GHS", "TRY", "RSD", "JPY", "BHD", "CLF", "CHF", "XTS", "XXX", "CAD", "AFN",
+        "BAM", "MKD", "ALL", "RON"]
+    let result = if kind == 0 {
+        selected.format_number(value, min_fraction: minimum, max_fraction: maximum, grouping: grouping != 0,
+            max_bytes: capacity, allocator: core.allocator())
+    } else {
+        selected.format_currency(value, code: codes[currency], accounting: kind == 2, grouping: grouping != 0,
+            max_bytes: capacity, allocator: core.allocator())
+    }
+    return belgrade_copy(consume result, output)
+}
+@export("C", name: "belgrade_date")
+unsafe func belgrade_date(_ identifier: Int, _ kind: Int, _ style: Int, _ year: Int, _ month: Int,
+    _ day: Int, _ hour: Int, _ minute: Int, _ second: Int, _ offset: Int, _ output: *mut u8, _ capacity: Int) -> Int {
+    let selected = switch belgrade_locale(identifier) { case .ok(let result): result; case .err(_): return -1 }
+    let styles: [locale.DateStyle; 4] = [.short, .medium, .long, .full]
+    let date = switch time.date(year: year, month: month, day: day) { case .ok(let value): value; case .err(_): return -2 }
+    let clock = switch time.time_of_day(hour: hour, minute: minute, second: second) { case .ok(let value): value; case .err(_): return -2 }
+    let zone = switch time.utc_offset(seconds: offset) { case .ok(let value): value; case .err(_): return -2 }
+    let result = switch kind {
+        case 0: selected.format_date(date, style: styles[style], max_bytes: capacity, allocator: core.allocator())
+        case 1: selected.format_time(clock, style: styles[style], offset: .some(zone), max_bytes: capacity, allocator: core.allocator())
+        case _: selected.format_datetime(time.DateTime(date: date, time: clock), style: styles[style], offset: .some(zone), max_bytes: capacity, allocator: core.allocator())
+    }
+    return belgrade_copy(consume result, output)
+}

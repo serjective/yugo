@@ -1,0 +1,52 @@
+import core
+import encoding
+import raw
+
+func belgrade_format(_ index: Int) -> encoding.Encoding {
+    let formats: [encoding.Encoding; 13] = [.utf8, .utf16_le, .utf16_be, .utf32_le, .utf32_be,
+        .ascii, .iso8859_1, .iso8859_2, .iso8859_9, .windows1250, .windows1251, .windows1252, .windows1254]
+    return formats[index]
+}
+@export("C", name: "belgrade_decode")
+unsafe func belgrade_decode(_ format: Int, _ replace: Int, _ input: *u8, _ count: Int,
+    _ chunk: Int, _ capacity: Int, _ output: *mut u32) -> Int {
+    var decoder = encoding.decoder(belgrade_format(format), policy: if replace == 0 { .strict } else { .replacement })
+    var read = 0
+    var written = 0
+    for _ in 0..<count * 4 + 16 {
+        var length = count - read
+        if length > chunk { length = chunk }
+        var buffer: [u32; 4] = [0; 4]
+        let (space, _rest) = core.split_write(core.write_span(&buffer), at: capacity)
+        let step = decoder.decode(raw.read_span(raw.offset_const(input, by: read), count: length),
+            into: consume space, final: read + length == count)
+        read += step.read
+        for index in 0..<step.written { raw.offset(output, by: written + index).pointee = buffer[index] }
+        written += step.written
+        if let error = step.error { return -error.offset - 1 }
+        if step.status == .finished { return written }
+        if step.read == 0 && step.written == 0 { return -999999 }
+    }
+    return -999998
+}
+@export("C", name: "belgrade_encode")
+unsafe func belgrade_encode(_ format: Int, _ replace: Int, _ input: *u32, _ count: Int,
+    _ chunk: Int, _ output: *mut u8) -> Int {
+    var encoder = encoding.encoder(belgrade_format(format), policy: if replace == 0 { .strict } else { .replacement })
+    var read = 0
+    var written = 0
+    for _ in 0..<count * 4 + 16 {
+        var length = count - read
+        if length > chunk { length = chunk }
+        var buffer: [u8; 8] = [0; 8]
+        let step = encoder.encode(raw.read_span(raw.offset_const(input, by: read), count: length),
+            into: core.write_span(&buffer), final: read + length == count)
+        read += step.read
+        for index in 0..<step.written { raw.offset(output, by: written + index).pointee = buffer[index] }
+        written += step.written
+        if let error = step.error { return -error.offset - 1 }
+        if step.status == .finished { return written }
+        if step.read == 0 && step.written == 0 { return -999999 }
+    }
+    return -999998
+}

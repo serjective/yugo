@@ -1,0 +1,189 @@
+import core
+import io
+import system
+import task
+import test
+import text
+import sync
+
+func istekao(_ pocetak: system.Time) -> Int uses system.Clock {
+    switch system.Clock.monotonic() {
+    case .ok(let sada):
+        return (sada.seconds - pocetak.seconds) * 1000000000 + sada.nanoseconds - pocetak.nanoseconds
+    case .err(_): return -1
+    }
+}
+func odspavaj(_ puta: Int) -> Result<(), system.Error> uses system.Clock {
+    for _ in 0..<puta { system.Clock.sleep(seconds: 1, nanoseconds: 500000000)? }
+    return .ok(())
+}
+func bajtovi(_ broj: Int) -> core.Buffer<u8> uses system.Entropy {
+    var izlaz = core.buffer<u8>(capacity: broj)
+    for _ in 0..<broj { izlaz.append(0) }
+    _ = system.Entropy.fill(izlaz.mutable_span())
+    return consume izlaz
+}
+func isti(_ lijevo: borrowing core.Buffer<u8>, _ desno: borrowing core.Buffer<u8>) -> Bool {
+    if lijevo.count() != desno.count() { return false }
+    for i in 0..<lijevo.count() {
+        if lijevo.at(i).pointee != desno.at(i).pointee { return false }
+    }
+    return true
+}
+
+@test func fixed_clocks_stand_still() {
+    let podne = system.Time(seconds: 67, nanoseconds: 0)
+    provide system.Clock = test.FixedClock(at: podne) {
+        test.expect_equal(istekao(podne), 0)
+        test.expect_ok(odspavaj(3))
+        test.expect_equal(istekao(podne), 0)
+    }
+}
+@test func manual_clocks_move_when_told() {
+    let pocetak = system.Time(seconds: 60, nanoseconds: 0)
+    let sat = test.manual_clock(at: pocetak)
+    provide system.Clock = sat {
+        test.expect_ok(odspavaj(2))
+        sat.advance(seconds: 4, nanoseconds: 0)
+        test.expect_equal(istekao(pocetak), 7000000000)
+        let invalid = test.expect_err(system.Clock.sleep(seconds: -1, nanoseconds: 0))
+        test.expect_equal(invalid.kind, system.ErrorKind.invalid)
+    }
+}
+@test func seeded_entropy_repeats_and_splits() {
+    var prvi = core.buffer<u8>(capacity: 0)
+    var drugi = core.buffer<u8>(capacity: 0)
+    provide system.Entropy = test.seeded_entropy(seed: 67) { prvi = bajtovi(13) }
+    provide system.Entropy = test.seeded_entropy(seed: 67) { drugi = bajtovi(13) }
+    test.expect_true(isti(prvi, drugi), "the same seed gives the same bytes")
+    var odvojen = core.buffer<u8>(capacity: 0)
+    provide system.Entropy = test.seeded_entropy(seed: 67) {
+        let dijete = system.Entropy.split()
+        provide system.Entropy = consume dijete { odvojen = bajtovi(13) }
+    }
+    test.expect_false(isti(prvi, odvojen), "a split source draws different bytes")
+}
+
+func zapisi(_ ime: StaticString, _ sadrzaj: StaticString) -> Result<(), io.Error>
+    uses system.Files {
+    return io.write_file(text.literal(ime), core.string_bytes(sadrzaj), mode: .append,
+        allocator: core.system_allocator())
+}
+func procitaj(_ ime: StaticString) -> Result<text.String, io.Error> uses system.Files {
+    return io.read_text_file(text.literal(ime), max_bytes: 64, allocator: core.system_allocator())
+}
+@test func virtual_files_serve_open_and_the_io_helpers() -> Result<(), io.Error> {
+    let disk = test.virtual_files()
+    disk.add("/ohrid.txt", "Ohrid")
+    provide system.Files = disk {
+        zapisi("/ohrid.txt", " 67")?
+        test.expect_equal(procitaj("/ohrid.txt")?, test.expect_ok(text.string("Ohrid 67")))
+        zapisi("/prespa.txt", "Prespa")?
+        let nema = test.expect_err(system.Files.open(core.string_bytes("/nema"), mode: .read,
+            allocator: core.system_allocator()))
+        test.expect_equal(nema.kind, system.ErrorKind.not_found)
+        let postoji = test.expect_err(system.Files.open(core.string_bytes("/ohrid.txt"),
+            mode: .create_new, allocator: core.system_allocator()))
+        test.expect_equal(postoji.kind, system.ErrorKind.exists)
+    }
+    let prespa = test.expect_some(disk.contents("/prespa.txt"))
+    test.expect_equal(prespa.count(), 6)
+    test.expect_none(disk.contents("/nema"))
+    return .ok(())
+}
+@test func virtual_files_seek_read_and_close() -> Result<(), system.Error> {
+    let disk = test.virtual_files()
+    disk.add("/struga.bin", "Struga 67")
+    provide system.Files = disk {
+        var fajl = system.Files.open(core.string_bytes("/struga.bin"), mode: .read,
+            allocator: core.system_allocator())?
+        test.expect_equal(fajl.info()?.size, 9)
+        test.expect_equal(fajl.seek(offset: -2, origin: .end)?, 7)
+        var odrediste = [u8(0); 4]
+        test.expect_equal(fajl.read(core.write_span(&odrediste))?, 2)
+        test.expect_equal(odrediste[0], u8(54))
+        test.expect_equal(test.expect_err(fajl.write(core.string_bytes("x"))).kind,
+            system.ErrorKind.bad_descriptor)
+        fajl.close()?
+        test.expect_equal(test.expect_err(fajl.close()).kind, system.ErrorKind.bad_descriptor)
+    }
+    return .ok(())
+}
+
+func procitaj_ulaz() -> Result<text.String, io.Error> uses system.Input {
+    var ulaz = io.buffered_reader<io.Stdin>(io.stdin(), capacity: 4, allocator: core.system_allocator())?
+    return ulaz.read_text(max_bytes: 64, allocator: core.system_allocator())
+}
+@test func fixed_input_feeds_standard_input() -> Result<(), io.Error> {
+    provide system.Input = test.fixed_input("Kumanovo\nVeles\n") {
+        test.expect_equal(procitaj_ulaz()?, test.expect_ok(text.string("Kumanovo\nVeles\n")))
+        test.expect_equal(procitaj_ulaz()?, test.expect_ok(text.string("")))
+    }
+    return .ok(())
+}
+@test func fixed_environments_answer_arguments_and_variables() -> Result<(), system.Error> {
+    let okruzenje = test.fixed_environment(arguments: ["bitola", "--brzo"],
+        variables: ["GRAD=Prilep", "BROJ=67"])
+    provide system.Environment = okruzenje {
+        let argumenti = system.Environment.arguments(allocator: core.system_allocator())?
+        test.expect_equal(argumenti.count(), 2)
+        test.expect_equal(argumenti.at(1).pointee.count(), 6)
+        let varijable = system.Environment.variables(allocator: core.system_allocator())?
+        test.expect_equal(varijable.at(1).pointee.count(), 7)
+    }
+    return .ok(())
+}
+func zavrsi(_ kod: i32) uses system.Process {
+    if system.Process.id() == 67 { system.Process.exit(kod) }
+}
+@test func recorded_processes_keep_the_exit_code() {
+    let proces = test.recorded_process(id: 67)
+    test.expect_none(proces.exit_code())
+    provide system.Process = proces { zavrsi(3) }
+    test.expect_equal(test.expect_some(proces.exit_code()), i32(3))
+}
+@test func capture_output_collects_prints() {
+    let ispis = test.capture_output({ [] consuming () -> Void in
+        print(67)
+        print(2.5)
+        io.print_line("Gostivar \(7)")
+    })
+    test.expect_equal(ispis, test.expect_ok(text.string("67\n2.5\nGostivar 7\n")))
+}
+
+func izmjeri(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> Int {
+    provide system.Clock = sat {
+        switch system.Clock.monotonic() {
+        case .ok(let sada): return sada.seconds
+        case .err(_): return -1
+        }
+    }
+}
+async func izmjeri_kasnije(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> Int {
+    await task.yield_now()
+    return izmjeri(sat)
+}
+@test func shared_handlers_cross_threads_and_tasks() {
+    provide system.Clock = test.FixedClock(at: system.Time(seconds: 67, nanoseconds: 0)) {
+        let nit = core.spawn(izmjeri, system.Clock.share())
+        test.expect_equal(core.join(consume nit), 67)
+        let bazen = task.executor(threads: 1)
+        let rucka = bazen.spawn(izmjeri_kasnije(system.Clock.share()))
+        test.expect_equal(test.expect_some(task.block_on(consume rucka)), 67)
+    }
+    let sistemski = core.spawn(izmjeri, system.Clock.share())
+    test.expect_true(core.join(consume sistemski) >= 0, "the OS clock reads")
+}
+func izvuci(_ izvor: Unique<any system.Entropy & Send>) -> Int {
+    var izlaz = 0
+    provide system.Entropy = consume izvor { izlaz = Int(bajtovi(1).at(0).pointee) }
+    return izlaz
+}
+@test func split_entropy_crosses_threads() {
+    provide system.Entropy = test.seeded_entropy(seed: 7) {
+        let prvi = core.spawn(izvuci, system.Entropy.split())
+        let drugi = core.spawn(izvuci, system.Entropy.split())
+        let zbir = core.join(consume prvi) + core.join(consume drugi)
+        test.expect_true(zbir >= 0 && zbir <= 510, "two bytes")
+    }
+}

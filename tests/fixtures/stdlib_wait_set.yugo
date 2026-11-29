@@ -1,0 +1,38 @@
+import core
+import net
+import system
+
+func ohrid() -> Result<(), system.Error> uses net.Network, system.Clock {
+    var pair = net.socket_pair(allocator: core.allocator())?
+    assert(pair.first.set_buffer_size(.send, bytes: 65536)? > 0)
+    assert(pair.first.buffer_size(.send)? > 0)
+    var waits = system.wait_set(capacity: 2, allocator: core.allocator())?
+    let token = pair.first.wait_on(&waits, readable: true, writable: false)?
+    assert(pair.second.try_send(core.string_bytes("67"))? == 2)
+    var events: [system.WaitEvent; 2] = [system.WaitEvent(); 2]
+    assert(waits.wait(core.write_span(&events), timeout_nanoseconds: 1000000000)? == 1)
+    assert(events[0].token == token && events[0].readable)
+    var bytes: [u8; 2] = [0; 2]
+    assert(pair.first.try_receive(core.write_span(&bytes))?.count == 2)
+    assert(bytes == [u8(54), u8(55)])
+    let next = waits.rearm(token, readable: true, writable: false)?
+    pair.first.close()?
+    pair.second.shutdown(.write)?
+    assert(waits.wait(core.write_span(&events), timeout_nanoseconds: 1000000000)? == 1)
+    assert(events[0].token == next && (events[0].readable || events[0].hangup))
+    waits.remove(next)?
+    let wake = waits.wake_handle()
+    wake.wake()?
+    assert(waits.wait(core.write_span(&events), timeout_nanoseconds: 1000000000)? == 0)
+    waits.close()?
+    return .ok(())
+}
+func main() -> Int {
+    switch ohrid() {
+        case .ok(_):
+            return 67
+        case .err(let error):
+            print(error.native_code)
+            return 1
+    }
+}

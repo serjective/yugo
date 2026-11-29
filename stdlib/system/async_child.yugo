@@ -1,0 +1,78 @@
+import core
+import sync
+
+// A failed pipe wakes the two sibling waits. The shared first error is retained
+// while select cancels each pending borrowed IO future in its original frame.
+struct CaptureAbortState { var error: Optional<Error>; var wakers: [Optional<core.Waker>; 3] }
+struct CaptureAbort {
+    let state: sync.Lock<CaptureAbortState>
+    func failure() -> Optional<Error> { return self.state.with { [] state in state.error } }
+    func fail(_ error: Error) {
+        let wakers = self.state.with { [error] state in
+            if case .none = state.error { state.error = .some(error) }
+            let empty: [Optional<core.Waker>; 3] = [.none; 3]
+            return core.replace(&state.wakers, empty)
+        }
+        for waker in wakers { switch waker { case .some(let waker): waker.wake(); case .none: {} } }
+    }
+    func clear(_ index: Int) {
+        let old = self.state.with { [index] state in core.replace(&state.wakers[index], .none) }
+        drop(old)
+    }
+    func poll(_ index: Int, context: borrowing core.Context) -> core.Poll<Error> {
+        let (result, old) = self.state.with { [index, waker = context.waker] (state) -> (core.Poll<Error>, Optional<core.Waker>) in
+            switch state.error {
+                case .some(let error): return (.ready(error), core.replace(&state.wakers[index], .none))
+                case .none: return (.pending, core.replace(&state.wakers[index], .some(waker)))
+            }
+        }
+        drop(old)
+        return result
+    }
+}
+struct CaptureCancelled: core.Future {
+    typealias Output = Error
+    let abort: sync.Shared<CaptureAbort>
+    let index: Int
+    unsafe mutating func poll(_ context: borrowing core.Context) -> core.Poll<Error> { return self.abort.pointee.poll(self.index, context: context) }
+    deinit { self.abort.pointee.clear(self.index) }
+}
+async func guard_capture<F: ?Owned & core.Future, T>(_ future: F, abort: sync.Shared<CaptureAbort>, index: Int) -> Result<T, Error>
+where F.Output == Result<T, Error> {
+    switch abort.pointee.failure() { case .some(let error): return .err(error); case .none: {} }
+    select {
+        case let result = await consume future:
+            switch consume result {
+                case .ok(let value): return .ok(consume value)
+                case .err(let error): abort.pointee.fail(error); return .err(error)
+            }
+        case let error = await CaptureCancelled(abort: abort, index: index): return .err(error)
+    }
+}
+async func capture_input_async(_ file: inout File, _ input: ReadSpan<u8>, reactor: IoReactor,
+    deadline: Int) -> Result<(), Error> {
+    defer { _ = file.close() }
+    if reactor.now()? >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+    switch await file.write_all_until(input, reactor: reactor, deadline: deadline) {
+        case .ok(()): return .ok(())
+        case .err(let error): if error.kind == .broken_pipe { return .ok(()) }; return .err(error)
+    }
+}
+async func capture_output_async(_ file: inout File, reactor: IoReactor, deadline: Int,
+    budget: sync.Shared<sync.Atomic<Int>>, max_bytes: Int,
+    allocator: Allocator) -> Result<core.Buffer<u8>, Error> {
+    guard case .some(var output) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(allocation()) }
+    var bytes: [u8; 4096] = [0; 4096]
+    while true {
+        if reactor.now()? >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
+        let count = (await file.read_until(core.write_span(&bytes), reactor: reactor, deadline: deadline))?
+        if count < 0 || count > 4096 { return .err(invalid()) }
+        if count == 0 { return .ok(consume output) }
+        let previous = budget.pointee.fetch_add(count, ordering: .relaxed)
+        if previous > max_bytes - count { return .err(Error(kind: .resource_exhausted, native_code: 0)) }
+        if !output.try_reserve(capacity: output.count() + count) { return .err(allocation()) }
+        guard case .some(let chunk) = core.slice_read(core.read_span(bytes), start: 0, count: count)
+        else { return .err(invalid()) }
+        if !core.try_append_bytes(&output, chunk) { return .err(allocation()) }
+    }
+}

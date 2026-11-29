@@ -1,0 +1,21 @@
+struct Kopru {
+    let first: u8
+    let second: u8
+}
+
+func izmir(_ slot: out u8, _ byte: u8) {
+    slot = byte
+}
+
+func dobruca(_ slot: out Kopru, _ izin: Bool, _ first: u8, _ second: u8) -> Result<(), u8> {
+    izmir(out slot.first, first)
+    if !izin { return .err(slot.first) }
+    slot.second = second
+    return .ok(())
+}
+
+func assemble(_ izin: Bool, _ first: u8, _ second: u8) -> Result<Kopru, u8> {
+    let kopru: Kopru
+    dobruca(out kopru, izin, first, second)?
+    return .ok(kopru)
+}

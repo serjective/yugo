@@ -1,0 +1,58 @@
+// Ambient regions:
+// functions allocate in their caller's region without naming it, temporaries live in scratch
+// blocks, and the results (a tree, a map, strings) end with the region that holds them.
+import core
+import text
+
+scoped struct Most {
+    let name: text.LocalString
+    var spans: core.LocalVector<Int>
+}
+
+// The bridges of a river: each name built in a scratch block and copied into the caller's
+// region, which also holds the vector of span lengths.
+func bridge(_ river: text.View, _ number: Int) -> Local<Most> uses region {
+    let name = text.local_string()
+    scratch {
+        let temporary = text.local_string()
+        _ = temporary.append_format("\(river) most \(number)")
+        name.append(temporary.view())
+    }
+    var spans = region.vector<Int>()
+    for i in 0..<number {
+        spans.append(10 * (i + 1))
+    }
+    return region.new(Most(name: consume name, spans: consume spans))
+}
+
+// The total span of each river's bridges, by bridge number.
+func census(_ river: text.View, _ count: Int) -> core.LocalMap<Int, Local<Most>> uses region {
+    var bridges = region.map<Int, Local<Most>>()
+    for number in 1...count {
+        bridges.insert(number, bridge(river, number))
+    }
+    return consume bridges
+}
+
+// What a bridge adds up to: printed, then its spans summed.
+func total_span(_ most: borrowing Most) -> Int {
+    print(most.name.view())
+    var total = 0
+    for i in 0..<most.spans.count() {
+        total += most.spans.at(i).pointee
+    }
+    return total
+}
+
+func main() -> Int {
+    region drina {
+        let bridges = census(text.literal("Drina"), 3)
+        var total = 0
+        for number in 1...3 {
+            if case .some(let found) = bridges.get(number) {
+                total += total_span(*found.pointee)
+            }
+        }
+        return total - 33 // 10 + 30 + 60 - 33 = 67
+    }
+}

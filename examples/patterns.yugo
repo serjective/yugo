@@ -1,0 +1,51 @@
+import core
+
+// Pattern matching and failure conversion over a small route planner.
+struct Kapija { let name: StaticString; let toll: Int; deinit { print(self.toll) } }
+enum Leg { case walk(Int); case ferry(gate: Kapija, minutes: Int); case closed }
+enum Route { case direct(Leg); case via(Leg, Leg); case unknown }
+enum RouteError { case closed(StaticString) from; case unknown }
+
+func leg(_ city: StaticString) -> Result<Leg, StaticString> {
+    switch city {
+    case "mostar": return .ok(.walk(12))
+    case "izmir": return .ok(.ferry(gate: Kapija(name: "izmir", toll: 5), minutes: 20))
+    case "belgrade", "sarajevo": return .ok(.walk(9))
+    default: return .err(city)
+    }
+}
+func plan(_ first: StaticString, _ second: StaticString) -> Result<Route, RouteError> {
+    let a = leg(first)? // StaticString failure becomes .closed(city)
+    guard case .ok(let b) = leg(second) else { return .ok(.direct(consume a)) }
+    return .ok(.via(consume a, consume b))
+}
+func minutes(_ route: borrowing Route) -> Int {
+    switch borrow route {
+    case .direct(.walk(let m)): return m.pointee
+    case .via(.walk(let a), .walk(let b)): return a.pointee + b.pointee
+    case .via(.ferry(minutes: let m, gate: Kapija(toll: 4...100, ...)), _): return m.pointee + 1
+    case .via(.ferry(_, let m), _), .direct(.ferry(_, let m)): return m.pointee
+    case .via(.walk(let m), .ferry(_, let n)): return m.pointee + n.pointee
+    case .via(.closed, _), .via(_, .closed), .direct(.closed), .unknown: return 0
+    }
+}
+func main() -> Int {
+    var total = 0
+    if case .ok(let route) = plan("mostar", "sarajevo") { total += minutes(route) }
+    if case .ok(let route) = plan("izmir", "belgrade") { total += minutes(route) }
+    switch plan("atlantis", "mostar") {
+    case .err(.closed(let city)): print(city)
+    default: total -= 100
+    }
+    let stops: [Int; 3] = [7, 0, 5]
+    var index = 0
+    while index < 3, case 1...9 = stops[index] { total += stops[index]; index += 1 }
+    let (mostar, (nis, _)) = (total, (18, 0))
+    var prvi = mostar
+    var drugi = nis
+    (prvi, drugi) = (drugi, prvi)
+    let rezultat: Int? = .some(prvi + drugi)
+    guard let rezultat else { return 0 }
+    print(total)
+    return rezultat
+}

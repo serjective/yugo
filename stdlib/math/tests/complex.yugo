@@ -1,0 +1,65 @@
+import core
+import math
+import test
+
+const belgrade_constant: math.Complex<f64> = math.Complex<f64>(real: 67.0, imaginary: 2.0).multiplied(math.Complex<f64>(real: 3.0, imaginary: -4.0))
+
+@test func belgrade_complex_arithmetic_operators_and_const_methods_agree() {
+    let belgrade = math.Complex<f64>(real: 67.0, imaginary: 2.0)
+    let ankara = math.Complex<f64>(real: 3.0, imaginary: -4.0)
+    let izmir = belgrade * ankara
+    test.expect_true(izmir.real == 209.0 && izmir.imaginary == -262.0, "complex product")
+    test.expect_equal(core.bit_pattern(izmir.real), core.bit_pattern(belgrade_constant.real))
+    test.expect_equal(core.bit_pattern(izmir.imaginary), core.bit_pattern(belgrade_constant.imaginary))
+    let mostar = belgrade / ankara
+    test.expect_near(mostar.real, 7.72, tolerance: 2e-15)
+    test.expect_near(mostar.imaginary, 10.96, tolerance: 2e-15)
+    let edirne = belgrade + ankara
+    test.expect_true(edirne.real == 70.0 && edirne.imaginary == -2.0, "component addition")
+    let sofia = belgrade - ankara
+    test.expect_true(sofia.real == 64.0 && sofia.imaginary == 6.0, "component subtraction")
+    let nis = -belgrade
+    test.expect_true(nis.real == -67.0 && nis.imaginary == -2.0, "negation")
+    let kotor = math.Complex<f16>(real: 3.0, imaginary: 4.0)
+    let plovdiv = kotor * kotor
+    test.expect_true(plovdiv.real == f16(-7.0) && plovdiv.imaginary == f16(24.0), "binary16 arithmetic")
+    let skopje = math.Complex<bf16>(real: 3.0, imaginary: 4.0)
+    let prizren = skopje / skopje
+    test.expect_true(prizren.real == bf16(1.0) && prizren.imaginary == bf16(0.0), "bfloat16 arithmetic")
+}
+@test func ankara_scaled_complex_products_and_quotients_retain_extreme_components() {
+    let belgrade = core.f64_from_bits(0x7FEFFFFFFFFFFFFF)
+    let ankara = core.f64_from_bits(1)
+    let izmir = math.Complex<f64>(real: belgrade, imaginary: belgrade)
+    let mostar = izmir / izmir
+    test.expect_true(mostar.real == 1.0 && mostar.imaginary == 0.0, "large division avoids overflow")
+    let edirne = math.Complex<f64>(real: ankara, imaginary: ankara)
+    let sofia = edirne / edirne
+    test.expect_true(sofia.real == 1.0 && sofia.imaginary == 0.0, "tiny division avoids underflow")
+    let nis = math.Complex<f64>(real: belgrade, imaginary: ankara)
+    let kotor = nis * math.Complex<f64>(real: 0.0, imaginary: 1.0)
+    test.expect_equal(core.bit_pattern(kotor.real), core.bit_pattern(-ankara))
+    test.expect_equal(core.bit_pattern(kotor.imaginary), core.bit_pattern(belgrade))
+    let plovdiv = nis / math.Complex<f64>(real: 1.0, imaginary: 0.0)
+    test.expect_equal(core.bit_pattern(plovdiv.real), core.bit_pattern(belgrade))
+    test.expect_equal(core.bit_pattern(plovdiv.imaginary), UInt(1))
+    let skopje = izmir * math.Complex<f64>(real: 1.0, imaginary: 1.0)
+    test.expect_true(skopje.real == 0.0 && core.is_infinite(skopje.imaginary), "overflowing products can cancel")
+}
+@test func izmir_complex_geometry_and_nonfinite_results_have_explicit_signs() {
+    let belgrade = math.Complex<f64>(real: 3.0, imaginary: 4.0)
+    test.expect_true(belgrade.magnitude() == 5.0, "scaled magnitude")
+    let ankara = math.polar(belgrade.magnitude(), belgrade.phase())
+    test.expect_near(ankara.real, 3.0, tolerance: 1e-15)
+    test.expect_near(ankara.imaginary, 4.0, tolerance: 1e-15)
+    let izmir = math.Complex<f64>(real: -0.0, imaginary: -0.0).conjugate()
+    test.expect_true(core.sign_bit(izmir.real) && !core.sign_bit(izmir.imaginary), "conjugate changes only imaginary sign")
+    let mostar = math.Complex<f64>(real: f64.infinity, imaginary: f64.nan) * math.Complex<f64>(real: 1.0, imaginary: 0.0)
+    test.expect_true(core.is_infinite(mostar.real), "complex infinity survives NaN companion")
+    let edirne = math.Complex<f64>(real: 67.0, imaginary: -67.0) / math.Complex<f64>(real: -0.0, imaginary: 0.0)
+    test.expect_true(edirne.real == -f64.infinity && edirne.imaginary == f64.infinity, "signed zero denominator")
+    let sofia = math.Complex<f64>(real: 1e308, imaginary: 1e308) / math.Complex<f64>(real: f64.infinity, imaginary: f64.infinity)
+    test.expect_true(sofia.real == 0.0 && sofia.imaginary == 0.0, "finite over infinity remains zero without overflowing recovery")
+    let nis = math.Complex<f64>(real: 0.0, imaginary: 0.0) / math.Complex<f64>(real: 0.0, imaginary: 0.0)
+    test.expect_true(nis.real.is_nan() && nis.imaginary.is_nan(), "zero over zero is indeterminate")
+}

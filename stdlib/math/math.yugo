@@ -1,0 +1,2105 @@
+import builtin
+import core
+
+// The unused generic parameter keeps lowering lazy: non-generic functions are
+// lowered even when unused.
+struct Lazy {}
+
+// Binary32 kernels use no binary64 arithmetic because GPU targets may lack it.
+// Comparison-based classification treats flushed subnormal arguments as zero.
+
+public const func exp<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = exp(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(exp_binary64<Lazy>(f64(x)))
+        } else {
+            return T(exp_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func exp2<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = exp2(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(exp2_binary64<Lazy>(f64(x)))
+        } else {
+            return T(exp2_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func expm1<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = expm1(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(expm1_binary64<Lazy>(f64(x)))
+        } else {
+            return T(expm1_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func log<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = log(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(log_binary64<Lazy>(f64(x)))
+        } else {
+            return T(log_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func log2<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = log2(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(log2_binary64<Lazy>(f64(x)))
+        } else {
+            return T(log2_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func log10<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = log10(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(log10_binary64<Lazy>(f64(x)))
+        } else {
+            return T(log10_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func log1p<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = log1p(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(log1p_binary64<Lazy>(f64(x)))
+        } else {
+            return T(log1p_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+
+// Exact sums: a + b == sum + error. twoSum works for any operands; fastTwoSum needs a == 0 or
+// an exponent of a at least that of b.
+const func two_sum32<L>(_ a: f32, _ b: f32) -> (f32, f32) {
+    let sum = a + b
+    let b_part = sum - a
+    let a_part = sum - b_part
+    return (sum, (a - a_part) + (b - b_part))
+}
+const func two_sum64<L>(_ a: f64, _ b: f64) -> (f64, f64) {
+    let sum = a + b
+    let b_part = sum - a
+    let a_part = sum - b_part
+    return (sum, (a - a_part) + (b - b_part))
+}
+
+// 2^k for an integral k in [-126, 127]: adding 1.5 * 2^23 leaves k in the low bits.
+const func two_power32<L>(_ k: f32) -> f32 {
+    return builtin.raw_float_from_bits<f32>((builtin.raw_float_bits<f32>(k + 12582912.0) &- 1262485377) &* 8388608)
+}
+// y * 2^k for an integral k in [-151, 128], rounded once (in two steps when 2^k is not a
+// normal number).
+const func scale32<L>(_ y: f32, _ k: f32) -> f32 {
+    if k > -127.0 && k < 128.0 {
+        return y * two_power32<Lazy>(k)
+    }
+    let half = core.floor(k * 0.5)
+    return y * two_power32<Lazy>(half) * two_power32<Lazy>(k - half)
+}
+// 2^k for an integral k in [-1022, 1023], and y * 2^k for k in [-1076, 1024].
+const func two_power64<L>(_ k: f64) -> f64 {
+    return builtin.raw_float_from_bits<f64>((builtin.raw_float_bits<f64>(k + 6755399441055744.0) &- 0x4337_FFFF_FFFF_FC01) &* 0x10_0000_0000_0000)
+}
+const func scale64<L>(_ y: f64, _ k: f64) -> f64 {
+    if k > -1023.0 && k < 1024.0 {
+        return y * two_power64<Lazy>(k)
+    }
+    let half = core.floor(k * 0.5)
+    return y * two_power64<Lazy>(half) * two_power64<Lazy>(k - half)
+}
+
+// e^r - 1 - hi for r = hi + lo, |r| <= 0.3467 and |lo| tiny: lo + r^2 q(r).
+const func expm1_tail32<L>(_ hi: f32, _ lo: f32) -> f32 {
+    let r = hi + lo
+    // remez expm1q -0.3467 0.3467 0 1 6 f32 relative: 2^-26.55
+    var q = core.fma(0.000198578113, r, 0.001393363)
+    q = core.fma(q, r, 0.00833336078)
+    q = core.fma(q, r, 0.0416664667)
+    q = core.fma(q, r, 0.166666672)
+    q = core.fma(q, r, 0.5)
+    return core.fma(r * r, q, lo)
+}
+const func expm1_tail64<L>(_ hi: f64, _ lo: f64) -> f64 {
+    let r = hi + lo
+    // remez expm1q -0.3467 0.3467 0 1 11 f64 relative: 2^-57.24
+    var q = core.fma(2.0889383782832105e-09, r, 2.5105212374084332e-08)
+    q = core.fma(q, r, 2.7557349661745563e-07)
+    q = core.fma(q, r, 2.7557255421163792e-06)
+    q = core.fma(q, r, 2.480158724562128e-05)
+    q = core.fma(q, r, 0.0001984126987479411)
+    q = core.fma(q, r, 0.0013888888888918057)
+    q = core.fma(q, r, 0.0083333333333261463)
+    q = core.fma(q, r, 0.041666666666666616)
+    q = core.fma(q, r, 0.16666666666666671)
+    q = core.fma(q, r, 0.5)
+    return core.fma(r * r, q, lo)
+}
+
+// e^x = 2^k e^r with k = round(x / ln 2) and r = x - k ln 2 = hi + lo; hi is exact because
+// the fma rounds once and r has at most 24 significant bits.
+const func exp_binary32<L>(_ x: f32) -> f32 {
+    if !(x <= 89.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7F80_0000)
+    }
+    if x < -104.0 {
+        return 0.0
+    }
+    return exp_scaled32<Lazy>(x, 0.0)
+}
+// e^x 2^shift for an integral shift: the scaling of e^x's last step absorbs it, so the result
+// rounds once. Needs k + shift in scale32's range (k = round(x / ln 2)).
+const func exp_scaled32<L>(_ x: f32, _ shift: f32) -> f32 {
+    let k = core.fma(x, 1.44269502, 12582912.0) - 12582912.0
+    let hi = core.fma(-k, 0.693147182, x)
+    let lo = k * 1.90465421e-09
+    let tail = expm1_tail32<Lazy>(hi, lo)
+    let one: f32 = 1.0
+    let sum = one + hi
+    return scale32<Lazy>(sum + (((one - sum) + hi) + tail), k + shift)
+}
+const func exp_binary64<L>(_ x: f64) -> f64 {
+    if !(x <= 709.8) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+    }
+    if x < -745.2 {
+        return 0.0
+    }
+    return exp_scaled64<Lazy>(x, 0.0)
+}
+// e^x 2^shift for an integral shift: the scaling of e^x's last step absorbs it, so the result
+// rounds once. Needs k + shift in scale64's range (k = round(x / ln 2)).
+const func exp_scaled64<L>(_ x: f64, _ shift: f64) -> f64 {
+    let k = core.fma(x, 1.4426950408889634, 6755399441055744.0) - 6755399441055744.0
+    let hi = core.fma(-k, 0.69314718055994529, x)
+    let lo = k * -2.3190468138462996e-17
+    let tail = expm1_tail64<Lazy>(hi, lo)
+    let one: f64 = 1.0
+    let sum = one + hi
+    return scale64<Lazy>(sum + (((one - sum) + hi) + tail), k + shift)
+}
+
+// 2^x = 2^k 2^r with k = core.round_even(x), r = x - k exact, and r ln 2 = hi + lo.
+const func exp2_binary32<L>(_ x: f32) -> f32 {
+    if !(x <= 128.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7F80_0000)
+    }
+    if x < -151.0 {
+        return 0.0
+    }
+    let k = core.round_even(x)
+    let r = x - k
+    let hi = r * 0.693147182
+    let lo = core.fma(r, 0.693147182, -hi) + r * -1.90465421e-09
+    let tail = expm1_tail32<Lazy>(hi, lo)
+    let one: f32 = 1.0
+    let sum = one + hi
+    return scale32<Lazy>(sum + (((one - sum) + hi) + tail), k)
+}
+const func exp2_binary64<L>(_ x: f64) -> f64 {
+    if !(x <= 1024.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+    }
+    if x < -1076.0 {
+        return 0.0
+    }
+    let k = core.round_even(x)
+    let r = x - k
+    let hi = r * 0.69314718055994529
+    let lo = core.fma(r, 0.69314718055994529, -hi) + r * 2.3190468138462996e-17
+    let tail = expm1_tail64<Lazy>(hi, lo)
+    let one: f64 = 1.0
+    let sum = one + hi
+    return scale64<Lazy>(sum + (((one - sum) + hi) + tail), k)
+}
+
+// Split the squared term and its rounding residual: expm1 can be much smaller
+// than 2^k * (exp(r) - 1), so cancellation would lose the low terms.
+const func expm1_parts32<L>(_ hi: f32, _ lo: f32) -> (f32, f32) {
+    let r = hi + lo
+    let half_hi = hi * 0.5
+    let square = half_hi * hi
+    let square_error = core.fma(half_hi, hi, -square)
+    var q = core.fma(0.000198578113, r, 0.001393363)
+    q = core.fma(q, r, 0.00833336078)
+    q = core.fma(q, r, 0.0416664667)
+    q = core.fma(q, r, 0.166666672)
+    return (square, lo + core.fma(hi, lo, square_error) + (r * r) * (r * q))
+}
+const func expm1_parts64<L>(_ hi: f64, _ lo: f64) -> (f64, f64) {
+    let r = hi + lo
+    let half_hi = hi * 0.5
+    let square = half_hi * hi
+    let square_error = core.fma(half_hi, hi, -square)
+    var q = core.fma(2.0889383782832105e-09, r, 2.5105212374084332e-08)
+    q = core.fma(q, r, 2.7557349661745563e-07)
+    q = core.fma(q, r, 2.7557255421163792e-06)
+    q = core.fma(q, r, 2.480158724562128e-05)
+    q = core.fma(q, r, 0.0001984126987479411)
+    q = core.fma(q, r, 0.0013888888888918057)
+    q = core.fma(q, r, 0.0083333333333261463)
+    q = core.fma(q, r, 0.041666666666666616)
+    q = core.fma(q, r, 0.16666666666666671)
+    return (square, lo + core.fma(hi, lo, square_error) + (r * r) * (r * q))
+}
+
+const func expm1_binary32<L>(_ x: f32) -> f32 {
+    if !(x <= 70.0) {
+        if x != x {
+            return x + x
+        }
+        return exp_binary32<Lazy>(x)
+    }
+    if x < -17.4 {
+        return -1.0
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (sum, _) = expm1_double32<Lazy>(x)
+    return sum
+}
+const func expm1_double32<L>(_ x: f32) -> (f32, f32) {
+    let k = core.fma(x, 1.44269502, 12582912.0) - 12582912.0
+    let hi = core.fma(-k, 0.693147182, x)
+    let (square, tail) = expm1_parts32<Lazy>(hi, k * 1.90465421e-09)
+    let scale = two_power32<Lazy>(k)
+    let (offset, offset_error) = two_sum32<Lazy>(scale, -1.0)
+    // |offset| >= |scale * hi| unless offset is zero, so the first sum's error is exact.
+    let scaled_hi = scale * hi
+    let first = offset + scaled_hi
+    let first_error = (offset - first) + scaled_hi
+    let (second, second_error) = two_sum32<Lazy>(first, scale * square)
+    let rest = (first_error + second_error) + (offset_error + scale * tail)
+    let sum = second + rest
+    return (sum, (second - sum) + rest)
+}
+const func expm1_binary64<L>(_ x: f64) -> f64 {
+    if !(x <= 40.0) {
+        if x != x {
+            return x + x
+        }
+        return exp_binary64<Lazy>(x)
+    }
+    if x < -37.5 {
+        return -1.0
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (sum, _) = expm1_double64<Lazy>(x)
+    return sum
+}
+const func expm1_double64<L>(_ x: f64) -> (f64, f64) {
+    let k = core.fma(x, 1.4426950408889634, 6755399441055744.0) - 6755399441055744.0
+    let hi = core.fma(-k, 0.69314718055994529, x)
+    let (square, tail) = expm1_parts64<Lazy>(hi, k * -2.3190468138462996e-17)
+    let scale = two_power64<Lazy>(k)
+    let (offset, offset_error) = two_sum64<Lazy>(scale, -1.0)
+    let scaled_hi = scale * hi
+    let first = offset + scaled_hi
+    let first_error = (offset - first) + scaled_hi
+    let (second, second_error) = two_sum64<Lazy>(first, scale * square)
+    let rest = (first_error + second_error) + (offset_error + scale * tail)
+    let sum = second + rest
+    return (sum, (second - sum) + rest)
+}
+
+// log(1 + f) as hi + lo for f in [core.sqrt(1/2) - 1, core.sqrt(2) - 1]:
+// f - f^2/2 + f^3 q(f), with f - f^2/2 exact in double-word form.
+const func log1p_kernel32<L>(_ f: f32) -> (f32, f32) {
+    let half = f * 0.5
+    let square = half * f
+    let square_error = core.fma(half, f, -square)
+    let hi = f - square
+    let hi_error = (f - hi) - square
+    // remez log1pq -0.2929 0.4143 0 1 9 f32 relative: 2^-23.68
+    var q = core.fma(0.0703582093, f, -0.115140826)
+    q = core.fma(q, f, 0.116773807)
+    q = core.fma(q, f, -0.124202274)
+    q = core.fma(q, f, 0.142492965)
+    q = core.fma(q, f, -0.16668053)
+    q = core.fma(q, f, 0.200007156)
+    q = core.fma(q, f, -0.24999994)
+    q = core.fma(q, f, 0.333333313)
+    return (hi, core.fma(f * f, f * q, hi_error - square_error))
+}
+// log(1 + f) as hi + lo for f in [core.sqrt(1/2) - 1, core.sqrt(2) - 1], from log(1 + f) = 2 atanh(s)
+// with s = f / (2 + f): f - h + s (h + 2 s^2 q(s^2)) where h = f^2 / 2.
+const func log1p_kernel64<L>(_ f: f64) -> (f64, f64) {
+    let s = f / (f + 2.0)
+    let z = s * s
+    // remez atanhq 0 0.1716 0 2 7 f64 relative: 2^-50.83
+    var q = core.fma(0.07308652697795949, z, 0.076658246095451035)
+    q = core.fma(q, z, 0.090914457081858954)
+    q = core.fma(q, z, 0.11111105550723231)
+    q = core.fma(q, z, 0.14285714313097167)
+    q = core.fma(q, z, 0.19999999999949492)
+    q = core.fma(q, z, 0.33333333333333348)
+    let half = f * 0.5
+    let square = half * f
+    let square_error = core.fma(half, f, -square)
+    let hi = f - square
+    let hi_error = (f - hi) - square
+    return (hi, core.fma(s, square + z * 2.0 * q, hi_error - square_error))
+}
+
+// x = 2^e m with m in [core.sqrt(1/2), core.sqrt(2)): returns (e, m - 1), both exact. x is positive and
+// finite; subnormals are scaled first.
+const func log_reduce32<L>(_ x: f32) -> (f32, f32) {
+    var bits = builtin.raw_float_bits<f32>(x)
+    var bias: f32 = 127.0
+    if bits < 0x80_0000 {
+        bits = builtin.raw_float_bits<f32>(x * 8388608.0)
+        bias = 150.0
+    }
+    // Adding 1 - core.sqrt(1/2) in the bit pattern carries into the exponent exactly when m would
+    // reach core.sqrt(2).
+    let shifted = bits &+ 0x4A_FB0D
+    let e = f32(shifted & 0x7F80_0000) * 1.1920929e-07 - bias
+    let m = builtin.raw_float_from_bits<f32>((shifted & 0x7F_FFFF) &+ 0x3F35_04F3)
+    return (e, m - 1.0)
+}
+const func log_reduce64<L>(_ x: f64) -> (f64, f64) {
+    var bits = builtin.raw_float_bits<f64>(x)
+    var bias: f64 = 1023.0
+    if bits < 0x10_0000_0000_0000 {
+        bits = builtin.raw_float_bits<f64>(x * 18014398509481984.0)
+        bias = 1077.0
+    }
+    let shifted = bits &+ 0x9_5F61_9980_C433
+    let e = f64(shifted & 0x7FF0_0000_0000_0000) * 2.220446049250313e-16 - bias
+    let m = builtin.raw_float_from_bits<f64>((shifted & 0xF_FFFF_FFFF_FFFF) &+ 0x3FE6_A09E_667F_3BCD)
+    return (e, m - 1.0)
+}
+
+const func log_binary32<L>(_ x: f32) -> f32 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f32>(0x7F80_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if x == builtin.raw_float_from_bits<f32>(0x7F80_0000) {
+        return x
+    }
+    let (e, f) = log_reduce32<Lazy>(x)
+    let (hi, lo) = log1p_kernel32<Lazy>(f)
+    return log_combine32<Lazy>(e, hi, lo)
+}
+// e ln 2 + hi + lo, with e ln 2 split so that e times the leading part is exact.
+const func log_combine32<L>(_ e: f32, _ hi: f32, _ lo: f32) -> f32 {
+    let scaled = e * 0.693145752
+    let sum = scaled + hi
+    let error = (scaled - sum) + hi
+    return sum + (error + (lo + e * 1.42860677e-06))
+}
+const func log_binary64<L>(_ x: f64) -> f64 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if x == builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000) {
+        return x
+    }
+    let (e, f) = log_reduce64<Lazy>(x)
+    let (hi, lo) = log1p_kernel64<Lazy>(f)
+    return log_combine64<Lazy>(e, hi, lo)
+}
+const func log_combine64<L>(_ e: f64, _ hi: f64, _ lo: f64) -> f64 {
+    let scaled = e * 0.69314718055989033
+    let sum = scaled + hi
+    let error = (scaled - sum) + hi
+    return sum + (error + (lo + e * 5.4979230187083712e-14))
+}
+
+const func log2_binary32<L>(_ x: f32) -> f32 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f32>(0x7F80_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if x == builtin.raw_float_from_bits<f32>(0x7F80_0000) {
+        return x
+    }
+    let (e, f) = log_reduce32<Lazy>(x)
+    let (hi, lo) = log1p_kernel32<Lazy>(f)
+    let product = hi * 1.44269502
+    let product_error = core.fma(hi, 1.44269502, -product) + core.fma(hi, 1.92596303e-08, lo * 1.44269502)
+    let sum = e + product
+    let error = (e - sum) + product
+    return sum + (error + product_error)
+}
+const func log2_binary64<L>(_ x: f64) -> f64 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if x == builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000) {
+        return x
+    }
+    let (e, f) = log_reduce64<Lazy>(x)
+    let (hi, lo) = log1p_kernel64<Lazy>(f)
+    let product = hi * 1.4426950408889634
+    let product_error = core.fma(hi, 1.4426950408889634, -product) + core.fma(hi, 2.0355273740931033e-17, lo * 1.4426950408889634)
+    let sum = e + product
+    let error = (e - sum) + product
+    return sum + (error + product_error)
+}
+
+const func log10_binary32<L>(_ x: f32) -> f32 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f32>(0x7F80_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if x == builtin.raw_float_from_bits<f32>(0x7F80_0000) {
+        return x
+    }
+    let (e, f) = log_reduce32<Lazy>(x)
+    let (hi, lo) = log1p_kernel32<Lazy>(f)
+    let product = hi * 0.434294492
+    let product_error = core.fma(hi, 0.434294492, -product) + core.fma(hi, -1.010305e-08, lo * 0.434294492)
+    let scaled = e * 0.30103302
+    let sum = scaled + product
+    let error = (scaled - sum) + product
+    return sum + (error + (product_error + e * -3.02435546e-06))
+}
+const func log10_binary64<L>(_ x: f64) -> f64 {
+    if !(x > 0.0) {
+        if x == 0.0 {
+            return -builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if x == builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000) {
+        return x
+    }
+    let (e, f) = log_reduce64<Lazy>(x)
+    let (hi, lo) = log1p_kernel64<Lazy>(f)
+    let product = hi * 0.43429448190325182
+    let product_error = core.fma(hi, 0.43429448190325182, -product) + core.fma(hi, 1.0983196502167651e-17, lo * 0.43429448190325182)
+    let scaled = e * 0.30102999566395283
+    let sum = scaled + product
+    let error = (scaled - sum) + product
+    return sum + (error + (product_error + e * 2.8363394551044964e-14))
+}
+
+// Near zero the kernel takes x itself; elsewhere 1 + x = u + c exactly and
+// log(1 + x) = log(u) + log(1 + c / u), with log(1 + c / u) ~ c / u (|c / u| <= 2^-24).
+const func log1p_binary32<L>(_ x: f32) -> f32 {
+    if !(x > -1.0) {
+        if x == -1.0 {
+            return -builtin.raw_float_from_bits<f32>(0x7F80_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if x == builtin.raw_float_from_bits<f32>(0x7F80_0000) || x == 0.0 {
+        return x
+    }
+    if x > -0.292893201 && x < 0.414213538 {
+        let (hi, lo) = log1p_kernel32<Lazy>(x)
+        return hi + lo
+    }
+    let (u, c) = two_sum32<Lazy>(1.0, x)
+    let (e, f) = log_reduce32<Lazy>(u)
+    let (hi, lo) = log1p_kernel32<Lazy>(f)
+    return log_combine32<Lazy>(e, hi, lo + c / u)
+}
+const func log1p_binary64<L>(_ x: f64) -> f64 {
+    if !(x > -1.0) {
+        if x == -1.0 {
+            return -builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+        }
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if x == builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000) || x == 0.0 {
+        return x
+    }
+    if x > -0.29289321881345243 && x < 0.41421356237309503 {
+        let (hi, lo) = log1p_kernel64<Lazy>(x)
+        return hi + lo
+    }
+    let (u, c) = two_sum64<Lazy>(1.0, x)
+    let (e, f) = log_reduce64<Lazy>(u)
+    let (hi, lo) = log1p_kernel64<Lazy>(f)
+    return log_combine64<Lazy>(e, hi, lo + c / u)
+}
+
+// Cody-Waite reduction suffices below 2^17 for binary32 and 2^20 for binary64; larger
+// arguments require exact-limb Payne-Hanek reduction to retain the remainder.
+
+public const func sin<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = sin(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(sin_binary64<Lazy>(f64(x)))
+        } else {
+            return T(sin_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func cos<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = cos(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(cos_binary64<Lazy>(f64(x)))
+        } else {
+            return T(cos_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func tan<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = tan(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(tan_binary64<Lazy>(f64(x)))
+        } else {
+            return T(tan_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func asin<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = asin(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(asin_binary64<Lazy>(f64(x)))
+        } else {
+            return T(asin_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func acos<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = acos(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(acos_binary64<Lazy>(f64(x)))
+        } else {
+            return T(acos_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func atan<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = atan(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(atan_binary64<Lazy>(f64(x)))
+        } else {
+            return T(atan_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func atan2<T: core.Real>(_ y: T, _ x: T) -> T {
+    const if #is_struct(T) {
+        var r = y
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = atan2(y.lanes[i], x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(atan2_binary64<Lazy>(f64(y), f64(x)))
+        } else {
+            return T(atan2_binary32<Lazy>(f32(y), f32(x)))
+        }
+    }
+}
+
+// x = k pi/2 + hi + lo with |hi + lo| <= pi/4 (a little more where x 2/pi rounds across a
+// half): returns (k mod 4, hi, lo). x is finite.
+const func reduce32<L>(_ x: f32) -> (f32, f32, f32) {
+    if core.abs(x) < 0.785398185 {
+        return (0.0, x, 0.0)
+    }
+    if core.abs(x) < 131072.0 {
+        // pi/2 = 1.57079637 - 4.37113883e-08 - 1.71512451e-15 + 2^-76: the first product is
+        // exact inside the fma and its difference fits 24 bits; the second is split exactly.
+        let k = core.round_even(x * 0.636619747)
+        let a = core.fma(-k, 1.57079637, x)
+        let b = k * -4.37113883e-08
+        let b_error = core.fma(k, -4.37113883e-08, -b)
+        let (s, s_error) = two_sum32<Lazy>(a, -b)
+        let (hi, lo) = two_sum32<Lazy>(s, (s_error - b_error) - k * -1.71512451e-15)
+        return (k - core.floor(k * 0.25) * 4.0, hi, lo)
+    }
+    return payne_hanek32<L>(x)
+}
+// Limb index - 1 stores floor(2/pi * 2^(11m + 9)) mod 2^11, m = index - 1.
+const func two_over_pi_limb32<L>(_ index: UInt) -> f32 {
+    switch index {
+    case 1: return 325.0
+    case 2: return 1944.0
+    case 3: return 439.0
+    case 4: return 313.0
+    case 5: return 130.0
+    case 6: return 1321.0
+    case 7: return 2017.0
+    case 8: return 469.0
+    case 9: return 1955.0
+    case 10: return 1875.0
+    case 11: return 622.0
+    case 12: return 1795.0
+    case 13: return 876.0
+    case 14: return 661.0
+    case 15: return 1225.0
+    case 16: return 1808.0
+    case 17: return 1824.0
+    case 18: return 1055.0
+    default: return 0.0
+    }
+}
+// For |x| = X * 2^(11j), four 11-bit limb products plus carry fit exactly in
+// 24 bits. Omitted 2/pi limbs contribute below 2^-63, preserving tiny fractions.
+const func payne_hanek32<L>(_ x: f32) -> (f32, f32, f32) {
+    let ax = core.abs(x)
+    let exponent = f32(builtin.raw_float_bits<f32>(ax) & 0x7F80_0000) * 1.1920929e-07 - 127.0
+    let j = core.floor((exponent - 22.5) * 0.0909090936)
+    // j + 1 as an integer: adding 1.5 * 2^23 leaves it in the low bits.
+    let base = builtin.raw_float_bits<f32>(j + 12582913.0) &- 0x4B40_0000
+    let scaled = ax * two_power32<Lazy>(j * -11.0)
+    let q1 = core.floor(scaled * 0.00048828125)
+    let q2 = core.floor(scaled * 2.38418579e-07)
+    let a3 = core.floor(scaled * 1.16415322e-10)
+    let a0 = scaled - q1 * 2048.0
+    let a1 = q1 - q2 * 2048.0
+    let a2 = q2 - a3 * 2048.0
+    let g0 = two_over_pi_limb32<Lazy>(base)
+    let g1 = two_over_pi_limb32<Lazy>(base &+ 1)
+    let g2 = two_over_pi_limb32<Lazy>(base &+ 2)
+    let g3 = two_over_pi_limb32<Lazy>(base &+ 3)
+    let g4 = two_over_pi_limb32<Lazy>(base &+ 4)
+    let g5 = two_over_pi_limb32<Lazy>(base &+ 5)
+    let g6 = two_over_pi_limb32<Lazy>(base &+ 6)
+    let g7 = two_over_pi_limb32<Lazy>(base &+ 7)
+    let g8 = two_over_pi_limb32<Lazy>(base &+ 8)
+    // Column d has weight 2^(-9 - 11d); products of X's limb a and 2/pi's limb a + d. Products
+    // with 2/pi's limb below X's weigh 4 or more and vanish modulo 4.
+    var column = a0 * g8
+    var carry = core.floor(column * 0.00048828125)
+    let c8 = column - carry * 2048.0
+    column = core.fma(a1, g8, core.fma(a0, g7, carry))
+    carry = core.floor(column * 0.00048828125)
+    let c7 = column - carry * 2048.0
+    column = core.fma(a2, g8, core.fma(a1, g7, core.fma(a0, g6, carry)))
+    carry = core.floor(column * 0.00048828125)
+    let c6 = column - carry * 2048.0
+    column = core.fma(a3, g8, core.fma(a2, g7, core.fma(a1, g6, core.fma(a0, g5, carry))))
+    carry = core.floor(column * 0.00048828125)
+    let c5 = column - carry * 2048.0
+    column = core.fma(a3, g7, core.fma(a2, g6, core.fma(a1, g5, core.fma(a0, g4, carry))))
+    carry = core.floor(column * 0.00048828125)
+    let c4 = column - carry * 2048.0
+    column = core.fma(a3, g6, core.fma(a2, g5, core.fma(a1, g4, core.fma(a0, g3, carry))))
+    carry = core.floor(column * 0.00048828125)
+    let c3 = column - carry * 2048.0
+    column = core.fma(a3, g5, core.fma(a2, g4, core.fma(a1, g3, core.fma(a0, g2, carry))))
+    carry = core.floor(column * 0.00048828125)
+    let c2 = column - carry * 2048.0
+    column = core.fma(a3, g4, core.fma(a2, g3, core.fma(a1, g2, core.fma(a0, g1, carry))))
+    carry = core.floor(column * 0.00048828125)
+    let c1 = column - carry * 2048.0
+    column = core.fma(a3, g3, core.fma(a2, g2, core.fma(a1, g1, core.fma(a0, g0, carry))))
+    // Column 0 modulo 2^11: two quadrant bits over nine fraction bits.
+    let low = column - core.floor(column * 0.00048828125) * 2048.0
+    var quadrant = core.floor(low * 0.001953125)
+    var head = low - quadrant * 512.0
+    if head >= 256.0 {
+        quadrant = quadrant + 1.0
+        head = head - 512.0
+    }
+    let hi = core.fma(head, 2048.0, c1) * 9.53674316e-07
+    let mid = core.fma(c2, 2048.0, c3) * 2.27373675e-13
+    let lo = core.fma(c4, 2048.0, c5) * 5.42101086e-20 + core.fma(core.fma(c6, 2048.0, c7), 2048.0, c8) * 6.31088724e-30
+    let (s, s_error) = two_sum32<Lazy>(hi, mid)
+    let (fraction, fraction_lo) = two_sum32<Lazy>(s, s_error + lo)
+    let r = fraction * 1.57079637
+    let r_lo = core.fma(fraction, 1.57079637, -r) + core.fma(fraction, -4.37113883e-08, fraction_lo * 1.57079637)
+    if x < 0.0 {
+        let opposite = -quadrant + 4.0
+        return (opposite - core.floor(opposite * 0.25) * 4.0, -r, -r_lo)
+    }
+    return (quadrant - core.floor(quadrant * 0.25) * 4.0, r, r_lo)
+}
+
+// sin(hi + lo) and cos(hi + lo) for |hi + lo| <= pi/4 (|lo| <= ulp(hi)).
+const func sin_kernel32<L>(_ hi: f32, _ lo: f32) -> f32 {
+    let z = hi * hi
+    // remez sinq 0 0.7854 0 2 4 f32 relative: 2^-24.95
+    var q = core.fma(2.72494094e-06, z, -0.000198400827)
+    q = core.fma(q, z, 0.00833333191)
+    q = core.fma(q, z, -0.166666672)
+    return hi + core.fma(hi * z, q, core.fma(z * -0.5, lo, lo))
+}
+const func cos_kernel32<L>(_ hi: f32, _ lo: f32) -> f32 {
+    let z = hi * hi
+    let z_error = core.fma(hi, hi, -z)
+    // remez cosq 0 0.7854 0 2 4 f32 relative: 2^-24.99
+    var q = core.fma(-2.73006833e-07, z, 2.48005981e-05)
+    q = core.fma(q, z, -0.00138888881)
+    q = core.fma(q, z, 0.0416666679)
+    let half = z * 0.5
+    let one: f32 = 1.0
+    let w = one - half
+    let w_error = (one - w) - half
+    return w + (core.fma(z * z, q, w_error) - core.fma(hi, lo, z_error * 0.5))
+}
+// tan(hi + lo) as a double-word value for |hi + lo| <= pi/4: hi + hi^3/3 + hi^5 q(hi^2) +
+// lo (1 + tan^2), with hi^3/3 (up to 0.16) in double-word arithmetic and 1/3 split in two.
+const func tan_kernel32<L>(_ hi: f32, _ lo: f32) -> (f32, f32) {
+    let z = hi * hi
+    let z_error = core.fma(hi, hi, -z)
+    let cube = hi * z
+    let cube_error = core.fma(hi, z, -cube) + hi * z_error
+    let third = cube * 0.333333343
+    let third_error = core.fma(cube, 0.333333343, -third) + core.fma(cube, -9.93410776e-09, cube_error * 0.333333343)
+    // remez tanq5 0 0.7854 0 2 7 f32 relative: 2^-24.19
+    var q = core.fma(0.0015575923, z, 0.000480345043)
+    q = core.fma(q, z, 0.00403753202)
+    q = core.fma(q, z, 0.00876256824)
+    q = core.fma(q, z, 0.0218801126)
+    q = core.fma(q, z, 0.0539678372)
+    q = core.fma(q, z, 0.13333334)
+    let sum = hi + third
+    let power = cube * z * q
+    // tan' = 1 + tan^2 carries lo.
+    let slope = core.fma(sum + power, sum + power, 1.0)
+    let tail = ((hi - sum) + third) + (third_error + core.fma(slope, lo, power))
+    let total = sum + tail
+    return (total, (sum - total) + tail)
+}
+
+const func sin_binary32<L>(_ x: f32) -> f32 {
+    if !(core.abs(x) <= 3.40282347e38) {
+        return x - x
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (quadrant, hi, lo) = reduce32<Lazy>(x)
+    if quadrant == 0.0 {
+        return sin_kernel32<Lazy>(hi, lo)
+    }
+    if quadrant == 1.0 {
+        return cos_kernel32<Lazy>(hi, lo)
+    }
+    if quadrant == 2.0 {
+        return -sin_kernel32<Lazy>(hi, lo)
+    }
+    return -cos_kernel32<Lazy>(hi, lo)
+}
+const func cos_binary32<L>(_ x: f32) -> f32 {
+    if !(core.abs(x) <= 3.40282347e38) {
+        return x - x
+    }
+    let (quadrant, hi, lo) = reduce32<Lazy>(x)
+    if quadrant == 0.0 {
+        return cos_kernel32<Lazy>(hi, lo)
+    }
+    if quadrant == 1.0 {
+        return -sin_kernel32<Lazy>(hi, lo)
+    }
+    if quadrant == 2.0 {
+        return -cos_kernel32<Lazy>(hi, lo)
+    }
+    return sin_kernel32<Lazy>(hi, lo)
+}
+const func tan_binary32<L>(_ x: f32) -> f32 {
+    if !(core.abs(x) <= 3.40282347e38) {
+        return x - x
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (quadrant, hi, lo) = reduce32<Lazy>(x)
+    let (t, t_lo) = tan_kernel32<Lazy>(hi, lo)
+    if quadrant == 0.0 || quadrant == 2.0 {
+        return t + t_lo
+    }
+    let one: f32 = 1.0
+    let y = -one / t
+    return core.fma(y, core.fma(y, t, one) + y * t_lo, y)
+}
+
+// asin(r) - r for |r| <= 1/2, as r^3 q(r^2).
+const func asin_tail32<L>(_ r: f32, _ z: f32) -> f32 {
+    // remez asinq 0 0.5 0 2 6 f32 relative: 2^-24.00
+    var q = core.fma(0.0337997191, z, 0.01708165)
+    q = core.fma(q, z, 0.0311153214)
+    q = core.fma(q, z, 0.0445981063)
+    q = core.fma(q, z, 0.0750009865)
+    q = core.fma(q, z, 0.166666657)
+    return r * z * q
+}
+// For |x| > 1/2: core.sqrt((1 - |x|) / 2) as s + s_lo (1 - |x| is exact), its square, and
+// asin(s) - s.
+const func asin_reduce32<L>(_ ax: f32) -> (f32, f32, f32) {
+    let one: f32 = 1.0
+    let w = (one - ax) * 0.5
+    let s = core.sqrt(w)
+    let s_lo = if s == 0.0 { s } else { core.fma(-s, s, w) / (s + s) }
+    return (s, s_lo, asin_tail32<Lazy>(s, w))
+}
+const func asin_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if !(ax <= 1.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if ax <= 0.5 {
+        return x + asin_tail32<Lazy>(x, x * x)
+    }
+    let (s, s_lo, tail) = asin_reduce32<Lazy>(ax)
+    let (head, head_error) = two_sum32<Lazy>(1.57079637, s * -2.0)
+    return core.copy_sign(head + (head_error + (-4.37113883e-08 - (s_lo + tail) * 2.0)), x)
+}
+const func acos_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if !(ax <= 1.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    if ax <= 0.5 {
+        let (head, head_error) = two_sum32<Lazy>(1.57079637, -x)
+        return head + (head_error + (-4.37113883e-08 - asin_tail32<Lazy>(x, x * x)))
+    }
+    let (s, s_lo, tail) = asin_reduce32<Lazy>(ax)
+    if x > 0.0 {
+        return (s + (s_lo + tail)) * 2.0
+    }
+    let (head, head_error) = two_sum32<Lazy>(3.14159274, s * -2.0)
+    return head + (head_error + (-8.74227766e-08 - (s_lo + tail) * 2.0))
+}
+
+// atan(t) - t for |t| <= tan(pi/8) (rounded up), as t^3 q(t^2).
+const func atan_tail32<L>(_ t: f32) -> f32 {
+    let z = t * t
+    // remez atanq 0 0.4143 0 2 6 f32 relative: 2^-24.83
+    var q = core.fma(0.050510861, z, -0.0862598345)
+    q = core.fma(q, z, 0.11071568)
+    q = core.fma(q, z, -0.142841637)
+    q = core.fma(q, z, 0.199999779)
+    q = core.fma(q, z, -0.333333343)
+    return t * z * q
+}
+// atan(t + t_lo) for 0 <= t <= 1 as (base, hi, lo) with base 0 or the high part of pi/4 (its
+// low part folded into lo). Above tan(pi/8), atan t = pi/4 + atan((t - 1) / (t + 1)).
+const func atan_reduced32<L>(_ t: f32, _ t_lo: f32) -> (f32, f32, f32) {
+    let one: f32 = 1.0
+    if t <= 0.414213538 {
+        return (0.0, t, t_lo / core.fma(t, t, one) + atan_tail32<Lazy>(t))
+    }
+    let (n, n_lo) = two_sum32<Lazy>(t, -one)
+    let (d, d_lo) = two_sum32<Lazy>(t, one)
+    let u = n / d
+    let u_lo = (core.fma(-u, d, n) + (n_lo + t_lo) - u * (d_lo + t_lo)) / d
+    return (0.785398185, u, u_lo / core.fma(u, u, one) + atan_tail32<Lazy>(u) + -2.18556941e-08)
+}
+// atan(n / d) for 0 <= n <= d, d > 0 (both finite) as (base, hi, lo). Tiny operands are
+// scaled by 2^64 first so that the remainder n - t d is representable.
+const func atan_ratio32<L>(_ n: f32, _ d: f32) -> (f32, f32, f32) {
+    let scale: f32 = if d < 8.67361738e-19 { 1.84467441e19 } else { 1.0 }
+    let scaled_n = n * scale
+    let scaled_d = d * scale
+    let t = scaled_n / scaled_d
+    return atan_reduced32<Lazy>(t, core.fma(-t, scaled_d, scaled_n) / scaled_d)
+}
+const func atan_binary32<L>(_ x: f32) -> f32 {
+    if x != x {
+        return x + x
+    }
+    let ax = core.abs(x)
+    if x == 0.0 {
+        return x
+    }
+    if ax <= 0.414213538 {
+        return x + atan_tail32<Lazy>(x)
+    }
+    if ax <= 1.0 {
+        let (base, hi, lo) = atan_reduced32<Lazy>(ax, 0.0)
+        let (head, head_error) = two_sum32<Lazy>(base, hi)
+        return core.copy_sign(head + (head_error + lo), x)
+    }
+    if ax > 3.40282347e38 {
+        return core.copy_sign(1.57079637, x)
+    }
+    // pi/2 - atan(1 / |x|); pi/2 - base is exact.
+    let (base, hi, lo) = atan_ratio32<Lazy>(1.0, ax)
+    let (head, head_error) = two_sum32<Lazy>(-base + 1.57079637, -hi)
+    return core.copy_sign(head + (head_error + (-4.37113883e-08 - lo)), x)
+}
+const func atan2_binary32<L>(_ y: f32, _ x: f32) -> f32 {
+    if x != x || y != y {
+        return x + y
+    }
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinite: f32 = 3.40282347e38
+    var angle: f32 = 0.0
+    if ay > infinite || ax > infinite {
+        if ay > infinite && ax > infinite {
+            angle = if x > 0.0 { 0.785398185 } else { 2.3561945 }
+        } else if ay > infinite {
+            angle = 1.57079637
+        } else {
+            angle = if x > 0.0 { 0.0 } else { 3.14159274 }
+        }
+    } else if ay == 0.0 || ax == 0.0 {
+        if ay != 0.0 {
+            angle = 1.57079637
+        } else {
+            angle = if core.sign_bit(x) { 3.14159274 } else { 0.0 }
+        }
+    } else if ay <= ax {
+        let (base, hi, lo) = atan_ratio32<Lazy>(ay, ax)
+        if x > 0.0 {
+            let (head, head_error) = two_sum32<Lazy>(base, hi)
+            angle = head + (head_error + lo)
+        } else {
+            // pi - atan(|y / x|); 3 pi/4 needs more than 24 bits, so pi - base is a two-sum too.
+            let (start, start_error) = two_sum32<Lazy>(3.14159274, -base)
+            let (head, head_error) = two_sum32<Lazy>(start, -hi)
+            angle = head + (head_error + (start_error + (-8.74227766e-08 - lo)))
+        }
+    } else {
+        let (base, hi, lo) = atan_ratio32<Lazy>(ax, ay)
+        let sign: f32 = if x > 0.0 { -1.0 } else { 1.0 }
+        let (start, start_error) = two_sum32<Lazy>(1.57079637, base * sign)
+        let (head, head_error) = two_sum32<Lazy>(start, hi * sign)
+        angle = head + (head_error + (start_error + (-4.37113883e-08 + lo * sign)))
+    }
+    return core.copy_sign(angle, y)
+}
+
+const func reduce64<L>(_ x: f64) -> (f64, f64, f64) {
+    if core.abs(x) < 0.78539816339744828 {
+        return (0.0, x, 0.0)
+    }
+    if core.abs(x) < 1048576.0 {
+        // pi/2 = 1.5707963267948966 + 6.123233995736766e-17 - 1.4973849048591698e-33 + 2^-163.
+        let k = core.round_even(x * 0.63661977236758138)
+        let a = core.fma(-k, 1.5707963267948966, x)
+        let b = k * 6.123233995736766e-17
+        let b_error = core.fma(k, 6.123233995736766e-17, -b)
+        let (s, s_error) = two_sum64<Lazy>(a, -b)
+        let (hi, lo) = two_sum64<Lazy>(s, (s_error - b_error) - k * -1.4973849048591698e-33)
+        return (k - core.floor(k * 0.25) * 4.0, hi, lo)
+    }
+    return payne_hanek64<L>(x)
+}
+// Limb index - 2 stores floor(2/pi * 2^(25m + 23)) mod 2^25, m = index - 2.
+const func two_over_pi_limb64<L>(_ index: UInt) -> f64 {
+    switch index {
+    case 2: return 5340353.0
+    case 3: return 24006212.0
+    case 4: return 2774008.0
+    case 5: return 10313543.0
+    case 6: return 27895534.0
+    case 7: return 898601.0
+    case 8: return 11741064.0
+    case 9: return 14946431.0
+    case 10: return 19444181.0
+    case 11: return 31374277.0
+    case 12: return 12807752.0
+    case 13: return 28895497.0
+    case 14: return 7247616.0
+    case 15: return 6591214.0
+    case 16: return 21051954.0
+    case 17: return 8863623.0
+    case 18: return 16092760.0
+    case 19: return 19507006.0
+    case 20: return 30475371.0
+    case 21: return 30718701.0
+    case 22: return 2369356.0
+    case 23: return 29819499.0
+    case 24: return 9170888.0
+    case 25: return 5137525.0
+    case 26: return 18661801.0
+    case 27: return 20575388.0
+    case 28: return 17350423.0
+    case 29: return 16245920.0
+    case 30: return 30998468.0
+    case 31: return 25165280.0
+    case 32: return 11731453.0
+    case 33: return 30131298.0
+    case 34: return 28116278.0
+    case 35: return 18836790.0
+    case 36: return 16621135.0
+    case 37: return 19670749.0
+    case 38: return 8008187.0
+    case 39: return 6940158.0
+    case 40: return 21343908.0
+    case 41: return 32420346.0
+    case 42: return 32700605.0
+    case 43: return 20776761.0
+    case 44: return 32445605.0
+    case 45: return 4958639.0
+    case 46: return 31128968.0
+    case 47: return 33084880.0
+    default: return 0.0
+    }
+}
+// Four 25-bit limb products fit below 2^52; omitted 2/pi limbs contribute
+// below 2^-121.
+const func payne_hanek64<L>(_ x: f64) -> (f64, f64, f64) {
+    let ax = core.abs(x)
+    let exponent = f64(builtin.raw_float_bits<f64>(ax) & 0x7FF0_0000_0000_0000) * 2.2204460492503131e-16 - 1023.0
+    let j = core.floor((exponent - 51.5) * 0.040000000000000001)
+    let base = builtin.raw_float_bits<f64>(j + 6755399441055746.0) &- 0x4338_0000_0000_0000
+    let scaled = ax * two_power64<Lazy>(j * -25.0)
+    let q1 = core.floor(scaled * 2.9802322387695312e-08)
+    let q2 = core.floor(scaled * 8.8817841970012523e-16)
+    let a3 = core.floor(scaled * 2.6469779601696886e-23)
+    let a0 = scaled - q1 * 33554432.0
+    let a1 = q1 - q2 * 33554432.0
+    let a2 = q2 - a3 * 33554432.0
+    let g0 = two_over_pi_limb64<Lazy>(base)
+    let g1 = two_over_pi_limb64<Lazy>(base &+ 1)
+    let g2 = two_over_pi_limb64<Lazy>(base &+ 2)
+    let g3 = two_over_pi_limb64<Lazy>(base &+ 3)
+    let g4 = two_over_pi_limb64<Lazy>(base &+ 4)
+    let g5 = two_over_pi_limb64<Lazy>(base &+ 5)
+    let g6 = two_over_pi_limb64<Lazy>(base &+ 6)
+    let g7 = two_over_pi_limb64<Lazy>(base &+ 7)
+    // Column d has weight 2^(-23 - 25d).
+    var column = a0 * g7
+    var carry = core.floor(column * 2.9802322387695312e-08)
+    let c7 = column - carry * 33554432.0
+    column = core.fma(a1, g7, core.fma(a0, g6, carry))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c6 = column - carry * 33554432.0
+    column = core.fma(a2, g7, core.fma(a1, g6, core.fma(a0, g5, carry)))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c5 = column - carry * 33554432.0
+    column = core.fma(a3, g7, core.fma(a2, g6, core.fma(a1, g5, core.fma(a0, g4, carry))))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c4 = column - carry * 33554432.0
+    column = core.fma(a3, g6, core.fma(a2, g5, core.fma(a1, g4, core.fma(a0, g3, carry))))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c3 = column - carry * 33554432.0
+    column = core.fma(a3, g5, core.fma(a2, g4, core.fma(a1, g3, core.fma(a0, g2, carry))))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c2 = column - carry * 33554432.0
+    column = core.fma(a3, g4, core.fma(a2, g3, core.fma(a1, g2, core.fma(a0, g1, carry))))
+    carry = core.floor(column * 2.9802322387695312e-08)
+    let c1 = column - carry * 33554432.0
+    column = core.fma(a3, g3, core.fma(a2, g2, core.fma(a1, g1, core.fma(a0, g0, carry))))
+    // Column 0 modulo 2^25: two quadrant bits over 23 fraction bits.
+    let low = column - core.floor(column * 2.9802322387695312e-08) * 33554432.0
+    var quadrant = core.floor(low * 1.1920928955078125e-07)
+    var head = low - quadrant * 8388608.0
+    if head >= 4194304.0 {
+        quadrant = quadrant + 1.0
+        head = head - 8388608.0
+    }
+    let hi = core.fma(head, 33554432.0, c1) * 3.5527136788005009e-15
+    let mid = core.fma(c2, 33554432.0, c3) * 3.1554436208840472e-30
+    let lo = core.fma(c4, 33554432.0, c5) * 2.8025969286496341e-45 + core.fma(c6, 33554432.0, c7) * 2.4892061111444567e-60
+    let (s, s_error) = two_sum64<Lazy>(hi, mid)
+    let (fraction, fraction_lo) = two_sum64<Lazy>(s, s_error + lo)
+    let r = fraction * 1.5707963267948966
+    let r_lo = core.fma(fraction, 1.5707963267948966, -r) + core.fma(fraction, 6.123233995736766e-17, fraction_lo * 1.5707963267948966)
+    if x < 0.0 {
+        let opposite = -quadrant + 4.0
+        return (opposite - core.floor(opposite * 0.25) * 4.0, -r, -r_lo)
+    }
+    return (quadrant - core.floor(quadrant * 0.25) * 4.0, r, r_lo)
+}
+
+const func sin_kernel64<L>(_ hi: f64, _ lo: f64) -> f64 {
+    let z = hi * hi
+    // remez sinq 0 0.7854 0 2 7 f64 relative: 2^-53.96
+    var q = core.fma(-7.5866342912093836e-13, z, 1.6058530456032632e-10)
+    q = core.fma(q, z, -2.5052106224373872e-08)
+    q = core.fma(q, z, 2.7557319219313328e-06)
+    q = core.fma(q, z, -0.00019841269841265027)
+    q = core.fma(q, z, 0.0083333333333333315)
+    q = core.fma(q, z, -0.16666666666666666)
+    return hi + core.fma(hi * z, q, core.fma(z * -0.5, lo, lo))
+}
+const func cos_kernel64<L>(_ hi: f64, _ lo: f64) -> f64 {
+    let z = hi * hi
+    let z_error = core.fma(hi, hi, -z)
+    // remez cosq 0 0.7854 0 2 7 f64 relative: 2^-53.99
+    var q = core.fma(4.7458491035985235e-14, z, -1.1470460465754766e-11)
+    q = core.fma(q, z, 2.0876755788152939e-09)
+    q = core.fma(q, z, -2.7557319221393459e-07)
+    q = core.fma(q, z, 2.4801587301584632e-05)
+    q = core.fma(q, z, -0.0013888888888888887)
+    q = core.fma(q, z, 0.041666666666666664)
+    let half = z * 0.5
+    let one: f64 = 1.0
+    let w = one - half
+    let w_error = (one - w) - half
+    return w + (core.fma(z * z, q, w_error) - core.fma(hi, lo, z_error * 0.5))
+}
+const func tan_kernel64<L>(_ hi: f64, _ lo: f64) -> (f64, f64) {
+    let z = hi * hi
+    let z_error = core.fma(hi, hi, -z)
+    let cube = hi * z
+    let cube_error = core.fma(hi, z, -cube) + hi * z_error
+    let third = cube * 0.33333333333333331
+    let third_error = core.fma(cube, 0.33333333333333331, -third) + core.fma(cube, 1.8503717077085941e-17, cube_error * 0.33333333333333331)
+    // remez tanq5 0 0.7854 0 2 15 f64 relative: 2^-52.19
+    var q = core.fma(3.4382497624948505e-06, z, -7.4232615904794735e-06)
+    q = core.fma(q, z, 1.4800079456310059e-05)
+    q = core.fma(q, z, -4.4643476209273936e-06)
+    q = core.fma(q, z, 2.2529413039643202e-05)
+    q = core.fma(q, z, 3.6469376888338937e-05)
+    q = core.fma(q, z, 9.7765445658374892e-05)
+    q = core.fma(q, z, 0.00023894597193009653)
+    q = core.fma(q, z, 0.00059005514617065742)
+    q = core.fma(q, z, 0.0014558315270821391)
+    q = core.fma(q, z, 0.003592128228501904)
+    q = core.fma(q, z, 0.0088632355221678477)
+    q = core.fma(q, z, 0.021869488536321282)
+    q = core.fma(q, z, 0.053968253968252063)
+    q = core.fma(q, z, 0.13333333333333336)
+    let sum = hi + third
+    let power = cube * z * q
+    // tan' = 1 + tan^2 carries lo.
+    let slope = core.fma(sum + power, sum + power, 1.0)
+    let tail = ((hi - sum) + third) + (third_error + core.fma(slope, lo, power))
+    let total = sum + tail
+    return (total, (sum - total) + tail)
+}
+
+const func sin_binary64<L>(_ x: f64) -> f64 {
+    if !(core.abs(x) <= 1.7976931348623157e308) {
+        return x - x
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (quadrant, hi, lo) = reduce64<Lazy>(x)
+    if quadrant == 0.0 {
+        return sin_kernel64<Lazy>(hi, lo)
+    }
+    if quadrant == 1.0 {
+        return cos_kernel64<Lazy>(hi, lo)
+    }
+    if quadrant == 2.0 {
+        return -sin_kernel64<Lazy>(hi, lo)
+    }
+    return -cos_kernel64<Lazy>(hi, lo)
+}
+const func cos_binary64<L>(_ x: f64) -> f64 {
+    if !(core.abs(x) <= 1.7976931348623157e308) {
+        return x - x
+    }
+    let (quadrant, hi, lo) = reduce64<Lazy>(x)
+    if quadrant == 0.0 {
+        return cos_kernel64<Lazy>(hi, lo)
+    }
+    if quadrant == 1.0 {
+        return -sin_kernel64<Lazy>(hi, lo)
+    }
+    if quadrant == 2.0 {
+        return -cos_kernel64<Lazy>(hi, lo)
+    }
+    return sin_kernel64<Lazy>(hi, lo)
+}
+const func tan_binary64<L>(_ x: f64) -> f64 {
+    if !(core.abs(x) <= 1.7976931348623157e308) {
+        return x - x
+    }
+    if x == 0.0 {
+        return x
+    }
+    let (quadrant, hi, lo) = reduce64<Lazy>(x)
+    let (t, t_lo) = tan_kernel64<Lazy>(hi, lo)
+    if quadrant == 0.0 || quadrant == 2.0 {
+        return t + t_lo
+    }
+    let one: f64 = 1.0
+    let y = -one / t
+    return core.fma(y, core.fma(y, t, one) + y * t_lo, y)
+}
+
+const func asin_tail64<L>(_ r: f64, _ z: f64) -> f64 {
+    // remez asinq 0 0.5 0 2 14 f64 relative: 2^-53.81
+    var q = core.fma(0.029743706468049316, z, -0.019455097960091188)
+    q = core.fma(q, z, 0.019707463833197301)
+    q = core.fma(q, z, 0.0029810775311725282)
+    q = core.fma(q, z, 0.0093367202400387247)
+    q = core.fma(q, z, 0.0096187294277127501)
+    q = core.fma(q, z, 0.011566847173592396)
+    q = core.fma(q, z, 0.013963747016087472)
+    q = core.fma(q, z, 0.017352818422235017)
+    q = core.fma(q, z, 0.022372157374439944)
+    q = core.fma(q, z, 0.030381944477070402)
+    q = core.fma(q, z, 0.044642857142532438)
+    q = core.fma(q, z, 0.075000000000001274)
+    q = core.fma(q, z, 0.16666666666666666)
+    return r * z * q
+}
+const func asin_reduce64<L>(_ ax: f64) -> (f64, f64, f64) {
+    let one: f64 = 1.0
+    let w = (one - ax) * 0.5
+    let s = core.sqrt(w)
+    let s_lo = if s == 0.0 { s } else { core.fma(-s, s, w) / (s + s) }
+    return (s, s_lo, asin_tail64<Lazy>(s, w))
+}
+const func asin_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if !(ax <= 1.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if ax <= 0.5 {
+        return x + asin_tail64<Lazy>(x, x * x)
+    }
+    let (s, s_lo, tail) = asin_reduce64<Lazy>(ax)
+    let (head, head_error) = two_sum64<Lazy>(1.5707963267948966, s * -2.0)
+    return core.copy_sign(head + (head_error + (6.123233995736766e-17 - (s_lo + tail) * 2.0)), x)
+}
+const func acos_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if !(ax <= 1.0) {
+        if x != x {
+            return x + x
+        }
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    if ax <= 0.5 {
+        let (head, head_error) = two_sum64<Lazy>(1.5707963267948966, -x)
+        return head + (head_error + (6.123233995736766e-17 - asin_tail64<Lazy>(x, x * x)))
+    }
+    let (s, s_lo, tail) = asin_reduce64<Lazy>(ax)
+    if x > 0.0 {
+        return (s + (s_lo + tail)) * 2.0
+    }
+    let (head, head_error) = two_sum64<Lazy>(3.1415926535897931, s * -2.0)
+    return head + (head_error + (1.2246467991473532e-16 - (s_lo + tail) * 2.0))
+}
+
+// atan(t) - t for |t| <= tan(pi/8) (rounded up), as t^3 q(t^2).
+const func atan_tail64<L>(_ t: f64) -> f64 {
+    let z = t * t
+    // remez atanq 0 0.4143 0 2 13 f64 relative: 2^-53.74
+    var q = core.fma(-0.013926187935967765, z, 0.030644150156825568)
+    q = core.fma(q, z, -0.041048281810276283)
+    q = core.fma(q, z, 0.047194994448843487)
+    q = core.fma(q, z, -0.052580591874835644)
+    q = core.fma(q, z, 0.05881927219168321)
+    q = core.fma(q, z, -0.066666421661713077)
+    q = core.fma(q, z, 0.07692306743135463)
+    q = core.fma(q, z, -0.090909090672299242)
+    q = core.fma(q, z, 0.1111111111075873)
+    q = core.fma(q, z, -0.14285714285711559)
+    q = core.fma(q, z, 0.19999999999999993)
+    q = core.fma(q, z, -0.33333333333333331)
+    return t * z * q
+}
+// atan(t + t_lo) for 0 <= t <= 1 as (base, hi, lo): base + hi + lo with base 0 or pi/4 (hi part;
+// the lo part of pi/4 is folded into lo). Above tan(pi/8), atan t = pi/4 + atan((t - 1) / (t + 1)).
+const func atan_reduced64<L>(_ t: f64, _ t_lo: f64) -> (f64, f64, f64) {
+    let one: f64 = 1.0
+    if t <= 0.41421356237309503 {
+        return (0.0, t, t_lo / core.fma(t, t, one) + atan_tail64<Lazy>(t))
+    }
+    let (n, n_lo) = two_sum64<Lazy>(t, -one)
+    let (d, d_lo) = two_sum64<Lazy>(t, one)
+    let u = n / d
+    let u_lo = (core.fma(-u, d, n) + (n_lo + t_lo) - u * (d_lo + t_lo)) / d
+    return (0.78539816339744828, u, u_lo / core.fma(u, u, one) + atan_tail64<Lazy>(u) + 3.061616997868383e-17)
+}
+// atan(n / d) for 0 <= n <= d, d > 0 (both finite) as (base, hi, lo); tiny operands are
+// scaled by 2^1000 first.
+const func atan_ratio64<L>(_ n: f64, _ d: f64) -> (f64, f64, f64) {
+    let scale: f64 = if d < 1.1830521861667747e-271 { 1.0715086071862673e301 } else { 1.0 }
+    let scaled_n = n * scale
+    let scaled_d = d * scale
+    let t = scaled_n / scaled_d
+    return atan_reduced64<Lazy>(t, core.fma(-t, scaled_d, scaled_n) / scaled_d)
+}
+const func atan_binary64<L>(_ x: f64) -> f64 {
+    if x != x {
+        return x + x
+    }
+    let ax = core.abs(x)
+    if x == 0.0 {
+        return x
+    }
+    if ax <= 0.41421356237309503 {
+        return x + atan_tail64<Lazy>(x)
+    }
+    if ax <= 1.0 {
+        let (base, hi, lo) = atan_reduced64<Lazy>(ax, 0.0)
+        let (head, head_error) = two_sum64<Lazy>(base, hi)
+        return core.copy_sign(head + (head_error + lo), x)
+    }
+    if ax > 1.7976931348623157e308 {
+        return core.copy_sign(1.5707963267948966, x)
+    }
+    // pi/2 - atan(1 / |x|); pi/2 - base is exact.
+    let (base, hi, lo) = atan_ratio64<Lazy>(1.0, ax)
+    let (head, head_error) = two_sum64<Lazy>(1.5707963267948966 - base, -hi)
+    return core.copy_sign(head + (head_error + (6.123233995736766e-17 - lo)), x)
+}
+const func atan2_binary64<L>(_ y: f64, _ x: f64) -> f64 {
+    if x != x || y != y {
+        return x + y
+    }
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinite: f64 = 1.7976931348623157e308
+    var angle: f64 = 0.0
+    if ay > infinite || ax > infinite {
+        if ay > infinite && ax > infinite {
+            angle = if x > 0.0 { 0.78539816339744828 } else { 2.3561944901923448 }
+        } else if ay > infinite {
+            angle = 1.5707963267948966
+        } else {
+            angle = if x > 0.0 { 0.0 } else { 3.1415926535897931 }
+        }
+    } else if ay == 0.0 || ax == 0.0 {
+        if ay != 0.0 {
+            angle = 1.5707963267948966
+        } else {
+            angle = if core.sign_bit(x) { 3.1415926535897931 } else { 0.0 }
+        }
+    } else if ay <= ax {
+        let (base, hi, lo) = atan_ratio64<Lazy>(ay, ax)
+        if x > 0.0 {
+            let (head, head_error) = two_sum64<Lazy>(base, hi)
+            angle = head + (head_error + lo)
+        } else {
+            // pi - atan(|y / x|); pi - base is exact for base 0 and pi/4.
+            let (head, head_error) = two_sum64<Lazy>(3.1415926535897931 - base, -hi)
+            angle = head + (head_error + (1.2246467991473532e-16 - lo))
+        }
+    } else {
+        let (base, hi, lo) = atan_ratio64<Lazy>(ax, ay)
+        let sign: f64 = if x > 0.0 { -1.0 } else { 1.0 }
+        // pi/2 -+ atan(|x / y|); pi/2 -+ base is exact.
+        let (head, head_error) = two_sum64<Lazy>(core.fma(base, sign, 1.5707963267948966), hi * sign)
+        angle = head + (head_error + (6.123233995736766e-17 + lo * sign))
+    }
+    return core.copy_sign(angle, y)
+}
+
+// Form hyperbolic results from expm1 to avoid cancellation. Scale hypot before squaring
+// so intermediate overflow cannot hide a representable result.
+
+public const func sinh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = sinh(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(sinh_binary64<Lazy>(f64(x)))
+        } else {
+            return T(sinh_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func cosh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = cosh(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(cosh_binary64<Lazy>(f64(x)))
+        } else {
+            return T(cosh_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func tanh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = tanh(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(tanh_binary64<Lazy>(f64(x)))
+        } else {
+            return T(tanh_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+public const func cbrt<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = cbrt(x.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(cbrt_binary64<Lazy>(f64(x)))
+        } else {
+            return T(cbrt_binary32<Lazy>(f32(x)))
+        }
+    }
+}
+// core.sqrt(x^2 + y^2) without intermediate overflow or underflow: +infinity when either argument
+// is infinite, even if the other is NaN.
+public const func hypot<T: core.Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = hypot(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(hypot_binary64<Lazy>(f64(x), f64(y)))
+        } else {
+            return T(hypot_binary32<Lazy>(f32(x), f32(y)))
+        }
+    }
+}
+
+const func divide_double32<L>(_ a: f32, _ a_lo: f32, _ b: f32, _ b_lo: f32) -> (f32, f32) {
+    let q = a / b
+    return (q, (core.fma(-q, b, a) + a_lo - q * b_lo) / b)
+}
+const func expm1_ratio32<L>(_ hi: f32, _ lo: f32) -> (f32, f32) {
+    let (d, d_error) = two_sum32<Lazy>(hi, 1.0)
+    return divide_double32<Lazy>(hi, lo, d, d_error + lo)
+}
+const func sinh_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if !(ax <= 3.40282347e38) {
+        return x + x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if ax > 70.0 {
+        if ax > 89.5 {
+            return core.copy_sign(builtin.raw_float_from_bits<f32>(0x7F80_0000), x)
+        }
+        return core.copy_sign(exp_scaled32<Lazy>(ax, -1.0), x)
+    }
+    let (e, e_lo) = expm1_double32<Lazy>(ax)
+    let (q, q_lo) = expm1_ratio32<Lazy>(e, e_lo)
+    let (sum, sum_error) = two_sum32<Lazy>(e, q)
+    return core.copy_sign((sum + (sum_error + (e_lo + q_lo))) * 0.5, x)
+}
+const func cosh_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if !(ax <= 3.40282347e38) {
+        return x * x
+    }
+    if ax == 0.0 {
+        return 1.0
+    }
+    if ax > 70.0 {
+        if ax > 89.5 {
+            return builtin.raw_float_from_bits<f32>(0x7F80_0000)
+        }
+        return exp_scaled32<Lazy>(ax, -1.0)
+    }
+    let (e, e_lo) = expm1_double32<Lazy>(ax)
+    let (q, q_lo) = expm1_ratio32<Lazy>(e, e_lo)
+    let (difference, difference_error) = two_sum32<Lazy>(e, -q)
+    let one: f32 = 1.0
+    let (sum, sum_error) = two_sum32<Lazy>(one, difference * 0.5)
+    return sum + (sum_error + (difference_error + (e_lo - q_lo)) * 0.5)
+}
+const func tanh_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if x != x {
+        return x + x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if ax > 9.1 {
+        return core.copy_sign(1.0, x)
+    }
+    let (e, e_lo) = expm1_double32<Lazy>(ax * 2.0)
+    let (d, d_error) = two_sum32<Lazy>(e, 2.0)
+    let (q, q_lo) = divide_double32<Lazy>(e, e_lo, d, d_error + e_lo)
+    return core.copy_sign(q + q_lo, x)
+}
+
+const func cbrt_binary32<L>(_ x: f32) -> f32 {
+    let ax = core.abs(x)
+    if !(ax <= 3.40282347e38) || x == 0.0 {
+        return x + x
+    }
+    var scaled = ax
+    var unscale: f32 = 1.0
+    if ax < 1.17549435e-38 {
+        scaled = ax * 16777216.0
+        unscale = 0.00390625
+    }
+    // scaled = m 2^e with m in [1, 2); e = 3 q + r, M = m 2^r in [1, 8), cbrt = cbrt(M) 2^q.
+    let bits = builtin.raw_float_bits<f32>(scaled)
+    let e = f32(bits & 0x7F80_0000) * 1.1920929e-07 - 127.0
+    let q = core.floor((e + 0.5) * 0.333333343)
+    let r = e - q * 3.0
+    let m = builtin.raw_float_from_bits<f32>((bits & 0x7F_FFFF) | 0x3F80_0000)
+    var start: f32 = 1.0
+    var factor: f32 = 1.0
+    if r == 1.0 {
+        start = 1.25992105
+        factor = 2.0
+    } else if r == 2.0 {
+        start = 1.58740105
+        factor = 4.0
+    }
+    let big = m * factor
+    // remez cbrt 1 2 0 1 4 f32 relative: 2^-13.74
+    var y = core.fma(core.fma(core.fma(0.0231049638, m, -0.162969679), m, 0.587114334), m, 0.552823365) * start
+    y = y + (big / (y * y) - y) * 0.333333343
+    // The last step from the residual M - y^3, with y^3 as a double-word value.
+    let square = y * y
+    let square_error = core.fma(y, y, -square)
+    let cube = square * y
+    let cube_error = core.fma(square, y, -cube) + square_error * y
+    let residual = (big - cube) - cube_error
+    let root = y + residual / (square * 3.0)
+    return core.copy_sign(scale32<Lazy>(root, q) * unscale, x)
+}
+
+const func hypot_binary32<L>(_ x: f32, _ y: f32) -> f32 {
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinity = builtin.raw_float_from_bits<f32>(0x7F80_0000)
+    if ax == infinity || ay == infinity {
+        return infinity
+    }
+    if x != x || y != y {
+        return x + y
+    }
+    let big = core.maximum(ax, ay)
+    let small = core.minimum(ax, ay)
+    if small == 0.0 {
+        return big
+    }
+    // big = 2^e m with m in [1, 2): divide both by 2^e (in two steps, as 2^-e may not be normal).
+    var pre: f32 = 1.0
+    if big < 1.17549435e-38 {
+        pre = 16777216.0
+    }
+    let e = f32(builtin.raw_float_bits<f32>(big * pre) & 0x7F80_0000) * 1.1920929e-07 - 127.0
+    let a = scale32<Lazy>(big * pre, -e)
+    let b = scale32<Lazy>(small * pre, -e)
+    let a2 = a * a
+    let a2_error = core.fma(a, a, -a2)
+    let b2 = b * b
+    let b2_error = core.fma(b, b, -b2)
+    let sum = a2 + b2
+    let sum_lo = ((a2 - sum) + b2) + (a2_error + b2_error)
+    let root = core.sqrt(sum)
+    let result = root + (core.fma(-root, root, sum) + sum_lo) / (root * 2.0)
+    return scale32<Lazy>(result, e) / pre
+}
+
+const func divide_double64<L>(_ a: f64, _ a_lo: f64, _ b: f64, _ b_lo: f64) -> (f64, f64) {
+    let q = a / b
+    return (q, (core.fma(-q, b, a) + a_lo - q * b_lo) / b)
+}
+const func expm1_ratio64<L>(_ hi: f64, _ lo: f64) -> (f64, f64) {
+    let (d, d_error) = two_sum64<Lazy>(hi, 1.0)
+    return divide_double64<Lazy>(hi, lo, d, d_error + lo)
+}
+const func sinh_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if !(ax <= 1.7976931348623157e308) {
+        return x + x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if ax > 40.0 {
+        if ax > 710.5 {
+            return core.copy_sign(builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000), x)
+        }
+        return core.copy_sign(exp_scaled64<Lazy>(ax, -1.0), x)
+    }
+    let (e, e_lo) = expm1_double64<Lazy>(ax)
+    let (q, q_lo) = expm1_ratio64<Lazy>(e, e_lo)
+    let (sum, sum_error) = two_sum64<Lazy>(e, q)
+    return core.copy_sign((sum + (sum_error + (e_lo + q_lo))) * 0.5, x)
+}
+const func cosh_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if !(ax <= 1.7976931348623157e308) {
+        return x * x
+    }
+    if ax == 0.0 {
+        return 1.0
+    }
+    if ax > 40.0 {
+        if ax > 710.5 {
+            return builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+        }
+        return exp_scaled64<Lazy>(ax, -1.0)
+    }
+    let (e, e_lo) = expm1_double64<Lazy>(ax)
+    let (q, q_lo) = expm1_ratio64<Lazy>(e, e_lo)
+    let (difference, difference_error) = two_sum64<Lazy>(e, -q)
+    let one: f64 = 1.0
+    let (sum, sum_error) = two_sum64<Lazy>(one, difference * 0.5)
+    return sum + (sum_error + (difference_error + (e_lo - q_lo)) * 0.5)
+}
+const func tanh_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if x != x {
+        return x + x
+    }
+    if x == 0.0 {
+        return x
+    }
+    if ax > 19.1 {
+        return core.copy_sign(1.0, x)
+    }
+    let (e, e_lo) = expm1_double64<Lazy>(ax * 2.0)
+    let (d, d_error) = two_sum64<Lazy>(e, 2.0)
+    let (q, q_lo) = divide_double64<Lazy>(e, e_lo, d, d_error + e_lo)
+    return core.copy_sign(q + q_lo, x)
+}
+
+const func cbrt_binary64<L>(_ x: f64) -> f64 {
+    let ax = core.abs(x)
+    if !(ax <= 1.7976931348623157e308) || x == 0.0 {
+        return x + x
+    }
+    var scaled = ax
+    var unscale: f64 = 1.0
+    if ax < 2.2250738585072014e-308 {
+        scaled = ax * 18014398509481984.0
+        unscale = 3.814697265625e-06
+    }
+    // scaled = m 2^e with m in [1, 2); e = 3 q + r, M = m 2^r in [1, 8), cbrt = cbrt(M) 2^q.
+    let bits = builtin.raw_float_bits<f64>(scaled)
+    let e = f64(bits & 0x7FF0_0000_0000_0000) * 2.2204460492503131e-16 - 1023.0
+    let q = core.floor((e + 0.5) * 0.33333333333333331)
+    let r = e - q * 3.0
+    let m = builtin.raw_float_from_bits<f64>((bits & 0xF_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000)
+    var start: f64 = 1.0
+    var factor: f64 = 1.0
+    if r == 1.0 {
+        start = 1.2599210498948732
+        factor = 2.0
+    } else if r == 2.0 {
+        start = 1.5874010519681994
+        factor = 4.0
+    }
+    let big = m * factor
+    // remez cbrt 1 2 0 1 5 f64 relative: 2^-16.73
+    var y = core.fma(core.fma(core.fma(core.fma(-0.010603897528914897, m, 0.086091352435026719), m, -0.30061157096579966), m, 0.71815395012314243), m, 0.50697937358460332) * start
+    y = y + (big / (y * y) - y) * 0.33333333333333331
+    y = y + (big / (y * y) - y) * 0.33333333333333331
+    // The last step from the residual M - y^3, with y^3 as a double-word value.
+    let square = y * y
+    let square_error = core.fma(y, y, -square)
+    let cube = square * y
+    let cube_error = core.fma(square, y, -cube) + square_error * y
+    let residual = (big - cube) - cube_error
+    let root = y + residual / (square * 3.0)
+    return core.copy_sign(scale64<Lazy>(root, q) * unscale, x)
+}
+
+const func hypot_binary64<L>(_ x: f64, _ y: f64) -> f64 {
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinity = builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+    if ax == infinity || ay == infinity {
+        return infinity
+    }
+    if x != x || y != y {
+        return x + y
+    }
+    let big = core.maximum(ax, ay)
+    let small = core.minimum(ax, ay)
+    if small == 0.0 {
+        return big
+    }
+    // big = 2^e m with m in [1, 2): divide both by 2^e (in two steps, as 2^-e may not be normal).
+    var pre: f64 = 1.0
+    if big < 2.2250738585072014e-308 {
+        pre = 18014398509481984.0
+    }
+    let e = f64(builtin.raw_float_bits<f64>(big * pre) & 0x7FF0_0000_0000_0000) * 2.2204460492503131e-16 - 1023.0
+    let a = scale64<Lazy>(big * pre, -e)
+    let b = scale64<Lazy>(small * pre, -e)
+    let a2 = a * a
+    let a2_error = core.fma(a, a, -a2)
+    let b2 = b * b
+    let b2_error = core.fma(b, b, -b2)
+    let sum = a2 + b2
+    let sum_lo = ((a2 - sum) + b2) + (a2_error + b2_error)
+    let root = core.sqrt(sum)
+    let result = root + (core.fma(-root, root, sum) + sum_lo) / (root * 2.0)
+    return scale64<Lazy>(result, e) / pre
+}
+
+// Compute y * log2|x| in two words: values up to 1075 magnify logarithm error.
+// Retain all terms except the polynomial tail in double-word arithmetic.
+public const func pow<T: core.Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = pow(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        const if T == f64 {
+            return T(pow_binary64<Lazy>(f64(x), f64(y)))
+        } else {
+            return T(pow_binary32<Lazy>(f32(x), f32(y)))
+        }
+    }
+}
+
+const func add_double32<L>(_ a: f32, _ a_lo: f32, _ b: f32, _ b_lo: f32) -> (f32, f32) {
+    let (s, s_error) = two_sum32<Lazy>(a, b)
+    let lo = s_error + (a_lo + b_lo)
+    let sum = s + lo
+    return (sum, (s - sum) + lo)
+}
+const func multiply_double32<L>(_ a: f32, _ a_lo: f32, _ b: f32, _ b_lo: f32) -> (f32, f32) {
+    let p = a * b
+    let lo = core.fma(a, b, -p) + core.fma(a, b_lo, a_lo * b)
+    let product = p + lo
+    return (product, (p - product) + lo)
+}
+// log2(x) for finite x > 0 as a double-word value, to about 2^-44 relative.
+const func log2_double32<L>(_ x: f32) -> (f32, f32) {
+    let (e, f) = log_reduce32<Lazy>(x)
+    let (d, d_lo) = two_sum32<Lazy>(2.0, f)
+    let (s, s_lo) = divide_double32<Lazy>(f, 0.0, d, d_lo)
+    let (z, z_lo) = multiply_double32<Lazy>(s, s_lo, s, s_lo)
+    // remez atanhq7 0 0.1716 0 2 3 f32 relative: 2^-21.05
+    let r = core.fma(core.fma(0.0944077671, z, 0.111072145), z, 0.142857209)
+    let (inner, inner_lo) = add_double32<Lazy>(0.200000003, -2.98023228e-09, z * r, 0.0)
+    let (scaled_inner, scaled_inner_lo) = multiply_double32<Lazy>(z, z_lo, inner, inner_lo)
+    let (u, u_lo) = add_double32<Lazy>(0.333333343, -9.93410776e-09, scaled_inner, scaled_inner_lo)
+    let (zu, zu_lo) = multiply_double32<Lazy>(z, z_lo, u, u_lo)
+    let (a, a_lo) = multiply_double32<Lazy>(s, s_lo, zu, zu_lo)
+    let (half, half_lo) = add_double32<Lazy>(s, s_lo, a, a_lo)
+    let (q, q_lo) = multiply_double32<Lazy>(half * 2.0, half_lo * 2.0, 1.44269502, 1.92596303e-08)
+    return add_double32<Lazy>(e, 0.0, q, q_lo)
+}
+const func pow_binary32<L>(_ x: f32, _ y: f32) -> f32 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0
+    }
+    if x != x || y != y {
+        return x + y
+    }
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinity = builtin.raw_float_from_bits<f32>(0x7F80_0000)
+    let integral = ay == infinity || core.trunc(y) == y
+    // From 16777216.0 on every value is an even integer.
+    let odd = integral && ay < 16777216.0 && core.trunc(y * 0.5) != y * 0.5
+    if ay == infinity {
+        if ax == 1.0 {
+            return 1.0
+        }
+        if (ax < 1.0) == (y > 0.0) {
+            return 0.0
+        }
+        return infinity
+    }
+    if ax == 0.0 || ax == infinity {
+        let magnitude: f32 = if (ax == 0.0) == (y > 0.0) { 0.0 } else { infinity }
+        return if odd { core.copy_sign(magnitude, x) } else { magnitude }
+    }
+    if x < 0.0 && !integral {
+        return builtin.raw_float_from_bits<f32>(0x7FC0_0000)
+    }
+    let (l, l_lo) = log2_double32<Lazy>(ax)
+    // The plain product decides overflow: the double-word one is NaN past the largest value.
+    let estimate = l * y
+    var magnitude: f32 = 0.0
+    if estimate > 128.0 {
+        magnitude = infinity
+    } else if estimate >= -151.0 {
+        // 2^t = 2^k e^(r ln 2) with r = t - k + t_lo (t - k is exact).
+        let (t, t_lo) = multiply_double32<Lazy>(l, l_lo, y, 0.0)
+        let k = core.round_even(t)
+        let (r, r_lo) = two_sum32<Lazy>(t - k, t_lo)
+        let hi = r * 0.693147182
+        let lo = core.fma(r, 0.693147182, -hi) + core.fma(r, -1.90465421e-09, r_lo * 0.693147182)
+        let tail = expm1_tail32<Lazy>(hi, lo)
+        let one: f32 = 1.0
+        let sum = one + hi
+        magnitude = scale32<Lazy>(sum + (((one - sum) + hi) + tail), k)
+    }
+    return if x < 0.0 && odd { -magnitude } else { magnitude }
+}
+
+const func add_double64<L>(_ a: f64, _ a_lo: f64, _ b: f64, _ b_lo: f64) -> (f64, f64) {
+    let (s, s_error) = two_sum64<Lazy>(a, b)
+    let lo = s_error + (a_lo + b_lo)
+    let sum = s + lo
+    return (sum, (s - sum) + lo)
+}
+const func multiply_double64<L>(_ a: f64, _ a_lo: f64, _ b: f64, _ b_lo: f64) -> (f64, f64) {
+    let p = a * b
+    let lo = core.fma(a, b, -p) + core.fma(a, b_lo, a_lo * b)
+    let product = p + lo
+    return (product, (p - product) + lo)
+}
+// log2(x) for finite x > 0 as a double-word value, to about 2^-100 relative.
+const func log2_double64<L>(_ x: f64) -> (f64, f64) {
+    let (e, f) = log_reduce64<Lazy>(x)
+    let (d, d_lo) = two_sum64<Lazy>(2.0, f)
+    let (s, s_lo) = divide_double64<Lazy>(f, 0.0, d, d_lo)
+    let (z, z_lo) = multiply_double64<Lazy>(s, s_lo, s, s_lo)
+    // remez atanhq7 0 0.1716 0 2 7 f64 relative: 2^-54.00
+    var r = core.fma(0.057833790532949701, z, 0.058608893183504499)
+    r = core.fma(r, z, 0.06667101547547645)
+    r = core.fma(r, z, 0.076923031869968017)
+    r = core.fma(r, z, 0.090909091130891573)
+    r = core.fma(r, z, 0.11111111111070217)
+    r = core.fma(r, z, 0.14285714285714299)
+    let (inner, inner_lo) = add_double64<Lazy>(0.20000000000000001, -1.1102230246251566e-17, z * r, 0.0)
+    let (scaled_inner, scaled_inner_lo) = multiply_double64<Lazy>(z, z_lo, inner, inner_lo)
+    let (u, u_lo) = add_double64<Lazy>(0.33333333333333331, 1.8503717077085941e-17, scaled_inner, scaled_inner_lo)
+    let (zu, zu_lo) = multiply_double64<Lazy>(z, z_lo, u, u_lo)
+    let (a, a_lo) = multiply_double64<Lazy>(s, s_lo, zu, zu_lo)
+    let (half, half_lo) = add_double64<Lazy>(s, s_lo, a, a_lo)
+    let (q, q_lo) = multiply_double64<Lazy>(half * 2.0, half_lo * 2.0, 1.4426950408889634, 2.0355273740931033e-17)
+    return add_double64<Lazy>(e, 0.0, q, q_lo)
+}
+const func pow_binary64<L>(_ x: f64, _ y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0
+    }
+    if x != x || y != y {
+        return x + y
+    }
+    let ax = core.abs(x)
+    let ay = core.abs(y)
+    let infinity = builtin.raw_float_from_bits<f64>(0x7FF0_0000_0000_0000)
+    let integral = ay == infinity || core.trunc(y) == y
+    // From 9007199254740992.0 on every value is an even integer.
+    let odd = integral && ay < 9007199254740992.0 && core.trunc(y * 0.5) != y * 0.5
+    if ay == infinity {
+        if ax == 1.0 {
+            return 1.0
+        }
+        if (ax < 1.0) == (y > 0.0) {
+            return 0.0
+        }
+        return infinity
+    }
+    if ax == 0.0 || ax == infinity {
+        let magnitude: f64 = if (ax == 0.0) == (y > 0.0) { 0.0 } else { infinity }
+        return if odd { core.copy_sign(magnitude, x) } else { magnitude }
+    }
+    if x < 0.0 && !integral {
+        return builtin.raw_float_from_bits<f64>(0x7FF8_0000_0000_0000)
+    }
+    let (l, l_lo) = log2_double64<Lazy>(ax)
+    // The plain product decides overflow: the double-word one is NaN past the largest value.
+    let estimate = l * y
+    var magnitude: f64 = 0.0
+    if estimate > 1024.0 {
+        magnitude = infinity
+    } else if estimate >= -1076.0 {
+        // 2^t = 2^k e^(r ln 2) with r = t - k + t_lo (t - k is exact).
+        let (t, t_lo) = multiply_double64<Lazy>(l, l_lo, y, 0.0)
+        let k = core.round_even(t)
+        let (r, r_lo) = two_sum64<Lazy>(t - k, t_lo)
+        let hi = r * 0.69314718055994529
+        let lo = core.fma(r, 0.69314718055994529, -hi) + core.fma(r, 2.3190468138462996e-17, r_lo * 0.69314718055994529)
+        let tail = expm1_tail64<Lazy>(hi, lo)
+        let one: f64 = 1.0
+        let sum = one + hi
+        magnitude = scale64<Lazy>(sum + (((one - sum) + hi) + tail), k)
+    }
+    return if x < 0.0 && odd { -magnitude } else { magnitude }
+}
+
+@device_builtin("fast_exp")
+public const func fast_exp<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_exp(x.lanes[i]) }
+        return r
+    } else {
+        return exp(x)
+    }
+}
+@device_builtin("fast_exp2")
+public const func fast_exp2<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_exp2(x.lanes[i]) }
+        return r
+    } else {
+        return exp2(x)
+    }
+}
+@device_builtin("fast_log")
+public const func fast_log<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_log(x.lanes[i]) }
+        return r
+    } else {
+        return log(x)
+    }
+}
+@device_builtin("fast_log2")
+public const func fast_log2<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_log2(x.lanes[i]) }
+        return r
+    } else {
+        return log2(x)
+    }
+}
+@device_builtin("fast_sin")
+public const func fast_sin<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_sin(x.lanes[i]) }
+        return r
+    } else {
+        return sin(x)
+    }
+}
+@device_builtin("fast_cos")
+public const func fast_cos<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_cos(x.lanes[i]) }
+        return r
+    } else {
+        return cos(x)
+    }
+}
+@device_builtin("fast_tan")
+public const func fast_tan<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_tan(x.lanes[i]) }
+        return r
+    } else {
+        return tan(x)
+    }
+}
+@device_builtin("fast_tanh")
+public const func fast_tanh<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_tanh(x.lanes[i]) }
+        return r
+    } else {
+        return tanh(x)
+    }
+}
+@device_builtin("fast_rsqrt")
+public const func fast_rsqrt<T: core.Real>(_ x: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_rsqrt(x.lanes[i]) }
+        return r
+    } else {
+        let one: T = 1.0
+        return one / core.sqrt(x)
+    }
+}
+@device_builtin("fast_pow")
+public const func fast_pow<T: core.Real>(_ x: T, _ y: T) -> T {
+    const if #is_struct(T) {
+        var r = x
+        for i in 0..<#array_count(#field_type(T, 0)) { r.lanes[i] = fast_pow(x.lanes[i], y.lanes[i]) }
+        return r
+    } else {
+        return pow(x, y)
+    }
+}

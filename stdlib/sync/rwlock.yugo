@@ -1,0 +1,92 @@
+import builtin
+
+// Block new readers once a writer waits so continuous readers cannot starve it.
+public struct RwLock<T: Send & Sync> {
+    let word: Atomic<u32>
+    let readers: Atomic<u32>
+    let writing: Atomic<u32>
+    let waiting_writers: Atomic<u32>
+    // Readers about to sleep on read_sequence; changed and read only under the word.
+    let waiting_readers: Atomic<u32>
+    let read_sequence: Atomic<u32>
+    let write_sequence: Atomic<u32>
+    var value: UnsafeCell<T>
+    public func read<F: ?Owned & CallOnce<(borrowing T) -> R>, R>(_ body: F) -> R {
+        acquire_word(self.word)
+        while self.writing.load(ordering: .relaxed) != 0 ||
+            self.waiting_writers.load(ordering: .relaxed) != 0 {
+            let observed = self.read_sequence.load(ordering: .relaxed)
+            self.waiting_readers.fetch_add(1, ordering: .relaxed)
+            release_word(self.word)
+            wait(self.read_sequence, expected: observed, timeout_nanoseconds: -1)
+            acquire_word(self.word)
+            self.waiting_readers.fetch_subtract(1, ordering: .relaxed)
+        }
+        self.readers.fetch_add(1, ordering: .relaxed)
+        release_word(self.word)
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(*pointer)
+            self.end_read()
+            return consume result
+        }
+    }
+    public func write<F: ?Owned & CallOnce<(inout T) -> R>, R>(_ body: F) -> R {
+        acquire_word(self.word)
+        self.waiting_writers.fetch_add(1, ordering: .relaxed)
+        while self.writing.load(ordering: .relaxed) != 0 ||
+            self.readers.load(ordering: .relaxed) != 0 {
+            let observed = self.write_sequence.load(ordering: .relaxed)
+            release_word(self.word)
+            wait(self.write_sequence, expected: observed, timeout_nanoseconds: -1)
+            acquire_word(self.word)
+        }
+        self.waiting_writers.fetch_subtract(1, ordering: .relaxed)
+        self.writing.store(1, ordering: .relaxed)
+        release_word(self.word)
+        unsafe {
+            let pointer = builtin.raw_cell_pointer<T>(self.value)
+            let result = (consume body)(&*pointer)
+            self.end_write()
+            return consume result
+        }
+    }
+    public mutating func value_mut() -> MutRef<T> from self {
+        return builtin.raw_cell_mut_ref<T>(&self.value)
+    }
+    func end_read() {
+        acquire_word(self.word)
+        let wake_writer = self.readers.fetch_subtract(1, ordering: .relaxed) == 1 &&
+            self.waiting_writers.load(ordering: .relaxed) != 0
+        if wake_writer {
+            self.write_sequence.fetch_add(1, ordering: .relaxed)
+        }
+        release_word(self.word)
+        if wake_writer {
+            wake_one(self.write_sequence)
+        }
+    }
+    func end_write() {
+        acquire_word(self.word)
+        self.writing.store(0, ordering: .relaxed)
+        let writer = self.waiting_writers.load(ordering: .relaxed) != 0
+        let readers = self.waiting_readers.load(ordering: .relaxed) != 0
+        if writer {
+            self.write_sequence.fetch_add(1, ordering: .relaxed)
+        } else {
+            self.read_sequence.fetch_add(1, ordering: .relaxed)
+        }
+        release_word(self.word)
+        if writer {
+            wake_one(self.write_sequence)
+        } else if readers {
+            wake_all(self.read_sequence)
+        }
+    }
+}
+public func rw_lock<T: Send & Sync>(_ value: T) -> RwLock<T> {
+    return RwLock<T>(word: atomic(u32(0)), readers: atomic(u32(0)), writing: atomic(u32(0)),
+        waiting_writers: atomic(u32(0)), waiting_readers: atomic(u32(0)),
+        read_sequence: atomic(u32(0)),
+        write_sequence: atomic(u32(0)), value: builtin.raw_cell<T>(consume value))
+}

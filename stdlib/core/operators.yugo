@@ -1,0 +1,51 @@
+public protocol Add {
+    func add(_ other: borrowing Self) -> Self
+}
+public protocol Subtract {
+    func subtract(_ other: borrowing Self) -> Self
+}
+public protocol Multiply {
+    func multiply(_ other: borrowing Self) -> Self
+}
+public protocol Divide {
+    func divide(_ other: borrowing Self) -> Self
+}
+public protocol Remainder {
+    func remainder(_ other: borrowing Self) -> Self
+}
+public protocol Negate {
+    func negate() -> Self
+}
+
+public protocol AddAssign {
+    mutating func add_assign(_ other: borrowing Self)
+}
+public protocol SubtractAssign {
+    mutating func subtract_assign(_ other: borrowing Self)
+}
+public protocol MultiplyAssign {
+    mutating func multiply_assign(_ other: borrowing Self)
+}
+public protocol DivideAssign {
+    mutating func divide_assign(_ other: borrowing Self)
+}
+public protocol RemainderAssign {
+    mutating func remainder_assign(_ other: borrowing Self)
+}
+
+public protocol MultiplyScalar {
+    associatedtype Scalar
+    func multiply_scalar(_ scalar: borrowing Self.Scalar) -> Self
+}
+public protocol DivideScalar {
+    associatedtype Scalar
+    func divide_scalar(_ scalar: borrowing Self.Scalar) -> Self
+}
+public protocol MultiplyScalarAssign {
+    associatedtype Scalar
+    mutating func multiply_scalar_assign(_ scalar: borrowing Self.Scalar)
+}
+public protocol DivideScalarAssign {
+    associatedtype Scalar
+    mutating func divide_scalar_assign(_ scalar: borrowing Self.Scalar)
+}

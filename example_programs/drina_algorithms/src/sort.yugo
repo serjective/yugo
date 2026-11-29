@@ -1,0 +1,71 @@
+// Insertion sort in place. `less` must answer every pair, give one answer per pair and be
+// asymmetric. Sorted means no element is less than its left neighbour.
+@verify
+public func insertion_sort_by<T: BitwiseCopyable, F: Call<(T, T) -> Bool>>(
+    _ values: WriteSpan<T>, _ less: borrowing F)
+    requires forall (x: T, y: T) { less.requires(x, y) }
+    requires forall (x: T, y: T) { less.ensures(x, y, true) != less.ensures(x, y, false) }
+    requires forall (x: T, y: T) {
+        trigger(less.ensures(x, y, true)) ==> less.ensures(y, x, false)
+    }
+    modifies values
+    ensures forall (k: MathInt) {
+        0 < k && k < MathInt(values.count) ==> less.ensures(values[k], values[k - 1], false)
+    }
+    ensures forall (x: T) {
+        trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+            occurrences(old(snapshot(values)), x, MathInt(values.count))
+    }
+{
+    ghost let before = snapshot(values)
+    var i = 1
+    while i < values.count
+        invariant 1 <= i && (i <= values.count || values.count == 0)
+        // values[0 ..< i] is sorted.
+        invariant forall (k: MathInt) {
+            0 < k && k < MathInt(i) && k < MathInt(values.count) ==>
+                less.ensures(values[k], values[k - 1], false)
+        }
+        invariant forall (x: T) {
+            trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+                occurrences(before, x, MathInt(values.count))
+        }
+        decreases MathInt(values.count) - MathInt(i)
+    {
+        // Move values[i] left past every greater neighbour.
+        var j = i
+        while j > 0 && less(values[j], values[j - 1])
+            invariant 0 <= j && j <= i && i < values.count
+            // Sorted left of j and from j to i; values[j - 1] fits before values[j + 1].
+            invariant forall (k: MathInt) {
+                0 < k && k < MathInt(j) ==> less.ensures(values[k], values[k - 1], false)
+            }
+            invariant forall (k: MathInt) {
+                MathInt(j) < k && k <= MathInt(i) ==> less.ensures(values[k], values[k - 1], false)
+            }
+            invariant 0 < j && j < i ==>
+                less.ensures(values[MathInt(j) + 1], values[MathInt(j) - 1], false)
+            invariant forall (x: T) {
+                trigger(occurrences(snapshot(values), x, MathInt(values.count))) ==
+                    occurrences(before, x, MathInt(values.count))
+            }
+            decreases MathInt(j)
+        {
+            // What will sit left of the moved element after the swap fits before it.
+            proof {
+                assert(j > 1 ==>
+                    less.ensures(values[MathInt(j) - 1], values[MathInt(j) - 1 - 1], false))
+            }
+            ghost let unswapped = snapshot(values)
+            let moving = values[j]
+            values[j] = values[j - 1]
+            values[j - 1] = moving
+            proof {
+                swap_any(unswapped, snapshot(values), MathInt(j) - 1, MathInt(j),
+                         MathInt(values.count))
+            }
+            j -= 1
+        }
+        i += 1
+    }
+}

@@ -1,0 +1,55 @@
+import builtin
+
+struct ArenaState {
+    var cursor: Int
+    let capacity: Int
+    let alignment: Int
+    let bytes: *mut u8
+    let upstream: AllocatorRef
+}
+// State lives in a separate stable allocation; moving this handle preserves all
+// callback contexts and pointers. There is deliberately no deinit.
+public noncopyable struct ManualArena {
+    private let state_: *mut ArenaState
+    public func allocator() -> AllocatorRef {
+        return AllocatorRef(context: erase<ArenaState>(self.state_), allocate: arena_allocate, deallocate: arena_deallocate)
+    }
+    public func reset() { self.state_.pointee.cursor = 0 }
+}
+func arena_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
+    let state = from_void<ArenaState>(context)
+    if size > 9223372036854775807 || alignment == 0 || alignment > UInt(state.pointee.alignment) { return nil }
+    if (alignment & (alignment - 1)) != 0 { return nil }
+    let align = Int(alignment)
+    var count = Int(size)
+    if count == 0 { count = 1 }
+    let cursor = state.pointee.cursor
+    let remainder = cursor % align
+    var padding = 0
+    if remainder != 0 { padding = align - remainder }
+    if padding > state.pointee.capacity - cursor { return nil }
+    let start = cursor + padding
+    if count > state.pointee.capacity - start { return nil }
+    state.pointee.cursor = start + count
+    return erase<u8>(offset<u8>(state.pointee.bytes, by: start))
+}
+func arena_deallocate(_ context: *mut Void, _ pointer: *mut Void, _ size: UInt, _ alignment: UInt) {}
+public func create_manual_arena(capacity: Int, alignment: Int, allocator: AllocatorRef) -> Optional<ManualArena> {
+    switch allocate_bytes(size: capacity, alignment: alignment, allocator: allocator) {
+    case .none: return .none
+    case .some(let bytes):
+        switch allocate<ArenaState>(count: 1, allocator: allocator) {
+        case .none:
+            deallocate_bytes(bytes, size: capacity, alignment: alignment, allocator: allocator)
+            return .none
+        case .some(let state):
+            initialize<ArenaState>(state, to: ArenaState(cursor: 0, capacity: capacity, alignment: alignment, bytes: bytes, upstream: allocator))
+            return .some(ManualArena(state_: state))
+        }
+    }
+}
+public func destroy_arena(_ arena: ManualArena) {
+    let state = take<ArenaState>(arena.state_)
+    deallocate<ArenaState>(arena.state_, count: 1, allocator: state.upstream)
+    deallocate_bytes(state.bytes, size: state.capacity, alignment: state.alignment, allocator: state.upstream)
+}

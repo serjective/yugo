@@ -1,0 +1,240 @@
+import core
+
+// Use core.byte_at so trigger matching accepts arbitrary index shapes.
+public spec func is_continuation(_ byte: MathInt) -> Bool {
+    return 0x80 <= byte && byte <= 0xBF
+}
+
+public spec func lead_length(_ byte: MathInt) -> MathInt {
+    if 0 <= byte && byte < 0x80 {
+        return 1
+    }
+    if 0xC2 <= byte && byte <= 0xDF {
+        return 2
+    }
+    if 0xE0 <= byte && byte <= 0xEF {
+        return 3
+    }
+    if 0xF0 <= byte && byte <= 0xF4 {
+        return 4
+    }
+    return 0
+}
+
+public spec func lead_bits(_ byte: MathInt) -> MathInt {
+    if byte < 0x80 {
+        return byte
+    }
+    if byte < 0xE0 {
+        return byte - 0xC0
+    }
+    if byte < 0xF0 {
+        return byte - 0xE0
+    }
+    return byte - 0xF0
+}
+
+public spec func encoded_value(_ s: Seq<u8>, _ i: MathInt, _ n: MathInt) -> MathInt {
+    if i < 0 || n < 1 || n > 4 || i + n > s.count {
+        return 0
+    }
+    if n == 1 {
+        return lead_bits(core.byte_at(s, i))
+    }
+    if n == 2 {
+        return lead_bits(core.byte_at(s, i)) * 64 + core.byte_at(s, i + 1) - 0x80
+    }
+    if n == 3 {
+        return lead_bits(core.byte_at(s, i)) * 4096 + (core.byte_at(s, i + 1) - 0x80) * 64 +
+            core.byte_at(s, i + 2) - 0x80
+    }
+    return lead_bits(core.byte_at(s, i)) * 262144 + (core.byte_at(s, i + 1) - 0x80) * 4096 +
+        (core.byte_at(s, i + 2) - 0x80) * 64 + core.byte_at(s, i + 3) - 0x80
+}
+
+public spec func shortest(_ n: MathInt) -> MathInt {
+    if n == 2 {
+        return 0x80
+    }
+    if n == 3 {
+        return 0x800
+    }
+    if n == 4 {
+        return 0x10000
+    }
+    return 0
+}
+
+public spec func is_scalar_value(_ value: MathInt) -> Bool {
+    return 0 <= value && value <= 0x10FFFF && !(0xD800 <= value && value <= 0xDFFF)
+}
+
+public spec func scalar_encoded(_ s: Seq<u8>, _ i: MathInt, _ end: MathInt) -> Bool {
+    if i < 0 || end > s.count || i >= end {
+        return false
+    }
+    let n = lead_length(core.byte_at(s, i))
+    if n == 0 || i + n > end {
+        return false
+    }
+    if n >= 2 && !is_continuation(core.byte_at(s, i + 1)) {
+        return false
+    }
+    if n >= 3 && !is_continuation(core.byte_at(s, i + 2)) {
+        return false
+    }
+    if n == 4 && !is_continuation(core.byte_at(s, i + 3)) {
+        return false
+    }
+    let value = encoded_value(s, i, n)
+    return shortest(n) <= value && is_scalar_value(value)
+}
+
+public spec func encoded_at(_ s: Seq<u8>, _ i: MathInt, _ end: MathInt) -> Bool {
+    if i < 0 || end > s.count || i >= end || !scalar_encoded(s, i, end) {
+        return false
+    }
+    return i + lead_length(core.byte_at(s, i)) == end ||
+        !is_continuation(core.byte_at(s, i + lead_length(core.byte_at(s, i))))
+}
+
+// s[a ..< b] is well-formed UTF-8. Opaque: contracts that mention it stay checkable for
+// consistency, and the lemmas below say what it implies. Its instances follow encoded_at
+// terms.
+@opaque
+public spec func utf8_range(_ s: Seq<u8>, _ a: MathInt, _ b: MathInt) -> Bool {
+    return 0 <= a && a <= b && b <= s.count && (a == b || !is_continuation(core.byte_at(s, a))) &&
+        forall (i: MathInt) {
+            a <= i && i < b && !is_continuation(core.byte_at(s, i)) ==>
+                trigger(encoded_at(s, i, b))
+        }
+}
+
+public spec func utf8(_ s: Seq<u8>) -> Bool {
+    return utf8_range(s, 0, s.count)
+}
+
+public spec func encoding_length(_ value: MathInt) -> MathInt {
+    if value < 0x80 {
+        return 1
+    }
+    if value < 0x800 {
+        return 2
+    }
+    if value < 0x10000 {
+        return 3
+    }
+    return 4
+}
+
+public spec func boundary(_ s: Seq<u8>, _ offset: MathInt) -> Bool {
+    if offset < 0 || offset > s.count {
+        return false
+    }
+    return offset == s.count || !is_continuation(core.byte_at(s, offset))
+}
+
+public proof func utf8_empty(_ s: Seq<u8>, _ a: MathInt)
+    requires 0 <= a && a <= s.count
+    ensures utf8_range(s, a, a)
+{
+    reveal(utf8_range)
+}
+
+public proof func utf8_start(_ s: Seq<u8>)
+    requires utf8(s)
+    ensures boundary(s, 0)
+{
+    reveal(utf8_range)
+}
+
+public proof func utf8_at(_ s: Seq<u8>, _ i: MathInt)
+    requires utf8(s) && 0 <= i && i < s.count && !is_continuation(MathInt(s[i]))
+    ensures encoded_at(s, i, s.count)
+{
+    reveal(utf8_range)
+}
+
+public proof func utf8_after_ascii(_ s: Seq<u8>, _ i: MathInt)
+    requires utf8(s) && 0 < i && i <= s.count && core.byte_at(s, i - 1) < 0x80
+    ensures boundary(s, i)
+{
+    reveal(utf8_range)
+    assert(encoded_at(s, i - 1, s.count))
+}
+
+public proof func utf8_extend(_ s: Seq<u8>, _ a: MathInt, _ b: MathInt)
+    requires utf8_range(s, a, b) && scalar_encoded(s, b, s.count)
+    ensures utf8_range(s, a, b + lead_length(core.byte_at(s, b)))
+{
+    reveal(utf8_range)
+    assert(forall (i: MathInt) {
+        a <= i && i < b ==>
+            (encoded_at(s, i, b) ==>
+                trigger(encoded_at(s, i, b + lead_length(core.byte_at(s, b)))))
+    })
+}
+
+public proof func utf8_ascii_run(_ s: Seq<u8>, _ a: MathInt, _ b: MathInt, _ c: MathInt)
+    requires utf8_range(s, a, b) && b <= c && c <= s.count
+    requires forall (k: MathInt) { b <= k && k < c ==> trigger(core.byte_at(s, k)) < 0x80 }
+    ensures utf8_range(s, a, c)
+{
+    reveal(utf8_range)
+    assert(forall (i: MathInt) {
+        a <= i && i < b && !is_continuation(core.byte_at(s, i)) ==>
+            (trigger(encoded_at(s, i, b)) ==> encoded_at(s, i, c))
+    })
+    assert(forall (i: MathInt) {
+        b <= i && i < c ==> trigger(encoded_at(s, i, c))
+    })
+    assert(forall (i: MathInt) {
+        a <= i && i < c && !is_continuation(core.byte_at(s, i)) ==>
+            (i < b ==> encoded_at(s, i, b)) && trigger(encoded_at(s, i, c))
+    })
+    assert(a == c || !is_continuation(core.byte_at(s, a)))
+}
+
+public proof func utf8_single(_ s: Seq<u8>)
+    requires scalar_encoded(s, 0, s.count) && lead_length(core.byte_at(s, 0)) == s.count
+    ensures utf8(s)
+{
+    reveal(utf8_range)
+}
+
+public proof func utf8_slice(_ s: Seq<u8>, _ a: MathInt, _ b: MathInt)
+    requires utf8(s) && a <= b && boundary(s, a) && boundary(s, b)
+    ensures utf8(s.subrange(a, b))
+{
+    reveal(utf8_range)
+    assert(forall (j: MathInt) {
+        0 <= j && j < b - a ==>
+            (encoded_at(s, a + j, s.count) ==> trigger(encoded_at(s.subrange(a, b), j, b - a)))
+    })
+}
+
+public proof func utf8_joined(_ whole: Seq<u8>, _ first: Seq<u8>, _ second: Seq<u8>)
+    requires whole.count == first.count + second.count
+    requires forall (i: MathInt) {
+        0 <= i && i < first.count ==> trigger(core.byte_at(whole, i)) == core.byte_at(first, i)
+    }
+    requires forall (i: MathInt) {
+        first.count <= i && i < whole.count ==>
+            trigger(core.byte_at(whole, i)) == core.byte_at(second, i - first.count)
+    }
+    requires utf8(first) && utf8(second)
+    ensures utf8(whole)
+{
+    reveal(utf8_range)
+    assert(whole.count == 0 || !is_continuation(core.byte_at(whole, 0)))
+    assert(first.count == whole.count || !is_continuation(core.byte_at(whole, first.count)))
+    assert(forall (k: MathInt) {
+        0 <= k && k < first.count ==>
+            (encoded_at(first, k, first.count) ==> trigger(encoded_at(whole, k, whole.count)))
+    })
+    assert(forall (k: MathInt) {
+        first.count <= k && k < whole.count ==>
+            (encoded_at(second, k - first.count, second.count) ==>
+                trigger(encoded_at(whole, k, whole.count)))
+    })
+}

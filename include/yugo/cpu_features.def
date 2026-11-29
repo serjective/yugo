@@ -1,0 +1,36 @@
+// Row order defines feature bits, source enum cases and runtime detection: append only.
+// Multiple platform keys or HWCAP bits must all be present for a feature.
+YUGO_CPU_FEATURE(Crc, Arm64, "crc", "crc", "", "hw.optional.arm.FEAT_CRC32", "", 1u << 7, 0, false)
+YUGO_CPU_FEATURE(Aes, Arm64, "aes", "aes", "", "hw.optional.arm.FEAT_AES",
+                 "hw.optional.arm.FEAT_PMULL", (1u << 3) | (1u << 4), 0, true)
+YUGO_CPU_FEATURE(Sha2, Arm64, "sha2", "sha2", "", "hw.optional.arm.FEAT_SHA256",
+                 "hw.optional.arm.FEAT_SHA1", (1u << 5) | (1u << 6), 0, true)
+YUGO_CPU_FEATURE(Sha3, Arm64, "sha3", "sha3", "sha2", "hw.optional.arm.FEAT_SHA3",
+                 "hw.optional.arm.FEAT_SHA512", (1u << 17) | (1u << 21), 0, true)
+YUGO_CPU_FEATURE(Dotprod, Arm64, "dotprod", "dotprod", "", "hw.optional.arm.FEAT_DotProd", "",
+                 1u << 20, 0, true)
+YUGO_CPU_FEATURE(Fp16, Arm64, "fp16", "fullfp16", "", "hw.optional.arm.FEAT_FP16", "",
+                 (1u << 9) | (1u << 10), 0, true)
+YUGO_CPU_FEATURE(Fhm, Arm64, "fhm", "fp16fml", "fp16", "hw.optional.arm.FEAT_FHM", "", 1u << 23, 0,
+                 true)
+YUGO_CPU_FEATURE(I8mm, Arm64, "i8mm", "i8mm", "", "hw.optional.arm.FEAT_I8MM", "", 0, 1u << 13,
+                 true)
+YUGO_CPU_FEATURE(Bf16, Arm64, "bf16", "bf16", "", "hw.optional.arm.FEAT_BF16", "", 0, 1u << 14,
+                 true)
+YUGO_CPU_FEATURE(Rdm, Arm64, "rdm", "rdm", "", "hw.optional.arm.FEAT_RDM", "", 1u << 12, 0, true)
+YUGO_CPU_FEATURE(Lse, Arm64, "lse", "lse", "", "hw.optional.arm.FEAT_LSE", "", 1u << 8, 0, false)
+YUGO_CPU_FEATURE(Rcpc, Arm64, "rcpc", "rcpc", "", "hw.optional.arm.FEAT_LRCPC", "", 1u << 15, 0,
+                 false)
+
+YUGO_CPU_FEATURE(Sse2, X86_64, "sse2", "sse2", "", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Sse3, X86_64, "sse3", "sse3", "sse2", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Ssse3, X86_64, "ssse3", "ssse3", "sse3", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Sse41, X86_64, "sse4_1", "sse4.1", "ssse3", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Sse42, X86_64, "sse4_2", "sse4.2", "sse4_1", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Popcnt, X86_64, "popcnt", "popcnt", "", "", "", 0, 0, false)
+YUGO_CPU_FEATURE(Lzcnt, X86_64, "lzcnt", "lzcnt", "", "", "", 0, 0, false)
+YUGO_CPU_FEATURE(Bmi1, X86_64, "bmi1", "bmi", "", "", "", 0, 0, false)
+YUGO_CPU_FEATURE(Bmi2, X86_64, "bmi2", "bmi2", "", "", "", 0, 0, false)
+YUGO_CPU_FEATURE(Rdtscp, X86_64, "rdtscp", "", "", "", "", 0, 0, false)
+YUGO_CPU_FEATURE(Avx, X86_64, "avx", "avx", "sse4_2", "", "", 0, 0, true)
+YUGO_CPU_FEATURE(Avx2, X86_64, "avx2", "avx2", "avx", "", "", 0, 0, true)
