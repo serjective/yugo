@@ -105,15 +105,18 @@ header {
 h1 { margin: 12px 0; font-size: 32px; line-height: 1.2; }
 h1, h2, h3 { color: #294775; }
 .subtitle { margin: 10px 0 0; font-size: 14px; color: #566579; }
-.documentation-notice { max-width: 1000px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
-article { max-width: 1000px; margin: 0 auto; }
+.documentation-notice { max-width: 860px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
+article { max-width: 860px; margin: 0 auto; }
 h2 { margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 1px solid #c5d3ee; font-size: 24px; line-height: 1.35; }
 h3 { margin: 28px 0 12px; font-size: 19px; line-height: 1.4; }
 section, h2, h3 { scroll-margin-top: 24px; }
 article > section:first-child > h2 { margin-top: 0; }
 section:target > h2, section:target > h3 { background: #edf2ff; }
 .anchor { margin-left: .5em; font-size: .8em; font-weight: 400; text-decoration: none; color: #607aa2; }
-p { margin: 1em 0; }
+p { margin: .85em 0; }
+article ul, article ol { margin: .6em 0 1.1em; padding-left: 1.4em; }
+article li { margin: .35em 0; }
+.note { margin: 14px 0; padding: 10px 14px; border-left: 3px solid #7b99ce; background: #f2f6ff; font-size: 15px; }
 strong { font-weight: 650; }
 
 code, pre { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
@@ -266,7 +269,6 @@ footer p { margin: 8px 0; }
 <li><a href="#system-jit">system.jit — executable code ownership</a></li>
 <li><a href="#arm64">arm64 — CPU features and instructions</a></li>
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
-<li><a href="#provenance">Reference provenance</a></li>
 </ul>
 </nav>
 </aside>
@@ -278,7 +280,6 @@ footer p { margin: 8px 0; }
 </header>
 <details class="mobile-toc"><summary>Table of contents</summary><nav aria-label="Mobile table of contents">
 <ul>
-<li><a href="#about">About this reference</a></li>
 <li><a href="#module-index">Module index</a></li>
 <li><a href="#conventions">Conventions</a></li>
 <li><a href="#core">core — foundations</a></li>
@@ -308,7 +309,6 @@ footer p { margin: 8px 0; }
 <li><a href="#system-jit">system.jit — executable code ownership</a></li>
 <li><a href="#arm64">arm64 — CPU features and instructions</a></li>
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
-<li><a href="#provenance">Reference provenance</a></li>
 </ul>
 </nav></details>
 <article aria-label="Standard library reference">
@@ -468,7 +468,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="conventions" class="level2">
 <h2>Conventions<a class="anchor" href="#conventions" aria-label="Link to section">#</a></h2>
-<p>Import the modules a file uses. An import’s qualified name is available; for example, <code>import text</code> permits <code>text.validate(...)</code>. <code>import system.jit</code> exposes the leaf name <code>jit</code>. Basic types such as <code>Int</code>, <code>Optional&lt;T&gt;</code>, <code>Result&lt;T, E&gt;</code>, <code>ReadSpan&lt;T&gt;</code>, and <code>Unique&lt;T&gt;</code> are compiler-owned; their absence from a source-module listing does not make them unavailable.</p>
+<p>Imports are always qualified: <code>import text</code> gives <code>text.*</code>, and <code>import system.jit</code> gives <code>jit.*</code>. Built-in types (<code>Int</code>, <code>Optional&lt;T&gt;</code>, <code>Result&lt;T, E&gt;</code>, <code>ReadSpan&lt;T&gt;</code>, <code>Unique&lt;T&gt;</code>) are always available without importing.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -477,56 +477,49 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Signature notation</th>
-<th scope="col">Meaning for callers</th>
+<th scope="col">How to call it</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>_ value: T</code></td>
-<td>Pass this argument without a label</td>
+<td><code>_ value: T</code> / <code>capacity: Int</code></td>
+<td>Unlabeled argument vs. labeled <code>capacity:</code> argument.</td>
 </tr>
 <tr>
-<td><code>capacity: Int</code></td>
-<td>Write <code>capacity:</code> at the call site</td>
-</tr>
-<tr>
-<td><code>borrowing T</code></td>
-<td>Read an existing value without consuming ownership</td>
-</tr>
-<tr>
-<td><code>inout T</code></td>
-<td>Provide exclusive mutable access, normally with <code>&amp;value</code></td>
+<td><code>borrowing T</code> / <code>inout T</code></td>
+<td>Read-only borrow vs. mutable borrow (pass <code>&amp;value</code>).</td>
 </tr>
 <tr>
 <td><code>consuming func</code></td>
-<td>The operation takes ownership of its receiver</td>
+<td>Takes ownership of the receiver (use <code>consume x</code> if noncopyable).</td>
 </tr>
 <tr>
 <td><code>from self</code>, <code>from value</code></td>
-<td>A returned view or value carries the named lifetime dependency</td>
+<td>Returned view borrows from that input.</td>
 </tr>
 <tr>
 <td><code>uses system.Files</code></td>
-<td>The call needs that effect handler, supplied by a surrounding scope or the program root</td>
+<td>Needs that effect handler (provided automatically at program root, or overridden with <code>provide</code>).</td>
 </tr>
 <tr>
 <td><code>T: ?Owned</code></td>
-<td>The generic parameter may include supported borrowed values; it is not an unrestricted permission to store exclusive views</td>
+<td>Accepts borrowed/scoped values where supported.</td>
 </tr>
 <tr>
 <td><code>unsafe</code></td>
-<td>The caller must satisfy the operation’s memory, platform, or ABI contract</td>
+<td>Caller must uphold memory, platform, or ABI safety rules.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>Optional&lt;T&gt;</code> has <code>.some(T)</code> and <code>.none</code>; <code>Result&lt;T, E&gt;</code> has <code>.ok(T)</code> and <code>.err(E)</code>. A postfix <code>?</code> propagates a compatible failure from a function returning an appropriate wrapper. Match or consume owned results when extracting noncopyable payloads. Each API chooses its own error type and failure policy: a <code>try_</code> prefix alone does not determine the result type.</p>
-<p>Use an explicit <code>Allocator</code> for fallible allocation when the API requests one. <code>core.system_allocator()</code> obtains the runtime allocator; <code>core.allocator()</code> accesses the contextual allocator. Many convenience factories use the contextual allocator and trap if allocation fails. <code>ReadSpan&lt;T&gt;</code> and <code>WriteSpan&lt;T&gt;</code> borrow storage and do not own or extend its allocation’s lifetime. Span length is the <code>.count</code> field; collection owners usually expose <code>count()</code>.</p>
-<p>Plain <code>Shared&lt;T&gt;</code>, <code>Weak&lt;T&gt;</code>, <code>core.Array&lt;T&gt;</code>, and <code>text.String</code> use non-atomic reference counts and are neither Send nor Sync. The distinct <a href="#sync-owners"><code>sync</code> owner family</a> uses atomic counts. Its generic owners and arrays are Send and Sync when their payloads are both; <code>sync.String</code> is both. Copying a handle retains its existing storage. Use <code>ReadSpan&lt;T&gt;</code> or <code>text.View</code> for read-only APIs that should accept either family, and explicit conversions when changing ownership families. An atomic outer owner does not make a plain inner owner Send or Sync.</p>
-<p>Examples marked <strong>Complete program</strong> can be saved as a <code>.yugo</code> file. The examples here have been checked and run with this compiler’s interpreter; they are not native platform conformance tests.</p>
+<ul>
+<li><strong>Errors &amp; allocation:</strong> Convenience helpers use <code>core.allocator()</code> and trap on out-of-memory; fallible <code>try_*</code> helpers take an <code>Allocator</code> (e.g. <code>core.system_allocator()</code>) and return <code>Result</code> or <code>Bool</code>.</li>
+<li><strong>Single-threaded vs. thread-safe owners:</strong> Plain <code>Shared</code>, <code>Weak</code>, <code>core.Array</code>, and <code>text.String</code> use fast non-atomic refcounts (one thread only). Use the <a href="#sync-owners"><code>sync</code></a> family for crossing threads, or accept <code>ReadSpan&lt;T&gt;</code> / <code>text.View</code> to work with both.</li>
+<li><strong>Examples:</strong> Sections marked <strong>Complete program</strong> are standalone <code>.yugo</code> files tested under the interpreter. Click any collapsed API panel below a module to see full declarations.</li>
+</ul>
 </section>
 <section id="core" class="level2">
 <h2>core — foundations<a class="anchor" href="#core" aria-label="Link to section">#</a></h2>
-<p><code>import core</code> provides collection protocols and concrete containers, safe ownership factories, iteration, generic algorithms, formatting, contextual services, and portable numeric helpers.</p>
+<p><code>import core</code> gives you collections, heap owners, regions, spans, iterators, sorting/searching, formatting, and checked math.</p>
 <section id="core-memory" class="level3">
 <h3>Ownership and allocation<a class="anchor" href="#core-memory" aria-label="Link to section">#</a></h3>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
@@ -537,55 +530,40 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Facility</th>
-<th scope="col">Contract</th>
+<th scope="col">What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>Unique&lt;T&gt;</code></td>
-<td>One owner of an allocated value; moving transfers ownership</td>
+<td>Single-owner heap box; move with <code>consume</code>.</td>
 </tr>
 <tr>
-<td><code>Shared&lt;T&gt;</code></td>
-<td>Single-threaded retained ownership; non-atomic counts; the final owner destroys the payload</td>
+<td><code>Shared&lt;T&gt;</code>, <code>Weak&lt;T&gt;</code></td>
+<td>Single-threaded refcounted strong/weak handles (use <code>sync.Shared</code>/<code>sync.Weak</code> across threads).</td>
 </tr>
 <tr>
-<td><code>Weak&lt;T&gt;</code></td>
-<td>Single-threaded weak ownership; <code>upgrade</code> returns an optional strong owner</td>
+<td><code>unique</code>/<code>shared</code> vs. <code>try_*</code></td>
+<td>Trapping convenience constructors vs. fallible constructors returning <code>Result&lt;owner, T&gt;</code>.</td>
 </tr>
 <tr>
-<td><code>try_unique</code>, <code>try_shared</code></td>
-<td>Return <code>Result&lt;owner, T&gt;</code>, preserving the supplied value on allocation failure</td>
-</tr>
-<tr>
-<td><code>unique</code>, <code>shared</code></td>
-<td>Convenience construction using the contextual allocator; allocation failure traps</td>
-</tr>
-<tr>
-<td><code>downgrade</code>, <code>upgrade</code></td>
-<td>Explicit transitions between shared and weak ownership</td>
-</tr>
-<tr>
-<td><code>share_unique</code>, <code>take_unique</code></td>
-<td>Ownership conversion; inspect the signature’s result to handle an unsuccessful conversion</td>
+<td><code>downgrade</code>, <code>upgrade</code>, <code>share_unique</code>, <code>take_unique</code></td>
+<td>Explicit conversions between <code>Unique</code>, <code>Shared</code>, and <code>Weak</code>.</td>
 </tr>
 <tr>
 <td><code>Kutu&lt;T&gt;</code>, <code>Mutex&lt;T&gt;</code></td>
-<td>Interior access guarded by scoped read/write or mutex guards</td>
+<td>Interior mutation via scoped read/write or mutex guards.</td>
 </tr>
 <tr>
 <td><code>Region</code>, <code>FixedRegion</code>, <code>SubRegion</code></td>
-<td>Region allocation with a lifetime shared by values in the region</td>
-</tr>
-<tr>
-<td><code>LocalVector</code>, <code>LocalMap</code></td>
-<td>Containers tied to a region rather than independent heap owners</td>
+<td>Bulk arena allocators freed all at once (plus <code>LocalVector</code> / <code>LocalMap</code>).</td>
 </tr>
 </tbody>
 </table></div>
-<p>The <code>core</code> factories return the plain owner family. Use <code>sync.shared</code>, <code>sync.try_shared</code>, and the matching weak/Unique conversions for atomic ownership. Neither a lock nor an unsafe Send/Sync assertion changes a plain owner’s count into an atomic one. Compiler-owned <code>sync.Shared&lt;T&gt;</code> and <code>sync.Weak&lt;T&gt;</code> do not have source struct declarations in this catalog; the internal spellings <code>AtomicShared&lt;T&gt;</code> and <code>AtomicWeak&lt;T&gt;</code> refer to these same atomic types.</p>
-<p><code>try_arena</code> and <code>arena</code> create an allocator backed by arena storage. <code>reset_arena</code> returns false while any allocation dependency remains live, including weak-owned control storage. A successful reset makes the arena space reusable. Region-bound handles and views cannot escape their region. Use fixed regions over caller-provided storage when a hosted allocator is unavailable; scratch-region helpers use runtime support.</p>
-<p><code>read_span(array)</code> borrows an array for reading; <code>write_span(&amp;array)</code> borrows it exclusively. <code>split_write</code> obtains disjoint mutable subspans, while <code>read_only</code> turns a writable span into a readable view. Prefer these checked views to raw pointer arithmetic.</p>
+<ul>
+<li><strong>Arenas:</strong> <code>arena</code> / <code>try_arena</code> create an arena-backed <code>Allocator</code>; <code>reset_arena</code> returns <code>false</code> if any allocation is still live.</li>
+<li><strong>Spans:</strong> <code>read_span(arr)</code> and <code>write_span(&amp;arr)</code> borrow arrays with bounds checks; use <code>split_write</code> for disjoint mutable halves and <code>read_only</code> to downgrade.</li>
+</ul>
 </section>
 <section id="core-collections" class="level3">
 <h3>Sequences, maps and sets<a class="anchor" href="#core-collections" aria-label="Link to section">#</a></h3>
@@ -598,53 +576,44 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Type</th>
-<th scope="col">Storage and access</th>
-<th scope="col">Important behavior</th>
+<th scope="col">Role</th>
+<th scope="col">Key details</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>Buffer&lt;T&gt;</code></td>
-<td>Unique, contiguous, growable storage</td>
-<td><code>try_append</code> reports growth failure; <code>append</code> traps on failure</td>
+<td>Growable dynamic array (unique owner)</td>
+<td><code>append</code> traps on OOM; <code>try_append</code> returns rejected item in <code>.err</code>; <code>freeze</code> turns it into an immutable <code>Array</code> (or <code>sync.freeze</code> → <code>sync.Array</code>).</td>
 </tr>
 <tr>
 <td><code>Array&lt;T&gt;</code></td>
-<td>Single-threaded shared, immutable contiguous storage</td>
-<td>Copies retain without atomics; neither Send nor Sync; read through <code>span()</code> or indexing</td>
+<td>Immutable shared array (single-threaded)</td>
+<td>Cheap non-atomic handle copies; read via <code>span()</code> or indexing.</td>
 </tr>
 <tr>
 <td><code>Deque&lt;T&gt;</code></td>
-<td>Unique ring buffer</td>
-<td>Push and pop at either end</td>
+<td>Double-ended ring buffer</td>
+<td>Fast push/pop at both ends.</td>
 </tr>
 <tr>
 <td><code>PriorityQueue&lt;T, F&gt;</code></td>
-<td>Unique binary heap with an owned comparator</td>
-<td>Priority is defined by the comparator</td>
+<td>Binary heap</td>
+<td>Ordered by your comparator callback.</td>
 </tr>
 <tr>
-<td><code>HashMap&lt;K, V&gt;</code></td>
-<td>Unique open-addressed hash table</td>
-<td>Expected constant-time lookup; unspecified iteration order</td>
-</tr>
-<tr>
-<td><code>HashSet&lt;K&gt;</code></td>
-<td>Unique hash table of keys</td>
-<td>Insert reports whether a new key was added</td>
+<td><code>HashMap&lt;K, V&gt;</code>, <code>HashSet&lt;K&gt;</code></td>
+<td>Open-addressed hash map / set</td>
+<td><code>insert</code> returns old value (or bool for set); <code>get</code>/<code>get_mut</code> return optional borrows; <code>remove</code> returns owned entry; iteration order is unspecified.</td>
 </tr>
 <tr>
 <td><code>FixedColumns&lt;T, N&gt;</code>, <code>Columns&lt;T&gt;</code></td>
-<td>One column per field of a <code>Columnar</code> struct</td>
-<td>Field-wise access; a complete row has no single address</td>
+<td>Structure-of-arrays (SoA) storage</td>
+<td>Stores one contiguous column per field of a <code>Columnar</code> struct.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>Buffer.try_reserve(capacity:)</code> returns a Boolean and preserves storage and contents on failure. <code>try_append</code> returns a rejected element in <code>.err</code>; successful growth preserves existing elements. <code>append</code> grows or traps on failure in ordinary code; its verification contract requires spare capacity, so verified callers must reserve first. <code>pop()</code> moves out the last element. <code>truncate(count:)</code> destroys removed elements from the end, and <code>clear()</code> retains capacity. Negative truncation counts trap; counts beyond the current end do nothing.</p>
-<p><code>buffer_zeroed</code> and its fallible counterpart require <code>ZeroValid</code>; they initialize the zero representation rather than invoking field defaults. Repeating factories copy one value. <code>try_resize_buffer</code> and <code>try_append_span</code> reserve before mutating and leave the destination unchanged on allocation failure. <code>freeze</code>/<code>try_freeze</code> convert a buffer to shared array storage; <code>copy_to_buffer</code>/<code>try_copy_to_buffer</code> copy array elements where copying is permitted.</p>
-<p><code>sync.freeze</code>/<code>sync.try_freeze</code> consume the same <code>core.Buffer&lt;T&gt;</code> into an atomic <code>sync.Array&lt;T&gt;</code>. A <code>sync.Array&lt;T&gt;</code> annotation also selects that family for an array literal. Both families support the same read operations; their owner types remain distinct. <code>Unique&lt;T&gt;</code> and <code>Buffer&lt;T&gt;</code> retain structural Send/Sync rules from T, so a uniquely owned buffer of Send elements can be transferred without shared counting.</p>
-<p><code>HashMap.insert(key, value)</code> returns the previous value, if any. Replacing an equivalent key keeps the stored key and destroys the incoming key. <code>try_insert</code> returns the incoming <code>(key, value)</code> on failure. <code>get</code> and <code>get_mut</code> return optional borrowed views; <code>remove</code> returns an owned <code>(K, V)</code>. A reserve request does not shrink the table. Set removal similarly returns the owned key.</p>
-<p>Keys must obey <code>Equatable</code> and <code>Hashable</code>: equality is an equivalence relation, equal keys contribute identical hash bytes, and a stored key’s equality/hash must remain stable. Hash tables have a worst-case linear lookup; their hash is not an authentication mechanism. Seeded constructors accept <code>HashSeed(low:high:)</code> for reproducible inputs, but code should still avoid depending on iteration order.</p>
+<p>Other useful helpers: <code>pop()</code>, <code>truncate(count:)</code>, <code>clear()</code> (keeps capacity), <code>buffer_zeroed</code> (for <code>ZeroValid</code> types), and <code>HashSeed</code> for deterministic map seeding.</p>
 <p><strong>Complete program — buffer ownership and sorting.</strong></p>
 <pre tabindex="0" id="example-core" class="yugo complete"><code><span class="kw">import</span> core
 
@@ -663,22 +632,24 @@ footer p { margin: 8px 0; }
 </section>
 <section id="core-iteration" class="level3">
 <h3>Iteration and algorithms<a class="anchor" href="#core-iteration" aria-label="Link to section">#</a></h3>
-<p><code>Iterable</code> supplies borrowed iteration, <code>MutableIterable</code> exclusive mutable iteration, and <code>ConsumingIterable</code> owning iteration. A plain loop copies elements when supported; <code>borrow</code>, <code>inout</code>, and <code>consume</code> select the corresponding access mode. Views yielded by an ordinary lending iterator must be finished before advancing it. <code>ViewIterator</code> permits retaining readonly views of externally borrowed storage under its stricter contract.</p>
-<p><code>Range</code> is half-open and <code>ClosedRange</code> includes its upper bound. Inverted ranges are empty, closed iteration handles the maximum integer without overflowing, and a stride must be positive. <code>enumerate</code>, <code>zip</code>, <code>map_iterator</code>, <code>filter_iterator</code>, <code>take_iterator</code>, <code>skip_iterator</code>, and <code>take_while_iterator</code> compose without allocating their own storage. Stored adapters own their callback captures. <code>zip</code> advances the left side first and stops at the shorter input.</p>
-<p><code>find</code>, <code>contains</code>, <code>any</code>, <code>all</code>, <code>fold</code>, <code>try_map</code>, and <code>try_filter</code> borrow the input collection. <code>find</code> returns a view tied to that input. A fold owns its accumulator. Mapping and filtering allocate an optional output buffer using the supplied allocator; failed allocation destroys partial output, with already-executed callback side effects retained.</p>
-<p><code>reverse</code> and <code>sort</code> accept <code>WriteSpan&lt;T&gt;</code> and work with noncopyable elements. Sort is unstable introsort with O(n log n) worst-case time and O(log n) stack. Its comparator must be a strict weak ordering. <code>binary_search</code> returns the first comparator-equivalent index in an already sorted span. <code>swap_at</code> safely exchanges two indexed elements through one exclusive span.</p>
+<ul>
+<li><strong>Protocols:</strong> <code>Iterable</code> (<code>borrow</code>), <code>MutableIterable</code> (<code>inout</code>), and <code>ConsumingIterable</code> (<code>consume</code>).</li>
+<li><strong>Lazy adapters (zero allocation):</strong> <code>enumerate</code>, <code>zip</code>, <code>map_iterator</code>, <code>filter_iterator</code>, <code>take_iterator</code>, <code>skip_iterator</code>, <code>take_while_iterator</code>.</li>
+<li><strong>Collection helpers:</strong> <code>find</code>, <code>contains</code>, <code>any</code>, <code>all</code>, <code>fold</code>, <code>try_map</code>, <code>try_filter</code>.</li>
+<li><strong>In-place span ops:</strong> <code>sort</code> (unstable O(n log n) introsort, works on noncopyable items), <code>reverse</code>, <code>binary_search</code>, and <code>swap_at</code>.</li>
+</ul>
 </section>
 <section id="core-results" class="level3">
 <h3>Optional and result helpers<a class="anchor" href="#core-results" aria-label="Link to section">#</a></h3>
-<p><code>map</code>, <code>flat_map</code>, and <code>filter</code> transform optionals; <code>ok_or</code> and <code>ok_or_else</code> convert an optional into a result. <code>map_ok</code>, <code>and_then</code>, <code>map_error</code>, and <code>or_else</code> transform a result’s selected branch; <code>ok</code> and <code>err</code> extract one branch as an optional. <code>is_some</code>, <code>is_none</code>, <code>is_ok</code>, and <code>is_err</code> borrow their input.</p>
-<p>Transformations take ownership of their wrapper, including noncopyable payloads. Callbacks come last, are passed by value with a <code>CallOnce</code> bound, and execute only for the selected branch. <code>filter</code> borrows its payload while testing it. <code>ok_or</code> evaluates its error argument eagerly; <code>ok_or_else</code> constructs the error only if needed. These are free functions in <code>core</code>; the catalog supplies their exact generic order and result types.</p>
+<p>Free functions for chaining without manual <code>switch</code> blocks: <code>map</code>, <code>flat_map</code>, <code>filter</code>, <code>ok_or</code> / <code>ok_or_else</code> (for <code>Optional</code>), and <code>map_ok</code>, <code>and_then</code>, <code>map_error</code>, <code>or_else</code>, <code>ok</code>, <code>err</code> (for <code>Result</code>), plus non-consuming checks <code>is_some</code>, <code>is_none</code>, <code>is_ok</code>, <code>is_err</code>. Callbacks come last and run only on the active branch.</p>
 </section>
 <section id="core-values" class="level3">
 <h3>Numbers, bytes and formatting<a class="anchor" href="#core-values" aria-label="Link to section">#</a></h3>
-<p>Checked arithmetic helpers report overflow independently of the build’s ordinary arithmetic policy; saturating helpers clamp to the type’s range. Bit operations include population count, leading/trailing zeros, rotations, byte swap, and power-of-two checks. <code>min</code>, <code>max</code>, and <code>clamp</code> provide generic comparisons.</p>
-<p>Floating operations include <code>sqrt</code>, <code>fma</code>, integral rounding, classification, <code>next_after</code>, <code>frexp</code>, <code>ldexp</code>, <code>fmod</code>, and <code>remainder</code>. <code>fmod</code> uses a quotient truncated toward zero; <code>remainder</code> uses the nearest integer quotient with ties to even. <code>frexp</code> returns a fraction and exponent. Use <a href="#math"><code>math</code></a> for transcendental functions.</p>
-<p><code>string_bytes</code> and <code>static_bytes</code> expose literal storage as borrowed bytes. <code>slice_read</code> returns an optional checked subspan. <code>bytes_equal</code> compares full byte sequences; <code>compare_bytes</code> returns −1, 0, or 1 lexicographically. <code>find_byte</code> starts at an explicit byte offset. These operations do not interpret UTF-8.</p>
-<p><code>Format</code> writes to a <code>Sink</code> and reports <code>FormatError</code>. <code>hex</code>, <code>upper_hex</code>, <code>octal</code>, <code>binary</code>, <code>padded</code>, <code>fixed</code>, and <code>scientific</code> wrap values for formatting. <code>Alloc</code>, <code>Console</code>, and <code>Log</code> are contextual services. For literal interpolation used with output, import both <code>core</code> and <code>io</code>; for an owned formatted string, see <a href="#text"><code>text.format</code></a>.</p>
+<ul>
+<li><strong>Math &amp; bits:</strong> Checked/saturating integer ops, bit counts/rotations/byte-swaps, <code>min</code>/<code>max</code>/<code>clamp</code>, and basic float ops (<code>sqrt</code>, <code>fma</code>, rounding, <code>fmod</code>, <code>remainder</code>). For trig/log/exp, see <a href="#math"><code>math</code></a>.</li>
+<li><strong>Raw bytes:</strong> <code>string_bytes</code>, <code>static_bytes</code>, <code>slice_read</code>, <code>bytes_equal</code>, <code>compare_bytes</code>, <code>find_byte</code>.</li>
+<li><strong>Formatting &amp; services:</strong> <code>Format</code> protocol with wrappers <code>hex</code>, <code>upper_hex</code>, <code>octal</code>, <code>binary</code>, <code>padded</code>, <code>fixed</code>, <code>scientific</code>; contextual services <code>Alloc</code>, <code>Console</code>, <code>Log</code>.</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · algorithms <span>(11)</span></summary>
 <div class="api-entry" id="api-core-find">
@@ -2120,13 +2091,13 @@ footer p { margin: 8px 0; }
 </section>
 <section id="text" class="level2">
 <h2>text — validated UTF-8<a class="anchor" href="#text" aria-label="Link to section">#</a></h2>
-<p><code>text.View</code> is a borrowed, validated UTF-8 byte sequence. <code>text.MutableString</code> uniquely owns mutable UTF-8 storage; <code>text.String</code> shares immutable storage with non-atomic counts and stays on one thread. <a href="#sync-owners"><code>sync.String</code></a> provides atomic shared storage and the same <code>text.View</code> interface. <code>ByteRange</code> uses half-open <strong>byte offsets</strong>, not character indexes. A Unicode scalar (<code>Char</code>) is not necessarily a whole user-perceived character.</p>
-<p><code>literal</code> views a <code>StaticString</code> without allocating. <code>validate</code> checks arbitrary bytes without copying; <code>from_utf8</code> validates and copies into a mutable owner. <code>from_buffer</code> consumes a byte buffer and adopts valid storage, returning the error and original buffer on failure. <code>copy</code> copies a view, and <code>make_mutable(capacity:allocator:)</code> creates an empty owner.</p>
-<p><code>bytes</code>, <code>byte_count</code>, <code>scalar_count</code>, <code>scalar_at</code>, and <code>decode_scalar</code> inspect a view. <code>slice</code> requires scalar boundaries; <code>is_scalar_boundary</code> tests them. Strict validation rejects malformed UTF-8 while preserving NUL, BOM characters, noncharacters, and unassigned scalar values. There is no implicit normalization.</p>
-<p>Mutable operations include <code>reserve</code>, <code>append</code>, <code>append_literal</code>, <code>append_scalar</code>, <code>truncate</code>, <code>replace</code>, and <code>clear</code>. Operations that fail validation or allocation preserve the original string. <code>freeze</code> consumes a mutable string; on allocation failure it returns that owner with the error. <code>share</code> offers a simpler error shape and drops the original on failure. A borrowed <code>view()</code> cannot outlive or overlap incompatible mutation of its owner.</p>
-<p>Use <code>sync.freeze_string</code> or <code>sync.share_string</code> to consume <code>text.MutableString</code> into an atomic string. For an existing <code>text.String</code>, use <code>sync.try_share_string</code>, <code>sync.copy_string</code>, or <code>sync.share_text_string</code> according to the desired reuse/failure policy. No conversion is implicit. Borrowed <code>text.View</code> lookup keys apply to maps keyed by <code>text.String</code>; this snapshot does not provide that heterogeneous lookup for <code>sync.String</code> keys.</p>
-<p><code>equal</code> compares bytes. <code>find(haystack, needle, from:, allocator:)</code> returns a checked optional <code>ByteRange</code>; <code>from</code> must be a scalar boundary. Searching uses a linear-time strategy, allocating fallback storage only when needed. <code>scalars</code> retains a shared string and iterates its scalar values; <a href="#unicode"><code>unicode</code></a> provides grapheme segmentation.</p>
-<p><code>parse_integer&lt;T&gt;</code> accepts a whole ASCII decimal input, with an optional plus and a minus for signed types. It rejects whitespace and trailing bytes and checks overflow in every profile. <code>parse_f64</code>, <code>parse_f32</code>, <code>parse_f16</code>, and <code>parse_bf16</code> round decimal inputs to nearest, ties to even. <code>format</code> and <code>append_format</code> use <code>core.Format</code>.</p>
+<p>Three string types cover borrowing, building, and sharing validated UTF-8:</p>
+<ul>
+<li><strong><code>text.View</code>:</strong> Borrowed UTF-8 slice (zero copy; works with both <code>text.String</code> and <a href="#sync-owners"><code>sync.String</code></a>). Create from a literal with <code>text.literal("...")</code> or validate raw bytes with <code>text.validate(bytes)</code>.</li>
+<li><strong><code>text.MutableString</code>:</strong> Growable, uniquely owned UTF-8 builder (<code>make_mutable</code>, <code>append</code>, <code>append_scalar</code>, <code>replace</code>, <code>truncate</code>). Call <code>freeze</code> / <code>share</code> (or <code>sync.freeze_string</code>) to turn it into an immutable string.</li>
+<li><strong><code>text.String</code>:</strong> Single-threaded shared immutable string (use <code>sync.String</code> across threads).</li>
+<li><strong>Offsets &amp; helpers:</strong> <code>ByteRange</code> uses <strong>UTF-8 byte offsets</strong> (slicing requires scalar boundaries). Includes linear-time <code>find</code>, strict ASCII integer/float parsing (<code>parse_integer&lt;T&gt;</code>, <code>parse_f64</code>, <code>parse_f32</code>), and <code>format</code> / <code>append_format</code>.</li>
+</ul>
 <p><strong>Complete program — byte counts and scalar counts.</strong></p>
 <pre tabindex="0" id="example-text" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> text
@@ -2405,8 +2376,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="unicode" class="level2">
 <h2>unicode — segmentation and normalization<a class="anchor" href="#unicode" aria-label="Link to section">#</a></h2>
-<p>Unicode data is pinned to <strong>17.0.0</strong>. <code>grapheme_count</code> counts extended grapheme clusters; <code>graphemes</code> iterates boundaries while retaining an owned string. Clusters can contain several scalars, including combining marks and emoji sequences.</p>
-<p><code>normalize(input, form:, max_bytes:, allocator:)</code> supports NFC, NFD, NFKC, and NFKD and returns an owned <code>text.String</code>. The explicit byte bound limits the result and allocation failure is reported. Normalization changes byte offsets; keep ranges associated with the exact string they were computed against. <code>case_fold</code> implements full default Unicode folding. <code>caseless_key</code> computes NFD(case_fold(NFD(input))); <code>equal_canonical</code>, <code>equal_caseless</code>, and <code>contains_caseless</code> provide bounded comparisons. Locale-sensitive casing and collation belong to <a href="#locale"><code>locale</code></a>.</p>
+<p>Pinned to <strong>Unicode 17.0.0</strong>. Use <code>graphemes</code> / <code>grapheme_count</code> for user-perceived characters (combining marks, emoji), <code>normalize(input, form:, max_bytes:, allocator:)</code> for NFC/NFD/NFKC/NFKD, and <code>case_fold</code> / <code>equal_canonical</code> / <code>equal_caseless</code> / <code>contains_caseless</code> for locale-independent comparisons. For language-specific casing and sorting, see <a href="#locale"><code>locale</code></a>.</p>
 <p><strong>Complete program — canonical normalization.</strong></p>
 <pre tabindex="0" id="example-unicode" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> text
@@ -2473,10 +2443,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="io" class="level2">
 <h2>io — readers and writers<a class="anchor" href="#io" aria-label="Link to section">#</a></h2>
-<p><code>Reader.read(WriteSpan&lt;u8&gt;)</code> and <code>Writer.write(ReadSpan&lt;u8&gt;)</code> return a transferred byte count or an <code>io.Error</code>. Short transfers are valid. For a nonempty destination, a zero read denotes end of input. The destination is raw bytes; UTF-8 validation is a separate operation. <code>io.Error</code> distinguishes library failures and retains native error codes where applicable.</p>
-<p><code>write_all</code> continues partial writes. <code>write_text</code>, <code>write_literal</code>, <code>write_bool</code>, and <code>write</code> adapt text and formatted values. <code>print_line</code> and <code>eprint_line</code> target standard output and standard error. <code>stdin</code>, <code>stdout</code>, and <code>stderr</code> construct their stream wrappers. <code>File</code> adapts a <code>system.File</code>; <code>open</code>, <code>open_with</code>, and <code>from_system</code> establish ownership.</p>
-<p><code>BufferedReader&lt;R&gt;</code> owns a reader and a buffer. It adds <code>peek</code>, bounded <code>read_all</code>, UTF-8 <code>read_text</code>, and optional <code>read_line</code>. Pass an explicit <code>max_bytes</code> to bound owned results. <code>BufferedWriter&lt;W&gt;</code> collects output, exposes <code>pending_bytes</code>, and reports delivery errors through <code>flush</code>; explicitly flush at the point where the application needs to know whether output succeeded.</p>
-<p><code>memory_reader</code> retains an input <code>core.Array&lt;u8&gt;</code>. <code>memory_writer</code> accumulates bytes and exposes a borrowed <code>bytes()</code> view. These are useful for codecs and tests without files. <code>read_file</code>, <code>read_text_file</code>, and <code>write_file</code> combine acquisition with bounded whole-file IO; use <code>system</code> when you need positional transfers, metadata, directories, or mappings.</p>
+<ul>
+<li><strong>Core traits:</strong> <code>Reader.read(WriteSpan&lt;u8&gt;)</code> and <code>Writer.write(ReadSpan&lt;u8&gt;)</code> transfer raw bytes (returning count or <code>io.Error</code>; <code>0</code> bytes read means EOF; partial writes are allowed—use <code>write_all</code> to loop).</li>
+<li><strong>Buffering:</strong> <code>BufferedReader&lt;R&gt;</code> adds <code>peek</code>, <code>read_all</code>, <code>read_text</code>, and <code>read_line</code> (with explicit <code>max_bytes</code> limits). <code>BufferedWriter&lt;W&gt;</code> buffers output until <code>flush()</code>.</li>
+<li><strong>Convenience &amp; streams:</strong> <code>stdin</code>, <code>stdout</code>, <code>stderr</code>, <code>print_line</code>, <code>eprint_line</code>, whole-file helpers (<code>read_file</code>, <code>read_text_file</code>, <code>write_file</code>), and in-memory streams (<code>memory_reader</code>, <code>memory_writer</code>) for codecs and tests.</li>
+</ul>
 <p><strong>Complete program — a writer backed by memory.</strong></p>
 <pre tabindex="0" id="example-io" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> io
@@ -2662,8 +2633,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="binary" class="level2">
 <h2>binary — checked byte cursors<a class="anchor" href="#binary" aria-label="Link to section">#</a></h2>
-<p><code>binary.Reader.new(bytes, order:)</code> borrows readable bytes; <code>Writer.new(bytes, order:)</code> holds exclusive writable bytes. Byte order is explicit (<code>.little</code> or <code>.big</code>). The cursors read/write 8-, 16-, 32-, and 64-bit signed and unsigned integers, plus <code>f32</code> and <code>f64</code>. Unaligned storage is supported; floating transfers preserve the bit representation, including signed zero and NaN payloads.</p>
-<p><code>position()</code> and <code>remaining()</code> report byte counts. <code>skip</code>, typed transfers, <code>read_bytes</code>, and <code>write_bytes</code> return <code>Result</code>. Negative sizes or insufficient storage yield <code>.out_of_bounds</code> without advancing the cursor or partially changing the destination; zero-length operations are valid. A span returned by <code>read_bytes</code> borrows the reader: finish using it before advancing again. A writer conservatively retains the source borrow from <code>write_bytes</code> until the writer is dropped.</p>
+<p><code>binary.Reader.new(bytes, order:)</code> and <code>binary.Writer.new(bytes, order:)</code> read and write 8/16/32/64-bit integers, <code>f32</code>/<code>f64</code>, and byte slices over unaligned buffers with explicit byte order (<code>.little</code> or <code>.big</code>). Out-of-bounds operations return <code>.out_of_bounds</code> without advancing the cursor. Check progress with <code>position()</code> and <code>remaining()</code>.</p>
 <p><strong>Complete program — an endian-explicit round trip.</strong></p>
 <pre tabindex="0" id="example-binary" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> binary
@@ -2735,8 +2705,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="digest" class="level2">
 <h2>digest — hashes and checksums<a class="anchor" href="#digest" aria-label="Link to section">#</a></h2>
-<p>The pure-Yugo digest module needs neither native cryptographic libraries nor heap allocation. <code>Sha256.new()</code>, <code>update(bytes)</code>, <code>digest()</code>, and <code>reset()</code> support incremental SHA-256; <code>sha256(bytes)</code> is the one-shot form. Results are 32 bytes. Input length beyond 2⁶¹−1 bytes produces <code>.length_overflow</code> before changing the state. <code>digest()</code> snapshots rather than consumes the state.</p>
-<p><code>Crc32</code> supports <code>.ieee</code> and <code>.castagnoli</code>. <code>update</code> accumulates bytes, <code>digest</code> returns a <code>u32</code>, and <code>reset</code> keeps the selected polynomial. <code>crc32(bytes, polynomial:)</code> is the one-shot form. Both variants start and finish with all-one XOR and give zero for empty input. A CRC detects accidental corruption; it does not authenticate a message. This module does not provide MACs, encryption, or password hashing.</p>
+<p>Pure-Yugo, zero-allocation hashing and checksums:</p>
+<ul>
+<li><strong>SHA-256:</strong> One-shot <code>digest.sha256(bytes)</code> or incremental <code>Sha256.new()</code> (<code>update</code>, <code>digest</code>, <code>reset</code>) returning 32 bytes.</li>
+<li><strong>CRC-32:</strong> One-shot <code>digest.crc32(bytes, polynomial:)</code> or incremental <code>Crc32</code> with <code>.ieee</code> or <code>.castagnoli</code> (for error detection only, not security).</li>
+</ul>
 <p><strong>Complete program — the standard CRC check vector.</strong></p>
 <pre tabindex="0" id="example-digest" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> digest
@@ -2790,7 +2763,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="math" class="level2">
 <h2>math — floating-point functions<a class="anchor" href="#math" aria-label="Link to section">#</a></h2>
-<p><code>math</code> implements its numerical kernels in Yugo, without host <code>libm</code>. Most scalar operations accept <code>f16</code>, <code>bf16</code>, <code>f32</code>, and <code>f64</code>; signatures using <code>core.Real</code> also admit compatible float vectors. Normal operations target consistent results across native, interpreted, and compile-time execution, with documented device exceptions for subnormal handling and unspecified NaN payloads.</p>
+<p>Pure-Yugo math (no host <code>libm</code>) supporting <code>f16</code>, <code>bf16</code>, <code>f32</code>, <code>f64</code>, and float SIMD vectors, with consistent results across native, interpreter, and <code>const</code> evaluation.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2829,8 +2802,7 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p>Prefer <code>expm1</code> for <code>exp(x) − 1</code> near zero, <code>log1p</code> for <code>log(1 + x)</code> near zero, and <code>erfc</code> for a small complementary error-function tail. <code>log_gamma</code> returns both <code>log_abs</code> and a sign rather than modifying global state. Gamma has poles at nonpositive integers; consult the result classification rather than expecting a recoverable <code>Result</code> error.</p>
-<p><code>Complex&lt;T&gt;</code> has public real and imaginary components, arithmetic operators and named arithmetic methods, <code>conjugate</code>, <code>magnitude</code>, and <code>phase</code>. <code>polar</code> constructs a value from magnitude and phase. The <code>fast_</code> functions expose a separate accuracy/performance choice; they do not replace the normal functions automatically. Numerical accuracy targets in the implementation’s tests are not an exhaustive proof for all 32- or 64-bit inputs.</p>
+<p>Use <code>expm1</code> / <code>log1p</code> for precision near zero, and <code>fast_*</code> variants when you explicitly want faster, lower-precision approximations. <code>Complex&lt;T&gt;</code> supports standard arithmetic operators plus <code>conjugate</code>, <code>magnitude</code>, <code>phase</code>, and <code>polar</code>.</p>
 <p><strong>Complete program — a stable norm.</strong></p>
 <pre tabindex="0" id="example-math" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> math
@@ -2990,9 +2962,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="simd" class="level2">
 <h2>simd — vectors and matrices<a class="anchor" href="#simd" aria-label="Link to section">#</a></h2>
-<p><code>simd.Vector&lt;T, N&gt;</code> has 2–16 lanes and at most 64 bytes of lane data. Lane types are Boolean, integer, or supported floating types. Vector size and alignment round the lane count up to a power of two: <code>Vector&lt;f32, 3&gt;</code> occupies 16 bytes. A type must satisfy the limits when instantiated.</p>
-<p>An array literal can initialize an expected vector. Indexing is checked, and vectors of at most four known lanes have <code>xyzw</code> or <code>rgba</code> swizzles. Swizzles may reorder reads; a writable swizzle must name each destination lane once. The arithmetic operators act lane by lane, with scalar broadcast for vector multiplication and division. Whole-vector equality returns one <code>Bool</code>; ordered lane comparisons use <code>lanes_less</code> and the other named functions.</p>
-<p><code>dot</code>, <code>sum_lanes</code>, lane-wise selection, shuffling, and reductions provide common vector operations. <code>Matrix&lt;T, Columns, Rows&gt;</code> stores columns, and <code>@</code> is matrix multiplication. The public declaration panels describe named members; operator conformances and compiler-provided indexing/swizzles are additional syntax. These generic vector records are not C-compatible parameter types.</p>
+<ul>
+<li><strong><code>simd.Vector&lt;T, N&gt;</code>:</strong> 2–16 lanes (up to 64 bytes of data; size rounds up to a power of two, so <code>Vector&lt;f32, 3&gt;</code> is 16 bytes). Initialize with array literals, index with <code>[i]</code>, and swizzle 2–4 lane vectors with <code>.xyzw</code> / <code>.rgba</code>.</li>
+<li><strong>Operations:</strong> Lane-wise arithmetic (with scalar broadcast for <code>*</code> / <code>/</code>), whole-vector <code>==</code>, lane comparisons (<code>lanes_less</code>, etc.), <code>dot</code>, <code>sum_lanes</code>, shuffles, and reductions.</li>
+<li><strong><code>simd.Matrix&lt;T, Columns, Rows&gt;</code>:</strong> Column-major matrices multiplied with <code>@</code>.</li>
+</ul>
 <p><strong>Complete program — a dot product.</strong></p>
 <pre tabindex="0" id="example-simd" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> simd
@@ -3110,10 +3084,13 @@ footer p { margin: 8px 0; }
 </section>
 <section id="time" class="level2">
 <h2>time — durations, calendars and zones<a class="anchor" href="#time" aria-label="Link to section">#</a></h2>
-<p><code>time</code> is the pure calendar layer. <code>duration(seconds:nanoseconds:)</code> and <code>timestamp(seconds:nanoseconds:)</code> normalize to an <code>Int</code> second count and a nanosecond field in 0..&lt;1,000,000,000. Arithmetic checks overflow in every build. A negative 67 ns duration therefore has seconds −1 and nanoseconds 999,999,933. Timestamps are Unix time without leap seconds.</p>
-<p><code>Date</code> uses the proleptic Gregorian calendar for years 1–9999. Constructors reject invalid month/day combinations. Ordinal dates are one-based; weekdays start with Monday as one. <code>TimeOfDay</code> validates hours 0–23, minutes and seconds 0–59, and fractional nanoseconds. <code>DateTime</code> combines them. <code>UtcOffset</code> means local time minus UTC and accepts seconds −93,599 through 93,599.</p>
-<p><code>parse_date</code> accepts exactly <code>YYYY-MM-DD</code>; <code>parse_time</code> accepts <code>HH:MM:SS</code> and optionally 1–9 fractional digits. RFC 3339 parsing accepts <code>T</code>/<code>t</code>, <code>Z</code>/<code>z</code>, or a numeric offset. The unknown local offset <code>-00:00</code> is preserved as an absent offset while its timestamp remains defined. Leap seconds and excess fractional precision are errors. Formatting produces owned ASCII byte arrays; RFC 3339 formatting rejects offsets it cannot represent.</p>
-<p><code>fixed_zone</code> supplies a fixed offset. <code>time_zone_rule</code> parses explicit POSIX zone-rule bytes. <code>time_zone_tzif</code> parses bytes into an owned TZif zone under size and table limits. <code>TimeZone.info(timestamp)</code> returns borrowed zone information; <code>local(timestamp)</code> converts to civil time. <code>resolve(local_time)</code> reports <code>.unique</code>, <code>.ambiguous(earlier, later)</code>, or <code>.nonexistent</code>, leaving daylight-saving overlap/gap policy to the caller.</p>
+<p>Pure calendar and time-zone math (no OS clock calls; see <a href="#time-os"><code>time_os</code></a> for wall time and sleeping):</p>
+<ul>
+<li><strong><code>Duration</code> &amp; <code>Timestamp</code>:</strong> Normalized seconds + <code>0..&lt;1_000_000_000</code> nanoseconds with checked arithmetic (Unix time, no leap seconds).</li>
+<li><strong>Civil time:</strong> Validated Gregorian <code>Date</code> (years 1–9999), <code>TimeOfDay</code>, <code>DateTime</code>, and <code>UtcOffset</code>.</li>
+<li><strong>Parsing &amp; formatting:</strong> Strict ISO dates/times (<code>YYYY-MM-DD</code>, <code>HH:MM:SS</code>) and RFC 3339 timestamps.</li>
+<li><strong>Time zones:</strong> <code>fixed_zone</code>, POSIX rules (<code>time_zone_rule</code>), and TZif files (<code>time_zone_tzif</code>). Converting local time via <code>resolve()</code> explicitly returns <code>.unique</code>, <code>.ambiguous(earlier, later)</code>, or <code>.nonexistent</code> for DST transitions.</li>
+</ul>
 <p><strong>Complete program — normalization and calendar validation.</strong></p>
 <pre tabindex="0" id="example-time" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> time
@@ -3299,8 +3276,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="time-os" class="level2">
 <h2>time_os — operating-system time<a class="anchor" href="#time-os" aria-label="Link to section">#</a></h2>
-<p><code>time_os.now</code> gets a timestamp through <code>system.Clock</code>; <code>sleep</code> accepts a duration and rejects negative values. These effectful operations are separate from calendar arithmetic.</p>
-<p><code>zone_file</code> reads a TZif file through <code>system.Files</code> with a 1 MiB bound. <code>local_zone</code> uses <code>system.Environment</code> and <code>system.Files</code>: an absent <code>TZ</code> selects the platform’s local zone file, empty <code>TZ</code> means UTC, and a nonempty value is interpreted as a supported rule or zone path/name. Invalid configuration is reported rather than silently becoming UTC. Errors retain either the calendar failure or the system failure and native code.</p>
+<p>OS-backed clock and local time-zone helpers using <code>system.Clock</code>, <code>Environment</code>, and <code>Files</code>: <code>time_os.now</code>, <code>sleep</code> (rejects negative durations), <code>zone_file</code> (loads a TZif file up to 1 MiB), and <code>local_zone</code> (respects <code>TZ</code> or the system zone file without silent fallback to UTC on error).</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · time os <span>(5)</span></summary>
 <div class="api-entry" id="api-time_os-Error">
@@ -3326,7 +3302,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="tzdb" class="level2">
 <h2>tzdb — bundled IANA zones<a class="anchor" href="#tzdb" aria-label="Link to section">#</a></h2>
-<p>This snapshot bundles IANA <strong>2026e</strong>, with <strong>597</strong> accepted names. <code>tzdb.zone("Europe/Belgrade", allocator:)</code> and <code>zone_bytes</code> select a case-sensitive zone name and produce an owned <code>time.TimeZone</code>. There is no operating-system lookup. Each successful call allocates its own zone storage, and an unknown name reports an error. Importing <code>time</code> alone does not load the database.</p>
+<p>Bundles IANA <strong>2026e</strong> (<strong>597</strong> zones) directly into your binary—no OS files needed. Call <code>tzdb.zone("Europe/Belgrade", allocator:)</code> (case-sensitive) to get an owned <code>time.TimeZone</code>. Only linked if you import <code>tzdb</code>.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · tables <span>(2)</span></summary>
 <div class="api-entry" id="api-tzdb-version">
@@ -3348,10 +3324,12 @@ footer p { margin: 8px 0; }
 </section>
 <section id="encoding" class="level2">
 <h2>encoding — explicit transcoding<a class="anchor" href="#encoding" aria-label="Link to section">#</a></h2>
-<p>Supported encodings are UTF-8; UTF-16 LE/BE; UTF-32 LE/BE; ASCII; ISO-8859-1, -2, and -9; and Windows-1250, -1251, -1252, and -1254. Choose the byte order explicitly. A BOM is neither detected nor stripped nor inserted automatically; U+FEFF is ordinary content.</p>
-<p><code>decoder(encoding, policy:)</code> converts byte spans into <code>u32</code> scalar spans; <code>encoder</code> converts scalar spans into byte spans. Streaming conversion does not allocate. Every call returns <code>Progress</code> with <code>read</code>, <code>written</code>, <code>status</code>, and an optional error. Advance inputs and outputs only by those counts. Status distinguishes input exhausted, output full, finished, and failed. At end of input, pass <code>final: true</code> and continue if output space runs out. A scalar’s encoded bytes are written atomically.</p>
-<p>Strict errors stop the stream until <code>reset</code>; decoder offsets count bytes, encoder offsets count scalars. Replacement decoding emits U+FFFD for each maximal invalid subpart. Replacement encoding uses U+FFFD for invalid Unicode values, or <code>?</code> when a legacy encoding cannot represent a scalar.</p>
-<p><code>transcode(input, from:, to:, policy:, max_bytes:, allocator:)</code> returns an owned byte array. The output bound is mandatory, errors return no partial array, and the routine has no dependency on <code>iconv</code> or a process locale.</p>
+<p>Converts text between UTF-8, UTF-16 LE/BE, UTF-32 LE/BE, ASCII, ISO-8859-1/-2/-9, and Windows-1250/-1251/-1252/-1254 without <code>iconv</code> or BOM guessing:</p>
+<ul>
+<li><strong>One-shot:</strong> <code>transcode(input, from:, to:, policy:, max_bytes:, allocator:)</code> returns an owned byte array (bounded by <code>max_bytes</code>).</li>
+<li><strong>Streaming (zero allocation):</strong> <code>decoder</code> (bytes → <code>u32</code> scalars) and <code>encoder</code> (scalars → bytes) return <code>Progress</code> (<code>read</code>, <code>written</code>, <code>status</code>); pass <code>final: true</code> at EOF.</li>
+<li><strong>Error policies:</strong> Strict mode stops on invalid input (call <code>reset</code> to reuse); replacement mode emits <code>U+FFFD</code> (or <code>?</code> for unrepresentable legacy chars).</li>
+</ul>
 <p><strong>Complete program — convert one scalar to UTF-16 LE.</strong></p>
 <pre tabindex="0" id="example-encoding" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> encoding
@@ -3454,7 +3432,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="locale" class="level2">
 <h2>locale — explicit locale data<a class="anchor" href="#locale" aria-label="Link to section">#</a></h2>
-<p>Locale data is pinned to <strong>Unicode 17.0.0 / CLDR 48</strong>. <code>named</code> accepts <code>root</code>, <code>en-US</code>, <code>tr</code>, and the locales below. Matching is ASCII case-insensitive; <code>name()</code> returns the canonical name. Unsupported identifiers fail; there is no ambient process locale or silent fallback.</p>
+<p>Pinned to <strong>Unicode 17.0.0 / CLDR 48</strong> with no ambient process locale or silent fallback. Call <code>locale.named(id)</code> (ASCII case-insensitive) with <code>root</code>, <code>en-US</code>, <code>tr</code>, or any Balkan locale below:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Supported Balkan locales"><table>
 <thead><tr><th scope="col">Locale</th><th scope="col">Canonical names</th><th scope="col">Additional accepted names</th></tr></thead>
 <tbody>
@@ -3467,11 +3445,11 @@ footer p { margin: 8px 0; }
 <tr><td>Albanian</td><td><code>sq</code></td><td><code>sq-AL</code> → <code>sq</code></td></tr>
 <tr><td>Romanian</td><td><code>ro</code></td><td><code>ro-RO</code> → <code>ro</code></td></tr>
 </tbody></table></div>
-<p>Montenegro uses CLDR’s regional Serbian data in both scripts; <code>cnr</code> selects its Latin default. Bosnian also supports both scripts. Croatian shares Serbian Latin sorting, Slovenian uses its own letter ordering without Croatian digraphs, and Macedonian tailors ѓ/ќ. Albanian sorting includes its digraphs; Romanian treats cedilla and comma-below s/t as equivalent through tertiary strength. Other region, script, or extension combinations, such as <code>ro-MD</code> and <code>sq-XX</code>, remain unsupported.</p>
-<p><code>lower</code>, <code>upper</code>, and <code>case_fold</code> use full mappings, including Turkish dotted/dotless I and contextual cases. They do not implicitly normalize. Text-producing APIs require an allocator and <code>max_bytes</code>, and return owned strings without partial output on failure.</p>
-<p><code>format_integer</code> handles integer endpoints exactly. <code>format_number</code> defaults to grouping with 0–3 fraction digits; limits permit up to 767 fraction digits. Rounding is half-even on the exact binary input: binary64 <code>2.675</code> can format to <code>2.67</code>. Negative zero is preserved. <code>format_currency</code> takes an explicit uppercase currency code, not a currency inferred from location.</p>
-<p>Slovenian and Albanian group numbers, integers, and currencies starting at five integer digits, after rounding; <code>grouping: false</code> disables grouping. GMT offsets preserve locale signs, spacing, and separators, including Slovenian dots. Currency fractions follow the pinned data: RSD and ALL use zero fraction digits. Cyrillic Montenegro inherits the BAM symbol <code>КМ</code>; installed ICU 78 instead uses Latin <code>KM</code>.</p>
-<p>Date/time formatting has short, medium, long, and full styles for Gregorian years 1–9999. An offset label describes the explicit supplied offset; it does not convert the time or discover a zone name. <code>Collator</code> supports primary through identical strengths and non-ignorable or shifted alternate handling. It normalizes for collation, supports the pinned sorting rules for all listed locales, and returns <code>Ordering</code>. Sort keys can be compared only with compatible settings and belong to this data version; they are not a permanent interchange format. Work, input, and output bounds remain explicit.</p>
+<ul>
+<li><strong>Casing:</strong> <code>lower</code>, <code>upper</code>, and <code>case_fold</code> handle language rules like Turkish dotted/dotless <code>I/ı</code> and <code>İ/i</code>.</li>
+<li><strong>Numbers, currency &amp; dates:</strong> <code>format_integer</code>, <code>format_number</code> (half-even rounding, locale grouping), <code>format_currency</code> (requires explicit currency code like <code>"RON"</code>), and Gregorian date/time formatting (years 1–9999).</li>
+<li><strong>Sorting:</strong> <code>Collator</code> implements CLDR collation strengths and tailored alphabet orderings for all supported locales. All text-producing functions require an explicit <code>allocator</code> and <code>max_bytes</code> bound.</li>
+</ul>
 <p><strong>Complete program — explicit Turkish casing.</strong></p>
 <pre tabindex="0" id="example-locale" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> text
@@ -3596,7 +3574,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="regexp" class="level2">
 <h2>regexp — regular expressions<a class="anchor" href="#regexp" aria-label="Link to section">#</a></h2>
-<p>The pure-Yugo engine matches validated UTF-8 using ordered finite automata. There is no backtracking fallback. <code>compile(pattern, allocator:, options:, limits:)</code> owns a copy of the compiled pattern. Its <code>Regex</code> can prepare multiple matchers; each <code>Matcher</code> borrows the regex and input and owns reusable scratch storage.</p>
+<p>Pure-Yugo, non-backtracking UTF-8 regex engine (bounded work, no catastrophic backtracking). Compile once with <code>regexp.compile(...)</code> into a reusable <code>Regex</code>, then create a <code>Matcher</code> per input.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -3604,44 +3582,33 @@ footer p { margin: 8px 0; }
 </colgroup>
 <thead>
 <tr>
-<th scope="col">Pattern feature</th>
-<th scope="col">Syntax and behavior</th>
+<th scope="col">Feature</th>
+<th scope="col">Syntax</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Alternation and grouping</td>
-<td><code>a\|b</code>, <code>(pattern)</code>; plain groups do not capture</td>
-</tr>
-<tr>
-<td>Named capture</td>
-<td><code>(?&lt;city&gt;pattern)</code>; unique ASCII names</td>
+<td>Grouping &amp; alternation</td>
+<td><code>a|b</code>, <code>(non-capturing)</code>, <code>(?&lt;name&gt;capture)</code></td>
 </tr>
 <tr>
 <td>Repetition</td>
-<td><code>*</code>, <code>+</code>, <code>?</code>, <code>{m}</code>, <code>{m,n}</code>, <code>{m,}</code>; append <code>?</code> for lazy priority</td>
+<td><code>*</code>, <code>+</code>, <code>?</code>, <code>{m}</code>, <code>{m,n}</code>, <code>{m,}</code> (add <code>?</code> for lazy)</td>
 </tr>
 <tr>
-<td>Classes</td>
-<td><code>[a-z]</code>, <code>[^a-z]</code>, <code>\d</code>, <code>\s</code>, <code>\w</code>, Unicode properties</td>
+<td>Classes &amp; graphemes</td>
+<td><code>[a-z]</code>, <code>[^a-z]</code>, <code>\d</code>, <code>\s</code>, <code>\w</code>, <code>\p{...}</code>, <code>\X</code></td>
 </tr>
 <tr>
-<td>Boundaries</td>
-<td><code>^</code>, <code>$</code>, <code>\A</code>, <code>\z</code>, <code>\b</code>, <code>\B</code></td>
-</tr>
-<tr>
-<td>Lookaround</td>
-<td>Positive/negative lookahead and statically bounded lookbehind</td>
-</tr>
-<tr>
-<td>Graphemes</td>
-<td><code>\X</code>, one extended grapheme cluster</td>
+<td>Anchors &amp; lookaround</td>
+<td><code>^</code>, <code>$</code>, <code>\A</code>, <code>\z</code>, <code>\b</code>, <code>\B</code>, lookahead, bounded lookbehind (≤255 scalars, no captures)</td>
 </tr>
 </tbody>
 </table></div>
-<p>The earliest matching start wins, then left-alternative and greedy/lazy priority. Lookaround cannot contain captures. Default lookbehind is bounded to 255 scalars. Backreferences, inline flags, recursion, and PCRE-only constructs are unsupported. Case-insensitive matching uses Unicode simple folding, not full locale casing; there is no implicit normalization.</p>
-<p><code>is_match</code>, <code>find(from:)</code>, <code>full_match</code>, and <code>next</code> return checked results. Match ranges and capture ranges are half-open <strong>UTF-8 byte</strong> ranges. A <code>Match</code> borrows the matcher; copy its ranges before advancing again. <code>next</code> handles empty matches by advancing one scalar and visits an empty terminal match once. An unknown or unmatched capture returns <code>.none</code>.</p>
-<p>Replacement is literal by default; template mode recognizes <code>${name}</code>, <code>${0}</code>, and <code>$$</code>. Replacements and splitting use explicit limits and the matcher’s cumulative work budget. Errors carry codes and offsets. The public alias <code>regexp.CompileError = regexp.Error</code> is supplementary to the extracted declarations below.</p>
+<ul>
+<li><strong>Searching:</strong> <code>is_match</code>, <code>find(from:)</code>, <code>full_match</code>, and <code>next</code> return <strong>UTF-8 byte ranges</strong>. Backreferences and PCRE recursion are not supported.</li>
+<li><strong>Replacing &amp; splitting:</strong> Literal by default; template mode expands <code>${name}</code>, <code>${0}</code>, and <code>$$</code>.</li>
+</ul>
 <p><strong>Complete program — a named city capture.</strong></p>
 <pre tabindex="0" id="example-regexp" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> text
@@ -3776,34 +3743,34 @@ footer p { margin: 8px 0; }
 </section>
 <section id="system" class="level2">
 <h2>system — operating-system services<a class="anchor" href="#system" aria-label="Link to section">#</a></h2>
-<p><code>system</code> exposes owned resources and effect interfaces. Acquisition normally declares an effect such as <code>uses system.Files</code>; once acquired, an owner supplies authority to operate on that resource. The runtime provides ordinary root handlers, while applications and tests may provide replacements.</p>
+<p>OS resources are acquired through capability effects (provided automatically at program startup, and swappable in tests via <a href="#test"><code>test</code></a>):</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <thead>
 <tr>
-<th scope="col">Interface</th>
-<th scope="col">Responsibility</th>
+<th scope="col">Effect</th>
+<th scope="col">Provides</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>Files</code></td>
-<td>Filesystem acquisition and operations</td>
+<td>Files, directories, temp files, metadata</td>
 </tr>
 <tr>
 <td><code>Clock</code></td>
-<td>Wall-clock/monotonic time and blocking waits</td>
+<td>Wall/monotonic clocks and sleeping</td>
 </tr>
 <tr>
 <td><code>Entropy</code></td>
-<td>Random bytes from the selected environment</td>
+<td>OS random bytes</td>
 </tr>
 <tr>
 <td><code>Process</code></td>
-<td>Process operations, commands and resource limits</td>
+<td>Subprocesses (<code>Command</code>/<code>Child</code>) and resource limits</td>
 </tr>
 <tr>
 <td><code>Environment</code></td>
-<td>Arguments, variables and environment information</td>
+<td>CLI arguments and environment variables</td>
 </tr>
 <tr>
 <td><code>Input</code></td>
@@ -3811,20 +3778,22 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p><code>Error</code> contains an <code>ErrorKind</code> and <code>native_code</code>; <code>native_error(code)</code> classifies a native error while retaining its number. <code>.unsupported</code> is a meaningful runtime result for mechanisms absent from a target or backend. Native process targets are arm64 macOS and arm64/x86-64 Linux; a successful interface check alone does not establish native support on another target.</p>
+<p>Errors carry an <code>ErrorKind</code> plus <code>native_code</code> (missing platform features return <code>.unsupported</code>). Hosted native targets are macOS arm64 and Linux arm64/x86-64.</p>
 <section id="system-files" class="level3">
 <h3>Files and directories<a class="anchor" href="#system-files" aria-label="Link to section">#</a></h3>
-<p><code>open</code> and <code>open_with</code> produce an owned <code>File</code>; <code>OpenOptions</code> separates access, creation, and other choices. Byte paths are not implicitly text-normalized. Files support read, write, seek, positional read/write, resize, synchronization, metadata, and locking. Handle short transfers and interruptions explicitly. Owners release their resource on destruction; explicit <code>close</code> makes reporting the close result possible.</p>
-<p><code>Directory</code> and <code>DirectoryEntries</code> provide owned directory operations and iteration. <code>EntryName</code>, <code>PinnedEntry</code>, and <code>FileIdentity</code> help express operations relative to an acquired directory and identify entries. <code>TemporaryFile</code> and <code>TemporaryDirectory</code> own temporary resources; inspect their operations to decide when to keep or remove them.</p>
-<p><code>TemporaryFile</code> and <code>TemporaryDirectory</code> keep their names in <code>sync.Array&lt;u8&gt;</code>, preserving Send ownership of the resources. Shared file/effect state uses atomic owners. Byte-span parameters still accept storage from either array family; consult the declarations for owned results and fields rather than assuming every byte array is a <code>core.Array</code>.</p>
-<p><code>IoSlices</code>/<code>IoSlicesMut</code> are scoped lists of readable/exclusively writable spans with inline storage. They accept at most <strong>16</strong> segments and <strong>16,777,080</strong> total bytes. <code>push</code> checks before changing the list. Vectored file operations transfer one logical prefix; the caller advances the list explicitly with <code>advance(count)</code>. <code>_at</code> operations leave the file position unchanged. Backing spans remain borrowed until the list is dropped. Positional writes reject append-mode descriptors.</p>
-<p>File-space operations reflect platform/filesystem support: Linux has <code>allocate_range</code> and <code>zero_range</code>; Linux/macOS have <code>punch_hole</code>; macOS has <code>preallocate(additional_bytes:)</code>. They never emulate unsupported allocation by writing zeros. Virtual files return <code>.unsupported</code> for these operations.</p>
+<ul>
+<li><strong>Files:</strong> <code>open</code> / <code>open_with</code> return an owned <code>File</code> supporting read/write, seek, positional <code>_at</code> I/O, resize, sync, metadata, and locking. Files close automatically on drop (call <code>close()</code> explicitly to check close errors).</li>
+<li><strong>Directories &amp; temp resources:</strong> <code>Directory</code>, <code>DirectoryEntries</code>, <code>TemporaryFile</code>, and <code>TemporaryDirectory</code> (temp paths use <code>sync.Array&lt;u8&gt;</code> so they stay <code>Send</code>).</li>
+<li><strong>Vectored &amp; space ops:</strong> <code>IoSlices</code> / <code>IoSlicesMut</code> hold up to 16 spans (16,777,080 bytes total) for scatter/gather I/O. Platform-specific file-space ops (<code>allocate_range</code>, <code>zero_range</code>, <code>punch_hole</code>, <code>preallocate</code>) return <code>.unsupported</code> where unavailable instead of emulating.</li>
+</ul>
 </section>
 <section id="system-resources" class="level3">
 <h3>Processes, mappings and native handles<a class="anchor" href="#system-resources" aria-label="Link to section">#</a></h3>
-<p><code>Command</code> owns program/argument and stdio configuration. <code>spawn</code> returns a <code>Child</code>; output collection and waiting report <code>ExitStatus</code> rather than assuming a normal zero exit. Setting <code>new_process_group</code> before spawn enables <code>terminate_group</code>; group control ends after the leader is reaped. Resource-limit changes affect the current process, and interpreter mutation returns <code>.unsupported</code>.</p>
-<p><code>Mapping</code>, <code>FileMapping</code>, and <code>SharedMemory</code> manage native memory resources. Mapping owners establish lifetime, not arbitrary safe pointer access: bounds, permissions, synchronization, and truncation hazards remain part of the caller’s contract. <code>shared_memory(size:)</code> makes a positive-sized, zero-filled anonymous object; mappings retain storage independently of its descriptor. Native descriptor adoption is unsafe; scoped <code>BorrowedDescriptor</code> values keep access tied to an owner.</p>
-<p><code>SignalSet</code>/<code>SignalSubscription</code> provide the supported signal interface. Terminal settings, raw-terminal ownership, and window size are represented explicitly. These facilities depend on the backend and may return <code>.unsupported</code>; do not infer support merely from the presence of a declaration.</p>
+<ul>
+<li><strong>Subprocesses:</strong> Configure with <code>Command</code>, run with <code>spawn</code> → <code>Child</code>, wait for <code>ExitStatus</code>.</li>
+<li><strong>Memory mappings &amp; descriptors:</strong> <code>Mapping</code>, <code>FileMapping</code>, <code>SharedMemory</code> (<code>shared_memory(size:)</code>), and scoped <code>BorrowedDescriptor</code> (adopting raw OS fds is <code>unsafe</code>).</li>
+<li><strong>Signals &amp; terminals:</strong> <code>SignalSet</code>, <code>SignalSubscription</code>, and raw terminal helpers (return <code>.unsupported</code> where not backed by the host).</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · command <span>(10)</span></summary>
 <div class="api-entry" id="api-system-Stdio">
@@ -4682,13 +4651,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="net" class="level2">
 <h2>net — addresses and sockets<a class="anchor" href="#net" aria-label="Link to section">#</a></h2>
-<p><code>parse_ipv4</code>, <code>parse_ipv6</code>, <code>parse_ip</code>, and <code>parse_endpoint</code> operate on bytes and report an address error with a byte offset. IPv4 requires strict dotted decimal without leading zeros. IPv6 accepts one compressed zero run and an optional final embedded IPv4 address. Endpoint forms include <code>127.0.0.1:67</code> and <code>[fe80::67%2]:67</code>; scope identifiers are numeric. Hostnames require DNS, not an address parser.</p>
-<p><code>SocketAddress</code> wraps an IP endpoint or owned Unix pathname address. Unix paths are 1–103 non-NUL bytes; abstract Unix addresses are unsupported. Port zero requests an ephemeral bind. Address formatting returns an owned byte array without a trailing NUL.</p>
-<p><code>Network</code> is the acquisition effect. <code>connect</code> returns an owned <code>Stream</code>, <code>listen</code> a <code>Listener</code>, and <code>bind_datagram</code> a <code>Datagram</code>. Accepted streams outlive their listener. Sockets are nonblocking and close-on-exec internally; <code>try_read</code>/<code>try_write</code>, <code>try_accept</code>, and <code>try_receive</code>/<code>try_send</code> return immediately. Blocking counterparts use <code>system.Clock</code> and one monotonic deadline, with a default 30-second timeout. Zero permits one immediate attempt; invalid negative/overflowing deadlines fail.</p>
-<p>Stream reads and writes may be short. Zero from a nonempty read destination means EOF. <code>write_all</code> shares one deadline across partial transfers and can leave a sent prefix if an error occurs. Datagram receives preserve message boundaries and report both source and truncation; a too-small buffer discards the rest of that message. Empty datagrams remain valid messages. <code>close</code> invalidates the owner even if the OS reports an error, and repeated close reports <code>.bad_descriptor</code>.</p>
-<p>DNS has explicit <code>DnsConfig</code>, bounded wire parsing, a <code>Resolver</code> interface, and <code>PortableResolver</code>. Hosts/resolver configuration can be supplied or discovered through the appropriate effects. A resolver may need network, entropy, files, and clock access as specified in its signature. No TLS or HTTP layer is described by this socket API.</p>
-<p>DNS configuration, wire data, and result records that cross thread boundaries use <code>sync.Array</code>, and shared network/resolver effect state uses <code>sync.Shared</code>. The catalog gives the current field and return types; use spans for borrowed access and explicit array conversions at owned boundaries.</p>
-<p><code>socket_pair</code> creates local stream or datagram pairs. Vectored operations use <code>system.IoSlices</code>/<code>IoSlicesMut</code>. Connected Unix sockets can transfer one borrowed native descriptor with a nonempty payload; a received descriptor is independently owned. A successful short stream send has already sent the descriptor, so only remaining bytes should be sent again. These handle-transfer operations are native-only.</p>
+<ul>
+<li><strong>Addresses:</strong> Strict parsers <code>parse_ipv4</code>, <code>parse_ipv6</code>, <code>parse_ip</code>, and <code>parse_endpoint</code> (e.g., <code>127.0.0.1:67</code>, <code>[fe80::67%2]:67</code>), plus <code>SocketAddress</code> (IP or Unix domain path, 1–103 bytes).</li>
+<li><strong>Sockets (via <code>uses net.Network</code>):</strong> <code>connect</code> → <code>Stream</code>, <code>listen</code> → <code>Listener</code>, <code>bind_datagram</code> → <code>Datagram</code>, and <code>socket_pair</code>. Sockets are nonblocking internally: <code>try_*</code> returns immediately, while blocking calls take a deadline (default 30s timeout).</li>
+<li><strong>Transfers &amp; DNS:</strong> Stream reads/writes may be short (use <code>write_all</code>; <code>0</code> bytes read means EOF). Includes <code>PortableResolver</code> for DNS (no built-in TLS/HTTP) and native Unix fd passing on connected Unix sockets.</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · address <span>(8)</span></summary>
 <div class="api-entry" id="api-net-AddressErrorKind">
@@ -5107,7 +5074,7 @@ footer p { margin: 8px 0; }
 <h2>sync — thread-safe ownership and synchronization<a class="anchor" href="#sync" aria-label="Link to section">#</a></h2>
 <section id="sync-owners" class="level3">
 <h3>Shared owners and immutable containers<a class="anchor" href="#sync-owners" aria-label="Link to section">#</a></h3>
-<p><code>import sync</code> exposes the atomic counterparts of the plain shared owners and immutable containers. These are distinct types, not a build mode or an automatic promotion. Atomic counts protect ownership; payload mutation still needs an appropriate lock, cell, or atomic value. Generic shared owners and arrays require both Send and Sync contents to cross threads. Plain owner fields remain an obstacle even when nested in a <code>sync.Shared</code>, a lock, or another record.</p>
+<p><code>import sync</code> provides atomic, thread-safe versions of <code>Shared</code>, <code>Weak</code>, <code>Array</code>, and <code>String</code> (atomic refcounts protect ownership; use a lock or atomic for mutation). Generic types are <code>Send</code> &amp; <code>Sync</code> when <code>T</code> is both:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -5116,35 +5083,29 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Type</th>
-<th scope="col">Contract</th>
+<th scope="col">What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>sync.Shared&lt;T&gt;</code></td>
-<td>Atomic strong handle, read-only payload access, copies retain; Send and Sync when T is both</td>
-</tr>
-<tr>
-<td><code>sync.Weak&lt;T&gt;</code></td>
-<td>Atomic weak handle, upgrade can fail; Send and Sync when T is both</td>
+<td><code>sync.Shared&lt;T&gt;</code>, <code>sync.Weak&lt;T&gt;</code></td>
+<td>Atomic strong/weak handles (read-only payload); mirrors <code>core.shared</code> / <code>downgrade</code> / <code>upgrade</code> / <code>share_unique</code> / <code>take_unique</code>.</td>
 </tr>
 <tr>
 <td><code>sync.Array&lt;T&gt;</code></td>
-<td>Atomic immutable array; <code>count()</code>, <code>allocator()</code>, <code>span()</code>, <code>at()</code>, indexing, and iteration; Send and Sync when T is both</td>
+<td>Atomic immutable array (<code>array_from</code>, <code>freeze</code>/<code>try_freeze</code>, <code>copy_to_buffer</code>, <code>span()</code>).</td>
 </tr>
 <tr>
 <td><code>sync.String</code></td>
-<td>Atomic immutable UTF-8 string; <code>view()</code>, <code>byte_count()</code>, <code>allocator()</code>, equality, hashing, and formatting; Send and Sync</td>
+<td>Atomic immutable UTF-8 string (<code>string</code>, <code>freeze_string</code>, <code>share_string</code>, <code>view()</code>).</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>shared(value)</code> traps on allocation failure after destroying the input. <code>try_shared(value, allocator:)</code> returns <code>.err(value)</code> on allocation failure. <code>downgrade</code> borrows a strong owner; <code>upgrade</code> borrows a weak owner and returns an Optional strong owner. <code>share_unique(consume owner)</code> returns a successful Result while retaining the allocation. <code>take_unique(consume owner)</code> returns <code>.err(original)</code> unless only one strong handle remains; existing weak handles can require moving the payload to a new allocation, which can fail. Successful conversion expires those weak handles. A plain Shared converts to atomic ownership through <code>core.take_unique</code> then <code>sync.share_unique</code>, and back through <code>sync.take_unique</code> then <code>core.share_unique</code>.</p>
-<p><code>array_from([values])</code>, an annotated array literal, or <code>freeze(consume buffer)</code> constructs a <code>sync.Array</code>. <code>try_freeze</code> preserves the Buffer on metadata allocation failure; <code>freeze</code> traps. <code>copy_to_buffer</code> explicitly copies elements into mutable storage. Array equality, hashing, and formatting use the corresponding element protocols. Unlike <code>core.Array</code>, <code>sync.Array</code> does not yet have a formal array-contents verification model.</p>
-<p><code>string(StaticString)</code> returns <code>Result&lt;sync.String, text.Error&gt;</code>. To share an existing <code>text.MutableString</code>, <code>freeze_string</code> returns the original mutable string on allocation failure; <code>share_string</code> instead reports <code>text.Error</code>. Both consume the mutable owner. The names distinguish array <code>sync.freeze</code> from string <code>sync.freeze_string</code>, and mutable-string <code>sync.share_string</code> from plain immutable-string <code>sync.share_text_string</code>.</p>
+<p>To convert a plain <code>Shared</code> ↔ <code>sync.Shared</code>, convert through <code>Unique</code> via <code>take_unique</code> → <code>share_unique</code>.</p>
 </section>
 <section id="sync-conversions" class="level3">
 <h3>Converting existing containers<a class="anchor" href="#sync-conversions" aria-label="Link to section">#</a></h3>
-<p>All functions in this table are qualified with <code>sync.</code>. There are no implicit conversions.</p>
+<p>All functions below are in <code>sync.</code> (pass <code>consume x</code> to allow zero-copy reuse when you hold the last handle):</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 25%" />
@@ -5155,51 +5116,50 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Policy</th>
-<th scope="col">Plain to atomic</th>
-<th scope="col">Atomic to plain</th>
-<th scope="col">Result and failure</th>
+<th scope="col">Plain → Atomic</th>
+<th scope="col">Atomic → Plain</th>
+<th scope="col">Behavior</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Reuse array storage only</td>
+<td>Array, reuse only</td>
 <td><code>try_share_array</code></td>
 <td><code>try_local_array</code></td>
-<td><code>Result&lt;destination, original&gt;</code>; returns the input unchanged if another handle exists; requires owned elements</td>
+<td>Zero-copy if last handle; returns original in <code>.err</code> otherwise.</td>
 </tr>
 <tr>
-<td>Copy array elements</td>
+<td>Array, copy</td>
 <td><code>copy_array</code></td>
 <td><code>copy_local_array</code></td>
-<td>Borrows the input; returns destination; Copyable elements; allocation failure traps</td>
+<td>Borrows and copies elements; traps on OOM.</td>
 </tr>
 <tr>
-<td>Reuse array or copy</td>
+<td>Array, reuse or copy</td>
 <td><code>share_array</code></td>
 <td><code>local_array</code></td>
-<td>Consumes input; returns destination; Copyable owned elements; allocation failure traps</td>
+<td>Reuses if last handle, otherwise copies; traps on OOM.</td>
 </tr>
 <tr>
-<td>Reuse string storage only</td>
+<td>String, reuse only</td>
 <td><code>try_share_string</code></td>
 <td><code>try_local_string</code></td>
-<td><code>Result&lt;destination, original&gt;</code>; returns the input unchanged if another handle exists</td>
+<td>Zero-copy if last handle; returns original in <code>.err</code> otherwise.</td>
 </tr>
 <tr>
-<td>Copy string bytes</td>
+<td>String, copy</td>
 <td><code>copy_string</code></td>
 <td><code>copy_local_string</code></td>
-<td>Borrows the input; returns <code>Result&lt;destination, text.Error&gt;</code></td>
+<td>Borrows and copies UTF-8; returns <code>Result&lt;..., text.Error&gt;</code>.</td>
 </tr>
 <tr>
-<td>Reuse string or copy</td>
+<td>String, reuse or copy</td>
 <td><code>share_text_string</code></td>
 <td><code>local_text_string</code></td>
-<td>Consumes input; returns <code>Result&lt;destination, text.Error&gt;</code></td>
+<td>Reuses if last handle, otherwise copies; returns <code>Result&lt;..., text.Error&gt;</code>.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Reuse succeeds in place for the last handle. Write <code>consume binding</code> to relinquish it: passing a binding without <code>consume</code> retains a copy before the call, preventing reuse while the original is live. Explicit copy forms leave the input intact and allocate separate destination storage using its allocator. Array element copies follow each element’s copy semantics; they do not recursively clone owner graphs. Arrays of views use explicit copies, and their original lifetime restrictions remain.</p>
 <p><strong>Complete program — converting arrays and strings before spawning.</strong></p>
 <pre tabindex="0" id="example-sync" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> sync
@@ -5221,11 +5181,10 @@ footer p { margin: 8px 0; }
     <span class="fn">assert</span>(ohrid[<span class="num">0</span>] == <span class="num">60</span>)
     <span class="kw">return</span> <span class="num">0</span>
 }</code></pre>
-<p>Safe reads of global <code>let</code> values require Sync; choose the atomic family for shared globals. E0250/E0256 show the member paths behind failed capability checks. W0012 (<code>confined-count</code>) warns when an unsafe Send/Sync assertion hides a non-atomic owner field; asserting the capability does not change the counting implementation.</p>
 </section>
 <section id="sync-primitives" class="level3">
 <h3>Atomics, locks and workers<a class="anchor" href="#sync-primitives" aria-label="Link to section">#</a></h3>
-<p><code>Atomic&lt;T&gt;</code> supports the compiler’s atomic value types and exposes load, store, exchange, compare-exchange, and supported fetch operations. Ordering enums separate load, store, and update choices; choose the ordering required by the shared-state protocol. <code>fence</code> and <code>compiler_fence</code> have different hardware/compiler scope. <code>wait</code>, <code>wake_one</code>, and <code>wake_all</code> operate on atomic <code>u32</code> words; callers must recheck their condition after waking.</p>
+<p><code>Atomic&lt;T&gt;</code> provides load, store, exchange, compare-exchange, fetch ops, fences, and <code>u32</code> futex-style <code>wait</code> / <code>wake_one</code> / <code>wake_all</code>. Synchronization primitives:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -5234,50 +5193,36 @@ footer p { margin: 8px 0; }
 <thead>
 <tr>
 <th scope="col">Primitive</th>
-<th scope="col">Use and lifetime</th>
+<th scope="col">What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>Lock&lt;T&gt;</code></td>
-<td>Run a callback with exclusive access; re-entering the same lock deadlocks</td>
-</tr>
-<tr>
-<td><code>RwLock&lt;T&gt;</code></td>
-<td>Shared readers or one exclusive writer through callbacks</td>
+<td><code>Lock&lt;T&gt;</code> / <code>RwLock&lt;T&gt;</code></td>
+<td>Callback-scoped exclusive or reader/writer lock (non-reentrant).</td>
 </tr>
 <tr>
 <td><code>Condvar</code></td>
-<td>Release and reacquire a matching <code>core.Mutex</code> guard while waiting</td>
+<td>Condition variable paired with a <code>core.Mutex</code> guard (use <code>wait_while</code> for spurious wakes).</td>
 </tr>
 <tr>
 <td><code>Once</code>, <code>OnceCell&lt;T&gt;</code></td>
-<td>One-time initialization and retained initialized state</td>
+<td>Thread-safe one-time initialization.</td>
 </tr>
 <tr>
-<td><code>WaitGroup</code></td>
-<td>Count pending work and block until it reaches zero</td>
-</tr>
-<tr>
-<td><code>Barrier</code></td>
-<td>Reusable barrier with a positive participant count</td>
-</tr>
-<tr>
-<td><code>Parker</code></td>
-<td>Block/unblock a thread through a stored wake token</td>
+<td><code>WaitGroup</code>, <code>Barrier</code>, <code>Parker</code></td>
+<td>Coordinate pending work, thread barriers, and thread parking.</td>
 </tr>
 <tr>
 <td><code>Sender&lt;T&gt;</code>, <code>Receiver&lt;T&gt;</code></td>
-<td>Transfer <code>Send</code> values through a channel</td>
+<td>Bounded (<code>channel(capacity:)</code>) or <code>unbounded_channel</code> MPSC/MPMC queues for <code>Send</code> values.</td>
 </tr>
 <tr>
-<td><code>ThreadPool</code></td>
-<td>Queue work on a fixed set of native worker threads</td>
+<td><code>ThreadPool</code>, <code>parallel_for</code></td>
+<td>Fixed worker pool and scoped parallel loop over a mutable span.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>Lock.try_with</code> returns the unused callback on contention. <code>value_mut</code> gives direct exclusive access when the lock itself is exclusively borrowed. <code>Condvar.wait</code> may return without notification; <code>wait_while</code> performs the predicate loop. Always pair the guard with the same mutex. A wait group needs balanced <code>add</code>/<code>done</code> calls and cannot safely rely on a later increment to delay an already completed wait.</p>
-<p><code>channel(capacity:)</code> bounds queued values; <code>unbounded_channel</code> grows its queue. Sending returns the unsent value when it fails. Receiving returns <code>.none</code> when no value can be returned under that operation’s closed/immediate/timeout conditions; inspect the chosen method. Closing wakes blocked operations. Use <code>core.spawn</code>/<code>join</code> and their closure/scoped forms for individual native threads; <code>Send</code> and <code>Sync</code> bounds constrain data crossing threads. <code>parallel_for</code> partitions an exclusive span and joins the work before returning.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · array <span>(12)</span></summary>
 <div class="api-entry" id="api-sync-Array">
@@ -5593,8 +5538,10 @@ footer p { margin: 8px 0; }
 </section>
 <section id="test" class="level2">
 <h2>test — assertions and controlled services<a class="anchor" href="#test" aria-label="Link to section">#</a></h2>
-<p><code>test</code> supplies assertions with diagnostic messages: <code>expect_equal</code>, <code>expect_not_equal</code>, <code>expect_less</code>, <code>expect_true</code>, <code>expect_false</code>, and <code>expect_near</code>. <code>expect_some</code>/<code>expect_ok</code> consume their wrapper and return its payload; <code>expect_none</code> inspects a borrowed optional, and <code>expect_err</code> returns an error payload. <code>fail</code> traps with a supplied message.</p>
-<p><code>FixedClock</code>, <code>ManualClock</code>, <code>SeededEntropy</code>, <code>FixedEnvironment</code>, and <code>FixedInput</code> make effects repeatable. <code>VirtualFiles</code> supplies an in-memory filesystem. Scripted process and network handlers compare requests against declared steps instead of accessing the host. <code>capture_output</code> records console output. <code>scratch_path</code> resolves a path in the test runner’s isolated directory.</p>
+<ul>
+<li><strong>Assertions:</strong> <code>expect_equal</code>, <code>expect_not_equal</code>, <code>expect_less</code>, <code>expect_true</code>, <code>expect_false</code>, <code>expect_near</code>, <code>expect_some</code>, <code>expect_none</code>, <code>expect_ok</code>, <code>expect_err</code>, and <code>fail</code>.</li>
+<li><strong>Mocks &amp; isolation:</strong> Drop-in test handlers (<code>FixedClock</code>, <code>ManualClock</code>, <code>SeededEntropy</code>, <code>FixedEnvironment</code>, <code>FixedInput</code>, <code>VirtualFiles</code>, scripted process/network handlers), plus <code>capture_output</code> and per-test <code>scratch_path</code>.</li>
+</ul>
 <p><strong>Complete test file.</strong> Save this as <code>belgrade_tests.yugo</code> and run <code>yugoc --test --interpret belgrade_tests.yugo</code>.</p>
 <pre tabindex="0" id="example-test" class="yugo test-file"><code><span class="kw">import</span> core
 <span class="kw">import</span> test
@@ -5835,7 +5782,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="debug" class="level2">
 <h2>debug — development diagnostics<a class="anchor" href="#debug" aria-label="Link to section">#</a></h2>
-<p><code>breakpoint()</code> asks the runtime for a debug break. <code>trace(label)</code> emits a trace marker for a static label. <code>dump(value)</code> writes a diagnostic representation to standard error: scalars and strings are handled directly, tuples are traversed, and reflectable structs expose fields. Other values may appear by type name. This is a diagnostic display, not a stable serialization format; dumping does not report output failures to its caller.</p>
+<p>Quick debugging helpers: <code>breakpoint()</code> triggers a debugger break, <code>trace(label)</code> emits a trace marker, and <code>dump(value)</code> prints a readable debug view to stderr (scalars, strings, tuples, and <code>Reflectable</code> structs).</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · debug <span>(3)</span></summary>
 <div class="api-entry" id="api-debug-breakpoint">
@@ -5852,7 +5799,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="raw" class="level2">
 <h2>raw — memory and interoperability<a class="anchor" href="#raw" aria-label="Link to section">#</a></h2>
-<p><code>raw</code> is an <strong>unsafe module</strong>: functions are unsafe by default unless explicitly marked <code>safe</code>. Its declaration text must be interpreted under that module-level rule. <code>AllocatorRef</code> is a nonretaining descriptor of a context and allocation/deallocation callbacks. A managed <code>Allocator</code> can be borrowed into this representation, but it must outlive both the descriptor and all outstanding blocks.</p>
+<p><code>raw</code> is an <strong>unsafe module</strong> (functions are <code>unsafe</code> unless marked <code>safe</code>). Use it for manual pointer manipulation, uninitialized memory, custom allocators, and C interop:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -5860,55 +5807,38 @@ footer p { margin: 8px 0; }
 </colgroup>
 <thead>
 <tr>
-<th scope="col">Operation family</th>
-<th scope="col">Caller responsibility</th>
+<th scope="col">Operations</th>
+<th scope="col">Purpose</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>cast</code>, <code>offset</code>, <code>byte_offset</code>, <code>distance</code></td>
-<td>Preserve valid provenance, type, alignment and allocation bounds</td>
+<td>Pointer casting and arithmetic within valid allocations.</td>
 </tr>
 <tr>
-<td><code>initialize</code></td>
-<td>Destination is valid uninitialized storage for the supplied value</td>
+<td><code>initialize</code>, <code>read_copy</code>, <code>take</code>, <code>replace</code>, <code>destroy</code></td>
+<td>Explicit value initialization, moves, and destruction in raw memory.</td>
 </tr>
 <tr>
-<td><code>read_copy</code></td>
-<td>Source contains a live copyable value</td>
+<td><code>copy_bytes</code>, <code>move_bytes</code>, <code>read_unaligned</code>, <code>write_unaligned</code></td>
+<td>Low-level byte copies and unaligned reads/writes.</td>
 </tr>
 <tr>
-<td><code>take</code></td>
-<td>Move a live value out; do not destroy or read the old value afterward</td>
-</tr>
-<tr>
-<td><code>replace</code>, <code>destroy</code></td>
-<td>Respect the initialization state and destruction contract</td>
-</tr>
-<tr>
-<td><code>copy_bytes</code>, <code>move_bytes</code></td>
-<td>Valid byte ranges; use the overlap-capable move operation when needed</td>
-</tr>
-<tr>
-<td><code>read_unaligned</code>, <code>write_unaligned</code></td>
-<td>Alignment is relaxed, but storage and representation remain valid</td>
-</tr>
-<tr>
-<td><code>ref</code>, <code>mut_ref</code>, <code>read_span</code>, <code>write_span</code></td>
-<td>Storage remains valid for the view; enforce aliasing and exclusivity</td>
-</tr>
-<tr>
-<td><code>anchored_*</code> views</td>
-<td>The explicit anchor constrains lifetime but does not validate the raw storage</td>
+<td><code>ref</code>, <code>mut_ref</code>, <code>read_span</code>, <code>write_span</code>, <code>anchored_*</code></td>
+<td>Turn raw pointers into borrowed refs/spans.</td>
 </tr>
 <tr>
 <td><code>volatile_load</code>, <code>volatile_store</code></td>
-<td>Exactly one suitable access to valid device/shared storage; barriers are separate</td>
+<td>Volatile memory reads/writes (separate from hardware barriers).</td>
+</tr>
+<tr>
+<td><code>Uninit&lt;T&gt;</code>, <code>Manual&lt;T&gt;</code>, <code>AllocatorRef</code>, <code>c_string</code></td>
+<td>Manual lifetime wrappers, non-owning allocator handles, and NUL-terminated C string pointers.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Safe layout queries (<code>size_of</code>, <code>alignment_of</code>, <code>stride_of</code>) do not dereference a pointer. <code>uninit</code> and <code>zeroed</code> return <code>Uninit&lt;T&gt;</code>; arbitrary zero bytes do not establish a valid <code>T</code>. <code>assume_init</code> is the unsafe assertion that initialization is complete, while <code>zero_value&lt;T: ZeroValid&gt;</code> checks the required type contract statically.</p>
-<p><code>Manual&lt;T&gt;</code> suppresses automatic destruction; take or destroy it exactly once. Detach/adopt/release helpers preserve explicit owner tokens for interop. Raw vector and manual arena operations require explicit destruction; use the managed <code>core</code> alternatives unless that manual lifetime is needed. <code>c_string(StaticString)</code> exposes a trailing-zero literal, but embedded NUL bytes are still present and must suit the foreign API.</p>
+<p>Safe helpers include <code>size_of</code>, <code>alignment_of</code>, <code>stride_of</code>, and <code>zero_value&lt;T: ZeroValid&gt;</code>.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · raw.layout <span>(6)</span></summary>
 <p class="source">Module rule: <code>unsafe module</code>; only explicitly <code>safe</code> functions override it.</p>
@@ -6297,9 +6227,12 @@ footer p { margin: 8px 0; }
 </section>
 <section id="bare" class="level2">
 <h2>bare — custom heaps and fixed storage<a class="anchor" href="#bare" aria-label="Link to section">#</a></h2>
-<p><code>bare</code> provides owners parameterized by a <code>Heap</code>, plus inline fixed-capacity containers. A heap supplies allocation and deallocation with its own flag type; allocation can return null. This allows a kernel, firmware, or other environment to supply its allocator without the hosted runtime.</p>
-<p><code>Box&lt;T, H&gt;</code> owns one value; <code>Vector&lt;T, H&gt;</code> owns growable contiguous storage; <code>Arc&lt;T, H&gt;</code> uses atomic retained ownership and has no weak-reference facility in this snapshot. Failed owner construction destroys the supplied value. A failed vector growth preserves existing contents but destroys the value passed to the failing push; <code>push_within_capacity</code> instead returns an element when full. Growth allocates, moves, and frees rather than calling a reallocation hook.</p>
-<p><code>FixedVector</code>, <code>RingBuffer</code>, and <code>FixedString</code> keep bounded storage inline. <code>Link</code>/<code>Linked</code>, <code>List</code>, and <code>OwnedList</code> implement intrusive lists whose linking and pinning contracts matter. <code>PinnedBox</code> provides stable-address ownership where required. <code>SpinLock</code>, <code>SpinOnce</code>, and <code>SpinOnceCell</code> provide spinning primitives; the environment must arrange that waiting can actually make progress. Send/share behavior follows each type’s <code>Send</code> and <code>Sync</code> bounds.</p>
+<p>Runtime-free containers and sync primitives for kernels, firmware, and custom allocators:</p>
+<ul>
+<li><strong>Custom-heap owners (parameterized by <code>Heap</code>):</strong> <code>Box&lt;T, H&gt;</code>, <code>PinnedBox</code>, <code>Vector&lt;T, H&gt;</code>, and <code>Arc&lt;T, H&gt;</code> (atomic refcount, no weak refs).</li>
+<li><strong>Inline fixed storage (zero heap):</strong> <code>FixedVector</code>, <code>RingBuffer</code>, <code>FixedString</code>, plus intrusive lists (<code>Link</code>, <code>List</code>, <code>OwnedList</code>).</li>
+<li><strong>Spin primitives:</strong> <code>SpinLock</code>, <code>SpinOnce</code>, <code>SpinOnceCell</code>.</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · arc <span>(1)</span></summary>
 <div class="api-entry" id="api-bare-Arc">
@@ -6524,7 +6457,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="bits" class="level2">
 <h2>bits — fields, flags and byte order<a class="anchor" href="#bits" aria-label="Link to section">#</a></h2>
-<p><code>bits</code> contains ordinary typed operations for bit fields, flag sets, and endian conversion. <code>Field&lt;Offset, Width&gt;</code> describes a field at a fixed bit position; its methods extract or replace that field. <code>FlagSet</code> is a protocol for a copyable type with an unsigned <code>Bits</code> representation; its default methods provide set union, intersection, containment, insertion, and removal. These helpers describe values, without performing device access; <a href="#mmio"><code>mmio</code></a> supplies that separate operation. Refer to the generic constraints for valid word types and constant field widths.</p>
+<p>Pure value helpers for bit manipulation and endianness: <code>Field&lt;Offset, Width&gt;</code> extracts/replaces bit ranges, and the <code>FlagSet</code> protocol adds union/intersection/containment/toggle methods to bitmask types. (For hardware register I/O, combine with <a href="#mmio"><code>mmio</code></a>.)</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · endian <span>(10)</span></summary>
 <div class="api-entry" id="api-bits-to_big">
@@ -6617,12 +6550,12 @@ footer p { margin: 8px 0; }
 </section>
 <section id="mmio" class="level2">
 <h2>mmio — device register access<a class="anchor" href="#mmio" aria-label="Link to section">#</a></h2>
-<p><code>PhysAddr</code>, <code>VirtAddr</code>, and <code>DmaAddr</code> distinguish address roles. <code>Block&lt;B&gt;</code> describes a mapped register block; constructing one is unsafe because the caller establishes mapping lifetime and device access permissions. <code>block.register&lt;T, Access&gt;(offset)</code> checks bounds and alignment. <code>Register.at(address)</code> is the unchecked unsafe constructor for a single register.</p>
+<p>Typed memory-mapped I/O with distinct address types (<code>PhysAddr</code>, <code>VirtAddr</code>, <code>DmaAddr</code>) and register access policies. Construct a <code>Block&lt;B&gt;</code> (<code>unsafe</code>), then derive bounds/alignment-checked registers via <code>block.register&lt;T, Access&gt;(offset)</code> (or <code>Register.at(addr)</code> for a single register):</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <thead>
 <tr>
 <th scope="col">Access kind</th>
-<th scope="col">Available operations</th>
+<th scope="col">Allowed operations</th>
 </tr>
 </thead>
 <tbody>
@@ -6640,7 +6573,7 @@ footer p { margin: 8px 0; }
 </tr>
 <tr>
 <td><code>ReadWriteEffects</code></td>
-<td><code>read</code>, <code>write</code>; no read-modify-write</td>
+<td><code>read</code>, <code>write</code> (no read-modify-write)</td>
 </tr>
 <tr>
 <td><code>WriteOneToClear</code></td>
@@ -6648,8 +6581,7 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p>These methods come from constrained extensions to <code>Register</code> and supplement its extracted declaration. A read or write performs one access of the register width through <code>Bus</code>. <code>modify</code> performs one load and one store and is available only when that pattern is valid for the access kind. <code>Direct</code> uses volatile operations; <code>Recorder</code> records accesses for tests without a device. Custom buses supply static width-specific load/store functions.</p>
-<p>Volatile access alone does not impose hardware ordering. <code>dma_write_barrier</code> orders normal writes before device writes; <code>dma_read_barrier</code> orders device reads before normal reads; <code>device_barrier</code> waits for prior accesses to complete. On arm64 these use <code>dmb oshst</code>, <code>dmb oshld</code>, and <code>dsb sy</code>, respectively. Device protocol correctness remains the driver’s responsibility.</p>
+<p>Use the <code>Direct</code> bus for real volatile hardware access, or <code>Recorder</code> to log register operations in unit tests. Add explicit ordering barriers when needed: <code>dma_write_barrier</code>, <code>dma_read_barrier</code>, and <code>device_barrier</code>.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · address <span>(3)</span></summary>
 <div class="api-entry" id="api-mmio-PhysAddr">
@@ -6805,10 +6737,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="dylib" class="level2">
 <h2>dylib — native shared libraries<a class="anchor" href="#dylib" aria-label="Link to section">#</a></h2>
-<p>Dynamic loading is supported on hosted arm64 macOS and arm64/x86-64 Linux. <code>supported()</code> is false for interpreted execution and libc-free Linux. <code>open(path, allocator:)</code> is unsafe, accepts an absolute non-NUL byte path of 1–4095 bytes, and requests eager relocation with local symbol visibility.</p>
-<p><code>Library.symbol(name)</code> accepts 1–255 non-NUL bytes and returns an owned <code>Symbol</code> retaining its library. Library and symbol handles share state through <code>sync.Shared</code>, so copying their ownership uses atomic counts. <code>Symbol.address()</code> is unsafe and can be null even after successful lookup. The caller establishes the type, ABI, threading contract, and owner lifetime for every use of an address. Loading, resolution, and final release may execute foreign code. Dropping the final owner releases the loader reference; actual unloading follows platform policy.</p>
-<p>The internal raw pointer still prevents these handles from being structurally Send or Sync. Atomic counting supports callers that establish a valid foreign-code threading contract; it does not supply that contract or an automatic capability assertion.</p>
-<p>Errors distinguish unsupported mechanism, invalid input, allocation, load, and symbol failures. <code>message()</code> borrows up to 512 copied diagnostic bytes, which need not be UTF-8; <code>truncated()</code> reports clipping.</p>
+<p>Loads native <code>.dylib</code> / <code>.so</code> libraries at runtime on hosted macOS arm64 and Linux arm64/x86-64 (check <code>supported()</code>; unavailable in interpreter and libc-free builds):</p>
+<ul>
+<li><code>open(path, allocator:)</code> (<code>unsafe</code>) loads an absolute path; <code>Library.symbol(name)</code> returns an owned <code>Symbol</code> that keeps its library alive.</li>
+<li><code>Symbol.address()</code> (<code>unsafe</code>) returns the raw symbol address (may be null; caller ensures the right ABI, type, and lifetime). Error messages are available via <code>message()</code>.</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · dylib <span>(6)</span></summary>
 <div class="api-entry" id="api-dylib-ErrorKind">
@@ -6848,9 +6781,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="system-jit" class="level2">
 <h2>system.jit — executable code ownership<a class="anchor" href="#system-jit" aria-label="Link to section">#</a></h2>
-<p>Import <code>system.jit</code> and use the name <code>jit</code>. <code>supported()</code> reports mechanism availability on native arm64 macOS and arm64/x86-64 Linux; allocation can still fail because of policy or memory pressure. Interpreted execution does not export executable addresses.</p>
-<p><code>arena(capacity:)</code> requires a positive page multiple no larger than 4 GiB. <code>CodeArena.allocate(size:)</code> returns a noncopyable <code>Code</code> owner. Allocations begin zeroed; <code>write(bytes, offset:)</code> checks the full range and is allowed only before publication. <code>publish()</code> completes cache maintenance and makes the allocation executable. A code owner retains its arena and returns its pages when dropped.</p>
-<p>Linux transitions building pages from writable to executable without an RWX transition. macOS uses the supported callback-based MAP_JIT mechanism and a process-wide reservation whose first requested capacity is retained. <code>entry(offset:)</code> is unsafe: the caller must provide valid instructions, architecture, ABI, entry alignment, and dependencies, and keep the owner alive throughout every execution. This module allocates code storage; it is not a machine-code assembler.</p>
+<p>Import <code>system.jit</code> (qualified as <code>jit</code>) to allocate W^X / <code>MAP_JIT</code> executable code pages on native macOS arm64 and Linux arm64/x86-64 (check <code>jit.supported()</code>):</p>
+<ul>
+<li>Create a <code>jit.arena(capacity:)</code> (page multiple ≤ 4 GiB), allocate a <code>Code</code> buffer via <code>allocate(size:)</code>, write machine code bytes with <code>write(bytes, offset:)</code>, then call <code>publish()</code> to flush icache and make it executable.</li>
+<li>Call <code>entry(offset:)</code> (<code>unsafe</code>) to get a callable pointer while keeping the <code>Code</code> owner alive.</li>
+</ul>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · jit <span>(5)</span></summary>
 <div class="api-entry" id="api-system-jit-supported">
@@ -6882,9 +6817,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="arm64" class="level2">
 <h2>arm64 — CPU features and instructions<a class="anchor" href="#arm64" aria-label="Link to section">#</a></h2>
-<p><code>arm64.is_supported(feature)</code> tests the running CPU on native arm64 targets; on other architectures it returns false. In interpreted execution it reports the build’s selected features. <code>target.cpu_has_*</code> constants always describe build requirements, not a fresh CPU probe.</p>
-<p>Instruction families include CRC, AES/polynomial multiplication, SHA, integer dot products, half/bfloat operations, and rounding multiply-accumulate. Their required CPU features must be enabled for the calling function. <code>@target_features</code> adds requirements; it does not insert a runtime check. A baseline dispatch function may check support, then make the feature-specific call inside <code>unsafe</code>. Instructions are available only on their architecture; select declarations with <code>const if target.is_arm64</code> where needed.</p>
-<p>The interface lists function shapes but does not preserve their feature attributes. Consult the source location alongside each instruction when selecting a feature-specific implementation. The interpreter uses instruction reference models; that does not permit executing unsupported instructions natively.</p>
+<p>ARM64 intrinsics (CRC, AES/PMULL, SHA, dot products, FP16/BF16, RDM) and runtime CPU detection. Gate target-specific code with <code>const if target.is_arm64</code>, check capabilities at runtime with <code>arm64.is_supported(feature)</code>, and annotate specialized helpers with <code>@target_features(...)</code>.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · crc.arm64 <span>(2)</span></summary>
 <div class="api-entry" id="api-arm64-crc32">
@@ -7059,9 +6992,7 @@ footer p { margin: 8px 0; }
 </section>
 <section id="x86-64" class="level2">
 <h2>x86_64 — CPU features and instructions<a class="anchor" href="#x86-64" aria-label="Link to section">#</a></h2>
-<p>Linux x86-64 has an SSE2 baseline. Optional feature controls include SSE3, SSSE3, SSE4.1/4.2, POPCNT, LZCNT, BMI1/2, RDTSCP, AVX, and AVX2. <code>is_supported</code> combines CPU detection with operating-system vector-state support for AVX; interpreted execution reports only build features. On other architectures it returns false.</p>
-<p><code>crc32c</code> requires SSE4.2; <code>pdep</code> and <code>pext</code> require BMI2. <code>pause</code> and the fence functions are baseline operations. Timestamp-counter reads are unsafe and do not by themselves constitute elapsed wall-clock time. Feature attributes neither dispatch automatically nor change vector layout. Use a guarded feature-specific function and a baseline implementation when shipping to machines with different capabilities.</p>
-<p>The following declarations were extracted with <code>--target=x86_64-linux</code> so architecture-specific instructions are present.</p>
+<p>x86-64 intrinsics (baseline SSE2 <code>pause</code>/fences, SSE4.2 <code>crc32c</code>, BMI2 <code>pdep</code>/<code>pext</code>, timestamp counters) and runtime CPU/OS feature detection via <code>x86_64.is_supported(feature)</code> (covers SSE3 through AVX2). Use <code>@target_features(...)</code> behind a runtime support check when targeting optional extensions.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · instructions.x86 64 <span>(9)</span></summary>
 <div class="api-entry" id="api-x86_64-crc32c">

@@ -103,15 +103,18 @@ header {
 h1 { margin: 12px 0; font-size: 32px; line-height: 1.2; }
 h1, h2, h3 { color: #294775; }
 .subtitle { margin: 10px 0 0; font-size: 14px; color: #566579; }
-.documentation-notice { max-width: 1000px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
-article { max-width: 1000px; margin: 0 auto; }
+.documentation-notice { max-width: 860px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
+article { max-width: 860px; margin: 0 auto; }
 h2 { margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 1px solid #c5d3ee; font-size: 24px; line-height: 1.35; }
 h3 { margin: 28px 0 12px; font-size: 19px; line-height: 1.4; }
 section, h2, h3 { scroll-margin-top: 24px; }
 article > section:first-child > h2 { margin-top: 0; }
 section:target > h2, section:target > h3 { background: #edf2ff; }
 .anchor { margin-left: .5em; font-size: .8em; font-weight: 400; text-decoration: none; color: #607aa2; }
-p { margin: 1em 0; }
+p { margin: .85em 0; }
+article ul, article ol { margin: .6em 0 1.1em; padding-left: 1.4em; }
+article li { margin: .35em 0; }
+.note { margin: 14px 0; padding: 10px 14px; border-left: 3px solid #7b99ce; background: #f2f6ff; font-size: 15px; }
 strong { font-weight: 650; }
 
 code, pre { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
@@ -247,15 +250,10 @@ footer p { margin: 8px 0; }
 <article>
 <section id="quick-start" class="level2">
 <h2>Start with a project<a class="anchor" href="#quick-start" aria-label="Link to section">#</a></h2>
-<p>Create an executable package and enter it:</p>
+<p>Create a new executable package (or use <code>yugoc init</code> in an existing folder, or <code>--lib</code> for a library):</p>
 <pre tabindex="0" id="create-project" class="sh"><code>yugoc new mostar_app
 cd mostar_app</code></pre>
-<p>The scaffold contains <code>yugo.toml</code>,
-<code>src/main.yugo</code> and a <code>.gitignore</code> for
-<code>/build/</code>. For an existing directory, use
-<code>yugoc init</code>; for a library, use
-<code>yugoc new mostar_library --lib</code>.</p>
-<p>Replace <code>src/main.yugo</code> with:</p>
+<p>This creates <code>yugo.toml</code>, <code>src/main.yugo</code>, and a <code>.gitignore</code> for <code>/build/</code>. Replace <code>src/main.yugo</code> with:</p>
 <pre tabindex="0" id="application-source" class="yugo"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">mostar_spans</span>() -&gt; <span class="type">Int</span> {
     <span class="kw">return</span> <span class="num">67</span>
 }
@@ -268,13 +266,7 @@ yugoc build
 yugoc run
 yugoc build --release
 yugoc run --release</code></pre>
-<p>Both runs print <code>67</code>. The conventional executable paths
-are <code>build/debug/mostar_app</code> and
-<code>build/release/mostar_app</code>. A conventional library project is
-checked by <code>build</code>; declare an object or archive target in a
-script when you need a native library artifact.</p>
-<p>Add a test by creating <code>tests/mostar.test.yugo</code> (create
-<code>tests/</code> first):</p>
+<p>Outputs go to <code>build/debug/mostar_app</code> and <code>build/release/mostar_app</code>. Add an integration test at <code>tests/mostar.test.yugo</code>:</p>
 <pre tabindex="0" id="application-test" class="yugo"><code><span class="kw">import</span> test
 <span class="kw">import</span> mostar_app
 
@@ -285,9 +277,7 @@ script when you need a native library artifact.</p>
 <pre tabindex="0" id="basic-tests" class="sh"><code>yugoc test
 yugoc test mostar_bridge
 yugoc test --interpret</code></pre>
-<p>The new scaffold has no tests until you add them. In a conventional
-project, positional test filters match parts of <code>@test</code>
-names.</p>
+<p>In a standard project (no build script), positional arguments to <code>yugoc test</code> filter <code>@test</code> function names by substring.</p>
 </section>
 <section id="manifest" class="level2">
 <h2>Project layout and manifest<a class="anchor" href="#manifest" aria-label="Link to section">#</a></h2>
@@ -301,23 +291,16 @@ names.</p>
   src/lake/lake.test.yugo   Tests with access to that module&#39;s internals
   tests/mostar.test.yugo    Integration tests using the package&#39;s public API
   build/                    Generated products and local build state</code></pre>
-<p>Files directly in <code>src/</code> form the root module, named after
-the package. Nested directories with Yugo files form internal modules:
-<code>src/host/audio/</code> is <code>host.audio</code>. Files ending in
-<code>.test.yugo</code> participate in test builds; they do not ship in
-normal builds. Integration tests in <code>tests/</code> import the
-package and see its public declarations.</p>
-<p>The minimal manifest is:</p>
+<ul>
+<li><strong>Modules:</strong> Files directly in <code>src/</code> form the root module (named after the package). Subfolders form internal modules (e.g., <code>src/host/audio/</code> → <code>host.audio</code>).</li>
+<li><strong>Tests:</strong> <code>*.test.yugo</code> files only compile during test runs. Files in <code>tests/</code> import the package as an external caller.</li>
+<li><strong>Discovery:</strong> <code>yugoc</code> walks up parent directories to find <code>yugo.toml</code>, or you can pass <code>--manifest-path path/to/yugo.toml</code>.</li>
+</ul>
+<p>Minimal <code>yugo.toml</code> (add <code>kind = "library"</code> for libraries; default is <code>"executable"</code>):</p>
 <pre tabindex="0" id="minimal-manifest" class="toml"><code>[package]
 name = &quot;mostar_app&quot;
 version = &quot;0.1.0&quot;</code></pre>
-<p>The package name is an ASCII identifier.
-<code>kind = "library"</code> selects a library; the default is
-<code>"executable"</code>. Commands find the manifest by walking up from
-the current directory, stopping at the home directory or filesystem
-root. Use <code>--manifest-path path/to/yugo.toml</code> to select a
-project explicitly.</p>
-<p>Optional profile settings belong in the same manifest:</p>
+<p>Optional profile overrides (CLI flags like <code>-O2</code> override these):</p>
 <pre tabindex="0" id="profile-settings" class="toml"><code>[profile.debug]
 optimization = 0
 debug-info = &quot;full&quot;
@@ -326,12 +309,6 @@ debug-info = &quot;full&quot;
 optimization = 2
 debug-info = &quot;lines&quot;
 overflow-checks = true</code></pre>
-<p><code>--release</code> selects the project’s release profile.
-Compiler flags such as <code>-O2</code> override manifest defaults. The
-compiler’s own CMake Release preset is a separate setting: a compiler
-built with that preset disables user async and requires borrow checking.
-Selecting a project profile does not enable a feature omitted from the
-compiler binary.</p>
 </section>
 <section id="commands" class="level2">
 <h2>Everyday commands<a class="anchor" href="#commands" aria-label="Link to section">#</a></h2>
@@ -349,40 +326,35 @@ compiler binary.</p>
 <tbody>
 <tr>
 <td><code>yugoc check</code></td>
-<td>Check the conventional package sources without generating machine
-code.</td>
+<td>Type-check package sources without codegen.</td>
 </tr>
 <tr>
 <td><code>yugoc build</code></td>
-<td>Build the conventional product, or a script’s default targets.</td>
+<td>Build the default executable, or a build script's default targets.</td>
 </tr>
 <tr>
-<td><code>yugoc run -- argument</code></td>
-<td>Build and run; pass words after <code>--</code> to the program. Its
-exit status becomes the command’s status.</td>
+<td><code>yugoc run -- arg</code></td>
+<td>Build and run, forwarding arguments after <code>--</code>.</td>
 </tr>
 <tr>
 <td><code>yugoc test</code></td>
-<td>Run conventional source/integration tests, or the suites registered
-by a script.</td>
+<td>Run <code>@test</code> functions, or the suites registered by a build script.</td>
 </tr>
 <tr>
 <td><code>yugoc metadata --format=json</code></td>
-<td>Describe the package, modules and dependencies for tools.</td>
+<td>Print package, module, and dependency metadata as JSON.</td>
 </tr>
 <tr>
 <td><code>yugoc fetch</code></td>
-<td>Resolve and fetch dependencies.</td>
+<td>Resolve and download dependencies.</td>
 </tr>
 <tr>
 <td><code>yugoc clean</code></td>
-<td>Remove build state and products managed by Yugo; see <a
-href="#cache">cache and cleanup</a>.</td>
+<td>Remove managed build state and outputs (see <a href="#cache">cache &amp; cleanup</a>).</td>
 </tr>
 </tbody>
 </table></div>
-<p>For a scripted project, these additional commands select or inspect
-its graph:</p>
+<p>When using a <code>build.yugo</code> script, you can list, filter, and inspect targets:</p>
 <pre tabindex="0" id="script-commands" class="sh"><code>yugoc build --list
 yugoc build mostar_app
 yugoc build &#39;mostar_*&#39;
@@ -391,29 +363,19 @@ yugoc build --jobs 2 --explain --progress=plain
 yugoc run mostar_app -- argument
 yugoc test --list
 yugoc test smoke --jobs 2</code></pre>
-<p>Quote patterns so your shell passes them unchanged. Target patterns
-support <code>*</code>; <code>--build-target NAME</code> is the
-equivalent repeatable option. <code>--target</code> always names a
-compilation platform, such as <code>arm64-linux</code>.</p>
-<p><code>build --plan</code> prints the lowered JSON graph without
-executing its actions. It still compiles and runs the planner when
-needed. Listings also evaluate the planner; <code>test --list</code> can
-build a suite-discovery target if the script has one. <code>check</code>
-checks package sources, not every named native or custom build
-target.</p>
+<ul>
+<li>Quote glob patterns like <code>'mostar_*'</code> so your shell doesn't expand them. Use <code>--build-target NAME</code> to select targets explicitly (<code>--target</code> always means compilation platform, e.g. <code>arm64-linux</code>).</li>
+<li><code>yugoc build --plan</code> runs the planner and dumps the JSON build graph without executing build steps.</li>
+</ul>
 </section>
 <section id="first-script" class="level2">
 <h2>Write your first build script<a class="anchor" href="#first-script" aria-label="Link to section">#</a></h2>
-<p>Keep the quick-start source and test. First, while the manifest still
-has no script, remove the conventional build outputs:</p>
+<p>Add a <code>build.yugo</code> script when you need multiple binaries, C/C++ libraries, code generation, custom test suites, or install rules. If you're switching an existing project to a script, run <code>yugoc clean</code> first so old build outputs don't collide with published links:</p>
 <pre tabindex="0" id="switch-to-script" class="sh"><code>yugoc clean</code></pre>
-<p>This clears the old regular executable at
-<code>build/debug/mostar_app</code> before the script publishes a
-managed link at the same path. Then add this section to
-<code>yugo.toml</code>:</p>
+<p>Enable the script in <code>yugo.toml</code>:</p>
 <pre tabindex="0" id="script-manifest" class="toml"><code>[build]
 script = &quot;build.yugo&quot;</code></pre>
-<p>Create <code>build.yugo</code> beside the manifest:</p>
+<p>Create <code>build.yugo</code> next to <code>yugo.toml</code> (define <code>plan</code>, not <code>main</code>):</p>
 <pre tabindex="0" id="first-build-script" class="yugo"><code><span class="kw">import</span> build
 
 <span class="kw">func</span> <span class="fn">plan</span>(_ b: <span class="kw">inout</span> build.<span class="type">Builder</span>) {
@@ -429,36 +391,15 @@ script = &quot;build.yugo&quot;</code></pre>
         .<span class="fn">label</span>(<span class="str">&quot;unit&quot;</span>)
         .<span class="fn">timeout</span>(seconds: <span class="num">30</span>))
 }</code></pre>
-<p>Now run:</p>
 <pre tabindex="0" id="first-script-commands" class="sh"><code>yugoc build
 yugoc run mostar_app
 yugoc test
 yugoc test unit</code></pre>
-<p>The program prints <code>67</code>, and both suites pass. Once the
-manifest names a script, <code>test</code> runs the suites you register;
-add <code>unit_tests</code> entries for the test files you want it to
-run.</p>
-<p>The script exports a top-level
-<code>func plan(_ b: inout build.Builder)</code> that returns nothing.
-Yugo supplies the entry point, so the script should not define
-<code>main</code>. The <code>build</code> module is tooling-only and
-installed with the compiler under <code>lib/yugo-build</code>.</p>
-<p><code>build.program(...)</code> creates a specification. Each chained
-method returns the updated value. <code>b.add(...)</code> registers it
-and returns a <code>build.Target</code> handle;
-<code>b.add_test(...)</code> registers a suite. A specification you
-create but never add produces an unused-value warning.</p>
+<p>Each builder method (<code>build.program(...)</code>) returns an updated spec; pass it to <code>b.add(...)</code> to register it and get a <code>build.Target</code> handle, or <code>b.add_test(...)</code> to register a test suite. Once a build script is active, <code>yugoc test</code> runs only the suites you register.</p>
 </section>
 <section id="targets" class="level2">
 <h2>Targets, handles and defaults<a class="anchor" href="#targets" aria-label="Link to section">#</a></h2>
-<p>A target handle can be used wherever the build API expects a path:
-<code>.arg(mostar)</code> passes its first output and establishes a
-producer dependency. <code>mostar.output(1)</code> selects the second
-output, and <code>mostar.directory()</code> names the directory of the
-first. For a stable public path in a suite, use
-<code>mostar.published()</code> after declaring
-<code>.publish()</code>.</p>
-<p>Common constructors are in the <code>build</code> module:</p>
+<p>Pass a <code>build.Target</code> handle directly anywhere an API expects a path (like <code>.arg(mostar)</code> or <code>.link(lib)</code>)—this wires both the output path and the dependency edge automatically. Use <code>t.output(i)</code> for secondary outputs, <code>t.directory()</code> for its output folder, and <code>t.published()</code> for its published path.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Build system reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -477,113 +418,86 @@ first. For a stable public path in a suite, use
 </tr>
 <tr>
 <td><code>yugo_object(name, source)</code></td>
-<td>Yugo object for a native link or archive.</td>
+<td>Yugo object file for linking into a native binary/archive.</td>
 </tr>
 <tr>
 <td><code>native_program(name)</code></td>
-<td>Executable from <code>.source(...)</code> or
-<code>.sources([...])</code>.</td>
+<td>C/C++/ObjC/asm executable (add files via <code>.source</code> / <code>.sources</code>).</td>
 </tr>
 <tr>
 <td><code>native_object(name, source)</code></td>
-<td>One C, C++, Objective-C, Objective-C++ or assembly source.</td>
+<td>Single native object file.</td>
 </tr>
 <tr>
 <td><code>native_library(name)</code></td>
-<td>Compile native sources and archive them with a consumer
-interface.</td>
+<td>Static archive of native sources with exported include/link settings.</td>
 </tr>
 <tr>
 <td><code>shared_library(name)</code></td>
-<td>Shared library; default suffix follows the platform.</td>
+<td>Platform shared library (<code>.dylib</code> / <code>.so</code>).</td>
 </tr>
 <tr>
 <td><code>archive(name)</code></td>
-<td>Static archive of existing object targets.</td>
+<td>Static archive from existing object targets.</td>
 </tr>
 <tr>
 <td><code>command(name, tool)</code></td>
-<td>External tool with an argument vector and declared
-inputs/outputs.</td>
+<td>External command with explicit inputs and outputs.</td>
 </tr>
 <tr>
 <td><code>write(name, path, text)</code></td>
-<td>Generated file with specified text.</td>
+<td>Write generated text to a file.</td>
 </tr>
 <tr>
 <td><code>copy(name)</code></td>
-<td>Copy files or directories with
-<code>.file(from, to: path)</code>.</td>
+<td>Copy files/folders with <code>.file(from, to:)</code>.</td>
 </tr>
 <tr>
 <td><code>template(name, from:, to:)</code></td>
-<td>Substitute <code>@NAME@</code> values into a file.</td>
+<td>Expand <code>@NAME@</code> placeholders in a template file.</td>
 </tr>
 <tr>
 <td><code>group(name)</code></td>
-<td>Collect prerequisites with <code>.depends_on(...)</code>; run no
-tool itself.</td>
+<td>Umbrella target grouping <code>.depends_on(...)</code> items.</td>
 </tr>
 <tr>
 <td><code>bindings(module, header:)</code></td>
-<td>Generate C bindings with <code>yugo-bindgen</code>.</td>
+<td>Generate Yugo C bindings with <code>yugo-bindgen</code>.</td>
 </tr>
 <tr>
 <td><code>pkg_config(name, package:)</code></td>
-<td>Discover a system library’s compile/link interface.</td>
+<td>Find an installed system library via <code>pkg-config</code>.</td>
 </tr>
 <tr>
-<td><code>cmake(name, source)</code> /
-<code>autotools(name, source)</code></td>
-<td>Build and install an upstream source tree.</td>
+<td><code>cmake(name, source)</code> / <code>autotools(name, source)</code></td>
+<td>Build an upstream CMake or Autotools source tree.</td>
 </tr>
 <tr>
 <td><code>metallib(name, source)</code></td>
-<td>Build Metal kernels using Yugo’s Metal export pipeline.</td>
+<td>Compile Metal GPU kernels.</td>
 </tr>
 <tr>
 <td><code>export_library(name, package:, library:)</code></td>
-<td>Generate CMake and pkg-config metadata for an installed native
-library.</td>
+<td>Generate CMake/pkg-config files for an installed native library.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Use <code>.manual()</code> for a target built only when selected or
-required by another target, suite or installation. Use
-<code>.description(...)</code> to explain it in <code>--list</code>.
-<code>.depends_on(other)</code> adds an explicit prerequisite.
-<code>.output("path")</code> chooses an output path inside that action’s
-output directory.</p>
-<p>Defaults apply to subsequently registered specs of the corresponding
-group:</p>
+<ul>
+<li><strong>Common modifiers:</strong> <code>.manual()</code> (only build when requested or depended on), <code>.description(...)</code> (shown in <code>--list</code>), <code>.depends_on(other)</code>, and <code>.output("rel/path")</code>.</li>
+<li><strong>Shared defaults:</strong> Apply settings to all targets registered afterward (scalars override; lists append):</li>
+</ul>
 <pre tabindex="0" id="target-defaults" class="yugo"><code>b.<span class="fn">defaults</span>(build.<span class="fn">program_defaults</span>().<span class="fn">module_roots</span>([<span class="str">&quot;src&quot;</span>]))
 b.<span class="fn">defaults</span>(build.<span class="fn">native_defaults</span>().<span class="fn">standard</span>(<span class="str">&quot;c11&quot;</span>))
 b.<span class="fn">defaults</span>(build.<span class="fn">test_defaults</span>().<span class="fn">timeout</span>(seconds: <span class="num">60</span>))</code></pre>
-<p>A spec’s scalar value overrides a default; lists append to the
-default’s items. Program defaults also supply compile settings to
-<code>unit_tests</code>. Native defaults apply to targets that compile
-native sources, not <code>archive</code>. Use
-<code>command_defaults()</code> for command steps. Calls such as
-<code>.manual(false)</code> and <code>.serial(false)</code> undo those
-defaults explicitly.</p>
-<p>For lists, <code>.flag(x)</code> adds one item and
-<code>.flags([x, y])</code> adds a fixed list. Computed buffers use
-<code>.all_flags(...)</code>, <code>.all_sources(...)</code>,
-<code>.all_inputs(...)</code> or <code>.all_args(...)</code>; for
-example, <code>.all_sources(b.glob("native/*.c"))</code>. Interpolation
-literals have distinct types: when a fixed list mixes interpolated and
-ordinary text, use repeated one-item calls or convert items with
-<code>build.text_of(...)</code>.</p>
+<p>For lists, use singular <code>.flag(x)</code> for one item, <code>.flags([x, y])</code> for a literal list, or <code>.all_flags(...)</code> / <code>.all_sources(b.glob("native/*.c"))</code> for dynamic buffers.</p>
 </section>
 <section id="presets" class="level2">
 <h2>Presets and project options<a class="anchor" href="#presets" aria-label="Link to section">#</a></h2>
-<p>Project presets live in <code>yugo.toml</code>. They are independent
-of the compiler repository’s <code>CMakePresets.json</code>. Add:</p>
+<p>Define named presets in <code>yugo.toml</code> to bundle a profile, target, and build options:</p>
 <pre tabindex="0" id="project-preset" class="toml"><code>[preset.release]
 profile = &quot;release&quot;
 options = { smoke = &quot;true&quot; }</code></pre>
-<p>To make the smoke suite optional, replace its registration in
-<code>plan</code> with:</p>
+<p>Declare and read options in <code>build.yugo</code> (every option used must be declared via <code>bool_option</code>, <code>string_option</code>, <code>choice_option</code>, <code>optional_option</code>, or <code>list_option</code>):</p>
 <pre tabindex="0" id="smoke-option" class="yugo"><code><span class="kw">let</span> smoke_enabled = b.<span class="fn">bool_option</span>(<span class="str">&quot;smoke&quot;</span>, default_value: <span class="constant">true</span>)
 b.<span class="fn">add_test</span>(build.<span class="fn">test</span>(<span class="str">&quot;mostar_smoke&quot;</span>, mostar)
     .<span class="fn">label</span>(<span class="str">&quot;smoke&quot;</span>)
@@ -591,67 +505,35 @@ b.<span class="fn">add_test</span>(build.<span class="fn">test</span>(<span clas
     .<span class="fn">skip_unless</span>(smoke_enabled, <span class="str">&quot;disabled by the smoke option&quot;</span>))</code></pre>
 <pre tabindex="0" id="preset-commands" class="sh"><code>yugoc build --preset release
 yugoc test --preset release --option smoke=false</code></pre>
-<p>The second command reports the smoke suite skipped and still runs the
-unit suite. Every option must be declared by the script. Other readers
-are <code>string_option(name, default_value:)</code>,
-<code>choice_option(name, default_value:, choices:)</code>,
-<code>optional_option(name)</code> and
-<code>list_option(name)</code>.</p>
-<p>Options take values in this order: script default, selected preset,
-<code>yugo.local.toml</code>, then <code>--option</code>. For example,
-this machine-local file disables smoke by default;
-<code>--option smoke=true</code> overrides it:</p>
+<ul>
+<li><strong>Precedence (lowest → highest):</strong> script default → <code>--preset</code> → <code>yugo.local.toml</code> → <code>--option</code> CLI flag.</li>
+<li><strong>Machine-local overrides:</strong> Put personal settings in an untracked <code>yugo.local.toml</code>:</li>
+</ul>
 <pre tabindex="0" id="local-settings" class="toml"><code>[options]
 smoke = &quot;false&quot;</code></pre>
-<p>Keep <code>yugo.local.toml</code> out of version control. Preset and
-local option values are strings, or arrays of strings for list options.
-Repeating <code>--option runner=WORD</code> builds a list; scalar
-readers take the last value. Invalid booleans, choices and undeclared
-options fail planning with E0560.</p>
-<p>Use <code>b.profile()</code>, <code>b.is_release()</code> and
-<code>b.target_triple()</code> to inspect the invocation. A preset may
-also set <code>target</code>. Explicit command-line profile/target
-selections override those defaults.</p>
+<p>Inspect the active build configuration in your script with <code>b.profile()</code>, <code>b.is_release()</code>, and <code>b.target_triple()</code>.</p>
 </section>
 <section id="generated-files" class="level2">
 <h2>Generated files and external tools<a class="anchor" href="#generated-files" aria-label="Link to section">#</a></h2>
-<p>Actions need declared inputs and outputs so changes invalidate the
-right results. Add the following inside <code>plan</code> to generate a
-header:</p>
+<p>Use <code>build.command</code> to run external tools and declare every file they read or write so caching stays accurate:</p>
 <pre tabindex="0" id="generated-header" class="yugo"><code><span class="kw">let</span> mostar_header = b.<span class="fn">add</span>(build.<span class="fn">command</span>(<span class="str">&quot;mostar_header&quot;</span>, <span class="str">&quot;python3&quot;</span>)
     .<span class="fn">input_arg</span>(<span class="str">&quot;scripts/make_header.py&quot;</span>)
     .<span class="fn">output_arg</span>(<span class="str">&quot;mostar_config.h&quot;</span>)
     .<span class="fn">timeout</span>(seconds: <span class="num">30</span>))</code></pre>
-<p>Create <code>scripts/make_header.py</code>:</p>
+<p><code>scripts/make_header.py</code>:</p>
 <pre tabindex="0" id="header-generator" class="python"><code>from pathlib import Path
 import sys
 
 Path(sys.argv[1]).write_text(&quot;#define MOSTAR_SPANS 67\n&quot;)</code></pre>
-<p><code>.input_arg(...)</code> both declares an input and passes its
-path. <code>.output_arg(...)</code> declares an output and passes its
-staging path to the tool. Plain <code>.arg(...)</code> adds an argument;
-<code>.input(...)</code> declares a file the tool reads without adding
-an argument. Include helper scripts, configuration files and other
-reads, not only the primary source.</p>
-<p>Commands receive an argument vector, so shell pipes and redirections
-are not interpreted. Use a helper script when the operation needs
-multiple steps. <code>.env(name, value)</code>,
-<code>.working_directory(path)</code> and
-<code>.timeout(seconds:)</code> set its execution context.
-<code>.console()</code> streams output while the action runs, one
-console action at a time. <code>.uncached()</code> reruns a tool whose
-full input set cannot be declared.</p>
-<p>Outputs must be relative to the action’s output directory and must
-not overlap within that action. Separate actions may use identical
-filenames. Prefer target handles over writing internal cache paths;
-<code>{root}</code>, <code>{out}</code>, <code>{profile}</code> and
-<code>{target}</code> are available when a string needs an explicit
-build token.</p>
+<ul>
+<li><strong>Inputs &amp; outputs:</strong> <code>.input_arg(p)</code> and <code>.output_arg(p)</code> both declare the file and pass it on argv. Use <code>.input(p)</code> for extra files the tool reads without being passed on argv, and <code>.arg(x)</code> for plain flags.</li>
+<li><strong>No shell interpretation:</strong> Commands run directly via argv (no pipes or redirects; wrap multi-step logic in a script). Use <code>.env(k, v)</code>, <code>.working_directory(dir)</code>, <code>.console()</code> (live output), or <code>.uncached()</code> (always rerun).</li>
+<li><strong>Path tokens:</strong> Prefer target handles, or use <code>{root}</code>, <code>{out}</code>, <code>{profile}</code>, and <code>{target}</code> when building strings.</li>
+</ul>
 </section>
 <section id="native-code" class="level2">
 <h2>Native code and upstream libraries<a class="anchor" href="#native-code" aria-label="Link to section">#</a></h2>
-<p>Continuing the header example, add these targets inside
-<code>plan</code>:</p>
+<p>Compile and link C/C++/ObjC/assembly right alongside Yugo targets, reusing generated headers via their handle:</p>
 <pre tabindex="0" id="native-targets" class="yugo"><code><span class="kw">let</span> mostar_native = b.<span class="fn">add</span>(build.<span class="fn">native_library</span>(<span class="str">&quot;mostar_native&quot;</span>)
     .<span class="fn">source</span>(<span class="str">&quot;native/spans.c&quot;</span>)
     .<span class="fn">standard</span>(<span class="str">&quot;c11&quot;</span>)
@@ -661,11 +543,10 @@ build token.</p>
     .<span class="fn">source</span>(<span class="str">&quot;native/probe.c&quot;</span>)
     .<span class="fn">link</span>(mostar_native))
 b.<span class="fn">add_test</span>(build.<span class="fn">test</span>(<span class="str">&quot;mostar_native_smoke&quot;</span>, mostar_probe).<span class="fn">label</span>(<span class="str">&quot;native&quot;</span>))</code></pre>
-<p>Create <code>native/spans.c</code>:</p>
+<p><code>native/spans.c</code> and <code>native/probe.c</code>:</p>
 <pre tabindex="0" id="native-library-source" class="c"><code>int mostar_spans(void) {
     return MOSTAR_SPANS;
 }</code></pre>
-<p>Create <code>native/probe.c</code>:</p>
 <pre tabindex="0" id="native-probe-source" class="c"><code>int mostar_spans(void);
 
 int main(void) {
@@ -673,47 +554,15 @@ int main(void) {
 }</code></pre>
 <pre tabindex="0" id="native-commands" class="sh"><code>yugoc build mostar_probe
 yugoc test native</code></pre>
-<p>The header handle supplies the prerequisite. The library compiles its
-sources and archives them; <code>.link(mostar_native)</code> supplies
-the archive to the probe. Language is inferred from <code>.c</code>,
-<code>.cpp</code>, <code>.m</code>, <code>.mm</code>, <code>.s</code> or
-<code>.S</code>, or set with <code>.language(...)</code>. C++ sources
-select the C++ link driver.</p>
-<p>Use <code>.includes([...])</code>, <code>.defines([...])</code>,
-<code>.flags([...])</code> and <code>.link_flags([...])</code> for
-compile/link settings. Library consumer interfaces use
-<code>.interface_includes([...])</code>,
-<code>.interface_flags([...])</code>,
-<code>.interface_libraries([...])</code> and
-<code>.interface_frameworks([...])</code>. Yugo consumers receive the
-link interface; C include flags do not become Yugo compiler flags.</p>
-<p>For C bindings, register
-<code>build.bindings("ankara", header: "native/ankara.h")</code> with an
-allow-list such as <code>.allow(["ankara_*"])</code>, then add
-<code>.bindings(generated)</code> to the Yugo target. Link the native
-implementation separately. Native C++ compilation does not imply C++
-language interoperability.</p>
-<p><code>build.pkg_config("zstd", package: "libzstd").minimum("1.5")</code>
-discovers an installed system library; pass its target to
-<code>.link(...)</code>. This tracks installed library inputs but is not
-a portable source pin.</p>
-<p>For an upstream tree, declare it in
-<code>[source-dependencies.NAME]</code>, then register
-<code>build.cmake("sofia", b.source_tree("sofia")).output("lib/libsofia.a")</code>
-or an <code>autotools</code> step. Declare the installed outputs your
-consumers need. <code>.configure_args([...])</code> supplies configure
-arguments and <code>.jobs(2)</code> sets the upstream build’s worker
-count. Upstream tools must be installed on the host.</p>
+<ul>
+<li><strong>Flags &amp; interfaces:</strong> Use <code>.includes</code>, <code>.defines</code>, <code>.flags</code>, and <code>.link_flags</code> for private settings; use <code>.interface_includes</code>, <code>.interface_flags</code>, <code>.interface_libraries</code>, and <code>.interface_frameworks</code> to propagate settings to consumers.</li>
+<li><strong>C bindings:</strong> Register <code>build.bindings("ankara", header: "native/ankara.h").allow(["ankara_*"])</code>, attach it to a Yugo target with <code>.bindings(gen)</code>, and link the C library separately.</li>
+<li><strong>System &amp; upstream libs:</strong> Use <code>build.pkg_config("zstd", package: "libzstd").minimum("1.5")</code> for installed libraries, or declare an upstream source tree in <code>[source-dependencies.NAME]</code> and build it with <code>build.cmake(...)</code> / <code>build.autotools(...)</code>.</li>
+</ul>
 </section>
 <section id="test-suites" class="level2">
 <h2>Test suites<a class="anchor" href="#test-suites" aria-label="Link to section">#</a></h2>
-<p><code>build.test(name, command)</code> runs a target or tool.
-<code>build.unit_tests(name, source)</code> compiles and runs a file’s
-<code>@test</code> functions; <code>.interpret()</code> uses the
-interpreter. Unit suites name their test entry files explicitly and can
-import the package’s public API and internal modules available in their
-package scope. Register additional files as separate suites where
-needed.</p>
+<p>Register binary/command tests with <code>build.test(name, target)</code> or Yugo <code>@test</code> files with <code>build.unit_tests(name, source)</code> (add <code>.interpret()</code> to run in the interpreter):</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Build system reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -728,115 +577,55 @@ needed.</p>
 <tbody>
 <tr>
 <td><code>.label("smoke")</code> / <code>.labels([...])</code></td>
-<td>Select a suite by category as well as its name.</td>
+<td>Tag suites for group selection.</td>
 </tr>
 <tr>
 <td><code>.timeout(seconds: 30)</code></td>
-<td>Bound the suite’s run time.</td>
+<td>Fail if the suite runs longer than this.</td>
 </tr>
 <tr>
-<td><code>.expect_exit(67)</code></td>
-<td>Require a particular exit code; the default is zero.</td>
+<td><code>.expect_exit(67)</code> / <code>.expect_failure()</code></td>
+<td>Expect a specific exit code, or any nonzero normal exit.</td>
 </tr>
 <tr>
-<td><code>.expect_failure()</code></td>
-<td>Pass on a nonzero normal exit; signals, launch failures and timeouts
-still fail.</td>
+<td><code>.skip_exit(77)</code> / <code>.skip_unless(cond, reason)</code></td>
+<td>Mark suite skipped on exit code or false condition.</td>
 </tr>
 <tr>
-<td><code>.skip_exit(77)</code></td>
-<td>Treat this exit status as skipped.</td>
-</tr>
-<tr>
-<td><code>.skip_unless(condition, reason)</code></td>
-<td>Report a skipped suite when the condition is false.</td>
-</tr>
-<tr>
-<td><code>.require(condition, reason)</code></td>
-<td>Report failure when a prerequisite is missing.</td>
+<td><code>.require(cond, reason)</code></td>
+<td>Fail fast if a prerequisite is missing.</td>
 </tr>
 <tr>
 <td><code>.manual()</code></td>
-<td>Run only when explicitly selected by name or label.</td>
+<td>Only run when explicitly selected.</td>
 </tr>
 <tr>
-<td><code>.serial()</code></td>
-<td>Run alone, with no other suites active.</td>
-</tr>
-<tr>
-<td><code>.resource("gpu")</code></td>
-<td>Serialize suites sharing that resource.</td>
+<td><code>.serial()</code> / <code>.resource("gpu")</code></td>
+<td>Run alone, or serialize suites sharing a named resource.</td>
 </tr>
 </tbody>
 </table></div>
 <pre tabindex="0" id="suite-selection" class="sh"><code>yugoc test --list
 yugoc test &#39;mostar_*&#39; --exclude &#39;*_native_*&#39;
 yugoc test --suite unit --suite smoke --jobs 2</code></pre>
-<p>Scripted suite selection matches names or labels exactly, or with
-<code>*</code> patterns. This differs from conventional
-<code>@test</code> substring filters. An unknown exact selection is
-E0563; an unmatched glob warns with W0505, and a selection leaving no
-suites is an error.</p>
-<p>Set unit-suite compilation options on the suite itself:
-<code>.optimization(2)</code>, <code>.module_roots([...])</code>,
-<code>.compiler(...)</code>, <code>.link(...)</code> or
-<code>.runtime(...)</code>. Command-line compiler flags do not propagate
-into scripted suites.</p>
-<p>Results show passed, failed and skipped counts, with JSON and JUnit
-XML reports at <code>reports/tests.json</code> and
-<code>reports/tests.xml</code> below the selected configuration in
-<code>build/.yugo/</code>. For generated test inventories,
-<code>b.discover_tests(...)</code> reads suites from a target’s JSON
-output and builds that lister before selection.</p>
+<p>In scripted projects, suite filters match suite names or labels (exact or <code>*</code> glob). Set unit-test compiler flags directly on the suite (<code>.optimization(2)</code>, <code>.link(...)</code>, etc.). Reports are written to <code>reports/tests.json</code> and <code>reports/tests.xml</code> under <code>build/.yugo/</code>. Use <code>b.discover_tests(...)</code> for dynamically generated test lists.</p>
 </section>
 <section id="installation" class="level2">
 <h2>Publish, install and package<a class="anchor" href="#installation" aria-label="Link to section">#</a></h2>
-<p><code>.publish()</code> exposes a successful product at
-<code>build/&lt;profile&gt;/&lt;target-name&gt;</code> on the host, or
-<code>build/&lt;target&gt;/&lt;profile&gt;/&lt;target-name&gt;</code>
-for another platform. <code>.publish_as("bin/mostar_app")</code> chooses
-a relative path below that directory. Published products are managed
-relative symlinks to action outputs.</p>
-<p>To share a project with another build tool, set a separate publishing
-directory in the existing <code>[build]</code> table:</p>
-<pre tabindex="0" class="toml"><code>publish = &quot;build/yugo/{target}/{profile}&quot;</code></pre>
-<p>The same key in <code>yugo.local.toml</code> overrides it. The path
-stays inside the project; include <code>{target}</code> when several
-platforms need distinct outputs. Actions use target handles; suites may
-use <code>target.published()</code>. Publishing refuses to overwrite an
-unmanaged regular file.</p>
-<p>The first script already declares
-<code>.install(to: "bin/mostar_app")</code>. Install into a dedicated
-absent directory, or one previously managed by this project:</p>
+<ul>
+<li><strong>Publish (local dev):</strong> <code>.publish()</code> (or <code>.publish_as("bin/name")</code>) symlinks outputs into <code>build/&lt;profile&gt;/</code> (or <code>build/&lt;target&gt;/&lt;profile&gt;/</code> for cross builds). Override the folder in <code>[build]</code> with <code>publish = "build/yugo/{target}/{profile}"</code>.</li>
+<li><strong>Install &amp; package (shipping):</strong> Declare destinations via <code>.install(to: "bin/mostar_app")</code>, <code>b.install(...)</code>, <code>b.install_program(...)</code>, or <code>b.install_files(build.files("include").only(["*.h"]), to: "include")</code>, then run:</li>
+</ul>
 <pre tabindex="0" id="install-commands" class="sh"><code>yugoc install --release --prefix ./dist/mostar_app
 ./dist/mostar_app/bin/mostar_app
 yugoc package --release --output ./mostar_app.tar</code></pre>
-<p>The installed program prints <code>67</code>. Installation stages the
-declared tree and records its contents in
-<code>.yugo-install.json</code>. Use a package-specific prefix;
-installation replaces the managed tree and rejects an existing unmanaged
-directory. Declare resources and libraries too, using
-<code>b.install(target_or_path, to: "relative/destination")</code>.</p>
-<p><code>b.install_program(...)</code> sets executable permissions for
-an external program.
-<code>b.install_files(build.files("include").only(["*.h"]), to: "include")</code>
-selects files from a directory. Package archives contain the declared
-install tree with sorted entries and normalized ownership/timestamps.
-<code>export_library(...)</code> can generate metadata for CMake and
-pkg-config native consumers; source packages remain Yugo’s import
-mechanism.</p>
+<p>Install into an empty or previously Yugo-managed prefix directory (Yugo tracks installed files in <code>.yugo-install.json</code> and refuses to clobber unmanaged folders). <code>yugoc package</code> builds a reproducible tarball of the install tree.</p>
 </section>
 <section id="dependencies" class="level2">
 <h2>Dependencies and reproducible builds<a class="anchor" href="#dependencies" aria-label="Link to section">#</a></h2>
-<p>Ordinary dependencies appear in <code>[dependencies]</code>; tests
-can additionally use <code>[dev-dependencies]</code>. A local dependency
-needs its own manifest:</p>
+<p>Add dependencies in <code>[dependencies]</code> (or <code>[dev-dependencies]</code> for tests, <code>[build-dependencies]</code> for <code>build.yugo</code>). Yugo supports local paths, Git repos (by version or rev), and SHA-256-pinned HTTPS archives—there is no central registry:</p>
 <pre tabindex="0" class="toml"><code>[dependencies]
 ohrid = { path = &quot;../ohrid&quot; }</code></pre>
-<p>Yugo also supports Git dependencies selected by version or revision,
-and HTTPS archives pinned by SHA-256. There is no central registry.
-Imports use the name chosen in your manifest; a dependency’s internal
-modules remain private.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Build system reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -851,112 +640,56 @@ modules remain private.</p>
 <tbody>
 <tr>
 <td><code>yugoc fetch</code></td>
-<td>Fetch and resolve before building.</td>
+<td>Resolve and download dependencies.</td>
 </tr>
 <tr>
 <td><code>yugoc build --locked</code></td>
-<td>Require the recorded <code>yugo.lock</code> without changing
-it.</td>
+<td>Fail if <code>yugo.lock</code> would need changes.</td>
 </tr>
 <tr>
 <td><code>yugoc build --offline</code></td>
-<td>Resolve using local material, without network access by the package
-resolver.</td>
+<td>Resolve without network access.</td>
 </tr>
 <tr>
 <td><code>yugoc build --frozen</code></td>
-<td>Combine locked and offline resolution.</td>
+<td>Both <code>--locked</code> and <code>--offline</code> (recommended for CI).</td>
 </tr>
 <tr>
 <td><code>yugoc update --dry-run</code></td>
 <td>Preview dependency updates.</td>
 </tr>
 <tr>
-<td><code>yugoc vendor</code> / <code>yugoc vendor --verify</code></td>
-<td>Materialize dependencies locally and verify their locked
-identities.</td>
+<td><code>yugoc vendor</code> / <code>--verify</code></td>
+<td>Copy dependencies into the repo and verify hashes.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Commit <code>yugo.lock</code>. Fetch dependencies before an offline
-CI build, then use <code>--frozen</code>. Local path dependencies still
-read the current local files.</p>
-<p>Build-only imports belong in <code>[build-dependencies]</code>. To
-execute a dependency’s own build script, also list its name in
-<code>[build] approved-scripts</code>; its targets are namespaced, for
-example <code>recipe/archive</code>. Fetching, metadata and vendoring do
-not execute dependency scripts. <code>[source-dependencies.NAME]</code>
-is for upstream trees without a Yugo manifest and accepts a local
-<code>path</code>, or <code>url</code> plus <code>sha256</code>.</p>
-<p><code>[toolchain.NAME]</code> declares a toolchain snapshot;
-<code>b.toolchain("name")</code> supplies its path and identity. The
-manager verifies the snapshot’s listed files and an optional
-<code>snapshot-sha256</code> pin. <code>yugo.local.toml</code> can
-relocate declared toolchains. For an optional toolchain, check its
-<code>.available</code> property before registering targets that need
-it.</p>
-<p>Build scripts and external commands run with the user’s native
-privileges. Resolver offline flags and application effect grants do not
-sandbox arbitrary tools launched by a build script.</p>
+<ul>
+<li><strong>Dependency build scripts:</strong> Dependencies don't run build scripts unless you opt in via <code>[build] approved-scripts = ["name"]</code> (their targets are namespaced as <code>name/target</code>).</li>
+<li><strong>Source trees &amp; toolchains:</strong> Declare non-Yugo C/C++ trees under <code>[source-dependencies.NAME]</code> and pinned toolchains under <code>[toolchain.NAME]</code> (accessible via <code>b.toolchain("name")</code>).</li>
+<li><strong>Trust model:</strong> Build scripts and custom commands run with your normal user permissions—they are not sandboxed.</li>
+</ul>
 </section>
 <section id="larger-projects" class="level2">
 <h2>Larger projects and cross compilation<a class="anchor" href="#larger-projects" aria-label="Link to section">#</a></h2>
-<p>Use ordinary helper functions to organize a planner. For separate
-modules, add <code>script-modules = ["harness=tools/harness"]</code> to
-the existing <code>[build]</code> table, then
-<code>import harness</code> in the script. Export a helper such as
-<code>public func register(_ b: inout build.Builder)</code> and call
-<code>harness.register(&amp;b)</code>. Pass <code>build.Target</code>
-handles between helpers to connect their products. The project root is
-not automatically a planner module search root.</p>
-<p>Build scripts run on the host even when their products target another
-platform. <code>--target TRIPLE</code> selects the invocation target;
-<code>.target(triple)</code> can override it for an individual target.
-<code>.compiler(path)</code> and <code>.runtime(path)</code> select
-matching compiler/runtime inputs. Do not mix an archive’s runtime with
-an incompatible compiler, platform or runtime flavor.</p>
-<p>To execute a foreign product, provide a runner appropriate to that
-platform: <code>[run] runner = ["runner-program", "{image}"]</code>
-substitutes the built image path for <code>yugoc run</code>. Command
-suites have <code>.runner([...])</code>. A successful cross build does
-not establish that the program runs correctly on its destination.</p>
-<p>A frontend-only driver can use
-<code>--build-host-compiler /absolute/path/to/yugoc</code> to compile
-and run the planner with a native compiler. Product compilation still
-requires the appropriate native compiler and runtime.</p>
+<ul>
+<li><strong>Splitting big scripts:</strong> Register helper modules in <code>[build]</code> with <code>script-modules = ["harness=tools/harness"]</code>, then <code>import harness</code> inside <code>build.yugo</code> and pass <code>&amp;b</code> and <code>build.Target</code> handles around.</li>
+<li><strong>Cross-compiling:</strong> Build scripts always run on the host. Pass <code>--target TRIPLE</code> (or override per target with <code>.target(triple)</code>, <code>.compiler(path)</code>, <code>.runtime(path)</code>).</li>
+<li><strong>Running cross binaries:</strong> Configure an emulator/runner in <code>yugo.toml</code> with <code>[run] runner = ["runner-program", "{image}"]</code> (or <code>.runner([...])</code> on a test suite).</li>
+<li><strong>Frontend-only host:</strong> Pass <code>--build-host-compiler /path/to/yugoc</code> to run the planner with a native compiler.</li>
+</ul>
 </section>
 <section id="cache" class="level2">
 <h2>Cache, parallelism and cleanup<a class="anchor" href="#cache" aria-label="Link to section">#</a></h2>
-<p>The planner executable is cached, but the planner runs on each
-invocation so options and file discovery can change the graph. Actions
-reuse outputs when their command, environment, tools, declared inputs,
-discovered reads and outputs still match. Native depfiles and Yugo
-dependency records track source and header reads; custom commands must
-declare their own inputs.</p>
+<p>Build steps reuse cached outputs whenever their command, env, inputs, and discovered dependencies haven't changed (Yugo and C/C++ header deps are tracked automatically; custom commands must declare their inputs).</p>
 <pre tabindex="0" id="cache-commands" class="sh"><code>yugoc build --explain
 yugoc build --jobs 4 --progress=plain</code></pre>
-<p><code>--explain</code> names why an action rebuilds or is reused. A
-repeated unchanged build should report reused actions. Changing
-generated content rebuilds consumers; unchanged generated bytes can
-preserve downstream reuse.</p>
-<p>The default script executor runs two actions at a time;
-<code>--jobs N</code> accepts 1–256.
-<code>b.pool("compiler", capacity: 2)</code> and
-<code>.pool("compiler")</code> further constrain a resource class.
-Upstream <code>.jobs(n)</code> steps reserve worker slots while
-running.</p>
-<p><code>--progress=auto</code> uses an interactive progress line on a
-suitable terminal and plain lines when redirected. <code>plain</code>
-forces line-based progress; <code>off</code> disables it. Progress goes
-to stderr. Plans, listings and JSON output modes omit progress.</p>
-<p>Run <code>yugoc clean</code> to remove all configurations under
-<code>build/.yugo</code>, managed published links,
-<code>build/ffi</code> and <code>build/proof</code>. Conventional
-projects also remove their <code>build/debug</code> and
-<code>build/release</code> trees. Other build-directory entries are kept
-and listed. Installed prefixes and archives outside <code>build/</code>
-are separate outputs. Cleanup does not remove
-<code>yugo.local.toml</code> or the shared dependency cache.</p>
+<ul>
+<li><strong>Debugging rebuilds:</strong> <code>--explain</code> prints exactly why each action ran or was cached.</li>
+<li><strong>Parallelism &amp; pools:</strong> Default concurrency is 2 jobs (<code>--jobs 1..256</code>). Use <code>b.pool("heavy", capacity: 2)</code> + <code>.pool("heavy")</code> to cap memory-hungry steps.</li>
+<li><strong>Progress output:</strong> <code>--progress=auto|plain|off</code> (writes to stderr; hidden in JSON/plan modes).</li>
+<li><strong>Cleanup:</strong> <code>yugoc clean</code> deletes <code>build/.yugo</code>, managed symlinks, <code>build/ffi</code>, <code>build/proof</code>, and conventional <code>build/debug</code> / <code>build/release</code> outputs. It keeps <code>yugo.local.toml</code>, external install prefixes, and the shared dependency cache.</li>
+</ul>
 </section>
 <section id="troubleshooting" class="level2">
 <h2>Troubleshooting and current limits<a class="anchor" href="#troubleshooting" aria-label="Link to section">#</a></h2>
@@ -974,75 +707,52 @@ are separate outputs. Cleanup does not remove
 <tbody>
 <tr>
 <td>E0510 / E0511 / E0512</td>
-<td>Unknown manifest key, wrong type or missing required key. Use
-<code>[package]</code> with <code>name</code> and <code>version</code>;
-do not duplicate tables when extending examples.</td>
+<td>Manifest syntax/key error in <code>yugo.toml</code> (check required <code>[package]</code> fields and duplicate tables).</td>
 </tr>
 <tr>
 <td>“target names need a [build] script”</td>
-<td>Add <code>[build] script = "build.yugo"</code>, or use the
-conventional commands without named targets.</td>
+<td>Add <code>[build] script = "build.yugo"</code> or run <code>yugoc build</code> without target names.</td>
 </tr>
 <tr>
-<td>E0560 while planning</td>
-<td>Check the <code>plan</code> signature, declared options, host
-compiler, and any <code>b.error(...)</code> message. Old scripts
-defining <code>main</code> need the current <code>plan</code> entry
-point.</td>
+<td>E0560</td>
+<td>Build script planning error (check <code>func plan(_ b: inout build.Builder)</code>, declared options, or <code>b.error(...)</code>).</td>
 </tr>
 <tr>
 <td>E0561</td>
-<td>Check the named target/property, dependency cycle, output path or
-unmatched target pattern.</td>
+<td>Invalid target name/property, dependency cycle, output path, or unmatched target glob.</td>
 </tr>
 <tr>
 <td>E0562</td>
-<td>A build action failed; inspect its command output, declared inputs,
-tool path and deadline.</td>
+<td>A build action failed (check command output, inputs, tool path, and timeout).</td>
 </tr>
 <tr>
 <td>E0563</td>
-<td>Check suite selection, required prerequisites or a generated suite
-inventory.</td>
+<td>Test suite selection, missing <code>.require</code> condition, or test discovery failure.</td>
 </tr>
 <tr>
 <td>E0564</td>
-<td>Check a publishing collision or install prefix; select a dedicated
-managed location.</td>
+<td>Publish path collision or unmanaged install prefix (try <code>yugoc clean</code> or a fresh prefix).</td>
 </tr>
 <tr>
 <td>E0565</td>
-<td>Check source-dependency or toolchain declarations and snapshot
-availability.</td>
+<td>Source dependency or toolchain snapshot error.</td>
 </tr>
 <tr>
 <td>W0506</td>
-<td>A build token resembles a known token but is misspelled. Prefer
-typed target handles.</td>
+<td>Likely misspelled build token like <code>{out}</code>; prefer typed target handles.</td>
 </tr>
 <tr>
 <td>No tests ran</td>
-<td>Add <code>@test</code> files in a conventional project; register
-<code>unit_tests</code> or command suites in a scripted one.</td>
+<td>Add <code>@test</code> files (standard project) or register <code>b.add_test(...)</code> (scripted project).</td>
 </tr>
 <tr>
-<td>An edit did not rebuild a custom step</td>
-<td>Declare every read with
-<code>.input(...)</code>/<code>.inputs(...)</code>, or use
-<code>.uncached()</code> where that is not possible. Inspect
-<code>--explain</code>.</td>
+<td>Custom command didn't rebuild</td>
+<td>Declare all read files via <code>.input(...)</code> / <code>.inputs(...)</code>, or mark <code>.uncached()</code>. Inspect with <code>--explain</code>.</td>
 </tr>
 </tbody>
 </table></div>
-<p>The workflows above are implemented. Multi-package workspaces and
-Windows support are planned. Script diagnostics currently identify
-targets and properties; source locations for the exact specification
-call are planned. Serialized cross-target Yugo module caching is not
-implemented.</p>
-<p>For language syntax, see the <a
-href="yugo-reference.html">Language Reference</a>. For
-library APIs, see the <a href="yugo-stdlib-reference.html">Standard
-Library Reference</a>.</p>
+<p><strong>Planned (not yet implemented):</strong> Multi-package workspaces, Windows host support, exact source spans inside build script specs, and serialized cross-target Yugo module caching.</p>
+<p>See also: <a href="yugo-reference.html">Language Reference</a> · <a href="yugo-stdlib-reference.html">Standard Library Reference</a></p>
 </section>
 </article>
 <footer><p>Yugo Build System Guide · <a href="#top">Back to top</a></p></footer>

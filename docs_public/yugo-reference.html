@@ -105,15 +105,18 @@ header {
 h1 { margin: 12px 0; font-size: 32px; line-height: 1.2; }
 h1, h2, h3 { color: #294775; }
 .subtitle { margin: 10px 0 0; font-size: 14px; color: #566579; }
-.documentation-notice { max-width: 1000px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
-article { max-width: 1000px; margin: 0 auto; }
+.documentation-notice { max-width: 860px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
+article { max-width: 860px; margin: 0 auto; }
 h2 { margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 1px solid #c5d3ee; font-size: 24px; line-height: 1.35; }
 h3 { margin: 28px 0 12px; font-size: 19px; line-height: 1.4; }
 section, h2, h3 { scroll-margin-top: 24px; }
 article > section:first-child > h2 { margin-top: 0; }
 section:target > h2, section:target > h3 { background: #edf2ff; }
 .anchor { margin-left: .5em; font-size: .8em; font-weight: 400; text-decoration: none; color: #607aa2; }
-p { margin: 1em 0; }
+p { margin: .85em 0; }
+article ul, article ol { margin: .6em 0 1.1em; padding-left: 1.4em; }
+article li { margin: .35em 0; }
+.note { margin: 14px 0; padding: 10px 14px; border-left: 3px solid #7b99ce; background: #f2f6ff; font-size: 15px; }
 strong { font-weight: 650; }
 
 code, pre { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
@@ -354,7 +357,6 @@ footer p { margin: 8px 0; }
 <li><a href="#build-profiles">Build profiles and execution</a></li>
 <li><a href="#diagnostics">Diagnostics and limits</a></li>
 <li><a href="#standard-library">Standard library map</a></li>
-<li><a href="#about">About this reference</a></li>
 </ul>
 </nav>
 </aside>
@@ -504,14 +506,19 @@ footer p { margin: 8px 0; }
 <li><a href="#build-profiles">Build profiles and execution</a></li>
 <li><a href="#diagnostics">Diagnostics and limits</a></li>
 <li><a href="#standard-library">Standard library map</a></li>
-<li><a href="#about">About this reference</a></li>
 </ul>
 </nav>
 </details>
 <article aria-label="Language reference">
 <section id="introduction" class="level2">
 <h2>Introduction<a class="anchor" href="#introduction" aria-label="Link to Introduction">#</a></h2>
-<p>Yugo is a compiled language with explicit types at function boundaries, inferred local types, deterministic resource cleanup, and Swift-like syntax. Values live inline unless a program explicitly chooses an owner or a collection. Generic code specializes to concrete types; protocols can also provide explicit runtime dispatch.</p>
+<p>Yugo is a compiled systems language with Swift-like syntax. The core ideas:</p>
+<ul>
+<li><strong>Inline by default:</strong> Values live on the stack unless you explicitly wrap them in a heap owner (<code>Unique</code>, <code>Shared</code>) or collection.</li>
+<li><strong>Clear types:</strong> Function signatures require explicit types; local variables infer theirs.</li>
+<li><strong>Deterministic cleanup:</strong> Resources clean up automatically at scope exit—no garbage collector.</li>
+<li><strong>Static by default, dynamic when asked:</strong> Generics specialize at compile time; use <code>any Protocol</code> when you want runtime dispatch.</li>
+</ul>
 </section>
 <section id="hello-world" class="level2">
 <h2>Hello world<a class="anchor" href="#hello-world" aria-label="Link to Hello world">#</a></h2>
@@ -521,7 +528,10 @@ footer p { margin: 8px 0; }
 }</code></pre>
 <pre tabindex="0" class="sh"><code>yugoc --run hello.yugo</code></pre>
 <pre tabindex="0" class="text"><code>Merhaba, Yugo!</code></pre>
-<p><code>main</code> is the program entry point. A function without a result annotation returns <code>Void</code>. A <code>main</code> returning <code>Int</code> supplies the process exit status. <code>print</code> adds a newline. Import <code>core</code> for formatting support and <code>io</code> when printing an interpolated literal.</p>
+<ul>
+<li><code>main()</code> is the entry point. Returning <code>Int</code> sets the process exit code; omitting the return type returns <code>Void</code>.</li>
+<li><code>print</code> writes a line. Import <code>core</code> and <code>io</code> when printing interpolated strings like <code>"Mostar: \(mostar)"</code>.</li>
+</ul>
 <p><strong>Complete program · mostar.yugo</strong></p>
 <pre tabindex="0" id="example-mostar" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> io
@@ -538,15 +548,17 @@ footer p { margin: 8px 0; }
 </section>
 <section id="source-text" class="level2">
 <h2>Source text<a class="anchor" href="#source-text" aria-label="Link to Source text">#</a></h2>
-<p>Yugo source files use the <code>.yugo</code> extension. Identifiers use ASCII letters, digits, and <code>_</code>, with a letter or <code>_</code> first. Names are case-sensitive. Unicode text is supported in string and character literals.</p>
-<p>Statements end at a newline or semicolon. Braces delimit bodies and scopes. A line ending in an operator or comma continues the expression. A line beginning with <code>.name</code> continues the preceding expression, allowing method chains to span lines. Comments may appear between the continued lines.</p>
+<ul>
+<li><strong>Files &amp; names:</strong> Source files use <code>.yugo</code>. Identifiers are ASCII (letters, digits, <code>_</code>), case-sensitive, and cannot start with a digit. String and character literals support full Unicode.</li>
+<li><strong>Lines &amp; chains:</strong> Statements end at a newline or <code>;</code>. Expressions continue across lines after an operator or comma, or when the next line starts with <code>.member</code>.</li>
+<li><strong>No overloading:</strong> Top-level names are unique within a module, and imports are always qualified (<code>mod.name</code>). Locals can shadow globals, but not generic type parameters.</li>
+</ul>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> ohrid = Lake(depth: <span class="num">60</span>)
     .deeper(<span class="num">5</span>)
     .deeper(<span class="num">2</span>)</code></pre>
-<p>Names are unique within a module; there is no function overloading by parameter type. A local binding can shadow a global. Generic parameter names cannot be shadowed by value bindings. Imports use qualified lookup.</p>
 <section id="comments" class="level3">
 <h3>Comments<a class="anchor" href="#comments" aria-label="Link to Comments">#</a></h3>
-<p><code>//</code> starts a line comment. <code>/* ... */</code> delimits a block comment, and block comments nest. Editors use a run of <code>//</code> or <code>///</code> lines directly before a declaration, without an intervening blank line, as its documentation.</p>
+<p><code>//</code> is a line comment, <code>/* ... */</code> is a block comment (and nests cleanly), and consecutive <code>//</code> or <code>///</code> lines right above a declaration serve as doc comments for editors.</p>
 <pre tabindex="0" class="yugo"><code><span class="com">/// Returns the height of the Mostar tower.</span>
 <span class="kw">func</span> mostar_height() -&gt; Int {
     <span class="com">/* An outer comment /* with a nested comment */</span>. */
@@ -555,8 +567,11 @@ footer p { margin: 8px 0; }
 </section>
 <section id="names" class="level3">
 <h3>Names and conventions<a class="anchor" href="#names" aria-label="Link to Names and conventions">#</a></h3>
-<p>Type names conventionally use <code>PascalCase</code>; functions, methods, fields, and bindings use <code>snake_case</code>. A leading <code>_</code> suppresses the unused-binding warning. The standalone <code>_</code> discards a binding or removes an argument label, depending on its position.</p>
-<p>Some words are contextual: <code>out</code>, <code>borrowing</code>, <code>consuming</code>, <code>scoped</code>, <code>immovable</code>, <code>package</code>, <code>any</code>, <code>region</code>, <code>scratch</code>, <code>extent</code>, <code>uses</code>, and <code>become</code> acquire their special meaning in particular syntactic positions. A token that is reserved is not necessarily a supported feature: class declarations, custom <code>init</code> bodies, and exception syntax are not implemented.</p>
+<ul>
+<li><strong>Casing:</strong> <code>PascalCase</code> for types; <code>snake_case</code> for functions, methods, fields, and variables.</li>
+<li><strong>Underscore:</strong> Prefix a name with <code>_</code> to silence unused warnings. Standalone <code>_</code> discards a value or omits a call-site argument label.</li>
+<li><strong>Contextual keywords:</strong> Words like <code>out</code>, <code>borrowing</code>, <code>consuming</code>, <code>scoped</code>, <code>immovable</code>, <code>package</code>, <code>any</code>, <code>region</code>, <code>scratch</code>, <code>extent</code>, <code>uses</code>, and <code>become</code> only act as keywords in specific positions. Classes, custom <code>init</code> blocks, and exceptions are not implemented.</li>
+</ul>
 </section>
 </section>
 <section id="primitive-types" class="level2">
@@ -631,10 +646,10 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p>Use <code>()</code> for an empty value in a container, such as <code>Result&lt;(), Error&gt;</code>. Use <code>Void</code> for a function that produces no result. These are distinct types.</p>
+<p>Use <code>Void</code> for functions that don't return a value, and <code>()</code> when a generic container needs an empty value (like <code>Result&lt;(), Error&gt;</code>).</p>
 <section id="never" class="level3">
 <h3>Never<a class="anchor" href="#never" aria-label="Link to Never">#</a></h3>
-<p>A function, method, protocol requirement, or closure returning <code>Never</code> must terminate on every path. A call returning <code>Never</code>, a return of such a call, or a literal <code>while true</code> without a break targeting that loop can establish the contract. A bare <code>return</code>, a returned ordinary value, or falling off the body is an error. Ordinary functions do not infer <code>Never</code>.</p>
+<p><code>Never</code> is the return type of a function that never returns normally—for example, it panics or loops forever with <code>while true</code>. You must annotate it explicitly; functions never infer <code>Never</code>.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">import</span> core
 
 <span class="kw">func</span> nis_missing() -&gt; Never {
@@ -644,7 +659,7 @@ footer p { margin: 8px 0; }
 <span class="kw">func</span> nis_required(_ value: Int?) -&gt; Int {
     <span class="kw">return</span> value ?? nis_missing()
 }</code></pre>
-<p>A terminating expression can appear where another value is expected, but supplies no type-inference evidence. <code>Never</code> has no storage representation: it cannot be a variable, parameter, field, pointee, or generic payload. A function pointer returning it is storable; <code>() -&gt; Never</code> and <code>() -&gt; Int</code> remain different signatures.</p>
+<p>A <code>Never</code> expression fits anywhere a value is expected (like after <code>??</code>), though it doesn't help infer the surrounding type. Because <code>Never</code> has no runtime value, it cannot be used as a variable, field, parameter, or generic payload (a function pointer like <code>() -&gt; Never</code> is allowed).</p>
 </section>
 </section>
 <section id="integers" class="level2">
@@ -680,22 +695,28 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p>Prefixes may use uppercase letters. Leading zeroes do not change the base: <code>067</code> is decimal. A single underscore may separate valid digits; it cannot immediately follow a prefix, repeat, or end the literal. Integer type suffixes and arbitrary-base syntax are unsupported.</p>
-<p>An unconstrained integer literal defaults to <code>Int</code>. A contextual integer type determines its permitted range. The minus sign is a unary operator: <code>let belgrade: i8 = -0x80</code> is valid, but <code>0x80</code> alone is out of range for <code>i8</code>. Nondecimal literals denote magnitudes, not signed bit patterns.</p>
-<p>Ordinary integer <code>+</code>, <code>-</code>, and <code>*</code> check overflow in the debug profile and wrap in the release profile. <code>&amp;+</code>, <code>&amp;-</code>, and <code>&amp;*</code> always wrap. Invalid division, remainder, and shift counts trap in every profile. Integer division truncates toward zero; remainder follows the dividend’s sign.</p>
-<p><code>core.checked_add</code>, <code>checked_subtract</code>, <code>checked_multiply</code>, and signed <code>checked_negate</code> return an <code>Optional</code>, with <code>.none</code> on overflow. Their <code>saturating_...</code> counterparts clamp to the type’s range. These APIs do not change behavior with the profile.</p>
+<ul>
+<li><strong>Literals:</strong> Default to <code>Int</code> unless context picks another integer type. Single <code>_</code> separators are allowed between digits; leading zeroes stay decimal (<code>067</code> is 67). Type suffixes like <code>67u8</code> are not used.</li>
+<li><strong>Overflow:</strong> Plain <code>+</code>, <code>-</code>, and <code>*</code> trap on overflow in debug builds and wrap in release builds. Use <code>&amp;+</code>, <code>&amp;-</code>, <code>&amp;*</code> to always wrap, or <code>core.checked_*</code> (returns <code>Optional</code>) and <code>core.saturating_*</code> (clamps to min/max) for profile-independent behavior.</li>
+<li><strong>Division &amp; shifts:</strong> Division truncates toward zero; remainder keeps the dividend's sign. Dividing by zero or shifting by an out-of-range amount always traps.</li>
+</ul>
 <section id="numeric-conversions" class="level3">
 <h3>Numeric conversions<a class="anchor" href="#numeric-conversions" aria-label="Link to Numeric conversions">#</a></h3>
-<p>Numeric conversions are explicit: <code>i32(value)</code>, <code>UInt(value)</code>, or <code>f64(value)</code>. There are no implicit conversions between concrete numeric types. Integer conversions check the target range in every profile.</p>
-<p>Float-to-integer conversion truncates toward zero, then checks whether the truncated value fits. <code>u8(255.9)</code> is 255 and <code>u8(-0.5)</code> is 0; <code>u8(256.0)</code> and <code>u8(-1.0)</code> trap.</p>
-<p><code>T(truncating: value)</code> converts between integer types modulo 2ⁿ for an n-bit <code>T</code>. Narrowing keeps low bits; widening sign-extends a signed source. No other conversion label is accepted. A numeric literal can take a neighboring operand’s type when not otherwise fixed, so <code>60 + izmir</code> works for <code>izmir: u8</code> without converting a stored <code>Int</code>.</p>
+<p>Yugo never implicitly converts between numeric types. Write the target type explicitly:</p>
+<ul>
+<li><strong>Checked conversion:</strong> <code>i32(x)</code>, <code>UInt(x)</code>, <code>f64(x)</code>. Integer targets always check range and trap if out of bounds. Float-to-integer truncates toward zero first (<code>u8(255.9)</code> is <code>255</code>; <code>u8(256.0)</code> traps).</li>
+<li><strong>Truncating conversion:</strong> <code>T(truncating: x)</code> wraps/truncates between integers (keeps low bits when narrowing; sign-extends signed values when widening).</li>
+<li><strong>Untyped literals adapt:</strong> <code>60 + izmir</code> works directly when <code>izmir: u8</code> because the literal adopts the neighbor's type.</li>
+</ul>
 </section>
 </section>
 <section id="floats" class="level2">
 <h2>Floating-point values<a class="anchor" href="#floats" aria-label="Link to Floating-point values">#</a></h2>
-<p>Decimal floating literals and exponents are supported; an unconstrained floating literal defaults to <code>f64</code>. Hexadecimal floating literals are unsupported. An integer literal can take a floating type only when its value converts exactly: <code>let izmir: f32 = 67</code> is valid, but 16,777,217 is not exactly representable as <code>f32</code>.</p>
-<p>Floating literals and conversions into a floating type round once. A literal that rounds to infinity is an error. Arithmetic uses correctly rounded operations without fast-math or implicit contraction. Operations producing NaN return a quiet NaN with an unspecified payload; copying a value preserves its NaN bits.</p>
-<p><code>core</code> provides operations such as <code>sqrt</code>, <code>fma</code>, <code>floor</code>, <code>round</code>, and <code>minimum</code>. The optional <code>math</code> module provides functions such as <code>exp</code>, <code>log</code>, <code>sin</code>, and <code>pow</code>, with documented accuracy within one ulp. The scalar math contracts specify the same result bits across supported targets. Explicit <code>fma</code> requests a fused operation.</p>
+<ul>
+<li>Decimal float literals default to <code>f64</code> (hex float literals are not supported). An integer literal can initialize a float only if it converts without losing precision (<code>let x: f32 = 67</code> works; <code>16_777_217</code> does not).</li>
+<li>Arithmetic follows strict IEEE rounding—no fast-math or surprise FMA contraction. Use <code>core.fma</code> when you explicitly want a fused multiply-add.</li>
+<li><code>core</code> provides basic ops (<code>sqrt</code>, <code>fma</code>, <code>floor</code>, <code>round</code>, <code>minimum</code>). Import <code>math</code> for transcendentals (<code>exp</code>, <code>log</code>, <code>sin</code>, <code>pow</code>), accurate within 1 ULP and bit-consistent across targets.</li>
+</ul>
 </section>
 <section id="text-literals" class="level2">
 <h2>Characters, strings, and bytes<a class="anchor" href="#text-literals" aria-label="Link to Characters, strings, and bytes">#</a></h2>
@@ -741,13 +762,14 @@ footer p { margin: 8px 0; }
 </tr>
 </tbody>
 </table></div>
-<p>A <code>Char</code> is one Unicode scalar, not a grapheme cluster. Combining sequences and joined emoji require a string. There is no normalization. Surrogates and values above U+10FFFF are invalid; NUL, noncharacters, and unassigned scalars are valid.</p>
-<p>Character escapes are <code>\0</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\b</code>, <code>\f</code>, <code>\\</code>, <code>\'</code>, <code>\"</code>, and <code>\u{HEX}</code> with one to six hexadecimal digits. String literals also accept Unicode scalar escapes, encoded as UTF-8. <code>\xNN</code> belongs to byte literals. Byte literals contain one ASCII character or escaped byte; unescaped non-ASCII text and Unicode escapes are rejected.</p>
-<p><code>Char(integer)</code> validates the scalar before narrowing and traps on invalid input. <code>core.char_from_u32(value)</code> returns <code>Optional&lt;Char&gt;</code> instead. <code>u32(character)</code> obtains the scalar’s code point, not its UTF-8 encoding. Characters support comparisons and patterns, but not arithmetic, bit operations, or character iteration ranges.</p>
+<ul>
+<li><strong><code>Char</code> is one Unicode scalar</strong> (4 bytes), not a multi-code-point emoji or combining cluster. Standard escapes (<code>\0</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\\</code>, <code>\'</code>, <code>\"</code>, <code>\u{HEX}</code>) work in chars and strings; <code>\xNN</code> works in byte literals.</li>
+<li><strong>Converting <code>Char</code>:</strong> <code>Char(n)</code> traps on invalid scalars (use <code>core.char_from_u32(n)</code> for an <code>Optional</code>). <code>u32(ch)</code> returns the code point.</li>
+</ul>
 <section id="raw-strings" class="level3">
 <h3>Raw and multiline strings<a class="anchor" href="#raw-strings" aria-label="Link to Raw and multiline strings">#</a></h3>
-<p>In a raw string, a backslash is ordinary text unless followed by the same number of <code>#</code> characters as the delimiter. Thus <code>#"\n"#</code> contains a backslash and <code>n</code>, while <code>#"\#n"#</code> contains a newline. Additional <code>#</code> characters allow quotes and shorter delimiter sequences inside the value.</p>
-<p>Multiline strings remove the closing delimiter’s indentation from each line. For example:</p>
+<p>Wrap a string in <code>#"..."#</code> (or more <code>#</code>s) to treat backslashes and quotes literally. To use an escape inside a raw string, add matching <code>#</code>s after the backslash: <code>#"\#n"#</code> is a newline.</p>
+<p>Multiline strings (<code>"""..."""</code>) strip the closing delimiter's indentation from every line:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> sarajevo = <span class="str">&quot;&quot;</span><span class="str">&quot;
     Baščaršija
     Mostar
@@ -755,34 +777,37 @@ footer p { margin: 8px 0; }
 </section>
 <section id="formatting" class="level3">
 <h3>Interpolation and owned text<a class="anchor" href="#formatting" aria-label="Link to Interpolation and owned text">#</a></h3>
-<p><code>"Height: \(height)"</code> builds a lazy formatting value, not an allocated string. Import <code>core</code> to construct formatting values and <code>io</code> to print an interpolated literal. <code>io.print_line(value)</code> consumes formatting through <code>core.Format</code>. Interpolated expressions are captured once, left to right, and formatted when a consumer writes the value. Floats print in their shortest round-trip form. Tuples, arrays, <code>Optional</code>, and <code>Result</code> format structurally when their components do; a struct or enum can explicitly conform to <code>core.Format</code> for derivation.</p>
-<p>The <code>text</code> module supplies owned UTF-8 strings and scoped text views. Use its APIs when text must be stored or transformed at runtime. A static string literal, an interpolation, and an owned <code>text.String</code> are different types; they are not implicitly interchangeable.</p>
+<p><code>"Height: \(height)"</code> does <strong>not</strong> allocate a string—it creates a lightweight formatter (<code>core.Format</code>) that writes on demand. Import <code>core</code> and <code>io</code> to print interpolations. For heap-allocated, modifiable UTF-8 strings, use the <code>text</code> module (<code>text.String</code> / <code>text.MutableString</code>).</p>
 </section>
 </section>
 <section id="bindings" class="level2">
 <h2>Bindings and assignment<a class="anchor" href="#bindings" aria-label="Link to Bindings and assignment">#</a></h2>
-<p><code>let</code> creates an immutable binding; <code>var</code> permits replacement and mutation. A local binding infers its type from the initializer or supplies an annotation. A binding may start empty if its type is explicit; every use must be preceded by initialization on every path.</p>
+<p><code>let</code> binds an immutable value; <code>var</code> allows reassignment and mutation. You can leave a variable uninitialized if you give it a type, as long as every code path assigns it before first use.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> belgrade = <span class="num">67</span>
 <span class="kw">var</span> sarajevo: Int = <span class="num">60</span>
 sarajevo += <span class="num">7</span>
 
 <span class="kw">let</span> izmir: Int
 izmir = sarajevo</code></pre>
-<p>A <code>let</code> can be initialized once per path. Replacement evaluates the incoming value before destroying the previous value. A <code>var</code> does not make a <code>let</code> field writable, and a mutable reference can permit pointee mutation without permitting replacement of its descriptor.</p>
-<p>Local declarations can use <code>_</code>, tuple patterns, and labeled struct patterns. The declaration’s outer <code>let</code> or <code>var</code> determines the bindings’ mutability. An annotation applies to the complete initializer. A stored noncopyable value must be transferred with <code>consume</code>.</p>
+<ul>
+<li><strong>Destructuring:</strong> Local declarations can unpack tuples, structs, and <code>_</code>. For noncopyable values, transfer ownership with <code>consume</code>.</li>
+<li><strong>Immutability is respected:</strong> Putting a struct in a <code>var</code> still doesn't let you overwrite its <code>let</code> fields.</li>
+</ul>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> (nis, (_, mostar)) = (<span class="num">60</span>, (<span class="num">0</span>, <span class="num">7</span>))
 <span class="kw">let</span> Point(y: izmir, x: ankara) = point</code></pre>
 <section id="tuple-assignment" class="level3">
 <h3>Tuple assignment<a class="anchor" href="#tuple-assignment" aria-label="Link to Tuple assignment">#</a></h3>
-<p>Tuple destinations support nesting and <code>_</code>:</p>
+<p>You can assign multiple targets at once (handy for swaps). The entire right-hand side evaluates first, then targets store left to right:</p>
 <pre tabindex="0" class="yugo"><code>(nis, mostar) = (mostar, nis)
 (nis, (_, mostar)) = values</code></pre>
-<p>The complete right side is evaluated first. Destinations and stores then run left to right, each destination’s address or index evaluated immediately before its store. <code>(index, values[index]) = (1, 67)</code> therefore writes element 1. If uncertain aliases resolve to the same place, the later store wins. Provable duplicate or overlapping destinations are rejected, as are compound tuple assignments. Noncopyable swaps require explicit transfers: <code>(nis, mostar) = (consume mostar, consume nis)</code>.</p>
+<p>For noncopyable values, write <code>(nis, mostar) = (consume mostar, consume nis)</code>. Duplicate/overlapping targets and compound operators like <code>+=</code> on tuples are rejected.</p>
 </section>
 <section id="discarding" class="level3">
 <h3>Discarding results<a class="anchor" href="#discarding" aria-label="Link to Discarding results">#</a></h3>
-<p>An expression statement drops its result at statement exit. <code>_ = expression</code> explicitly discards then; <code>let _ = expression</code> retains the result until scope exit. This distinction matters for resource cleanup.</p>
-<p>Discarding a <code>Result</code> or a value marked <code>@must_use</code> warns with W0001. <code>@must_use</code> takes no arguments and applies to functions, structs, and enums. Discarding an <code>Optional</code> does not warn. Unused bindings, never-mutated <code>var</code> bindings, and unreachable statements have separate warnings.</p>
+<ul>
+<li><code>_ = expr</code> drops the result right away (at the end of the statement); <code>let _ = expr</code> keeps it alive until the end of the block.</li>
+<li>Ignoring a <code>Result</code> or any <code>@must_use</code> value warns with <code>W0001</code>. Ignoring an <code>Optional</code> does not warn.</li>
+</ul>
 </section>
 </section>
 <section id="operators" class="level2">
@@ -869,10 +894,10 @@ izmir = sarajevo</code></pre>
 </tr>
 </tbody>
 </table></div>
-<p>Assignment is a statement. Compound forms include arithmetic, bitwise, shift, and wrapping assignments. Boolean operators require <code>Bool</code>; they do not perform integer truth conversion. <code>&amp;&amp;</code>, <code>||</code>, and <code>??</code> evaluate their right side only when needed. Call arguments, aggregate elements, and range bounds evaluate left to right.</p>
+<p>Assignment is a statement (not an expression). Boolean operators require <code>Bool</code>—integers don't auto-convert. <code>&amp;&amp;</code>, <code>||</code>, and <code>??</code> short-circuit; call arguments and array/tuple items evaluate left to right.</p>
 <section id="operator-protocols" class="level3">
 <h3>Operators on user types<a class="anchor" href="#operator-protocols" aria-label="Link to Operators on user types">#</a></h3>
-<p>Operator spelling and precedence are fixed. User types implement the corresponding <code>core</code> protocol; there is no general overload search or declaration of new operators.</p>
+<p>You can't invent new operators or change precedence, but structs and enums can support built-in operators by conforming to the matching <code>core</code> protocol:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -923,7 +948,7 @@ izmir = sarajevo</code></pre>
 </tr>
 </tbody>
 </table></div>
-<p>Ordinary binary operands have the same type and are borrowed. Scalar multiplication and division use <code>MultiplyScalar</code> and <code>DivideScalar</code> with one associated <code>Scalar</code> type; scalar multiplication also permits <code>scalar * value</code>. Numeric literals can take that scalar type. <code>@</code> is reserved for the SIMD matrix/vector product.</p>
+<p>Binary operators take two borrowed operands of the same type. For vector/scalar math, use <code>MultiplyScalar</code> and <code>DivideScalar</code> (with an associated <code>Scalar</code> type). <code>@</code> is reserved for SIMD matrix/vector products.</p>
 <p><strong>Complete program · vektor.yugo</strong></p>
 <pre tabindex="0" id="example-operators" class="yugo complete"><code><span class="kw">import</span> core
 
@@ -940,18 +965,17 @@ izmir = sarajevo</code></pre>
     <span class="kw">let</span> mostar = Vektor(x: <span class="num">60</span>, y: <span class="num">1</span>) + Vektor(x: <span class="num">7</span>, y: -<span class="num">1</span>)
     assert(mostar == Vektor(x: <span class="num">67</span>, y: <span class="num">0</span>))
 }</code></pre>
-<p>Bitwise, shift, and wrapping operators remain integer operations. Boolean operators, fallback, and ranges cannot be implemented by user protocols. User-defined operators are unavailable in constant evaluation and unsupported in verified functions.</p>
+<p>Bitwise, shift, wrapping, boolean, <code>??</code>, and range operators cannot be overloaded for custom types. Custom operators are also not available in <code>const</code> evaluation or <code>@verify</code> functions.</p>
 </section>
 </section>
 <section id="functions" class="level2">
 <h2>Functions<a class="anchor" href="#functions" aria-label="Link to Functions">#</a></h2>
-<p>A declaration uses <code>func</code>, explicit parameter types, an optional result type after <code>-&gt;</code>, and a body. Ordinary functions returning a value require <code>return</code>; the last expression is not an implicit return.</p>
+<p>Functions require explicit parameter types and an explicit <code>return</code> statement when returning a value. Parameters are labeled at the call site by default—prefix with <code>_</code> to omit the label, or give a separate external label (<code>func primes(below limit: Int)</code> → <code>primes(below: 67)</code>).</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> belgrade_sum(_ first: Int, amount: Int) -&gt; Int {
     <span class="kw">return</span> first + amount
 }
 
 <span class="kw">let</span> belgrade = belgrade_sum(<span class="num">60</span>, amount: <span class="num">7</span>)</code></pre>
-<p>Parameters have a call-site label by default. <code>_</code> removes that label, and a separate external name replaces it: <code>func primes(below limit: Int)</code> is called as <code>primes(below: 67)</code>. Arguments follow declaration order. Missing, duplicate, and out-of-order arguments are errors.</p>
 <section id="default-arguments" class="level3">
 <h3>Default arguments<a class="anchor" href="#default-arguments" aria-label="Link to Default arguments">#</a></h3>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> ankara_total(_ base: Int, bonus: Int = <span class="num">7</span>, scale: Int = <span class="num">1</span>) -&gt; Int {
@@ -960,14 +984,17 @@ izmir = sarajevo</code></pre>
 
 <span class="kw">let</span> ankara = ankara_total(<span class="num">60</span>)
 <span class="kw">let</span> izmir = ankara_total(<span class="num">0</span>, scale: <span class="num">0</span>)</code></pre>
-<p>Defaults are closed compile-time constants evaluated in the declaration’s context. Labeled defaulted parameters can be skipped while preserving order. Unlabeled defaults can be omitted only at the end. Defaults are not allowed on <code>inout</code> parameters, protocol requirements, specification/proof functions, or attribute parameters; their types cannot mention generic parameters or <code>Self</code>.</p>
-<p>The empty Optional case is permitted even for a concrete payload that is not constant-capable, such as <code>Unique&lt;Node&gt;? = nil</code>. Each use constructs a fresh empty optional without allocation. Function values do not carry defaults.</p>
+<ul>
+<li>Default values must be compile-time constants (or <code>nil</code> for any concrete <code>Optional</code>, even non-const payloads like <code>Unique&lt;Node&gt;? = nil</code>).</li>
+<li>Labeled defaults can be skipped in any position while keeping argument order; unlabeled defaults can only be omitted from the end.</li>
+<li>Not allowed on <code>inout</code> parameters, protocol requirements, generic-dependent types, or function-pointer types.</li>
+</ul>
 </section>
 <section id="function-values" class="level3">
 <h3>Function values<a class="anchor" href="#function-values" aria-label="Link to Function values">#</a></h3>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> ankara_operation: (Int, Int) -&gt; Int = belgrade_sum
 <span class="kw">let</span> ankara_answer = ankara_operation(<span class="num">60</span>, <span class="num">7</span>)</code></pre>
-<p>Named functions, fully applied generic functions such as <code>identity&lt;Int&gt;</code>, and static methods can form thin function pointers. Calls through these values are unlabeled. Function signatures preserve parameter conventions, result dependencies, effects, and safety. There is no implicit conversion between safe and <code>unsafe (Int) -&gt; Int</code> function types.</p>
+<p>Named functions, static methods, and instantiated generics (like <code>identity&lt;Int&gt;</code>) can be passed as function pointers. Calls through a function pointer omit argument labels. Parameter modes, effects, return dependencies, and <code>unsafe</code> are part of the type.</p>
 </section>
 <section id="parameter-modes" class="level3">
 <h3>Parameter modes<a class="anchor" href="#parameter-modes" aria-label="Link to Parameter modes">#</a></h3>
@@ -981,39 +1008,38 @@ izmir = sarajevo</code></pre>
 <tr>
 <th scope="col" style="text-align: left;">Declaration</th>
 <th scope="col" style="text-align: left;">Call argument</th>
-<th scope="col" style="text-align: left;">Contract</th>
+<th scope="col" style="text-align: left;">What it means</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>_ value: T</code></td>
 <td style="text-align: left;"><code>value</code> or <code>consume value</code></td>
-<td style="text-align: left;">Owned input; copying requires <code>Copyable</code>.</td>
+<td style="text-align: left;">Takes ownership (copies if <code>Copyable</code>; requires <code>consume</code> for stored noncopyable variables).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>_ value: borrowing T</code></td>
 <td style="text-align: left;"><code>value</code></td>
-<td style="text-align: left;">Read access to caller storage; the callee does not own it.</td>
+<td style="text-align: left;">Read-only borrow; caller keeps ownership.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>_ value: inout T</code></td>
 <td style="text-align: left;"><code>&amp;value</code></td>
-<td style="text-align: left;">Exclusive mutable access to initialized storage.</td>
+<td style="text-align: left;">Exclusive mutable borrow of an initialized value.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>_ value: out T</code></td>
 <td style="text-align: left;"><code>out value</code></td>
-<td style="text-align: left;">Initially empty storage to be filled by the callee.</td>
+<td style="text-align: left;">Uninitialized storage that the callee fills in place.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Fresh construction and function results transfer directly. Stored noncopyable inputs require <code>consume</code>. A computed value passed to a borrowing parameter is held in a temporary according to the ordinary borrowed-temporary lifetime rules.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> mostar_increment(_ value: <span class="kw">inout</span> Int) { value += <span class="num">1</span> }
 <span class="kw">func</span> nis_inspect(_ value: <span class="kw">borrowing</span> Int) { print(value) }</code></pre>
 </section>
 <section id="out-parameters" class="level3">
 <h3>Out parameters and initialization<a class="anchor" href="#out-parameters" aria-label="Link to Out parameters and initialization">#</a></h3>
-<p>An <code>out</code> parameter allows construction in its final storage. A record or tuple can be initialized field by field, including <code>let</code> fields exactly once. Reading a field requires that field to be initialized on every path; using the whole value requires all fields.</p>
+<p><code>out</code> lets a function construct a value directly into the caller's storage (useful for large or immovable structs). You can assign fields one by one, including <code>let</code> fields.</p>
 <p><strong>Complete program · out.yugo</strong></p>
 <pre tabindex="0" id="example-out" class="yugo complete"><code><span class="kw">struct</span> Mostar {
     <span class="kw">let</span> height: Int
@@ -1030,13 +1056,15 @@ izmir = sarajevo</code></pre>
     mostar_build(<span class="kw">out</span> mostar)
     assert(mostar.height + mostar.towers == <span class="num">67</span>)
 }</code></pre>
-<p>A function returning <code>Result</code> succeeds on <code>.ok</code>; other functions succeed on every normal return. Every success path must initialize every field. A failure return, including propagation with <code>?</code>, destroys initialized fields in reverse field order and leaves the storage empty. The unfinished outer type’s destructor does not run.</p>
-<p>For a fallible call, initialization is established when success is tested on that call itself: with <code>?</code>, an <code>.ok</code> switch arm, an <code>.ok</code> condition, or direct return. Storing the result and testing it later does not prove the output initialized. Out storage cannot be consumed or explicitly dropped by the callee. Out parameters are not supported in dynamic protocol requirements, <code>@verify</code> functions, or GPU code.</p>
+<ul>
+<li><strong>Every success path must fill all fields.</strong> On a <code>Result.err</code> return (including <code>?</code>), any already-assigned fields are automatically cleaned up in reverse order and the caller's variable stays uninitialized.</li>
+<li><strong>Check fallible calls immediately:</strong> For a <code>Result</code>-returning <code>out</code> call, handle success directly with <code>?</code>, <code>switch</code>, or <code>if case .ok</code> so the compiler knows the variable is initialized.</li>
+</ul>
 </section>
 </section>
 <section id="closures" class="level2">
 <h2>Closures<a class="anchor" href="#closures" aria-label="Link to Closures">#</a></h2>
-<p>A closure has an explicit capture list, including <code>[]</code> when empty. Every literal has a distinct inline environment type. Creating the environment does not itself allocate. Capture initializers run once, left to right.</p>
+<p>Closures live inline (no automatic heap allocation) and always list what they capture in <code>[...]</code>—use <code>[]</code> when capturing nothing. Outer locals are never captured implicitly.</p>
 <p><strong>Complete program · closure.yugo</strong></p>
 <pre tabindex="0" id="example-closure" class="yugo complete"><code><span class="kw">func</span> main() {
     <span class="kw">let</span> belgrade_closure = { [offset = <span class="num">60</span>] (nis: Int) -&gt; Int <span class="kw">in</span>
@@ -1060,51 +1088,52 @@ izmir = sarajevo</code></pre>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>[nis]</code></td>
-<td style="text-align: left;">Copy the value into the environment.</td>
+<td style="text-align: left;">Copy into the closure.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>[var nis]</code></td>
-<td style="text-align: left;">Copy it into a replaceable capture binding.</td>
+<td style="text-align: left;">Copy into a mutable capture.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>[consume nis]</code></td>
-<td style="text-align: left;">Transfer the value into the environment.</td>
+<td style="text-align: left;">Move ownership into the closure.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>[borrow nis]</code></td>
-<td style="text-align: left;">Capture a <code>Ref</code> to the value.</td>
+<td style="text-align: left;">Borrow read-only (<code>Ref</code>); makes the closure scoped.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>[inout nis]</code></td>
-<td style="text-align: left;">Capture a <code>MutRef</code> to the value.</td>
+<td style="text-align: left;">Borrow exclusively (<code>MutRef</code>); makes the closure scoped.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>[name = expression]</code></td>
-<td style="text-align: left;">Name an explicitly initialized capture.</td>
+<td style="text-align: left;"><code>[name = expr]</code></td>
+<td style="text-align: left;">Capture a computed value under a new name.</td>
 </tr>
 </tbody>
 </table></div>
-<p>An outer local must be captured before the body can use it. Captures are private environment bindings. A read-only closure calls on stable storage; a <code>mutating</code> closure requires mutable storage; a <code>consuming</code> closure transfers its environment through <code>(consume callback)(arguments)</code>. Copying a Copyable closure copies its state, retaining any shared handles; it creates no shared mutable box.</p>
+<p>Closures default to read-only. Mark a closure <code>mutating</code> to modify its captures, or <code>consuming</code> for a one-shot closure called with <code>(consume cb)(args)</code>.</p>
 <section id="trailing-closures" class="level3">
 <h3>Contextual and trailing closures<a class="anchor" href="#trailing-closures" aria-label="Link to Contextual and trailing closures">#</a></h3>
-<p>An expected function-pointer type or a callable generic bound can supply parameter types, result type, and invocation mode. A one-expression closure body returns its expression. Without a result context, a closure infers from that expression or its returns; a body returning no value has result <code>()</code>.</p>
+<p>When the expected signature is known, you can omit parameter/return types, and a single-expression body returns implicitly. A closure on the same line after a call acts as its final argument (trailing closure):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> nis_add: (Int) -&gt; Int = { [] nis <span class="kw">in</span> nis + <span class="num">7</span> }
 core.sort(core.write_span(&amp;heights)) { [] nis, mostar <span class="kw">in</span> nis &lt; mostar }</code></pre>
-<p>One closure on the same line after a call’s parentheses is its last argument. A call taking only a closure may omit the parentheses. In conditions where a body block follows, parenthesize a call with a trailing closure to remove ambiguity. A closure literal can be passed directly to an <code>inout</code> callback parameter without <code>&amp;</code>.</p>
-<p>The built-in bounds <code>Call&lt;Signature&gt;</code>, <code>CallMut&lt;Signature&gt;</code>, and <code>CallOnce&lt;Signature&gt;</code> describe read-only, mutable, and one-shot invocation. A repeatable callback may satisfy a stronger caller’s one-shot requirement when its result contract permits it. <code>?Owned</code> allows scoped callbacks in a compatible bound. A borrowed capture makes the environment scoped; it cannot be placed in heap or global storage.</p>
-<p>An empty read-only literal can become a thin pointer in an explicitly typed pointer context. An existing closure value does not implicitly convert. Explicit erased callback interfaces use <code>any Call</code>, <code>any CallMut</code>, or <code>any CallOnce</code> through supported reference and owner wrappers.</p>
+<ul>
+<li><strong>Generic callback bounds:</strong> Use <code>Call&lt;Sig&gt;</code> (read-only), <code>CallMut&lt;Sig&gt;</code> (mutable), or <code>CallOnce&lt;Sig&gt;</code> (one-shot). Add <code>?Owned</code> to also accept closures with borrowed captures.</li>
+<li><strong>Function pointers &amp; dynamic callbacks:</strong> A non-capturing closure literal (<code>[]</code>) converts directly to a function pointer when expected. For type-erased callbacks, use <code>any Call</code>, <code>any CallMut</code>, or <code>any CallOnce</code> behind a reference or heap owner.</li>
+</ul>
 </section>
 </section>
 <section id="control-flow" class="level2">
 <h2>Control flow<a class="anchor" href="#control-flow" aria-label="Link to Control flow">#</a></h2>
 <section id="if-guard" class="level3">
 <h3>If and guard<a class="anchor" href="#if-guard" aria-label="Link to If and guard">#</a></h3>
-<p><code>if</code>, <code>while</code>, and <code>guard</code> accept a comma-separated condition list. Each condition is a Boolean expression, an Optional binding, or a pattern test. Later conditions see earlier bindings; the failure branch does not.</p>
+<p><code>if</code>, <code>while</code>, and <code>guard</code> accept comma-separated conditions mixing booleans, <code>let</code> optional unwraps, and <code>case</code> patterns. Later conditions can use earlier bindings.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> izmir_required(_ value: Int?) -&gt; Int {
     <span class="kw">guard</span> <span class="kw">let</span> izmir = value, izmir &gt; <span class="num">0</span> <span class="kw">else</span> { <span class="kw">return</span> <span class="num">0</span> }
     <span class="kw">return</span> izmir
 }</code></pre>
-<p><code>guard</code> bindings remain visible for the rest of the enclosing block. Its <code>else</code> must leave with <code>return</code>, <code>break</code>, <code>continue</code>, or a trap. <code>if</code> bindings live in the selected branch; <code>while</code> bindings are fresh each iteration. <code>if let nis</code> abbreviates <code>if let nis = nis</code>; the shorthand does not implicitly borrow or consume a resource.</p>
+<p><code>guard</code> keeps its bindings in scope for the rest of the block, and its <code>else</code> branch must exit (<code>return</code>, <code>break</code>, <code>continue</code>, or trap). <code>if let nis</code> is shorthand for <code>if let nis = nis</code>.</p>
 </section>
 <section id="loops" class="level3">
 <h3>While and for<a class="anchor" href="#loops" aria-label="Link to While and for">#</a></h3>
@@ -1112,7 +1141,7 @@ core.sort(core.write_span(&amp;heights)) { [] nis, mostar <span class="kw">in</s
 <span class="kw">while</span> mostar &lt; <span class="num">60</span> { mostar += <span class="num">1</span> }
 <span class="kw">for</span> nis <span class="kw">in</span> <span class="num">0</span>..&lt;<span class="num">7</span> { mostar += <span class="num">1</span> }
 assert(mostar == <span class="num">67</span>)</code></pre>
-<p><code>..&lt;</code> excludes the upper bound; <code>...</code> includes it. Bounds are evaluated once, left to right. Integer ranges can also be stored as <code>core.Range&lt;T&gt;</code> and <code>core.ClosedRange&lt;T&gt;</code> values with <code>import core</code>.</p>
+<p><code>0..&lt;7</code> excludes 7; <code>0...7</code> includes 7. Label outer loops as <code>belgrade: for ...</code> and exit or advance them with <code>break belgrade</code> / <code>continue belgrade</code>.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -1120,46 +1149,44 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 </colgroup>
 <thead>
 <tr>
-<th scope="col" style="text-align: left;">Loop source</th>
-<th scope="col" style="text-align: left;">Element binding</th>
+<th scope="col" style="text-align: left;">Loop form</th>
+<th scope="col" style="text-align: left;">What you get</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>for value in collection</code></td>
-<td style="text-align: left;">A copy of each Copyable element.</td>
+<td style="text-align: left;">A copy of each <code>Copyable</code> element.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>for value in borrow collection</code></td>
-<td style="text-align: left;">A read-only element view.</td>
+<td style="text-align: left;">A read-only reference to each element.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>for value in inout collection</code></td>
-<td style="text-align: left;">An exclusive mutable element view.</td>
+<td style="text-align: left;">A mutable reference to each element.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>for value in consume collection</code></td>
-<td style="text-align: left;">An owned element transferred from the source.</td>
+<td style="text-align: left;">Ownership of each element (moves out of the collection).</td>
 </tr>
 </tbody>
 </table></div>
-<p>Headers can use names, <code>_</code>, tuples, and supported structural patterns, with optional <code>let</code> or <code>var</code>. <code>for var value in collection</code> mutates the local copy, not the collection. Changing a runtime range variable does not alter range progress.</p>
-<p>A label precedes a loop: <code>belgrade: for ...</code>. <code>break belgrade</code> exits it and <code>continue belgrade</code> advances it. Labels must name enclosing loops in the same function and cannot be duplicated by a nested loop. Exiting scopes performs their normal cleanup.</p>
 </section>
 <section id="conditional-values" class="level3">
 <h3>Conditional values<a class="anchor" href="#conditional-values" aria-label="Link to Conditional values">#</a></h3>
-<p><code>if</code> and <code>switch</code> can produce values in initializers, returns, arguments, and other expression positions.</p>
+<p><code>if</code> and <code>switch</code> can return a value directly (Yugo has no <code>? :</code> ternary operator):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> mostar = <span class="kw">if</span> ready { <span class="num">67</span> } <span class="kw">else</span> { <span class="num">0</span> }
 <span class="kw">let</span> ankara = <span class="kw">switch</span> direction {
 <span class="kw">case</span> .east: <span class="num">60</span>
 <span class="kw">case</span> .west: <span class="num">7</span>
 }</code></pre>
-<p>Each branch holds exactly one expression or one terminating statement. An <code>if</code> value requires <code>else</code>, and a <code>switch</code> value must be exhaustive. Value-producing branches have the same type, supplied by context or the first value branch. Multi-statement value branches, loop values, and <code>condition ? a : b</code> are unsupported. A leading <code>if</code> or <code>switch</code> in statement position remains a statement; parentheses select expression use there.</p>
+<p>Each branch must be a single expression (or exit via <code>return</code>/<code>break</code>/trap), and all branches must agree on one type. Value <code>if</code> requires an <code>else</code>, and value <code>switch</code> must be exhaustive.</p>
 </section>
 </section>
 <section id="patterns" class="level2">
 <h2>Patterns and switch<a class="anchor" href="#patterns" aria-label="Link to Patterns and switch">#</a></h2>
-<p><code>switch</code> tests its subject against arms in order. Cases never fall through. A switch without <code>default</code> must cover every possible value. Already-covered cases are errors; diagnostics can show an example missing case.</p>
+<p><code>switch</code> checks arms top-to-bottom, never falls through, and must be exhaustive (the compiler shows an example missing case if you forget one). Unreachable arms are errors.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -1182,7 +1209,7 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 </tr>
 <tr>
 <td style="text-align: left;"><code>67</code>, <code>true</code>, <code>'a'</code>, <code>b'A'</code>, <code>"Izmir"</code></td>
-<td style="text-align: left;">An equal value of the appropriate type.</td>
+<td style="text-align: left;">An equal literal (or named scalar constant).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>1...9</code>, <code>0..&lt;10</code>, <code>'a'...'z'</code></td>
@@ -1190,7 +1217,7 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 </tr>
 <tr>
 <td style="text-align: left;"><code>.none</code>, <code>.some(let nis)</code></td>
-<td style="text-align: left;">An enum case with its nested payload patterns.</td>
+<td style="text-align: left;">An enum case and its payload.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>(p, q)</code></td>
@@ -1198,7 +1225,7 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 </tr>
 <tr>
 <td style="text-align: left;"><code>Point(x: p, y: q)</code></td>
-<td style="text-align: left;">A struct by labeled fields.</td>
+<td style="text-align: left;">A struct by field label (add <code>...</code> to skip remaining fields).</td>
 </tr>
 </tbody>
 </table></div>
@@ -1219,17 +1246,21 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 <span class="kw">func</span> main() {
     assert(sarajevo_read(.reading(<span class="num">67</span>)) == <span class="num">67</span>)
 }</code></pre>
-<p>A <code>where</code> guard runs after matching; if false, matching continues. Comma-separated alternatives in one arm must bind the same names with the same types. Struct patterns name every field or end with <code>...</code> to ignore remaining fields. Field labels may be reordered; visibility still applies. Enum payload patterns can be wholly positional or wholly labeled, never mixed.</p>
-<p><code>if case</code>, <code>while case</code>, and <code>guard case</code> use the same patterns. Ordinary declarations and loop headers require structural patterns that cannot fail. A named integer, character, or Boolean constant can be a value pattern; another bare name requires <code>let</code> to bind it.</p>
+<p>Use <code>where</code> for extra guards, commas to combine alternatives in one arm (they must bind the same names and types), and <code>if case</code> / <code>while case</code> / <code>guard case</code> for single-pattern checks.</p>
 <section id="pattern-ownership" class="level3">
 <h3>Pattern ownership<a class="anchor" href="#pattern-ownership" aria-label="Link to Pattern ownership">#</a></h3>
-<p>Matching reads tags and Copyable leaves without moving until an arm is chosen. For a stored noncopyable subject, explicitly choose <code>consume subject</code>, <code>borrow subject</code>, or <code>inout subject</code>. An owned chosen arm owns its bound parts; a borrowed subject produces <code>Ref</code> or <code>MutRef</code> payload views. Immutable fields still yield read-only views.</p>
-<p>An owned arm with a <code>where</code> guard needs Copyable bindings; borrow the subject to guard on a noncopyable payload. A destructor-bearing struct stays intact: extracting noncopyable fields through it is prohibited, so bind borrowed field views instead. These ownership rules remain mandatory when borrow checking is disabled.</p>
+<p>When switching on a stored noncopyable value, choose how to access it explicitly:</p>
+<ul>
+<li><code>switch consume x</code> moves ownership into the matching arm.</li>
+<li><code>switch borrow x</code> binds read-only <code>Ref</code> views of payloads (also use this when you need a <code>where</code> guard on a noncopyable payload).</li>
+<li><code>switch inout x</code> binds mutable <code>MutRef</code> views (immutable <code>let</code> fields stay read-only).</li>
+</ul>
+<p>You cannot move noncopyable fields out of a struct that has a <code>deinit</code> destructor; borrow its fields instead.</p>
 </section>
 </section>
 <section id="structs" class="level2">
 <h2>Structs and methods<a class="anchor" href="#structs" aria-label="Link to Structs and methods">#</a></h2>
-<p>A struct contains stored fields and methods. The memberwise constructor takes field labels in declaration order. Methods borrow <code>self</code>; <code>mutating func</code> receives exclusive access; <code>consuming func</code> takes ownership. A stored noncopyable receiver calls a consuming method as <code>(consume value).method()</code>.</p>
+<p>Structs hold named fields and methods, and come with an automatic memberwise constructor. Methods borrow <code>self</code> read-only by default; use <code>mutating func</code> to modify fields, or <code>consuming func</code> to take ownership (called on a stored noncopyable value as <code>(consume v).method()</code>).</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">struct</span> Mostar {
     <span class="kw">var</span> height: Int
     <span class="kw">let</span> towers: Int = <span class="num">7</span>
@@ -1243,19 +1274,18 @@ assert(mostar == <span class="num">67</span>)</code></pre>
 
 <span class="kw">var</span> mostar = Mostar(height: <span class="num">60</span>)
 assert(mostar.total() == <span class="num">67</span>)</code></pre>
-<p><code>let</code> fields cannot be assigned after construction. Writing <code>var</code> fields through a value requires mutable owning storage. Static methods have no receiver. <code>Self</code> denotes the enclosing type with its current generic arguments.</p>
+<p><code>let</code> fields are immutable after construction; <code>var</code> fields require a mutable owner to modify. Inside a struct, <code>Self</code> refers to the enclosing type. Custom <code>init</code> blocks aren't used—write a static factory function or an <code>out</code> helper instead.</p>
 <section id="field-defaults" class="level3">
 <h3>Field defaults<a class="anchor" href="#field-defaults" aria-label="Link to Field defaults">#</a></h3>
-<p>A field default needs an explicit field type and a closed compile-time value. Explicit arguments override defaults; omitted fields must have defaults. Supplied arguments retain declaration order and evaluate left to right. Defaults cannot refer to <code>self</code>, sibling fields, caller locals, runtime storage, or effects. A generic struct can default a concrete field, but the default’s type and value cannot depend on its generic parameters.</p>
-<p>An empty concrete Optional is permitted even when its payload cannot be a constant. Defaults do not bypass private field access or fill reflection builders automatically. Union fields and enum payloads have no defaults. Custom constructor bodies are not implemented; use a static factory or an out parameter.</p>
+<p>Fields can have compile-time constant defaults (plus <code>nil</code> for concrete <code>Optional</code>s). Omitted fields take their default; supplied arguments stay in declaration order. Defaults cannot depend on generic parameters, <code>self</code>, or sibling fields, and don't bypass <code>private</code> field visibility.</p>
 </section>
 <section id="nested-types" class="level3">
 <h3>Nested types<a class="anchor" href="#nested-types" aria-label="Link to Nested types">#</a></h3>
-<p>Nongeneric structs and enums can contain nested structs and enums. Inside the enclosing type, the inner type has its short name; elsewhere use <code>Grad.Ulica</code>. It receives no implicit access to an enclosing instance. Private access remains file-private. Generic enclosing types and protocol nesting are unsupported.</p>
+<p>Non-generic structs and enums can nest other structs and enums (refer to them externally as <code>Grad.Ulica</code>). Nested types are just scoped names—they don't implicitly capture an outer instance.</p>
 </section>
 <section id="extensions" class="level3">
 <h3>Extensions<a class="anchor" href="#extensions" aria-label="Link to Extensions">#</a></h3>
-<p>An extension adds methods or conformances to a struct or enum declared in the same module. It may be in another file of that module; it names the type without generic arguments, and those parameters are in scope.</p>
+<p>Use <code>extension</code> to add methods or protocol conformances to a struct or enum in the same module (including conditional conformances with <code>where</code>):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">import</span> core
 
 <span class="kw">struct</span> Kutija&lt;T&gt; { <span class="kw">let</span> value: T }
@@ -1265,12 +1295,12 @@ extension Kutija <span class="kw">where</span> T: core.Numeric &amp; Copyable {
 }
 
 extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable {}</code></pre>
-<p>Extensions follow their own file’s imports and visibility. They do not gain access to another file’s private members. Stored fields, enum cases, nested types, and <code>deinit</code> belong in the original declaration. Each type can declare at most one conformance per protocol across its declaration and extensions. Built-in types, aliases, protocols, and types from other modules cannot be extended.</p>
+<p>Extensions cannot add stored fields, enum cases, or <code>deinit</code>, and cannot extend built-in types or types from other modules.</p>
 </section>
 </section>
 <section id="enums" class="level2">
 <h2>Enums<a class="anchor" href="#enums" aria-label="Link to Enums">#</a></h2>
-<p>Enums define named alternatives with optional payloads. Payloads are either all positional or all labeled. Construction uses <code>Type.case(...)</code>, or <code>.case(...)</code> when context supplies the enum type.</p>
+<p>Enums define tagged variants, optionally carrying positional or labeled data. When the enum type is known from context, write <code>.case(...)</code> for short.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">enum</span> BalkanShape {
     <span class="kw">case</span> absent
     <span class="kw">case</span> point(Int, Int)
@@ -1278,10 +1308,10 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
 }
 
 <span class="kw">let</span> mostar = BalkanShape.rectangle(width: <span class="num">60</span>, height: <span class="num">7</span>)</code></pre>
-<p>Construction requires payload labels in declaration order. A labeled pattern may reorder payloads. Every payload must be present in a pattern, using <code>_</code> for ignored ones. Enums can contain methods and participate in structural ownership and protocol conformance.</p>
+<p>Enums can have methods and conform to protocols. When constructing, pass labeled payloads in declaration order; when pattern-matching, labels can be in any order.</p>
 <section id="raw-enums" class="level3">
 <h3>Raw values<a class="anchor" href="#raw-enums" aria-label="Link to Raw values">#</a></h3>
-<p>A nongeneric enum without payloads may name an integer, <code>Char</code>, or <code>StaticString</code> raw type first in its conformance list. Integer values default to zero, then the previous value plus one. String values default to the case name. Character raw values must be explicit. Values must be distinct and fit the raw type.</p>
+<p>A non-generic, payload-free enum can assign an integer, <code>Char</code>, or <code>StaticString</code> raw value to each case. Integer values auto-increment from <code>0</code>; strings default to the case name; <code>Char</code> values must be explicit.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">enum</span> Grad: u8 {
     <span class="kw">case</span> belgrade = <span class="num">1</span>
     <span class="kw">case</span> istanbul
@@ -1290,22 +1320,23 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
 
 <span class="kw">let</span> istanbul = Grad.from_raw_value(<span class="num">2</span>) <span class="com">// Grad?</span>
 <span class="kw">let</span> balkan_cities = Grad.all_cases() <span class="com">// [Grad; 3]</span></code></pre>
-<p><code>raw_value()</code> returns a case’s raw value. <code>from_raw_value(_:)</code> returns an Optional, and <code>all_cases()</code> returns a fixed array in declaration order. The latter two are constant-capable except for StaticString raw-value lookup. A raw-value enum does not by itself promise that raw value as its memory representation; use an explicit integer <code>@repr</code> for that contract.</p>
+<p>Raw enums get <code>raw_value()</code>, <code>from_raw_value(_:)</code> (returns <code>Optional</code>), and <code>all_cases()</code>. To guarantee the in-memory layout matches a specific integer size, add <code>@repr(u8)</code> (etc.).</p>
 </section>
 </section>
 <section id="tuples" class="level2">
 <h2>Tuples<a class="anchor" href="#tuples" aria-label="Link to Tuples">#</a></h2>
-<p>Tuple values use <code>(value, value)</code> and types use <code>(Int, Bool)</code>. Members are numbered <code>.0</code>, <code>.1</code>, and so on. <code>(T)</code> groups a type; <code>(T,)</code>, also written <code>Tuple&lt;T&gt;</code>, is a singleton tuple. The corresponding singleton value is <code>(value,)</code>. <code>()</code> is the empty tuple.</p>
-<p>Tuples copy, move, and clean up structurally. They conform to <code>core.Equatable</code>, <code>Hashable</code>, <code>Comparable</code>, and <code>Format</code> when all elements do. Comparison is lexicographic; formatting uses tuple notation. Other user protocols do not apply to tuples.</p>
+<p>Tuples group values inline—for example <code>(Int, Bool)</code>, accessed with <code>.0</code>, <code>.1</code>, etc. Use <code>()</code> for the empty tuple and <code>(value,)</code> (type <code>(T,)</code>) for a 1-element tuple. Tuples automatically support <code>Equatable</code>, <code>Hashable</code>, <code>Comparable</code> (lexicographic), and <code>Format</code> whenever all their elements do.</p>
 </section>
 <section id="arrays" class="level2">
 <h2>Arrays, spans, and subscripts<a class="anchor" href="#arrays" aria-label="Link to Arrays, spans, and subscripts">#</a></h2>
-<p>Fixed arrays have type <code>[T; count]</code>. The count is a nonnegative compile-time integer expression, a generic size parameter, or supported size arithmetic. Array literals use <code>[a, b, c]</code>; repetition uses <code>[value; count]</code>.</p>
+<p>Fixed-size arrays have type <code>[T; count]</code>, where <code>count</code> is known at compile time. All built-in array and span indexing is bounds-checked in both debug and release builds.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> sarajevo = [<span class="num">60</span>, <span class="num">7</span>]
 <span class="kw">let</span> izmir: [u8; <span class="num">4</span>] = [<span class="num">0</span>; <span class="num">4</span>]
 <span class="kw">let</span> mostar = sarajevo[<span class="num">0</span>] + sarajevo[<span class="num">1</span>]</code></pre>
-<p>Repetition evaluates its seed exactly once, even when the count is zero. The seed must be Copyable, including for zero or one element. Each element receives a structural copy, retaining shared handles rather than cloning their payloads. Runtime repetition counts are unsupported.</p>
-<p>Built-in array and span indexing is bounds-checked in every profile. <code>ReadSpan&lt;T&gt;</code> is a Copyable read-only view; <code>WriteSpan&lt;T&gt;</code> is an exclusive noncopyable view. They store a descriptor rather than owning elements. Use <code>.count</code> and <code>[index]</code> on spans. <code>core.read_span(array)</code> and <code>core.write_span(&amp;array)</code> create views of fixed arrays.</p>
+<ul>
+<li><strong>Repetition:</strong> <code>[value; count]</code> evaluates <code>value</code> once and copies it (requires <code>Copyable</code>).</li>
+<li><strong>Spans:</strong> <code>ReadSpan&lt;T&gt;</code> (read-only, copyable) and <code>WriteSpan&lt;T&gt;</code> (mutable, noncopyable) are borrowed views over contiguous memory with <code>.count</code> and <code>[i]</code>. Create them from fixed arrays with <code>core.read_span(arr)</code> and <code>core.write_span(&amp;arr)</code>.</li>
+</ul>
 <section id="slices" class="level3">
 <h3>Slices<a class="anchor" href="#slices" aria-label="Link to Slices">#</a></h3>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
@@ -1342,27 +1373,31 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
 </tr>
 <tr>
 <td style="text-align: left;"><code>inout values[1..&lt;4]</code></td>
-<td style="text-align: left;">An exclusive writable view of the selected range.</td>
+<td style="text-align: left;">Mutable view of the range.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Slicing a named array or span allocates nothing. Bounds are <code>Int</code>; an inverted or out-of-range slice traps in every profile. Bind a temporary before slicing it. A writable slice keeps an exclusive borrow of its source. <code>core.split_write(consume view, at: index)</code> creates two checked disjoint views; <code>core.read_only(consume view)</code> gives up exclusive access for a read-only descriptor.</p>
+<p>Slicing borrows without allocating, and traps on out-of-range bounds. Use <code>core.split_write(consume span, at: i)</code> to split one mutable span into two disjoint halves, or <code>core.read_only(consume span)</code> to downgrade it to read-only.</p>
 </section>
 <section id="collection-subscripts" class="level3">
 <h3>Collection subscripts<a class="anchor" href="#collection-subscripts" aria-label="Link to Collection subscripts">#</a></h3>
-<p>On a <code>core.IndexedCollection</code>, <code>collection[i]</code> accesses through <code>at(i)</code>. Mutable operations require <code>core.MutableIndexedCollection</code> and use <code>at_mut(i)</code>. Reading copies a Copyable element; <code>borrow collection[i]</code> is a reference. <code>core.Buffer</code> and <code>core.Deque</code> support mutation; <code>core.Array</code> shares read-only storage.</p>
-<p>Contiguous collections support range slicing through <code>span()</code> and <code>mutable_span()</code>. A subscript write evaluates indices and the right side before beginning collection access, so <code>buffer[i] = buffer[j]</code> works. Two exclusive accesses in one call can overlap; use <code>core.swap_at(buffer.mutable_span(), i, j)</code> to exchange elements.</p>
-<p>Keyed collections use <code>at_key</code>. A missing key traps on <code>map[key]</code>; <code>map.get(key)</code> returns an Optional. <code>map[key] = value</code> inserts or replaces, while an in-place change requires an existing key. Several indices form a tuple key: <code>grid[i, j]</code> means <code>grid[(i, j)]</code>.</p>
+<ul>
+<li><strong>Indexed collections</strong> (<code>Buffer</code>, <code>Deque</code>, <code>Array</code>): <code>c[i]</code> copies a <code>Copyable</code> element; <code>borrow c[i]</code> borrows it. Use <code>span()</code> / <code>mutable_span()</code> for slicing, and <code>core.swap_at(buf.mutable_span(), i, j)</code> to swap two elements cleanly.</li>
+<li><strong>Maps:</strong> <code>map[key]</code> traps if the key is missing—use <code>map.get(key)</code> for an <code>Optional</code>. <code>map[key] = value</code> inserts or overwrites. Multi-argument subscripts like <code>grid[i, j]</code> pack into a tuple key <code>(i, j)</code>.</li>
+</ul>
 </section>
 </section>
 <section id="optional-result" class="level2">
 <h2>Optional and Result<a class="anchor" href="#optional-result" aria-label="Link to Optional and Result">#</a></h2>
-<p><code>Optional&lt;T&gt;</code>, also spelled <code>T?</code>, has <code>.none</code> and <code>.some(T)</code>. <code>nil</code> requires Optional, raw-pointer, or function-pointer context. Optional binding tests presence while introducing the payload.</p>
+<p>Yugo uses explicit return types instead of nulls and exceptions:</p>
+<ul>
+<li><strong><code>Optional&lt;T&gt;</code> (shorthand <code>T?</code>):</strong> Either <code>.some(value)</code> or <code>.none</code> (<code>nil</code>). Use <code>??</code> for a lazy fallback, or <code>if let</code> / <code>guard let</code> to unwrap.</li>
+<li><strong><code>Result&lt;T, E&gt;</code>:</strong> Either <code>.ok(value)</code> or <code>.err(error)</code>.</li>
+<li><strong>Error propagation (<code>?</code>):</strong> Suffixing an expression with <code>?</code> unwraps <code>.ok</code> / <code>.some</code>, or returns early on failure from a function returning the same wrapper type. Note: <code>value?.field</code> propagates failure first and then reads <code>.field</code> (there is no Swift-style optional chaining).</li>
+</ul>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> izmir: Int? = .some(<span class="num">67</span>)
 <span class="kw">let</span> ankara = izmir ?? <span class="num">0</span>
 <span class="kw">if</span> <span class="kw">let</span> nis = izmir { print(nis) }</code></pre>
-<p><code>??</code> evaluates its fallback only for <code>.none</code>, with the payload’s type. It groups right to left and binds more tightly than comparisons but less tightly than arithmetic and bitwise operators. A stored noncopyable Optional must be consumed when extracting ownership.</p>
-<p><code>Result&lt;T, E&gt;</code> has <code>.ok(T)</code> and <code>.err(E)</code>. Postfix <code>?</code> extracts the success payload or returns failure from the enclosing function, performing normal cleanup. The enclosing function must return the same wrapper family. There is no exception unwinding or optional chaining: <code>value?.field</code> propagates failure and then reads the field.</p>
 <p><strong>Complete program · result.yugo</strong></p>
 <pre tabindex="0" id="example-result" class="yugo complete"><code><span class="kw">enum</span> IzmirError { <span class="kw">case</span> missing }
 <span class="kw">enum</span> BalkanError {
@@ -1383,12 +1418,11 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
     <span class="kw">case</span> .err(_): assert(<span class="kw">false</span>)
     }
 }</code></pre>
-<p>An error propagates unchanged when its type already matches. Otherwise the enclosing error enum must have a single-payload case marked <code>from</code> for that concrete type. Conversion is one step, moves the error, and calls no user code. Duplicate conversion sources, generic-dependent conversion payloads, conversion chains, and Optional/Result family conversions are unsupported.</p>
-<p>The <code>core</code> helper APIs add mapping, filtering, recovery, extraction, and borrowed status queries. Their ownership and callback modes remain explicit; a helper does not silently copy a noncopyable payload.</p>
+<p>When error types differ, mark a single-payload case in the outer error enum with <code>from</code> to enable automatic one-step wrapping with <code>?</code>. See <code>core</code> for helper functions like <code>map</code>, <code>and_then</code>, and <code>ok_or</code>.</p>
 </section>
 <section id="ownership" class="level2">
 <h2>Ownership and cleanup<a class="anchor" href="#ownership" aria-label="Link to Ownership and cleanup">#</a></h2>
-<p>Copyable values copy structurally, with no user-defined copy hooks. A <code>noncopyable</code> record, a record with <code>deinit</code>, or an aggregate containing a noncopyable value cannot be copied. Existing bindings transfer with <code>consume</code>; freshly constructed values and call results transfer directly. Ordinary partial field moves are prohibited.</p>
+<p>Plain structs and primitives are <strong>copyable</strong>—copying simply copies their fields, with no hidden copy constructors. A type becomes <strong>noncopyable</strong> if you mark it <code>noncopyable</code>, give it a <code>deinit</code> destructor, or store a noncopyable field inside it.</p>
 <p><strong>Complete program · cleanup.yugo</strong></p>
 <pre tabindex="0" id="example-cleanup" class="yugo complete"><code><span class="kw">struct</span> BalkanResource {
     <span class="kw">let</span> id: Int
@@ -1403,44 +1437,47 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
     <span class="kw">let</span> mostar = BalkanResource(id: <span class="num">67</span>)
     nis_take(<span class="kw">consume</span> mostar)
 }</code></pre>
-<p>Owned locals are destroyed in reverse declaration order at scope exit, or earlier with <code>drop(binding)</code>. A moved or dropped binding is unavailable until validly reinitialized. User <code>deinit</code> runs before fields are destroyed, followed by fields or elements in reverse order. Replacement computes the new value before destroying the old one.</p>
-<p>Temporaries normally live to statement exit. A borrowed temporary whose view is retained by a binding lives as long as that binding and is destroyed immediately after it. Ordinary temporaries do not gain arbitrary lifetime extension. Moves, initialization, and cleanup remain checked with borrow checking disabled.</p>
+<ul>
+<li><strong>Moving ownership:</strong> Use <code>consume x</code> to move an existing noncopyable variable. Freshly constructed values and function return values move automatically. You can't move a single field out of a struct while leaving the rest behind.</li>
+<li><strong>Cleanup order:</strong> Locals are destroyed in reverse declaration order at scope exit (or earlier with <code>drop(x)</code>). A type's <code>deinit</code> runs first, then its fields in reverse order.</li>
+<li><strong>Temporaries:</strong> Normally live until the end of the statement. If you borrow a temporary into a variable, the temporary lives as long as that variable.</li>
+</ul>
 <section id="defer" class="level3">
 <h3>Defer<a class="anchor" href="#defer" aria-label="Link to Defer">#</a></h3>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> mostar_cleanup() {
     <span class="kw">defer</span> { print(<span class="str">&quot;Mostar closed&quot;</span>) }
     print(<span class="str">&quot;Mostar open&quot;</span>)
 }</code></pre>
-<p><code>defer</code> registers a block to run at scope exit, interleaved with local destruction in reverse registration order. Names resolve at registration; values are read when cleanup runs. Return expressions evaluate before cleanup. <code>?</code>, <code>break</code>, and <code>continue</code> clean up the scopes they exit.</p>
-<p>A deferred block cannot return, propagate failure, or break/continue an outer loop. Traps abort without running remaining cleanup. Guaranteed tail transfer has a separate ordering described below.</p>
+<p><code>defer { ... }</code> runs when the current block exits (including on <code>return</code>, <code>?</code>, <code>break</code>, or <code>continue</code>), in reverse registration order alongside local destructors. Deferred blocks cannot <code>return</code>, <code>?</code>, or break out of an outer loop, and do not run on a trap/panic.</p>
 </section>
 <section id="immovable" class="level3">
 <h3>Immovable values<a class="anchor" href="#immovable" aria-label="Link to Immovable values">#</a></h3>
-<p>An <code>immovable struct</code> keeps its address from placement until destruction. Immovability is structural and implies noncopyability. An aggregate containing an immovable value is immovable; a pointer, reference, or owner of one is indirection and does not inherit that restriction.</p>
-<p>Fresh construction can initialize its final binding, field, result, static, or out storage. Once placed, the value can be borrowed, mutated, or destroyed in place; it cannot be consumed into another location or passed as an owned parameter. Use <code>borrowing</code>, <code>inout</code>, or <code>out</code>. Replacing it with a fresh value destroys the old value in place. Generic code must explicitly relax <code>Movable</code> when it supports such types.</p>
+<p>Mark a struct <code>immovable struct</code> when its memory address must never change after creation (for example, intrusive links or OS synchronization primitives). Once constructed in place (in a local, field, <code>static</code>, or <code>out</code> parameter), it can only be borrowed (<code>borrowing</code> / <code>inout</code>) or destroyed in place—never moved with <code>consume</code>. Generic code must opt in with <code>?Movable</code> to accept immovable types.</p>
 </section>
 </section>
 <section id="borrowing" class="level2">
 <h2>Borrowing and scoped values<a class="anchor" href="#borrowing" aria-label="Link to Borrowing and scoped values">#</a></h2>
-<p><code>borrow value</code> creates a read-only <code>Ref&lt;T&gt;</code>. <code>inout value</code> creates an exclusive <code>MutRef&lt;T&gt;</code>. Access the payload with <code>.pointee</code> or unary <code>*</code>. Views do not own the underlying value; their source must remain live and satisfy the access contract.</p>
+<p>Borrows let you read or mutate data without copying or taking ownership: <code>borrow x</code> creates a read-only <code>Ref&lt;T&gt;</code>, and <code>inout x</code> creates an exclusive mutable <code>MutRef&lt;T&gt;</code>. Access the target with <code>.pointee</code> or <code>*ref</code>.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">var</span> mostar = <span class="num">60</span>
 <span class="kw">let</span> nis_view = <span class="kw">inout</span> mostar
 nis_view.pointee += <span class="num">7</span>
 assert(mostar == <span class="num">67</span>) <span class="com">// The view has no later use.</span></code></pre>
-<p>Ordinary loans end at their last dependent use, including uses through aliases. Read-only views can coexist; an exclusive view forbids conflicting access. The checker recognizes disjoint fields, constant indices, and supported explicit index inequalities. Unknown indices conservatively overlap. Resource guards are different: their loan lasts until actual cleanup or explicit drop.</p>
+<ul>
+<li><strong>Aliasing rules:</strong> Many read-only borrows can coexist, OR one exclusive mutable borrow at a time.</li>
+<li><strong>When borrows end:</strong> Ordinary borrows end right after their last use (non-lexical). Resource guards (like mutex locks) hold their borrow until scope exit or <code>drop()</code>.</li>
+<li><strong>Disjoint borrows:</strong> You can borrow different fields or different constant array indices at the same time; dynamic indices are assumed to potentially overlap unless proven distinct.</li>
+</ul>
 <section id="return-dependencies" class="level3">
 <h3>Returned views<a class="anchor" href="#return-dependencies" aria-label="Link to Returned views">#</a></h3>
-<p>A scoped result declares which inputs it depends on with <code>from</code>:</p>
+<p>If a function returns a borrow, tell the caller which input it came from using <code>from</code>:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> nis_view(_ value: <span class="kw">borrowing</span> Int) -&gt; Ref&lt;Int&gt; <span class="kw">from</span> value {
     <span class="kw">return</span> <span class="kw">borrow</span> value
 }</code></pre>
-<p>Contracts can name a parameter or <code>self</code>, a field/tuple path such as <code>input.bytes</code>, several sources as <code>from (left, right)</code>, labeled result components, or <code>from ()</code> for no input dependency. These are lifetime and access contracts, not allocation. A function cannot return a view of its own expiring local.</p>
-<p>Direct calls can preserve unrelated field loans using inferred body accesses. Function values and erased requirements rely on their declared contracts and conservative access footprints. Declared result dependencies remain part of the signature.</p>
+<p>You can name a parameter, <code>self</code>, a field path (<code>input.bytes</code>), multiple inputs (<code>from (a, b)</code>), or <code>from ()</code> for static data. You can never return a borrow of a local variable that dies when the function returns.</p>
 </section>
 <section id="scoped-aggregates" class="level3">
 <h3>Scoped aggregates<a class="anchor" href="#scoped-aggregates" aria-label="Link to Scoped aggregates">#</a></h3>
-<p>An explicit <code>scoped struct</code> or <code>scoped enum</code> can combine view descriptors and owned values. It may have methods, static factories, and supported protocol conformances, but no destructor. Fixed arrays and Optional/Result/tuple wrappers can also carry scoped values. Ordinary stored fields cannot silently become scoped.</p>
-<p>Read-only view containers are supported under the appropriate <code>?Owned</code> rules. Exclusive views cannot be placed in ordinary heap containers. Bare reference/span descriptors may be rebound with <code>var</code>; scoped aggregates and resource guards use <code>let</code>. A descriptor can still give mutable access to its payload.</p>
+<p>To store a borrow (<code>Ref</code>, <code>MutRef</code>, span, etc.) inside a struct or enum, mark it <code>scoped struct</code> or <code>scoped enum</code>. Scoped types cannot have a <code>deinit</code> destructor and cannot outlive the data they borrow. Mutable borrows cannot be stored in heap containers.</p>
 </section>
 </section>
 <section id="heap-owners" class="level2">
@@ -1453,65 +1490,64 @@ assert(mostar == <span class="num">67</span>) <span class="com">// The view has 
 <thead>
 <tr>
 <th scope="col" style="text-align: left;">Type</th>
-<th scope="col" style="text-align: left;">Ownership and access</th>
+<th scope="col" style="text-align: left;">What it is</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>Unique&lt;T&gt;</code></td>
-<td style="text-align: left;">Exclusive owning handle; transfer with <code>consume</code>; mutable payload through mutable owning storage.</td>
+<td style="text-align: left;">Single-owner heap box; move with <code>consume</code>; mutable through a <code>var</code> owner.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>Shared&lt;T&gt;</code></td>
-<td style="text-align: left;">Single-threaded, non-atomic reference-counted handle; copies retain; ordinary payload access is read-only.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>Weak&lt;T&gt;</code></td>
-<td style="text-align: left;">Single-threaded weak handle; upgrade may fail after the last strong owner is gone.</td>
+<td style="text-align: left;"><code>Shared&lt;T&gt;</code>, <code>Weak&lt;T&gt;</code></td>
+<td style="text-align: left;">Single-threaded reference-counted handle (and weak handle); read-only payload.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>sync.Shared&lt;T&gt;</code>, <code>sync.Weak&lt;T&gt;</code></td>
-<td style="text-align: left;">Atomic shared/weak handles; Send and Sync when the payload is both.</td>
+<td style="text-align: left;">Thread-safe (atomic) reference-counted handles; <code>Send</code> &amp; <code>Sync</code> when <code>T</code> is both.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>core.Buffer&lt;T&gt;</code></td>
-<td style="text-align: left;">Mutable contiguous storage with unique ownership.</td>
+<td style="text-align: left;">Growable, uniquely owned dynamic array (like Rust's <code>Vec</code>).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>core.Array&lt;T&gt;</code>, <code>text.String</code></td>
-<td style="text-align: left;">Shared immutable storage with single-threaded, non-atomic counts.</td>
+<td style="text-align: left;">Single-threaded shared, immutable array / UTF-8 string.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>sync.Array&lt;T&gt;</code>, <code>sync.String</code></td>
-<td style="text-align: left;">Shared immutable storage with atomic counts for crossing threads.</td>
+<td style="text-align: left;">Thread-safe (atomic) shared, immutable array / UTF-8 string.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>core.Deque&lt;T&gt;</code></td>
-<td style="text-align: left;">Mutable double-ended sequence.</td>
+<td style="text-align: left;">Mutable double-ended queue.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>core.HashMap&lt;K, V&gt;</code>, <code>core.HashSet&lt;T&gt;</code></td>
-<td style="text-align: left;">Owned hash collections.</td>
+<td style="text-align: left;">Uniquely owned hash map and hash set.</td>
 </tr>
 </tbody>
 </table></div>
-<p>With <code>import core</code>, <code>core.unique(value)</code> and <code>core.shared(value)</code> construct owners using the contextual allocator and trap on allocation failure after cleaning up their input. Fallible <code>try_unique</code> and <code>try_shared</code> take an explicit allocator and return the input unchanged on failure in <code>Result.err</code>.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">import</span> core
 
 <span class="kw">var</span> mostar = core.unique(<span class="num">60</span>)
 mostar.pointee += <span class="num">7</span>
 <span class="kw">let</span> belgrade = core.shared(<span class="num">67</span>)
 <span class="kw">let</span> nis = belgrade <span class="com">// Retains the same payload; it does not clone it.</span></code></pre>
-<p><code>core.downgrade</code> creates a weak handle and <code>core.upgrade</code> returns an Optional strong handle. <code>share_unique(consume owner)</code> keeps the allocation and succeeds; <code>take_unique(consume owner)</code> succeeds only with one strong owner and can require a new allocation when weak handles exist. Failure preserves the owner. There is no implicit deep clone, copy-on-write, or cycle collector.</p>
-<p><code>core.buffer&lt;T&gt;(capacity:)</code> creates a growable Buffer. <code>append</code>, <code>pop</code>, <code>count()</code>, <code>capacity()</code>, <code>span()</code>, <code>mutable_span()</code>, <code>at</code>, and <code>at_mut</code> operate on it. <code>try_append</code> returns an uninserted value on failure; <code>try_reserve</code> reports success as <code>Bool</code>. Growth requires that dependent views have ended.</p>
-<p><code>core.freeze(consume buffer)</code> transfers its elements into a shared Array without copying them; metadata allocation can fail, and <code>try_freeze</code> preserves the Buffer in that case. <code>copy_to_buffer</code> explicitly allocates and structurally copies Copyable elements. Array/Buffer/Deque/HashSet annotations can direct an element literal to construct that collection instead of a fixed array.</p>
+<ul>
+<li><strong>Trapping vs. fallible:</strong> Convenience helpers like <code>core.unique</code>, <code>core.shared</code>, and <code>Buffer.append</code> trap on out-of-memory. Use <code>try_unique</code>, <code>try_shared</code>, <code>try_append</code>, and <code>try_reserve</code> to handle allocation failure cleanly via <code>Result</code> / <code>Bool</code>.</li>
+<li><strong>Converting owners:</strong> <code>core.downgrade</code> / <code>core.upgrade</code> convert between strong and weak handles. <code>share_unique</code> turns a <code>Unique</code> into a <code>Shared</code>; <code>take_unique</code> recovers a <code>Unique</code> if no other strong handle exists. There is no implicit deep copy, copy-on-write, or cycle collector.</li>
+<li><strong>Building &amp; freezing arrays:</strong> Grow data in a <code>core.Buffer</code>, then call <code>core.freeze(consume buf)</code> to turn it into an immutable <code>core.Array</code> without copying elements (or <code>sync.freeze</code> for <code>sync.Array</code>).</li>
+</ul>
 <section id="thread-ownership" class="level3">
 <h3>Single-threaded and thread-safe ownership<a class="anchor" href="#thread-ownership" aria-label="Link to Single-threaded and thread-safe ownership">#</a></h3>
-<p>Plain <code>Shared&lt;T&gt;</code>, <code>Weak&lt;T&gt;</code>, <code>core.Array&lt;T&gt;</code>, and <code>text.String</code> are neither Send nor Sync, even when their contents are integers or bytes. Their handle copies use non-atomic counts. Use these types for shared ownership within one thread. This restriction also applies when they are nested inside another record, tuple, collection, or optional.</p>
-<p>Import <code>sync</code> for the distinct atomic family: <code>sync.Shared&lt;T&gt;</code>, <code>sync.Weak&lt;T&gt;</code>, <code>sync.Array&lt;T&gt;</code>, and <code>sync.String</code>. Shared/weak owners and arrays are Send and Sync only when their payload or element type is <strong>both</strong> Send and Sync; <code>sync.String</code> is both. The final payload destructor may run on another thread, so atomic counting alone is not enough. For example, <code>sync.Shared&lt;core.Array&lt;Int&gt;&gt;</code> still cannot cross threads; use <code>sync.Array&lt;Int&gt;</code> for that inner storage too.</p>
-<p><code>sync.shared</code>, <code>try_shared</code>, <code>downgrade</code>, <code>upgrade</code>, <code>share_unique</code>, and <code>take_unique</code> mirror the core owner functions. Payload access remains read-only; atomic ownership does not synchronize mutation of the payload. <code>sync.Array</code> mirrors the immutable array operations, including indexing, iteration, <code>span()</code>, and contextual array literals. <code>sync.String.view()</code> returns the same borrowed <code>text.View</code> used by <code>text.String</code>. Read-only functions can usually accept <code>ReadSpan&lt;T&gt;</code> or <code>text.View</code> without choosing an owner family.</p>
-<p>There is no implicit conversion between families. For individual owners, convert through <code>Unique&lt;T&gt;</code>: consume a plain owner into <code>core.take_unique</code>, then pass the successful Unique to <code>sync.share_unique</code>; reverse the namespaces for the other direction. Both operations return <code>Result</code>. A failed <code>take_unique</code> preserves the original owner; an outstanding weak handle can require moving the payload to a new allocation.</p>
-<p>For containers, use these free functions in <code>sync</code>:</p>
+<p>Yugo separates fast single-threaded refcounting from atomic thread-safe refcounting at the type level:</p>
+<ul>
+<li><strong>One thread (<code>core</code>):</strong> <code>Shared</code>, <code>Weak</code>, <code>core.Array</code>, and <code>text.String</code> use non-atomic refcounts and can <em>never</em> cross threads (even inside a <code>Mutex</code> or <code>sync.Shared</code>).</li>
+<li><strong>Across threads (<code>sync</code>):</strong> <code>sync.Shared</code>, <code>sync.Weak</code>, <code>sync.Array</code>, and <code>sync.String</code> use atomic refcounts. Generic ones are <code>Send</code> and <code>Sync</code> only when their payload is also <code>Send</code> and <code>Sync</code>.</li>
+<li><strong>Write family-neutral functions:</strong> Accept <code>ReadSpan&lt;T&gt;</code> or <code>text.View</code> for read-only helpers so callers can pass either family without converting.</li>
+</ul>
+<p>Conversions between families are always explicit. For <code>Shared</code> ↔ <code>sync.Shared</code>, go through <code>Unique</code> (<code>take_unique</code> → <code>share_unique</code>). For containers, use <code>sync</code>:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 25%" />
@@ -1521,9 +1557,9 @@ mostar.pointee += <span class="num">7</span>
 </colgroup>
 <thead>
 <tr>
-<th scope="col" style="text-align: left;">Conversion</th>
-<th scope="col" style="text-align: left;">Plain to atomic</th>
-<th scope="col" style="text-align: left;">Atomic to plain</th>
+<th scope="col" style="text-align: left;">Policy</th>
+<th scope="col" style="text-align: left;">Plain → Atomic</th>
+<th scope="col" style="text-align: left;">Atomic → Plain</th>
 <th scope="col" style="text-align: left;">Behavior</th>
 </tr>
 </thead>
@@ -1532,45 +1568,44 @@ mostar.pointee += <span class="num">7</span>
 <td style="text-align: left;">Array, reuse only</td>
 <td style="text-align: left;"><code>try_share_array</code></td>
 <td style="text-align: left;"><code>try_local_array</code></td>
-<td style="text-align: left;">Consumes an array of owned elements; returns the converted array in <code>.ok</code> or the original in <code>.err</code> if another handle remains.</td>
+<td style="text-align: left;">Zero-copy if last handle (pass <code>consume</code>); returns original in <code>.err</code> otherwise.</td>
 </tr>
 <tr>
-<td style="text-align: left;">Array, explicit copy</td>
+<td style="text-align: left;">Array, copy</td>
 <td style="text-align: left;"><code>copy_array</code></td>
 <td style="text-align: left;"><code>copy_local_array</code></td>
-<td style="text-align: left;">Borrows the input, copies Copyable elements, and traps on allocation failure.</td>
+<td style="text-align: left;">Borrows and copies elements; traps on OOM.</td>
 </tr>
 <tr>
 <td style="text-align: left;">Array, reuse or copy</td>
 <td style="text-align: left;"><code>share_array</code></td>
 <td style="text-align: left;"><code>local_array</code></td>
-<td style="text-align: left;">Consumes the input; reuses unique storage or copies Copyable elements; allocation failure traps.</td>
+<td style="text-align: left;">Reuses if unique, otherwise copies; traps on OOM.</td>
 </tr>
 <tr>
 <td style="text-align: left;">String, reuse only</td>
 <td style="text-align: left;"><code>try_share_string</code></td>
 <td style="text-align: left;"><code>try_local_string</code></td>
-<td style="text-align: left;">Returns the converted string in <code>.ok</code> or the original in <code>.err</code> if another handle remains.</td>
+<td style="text-align: left;">Zero-copy if last handle; returns original in <code>.err</code> otherwise.</td>
 </tr>
 <tr>
-<td style="text-align: left;">String, explicit copy</td>
+<td style="text-align: left;">String, copy</td>
 <td style="text-align: left;"><code>copy_string</code></td>
 <td style="text-align: left;"><code>copy_local_string</code></td>
-<td style="text-align: left;">Borrows and copies UTF-8 storage; returns <code>Result&lt;destination, text.Error&gt;</code>.</td>
+<td style="text-align: left;">Borrows and copies UTF-8 bytes; returns <code>Result</code>.</td>
 </tr>
 <tr>
 <td style="text-align: left;">String, reuse or copy</td>
 <td style="text-align: left;"><code>share_text_string</code></td>
 <td style="text-align: left;"><code>local_text_string</code></td>
-<td style="text-align: left;">Consumes the input; reuses unique storage or copies it; returns <code>Result&lt;destination, text.Error&gt;</code>.</td>
+<td style="text-align: left;">Reuses if unique, otherwise copies; returns <code>Result</code>.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Pass <code>consume binding</code> to a consuming conversion when relinquishing the original handle. Passing a copyable binding without <code>consume</code> retains it first, so the reuse-only operation fails while that original handle exists and a reuse-or-copy operation copies instead. Arrays of borrowed views use the explicit copy forms; copying a view does not extend its lifetime or make its pointee thread-safe.</p>
 </section>
 <section id="threads-and-capabilities" class="level3">
 <h3>Threads and structural capabilities<a class="anchor" href="#threads-and-capabilities" aria-label="Link to Threads and structural capabilities">#</a></h3>
-<p><code>Send</code> permits transferring ownership to another thread; <code>Sync</code> permits shared access from another thread. These capabilities are checked through stored fields and generic constraints, including unused generic bodies.</p>
+<p><code>Send</code> means a value can be moved to another thread; <code>Sync</code> means it can be safely shared across threads. The compiler checks both automatically from a type's fields:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 33%" />
@@ -1586,14 +1621,14 @@ mostar.pointee += <span class="num">7</span>
 </thead>
 <tbody>
 <tr>
-<td style="text-align: left;">Scalars, <code>StaticString</code>, noncapturing function pointers</td>
+<td style="text-align: left;">Scalars, <code>StaticString</code>, function pointers</td>
 <td style="text-align: left;">Always</td>
 <td style="text-align: left;">Always</td>
 </tr>
 <tr>
 <td style="text-align: left;">Structs, tuples, enums, fixed arrays</td>
-<td style="text-align: left;">Every stored element is Send</td>
-<td style="text-align: left;">Every stored element is Sync</td>
+<td style="text-align: left;">All fields are Send</td>
+<td style="text-align: left;">All fields are Sync</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>Unique&lt;T&gt;</code>, <code>core.Buffer&lt;T&gt;</code></td>
@@ -1607,11 +1642,11 @@ mostar.pointee += <span class="num">7</span>
 </tr>
 <tr>
 <td style="text-align: left;"><code>sync.Shared&lt;T&gt;</code>, <code>sync.Weak&lt;T&gt;</code>, <code>sync.Array&lt;T&gt;</code></td>
-<td style="text-align: left;">T is Send and Sync</td>
-<td style="text-align: left;">T is Send and Sync</td>
+<td style="text-align: left;">T is Send &amp; Sync</td>
+<td style="text-align: left;">T is Send &amp; Sync</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>sync.String</code>, <code>sync.Atomic&lt;T&gt;</code> for supported atomic T</td>
+<td style="text-align: left;"><code>sync.String</code>, <code>sync.Atomic&lt;T&gt;</code></td>
 <td style="text-align: left;">Always</td>
 <td style="text-align: left;">Always</td>
 </tr>
@@ -1636,13 +1671,16 @@ mostar.pointee += <span class="num">7</span>
 <td style="text-align: left;">T is Sync</td>
 </tr>
 <tr>
-<td style="text-align: left;">Raw pointers, mutex/Kutu guards, <code>ScopedThread&lt;R&gt;</code></td>
+<td style="text-align: left;">Raw pointers, lock/Kutu guards, <code>ScopedThread&lt;R&gt;</code></td>
 <td style="text-align: left;">Never</td>
 <td style="text-align: left;">Never</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>core.spawn(worker, value)</code> transfers an owned Send input to a safe noncapturing function and returns <code>Thread&lt;R&gt;</code>; R must also be Send. <code>core.join(consume handle)</code> waits and returns the result. Dropping an owned thread handle detaches it; it does not join. <code>try_spawn</code> returns the original input if creation fails. <code>spawn_closure</code> and <code>try_spawn_closure</code> accept owned Send callables. <code>scoped_spawn</code> accepts a consuming Send closure that can borrow caller data; its <code>ScopedThread&lt;R&gt;</code> joins on drop or <code>scoped_join</code>, before the borrowed storage can end. Shared views require Sync pointees; exclusive views require Send pointees. A view of a plain array’s elements may therefore cross a scoped thread boundary when its element type allows it, even though the array owner cannot.</p>
+<ul>
+<li><strong>Spawning threads:</strong> <code>core.spawn(fn, arg)</code> (and <code>spawn_closure</code>) starts a thread and returns <code>Thread&lt;R&gt;</code>; call <code>core.join(consume handle)</code> to wait (dropping a <code>Thread</code> detaches it). Use <code>core.scoped_spawn</code> to borrow caller stack data safely—its <code>ScopedThread</code> joins automatically on drop.</li>
+<li><strong>Manual overrides:</strong> Opt out with <code>extension T: !Send {}</code> (or <code>!Sync</code>). In the defining file, <code>unsafe extension T: Send {}</code> overrides the check (<code>W0012</code> warns if it hides a non-atomic refcount; <code>W0011</code> warns on missing generic bounds).</li>
+</ul>
 <p><strong>Complete program — an atomic owner crossing a thread.</strong></p>
 <pre tabindex="0" id="example-thread-owner" class="yugo complete"><code><span class="kw">import</span> core
 <span class="kw">import</span> sync
@@ -1658,18 +1696,15 @@ mostar.pointee += <span class="num">7</span>
     assert(belgrade.pointee == <span class="num">60</span>)
     <span class="kw">return</span> <span class="num">0</span>
 }</code></pre>
-<p>Wrapping a plain owner in <code>Mutex</code> or <code>sync.Lock</code> does not make it Send: another handle may still exist outside that lock. Choose atomic owners for shared state, spawned captures, and safely accessed global <code>let</code> values. A global of a plain owner type requires unsafe access (E0210).</p>
-<p>E0250 and E0256 explain failed Send/Sync requirements with paths through the responsible fields or enum cases and related declaration locations. A type can remove a capability with <code>extension Type: !Send {}</code> or <code>!Sync</code>. An <code>unsafe extension Type: Send {}</code> or <code>Sync</code> asserts a capability and replaces that structural check; it must be in the type’s declaring file. Such a promise does not change the fields’ implementation. W0012 (<code>confined-count</code>, on by default) identifies non-atomic owner fields hidden by an assertion and suggests the matching <code>sync</code> type. W0011 (<code>unchecked-capability</code>) identifies assertions missing a bound on a stored type parameter.</p>
 </section>
 <section id="interior-mutation" class="level3">
 <h3>Interior mutation<a class="anchor" href="#interior-mutation" aria-label="Link to Interior mutation">#</a></h3>
-<p><code>Kutu&lt;T&gt;</code> enforces shared reads or one write with runtime guards; <code>Mutex&lt;T&gt;</code> synchronizes exclusive access. <code>core.read_kutu</code>, <code>write_kutu</code>, and <code>lock_mutex</code> produce scoped guards. Fallible <code>try_...</code> operations are available. Conflicting trapping Kutu accesses and recursive mutex locking trap.</p>
-<p>Guards are noncopyable and release at scope exit or <code>drop</code>, even after their last payload use. They borrow their container, and payload views in turn depend on the guard. Read-only borrowed guard parameters do not authorize mutation; pass the guarded payload <code>inout</code> to a mutation helper.</p>
+<p>To mutate data behind a shared handle, wrap it in <code>Kutu&lt;T&gt;</code> (single-threaded runtime borrow cell, like Rust's <code>RefCell</code>) or <code>Mutex&lt;T&gt;</code> (thread-safe lock). Call <code>core.read_kutu</code>, <code>core.write_kutu</code>, or <code>core.lock_mutex</code> (or their <code>try_</code> variants) to get a scoped guard that unlocks when dropped. Conflicting writes or recursive locking trap.</p>
 </section>
 </section>
 <section id="regions" class="level2">
 <h2>Regions<a class="anchor" href="#regions" aria-label="Link to Regions">#</a></h2>
-<p>A region allocates many values from shared storage and releases its storage as a unit. It is a local, unsynchronized allocator. Values allocated in it cannot outlive it.</p>
+<p>A <strong>region</strong> is a fast, single-threaded arena that allocates many values together and frees all of its memory at once when the region ends. The borrow checker guarantees no region-allocated value can escape past its region.</p>
 <p><strong>Complete program · region.yugo</strong></p>
 <pre tabindex="0" id="example-region" class="yugo complete"><code><span class="kw">import</span> core
 
@@ -1681,37 +1716,42 @@ mostar.pointee += <span class="num">7</span>
         assert(mostar.pointee.height == <span class="num">67</span>)
     }
 }</code></pre>
-<p><code>region drina { ... }</code> creates a <code>core.Region</code>, dropping it after the block’s values. <code>region drina(capacity: n)</code> supplies an initial capacity. <code>new(value)</code> returns <code>Local&lt;T&gt;</code> and traps on allocation failure; <code>try_new(value)</code> returns <code>Result&lt;Local&lt;T&gt;, T&gt;</code> with the input back on failure.</p>
-<p><code>Local&lt;T&gt;</code> is a noncopyable, header-free owner of a region value. Dropping it destroys the payload when needed but does not free its bytes individually. It is scoped and borrows its region. <code>reset()</code> requires exclusive access to the region and cannot run while an allocated value is still used. Borrow checking enforces that obligation.</p>
-<p><code>r.share(consume local)</code> converts a Local into a Copyable reference lasting as long as the region. It suppresses payload destruction; use it for payloads requiring no cleanup. A region does not automatically visit forgotten values to run destructors.</p>
+<ul>
+<li><code>region drina { ... }</code> (or <code>region drina(capacity: n)</code>) opens a region.</li>
+<li><code>drina.new(val)</code> returns a noncopyable <code>Local&lt;T&gt;</code> (or use <code>try_new</code> for a <code>Result</code>). Dropping a <code>Local&lt;T&gt;</code> runs <code>T</code>'s destructor without freeing bytes individually.</li>
+<li><code>drina.share(consume local)</code> converts a <code>Local</code> into a copyable reference valid for the whole region—use only for types that need no destructor, since shared values aren't individually destroyed.</li>
+<li><code>drina.reset()</code> reuses the region's memory once all existing borrows/values from it are finished.</li>
+</ul>
 <section id="fixed-regions" class="level3">
 <h3>Fixed and nested regions<a class="anchor" href="#fixed-regions" aria-label="Link to Fixed and nested regions">#</a></h3>
+<p>For heap-free / no-runtime code, back a region with a stack or static buffer (the first 32 bytes hold region state):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">var</span> kotor_storage: [UInt; <span class="num">512</span>] = [<span class="num">0</span>; <span class="num">512</span>]
 <span class="kw">region</span> kotor(over: &amp;kotor_storage) {
     <span class="kw">let</span> tower = kotor.new(Kale(height: <span class="num">67</span>))
     print(tower.pointee.height)
 }</code></pre>
-<p>A <code>core.FixedRegion</code> uses caller-provided <code>AnyBitsValid</code> storage and never calls an allocator. Its state occupies the first 32 bytes. Payload alignment cannot exceed the backing storage’s alignment. Too-small or insufficiently aligned storage makes allocations fail. <code>remaining()</code> reports bytes before alignment padding. The storage remains borrowed while the region lives.</p>
-<p><code>region nis(within: drina)</code> opens a sub-region. Closing it returns its space to the parent. Existing parent values remain usable, but allocating in the parent while the sub-region is open traps. The parent cannot be reset or dropped until its child closes. Fixed-region sub-regions also work without the runtime.</p>
+<p>Open a temporary child arena with <code>region nis(within: drina)</code>—closing it hands its space back to the parent. While a child is open, existing parent values stay usable, but allocating directly in the parent traps.</p>
 </section>
 <section id="ambient-regions" class="level3">
 <h3>Ambient regions and scratch storage<a class="anchor" href="#ambient-regions" aria-label="Link to Ambient regions and scratch storage">#</a></h3>
-<p><code>handle()</code> produces a Copyable <code>core.RegionHandle</code> referring to any region kind. A helper can take <code>borrowing core.RegionHandle</code> and return a region value <code>from</code> that input. Values depend on the underlying region, not a temporary copy of its handle.</p>
-<p>An ordinary function declaring <code>uses region</code> allocates in its caller’s region through the name <code>region</code>. A region block provides that region to its body; <code>provide region = existing { ... }</code> supplies another. A scoped result without an explicit dependency is then <code>from region</code>.</p>
+<p>Instead of threading a <code>RegionHandle</code> through every helper, declare <code>uses region</code> to allocate in the caller's active region:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> mostar_tower() -&gt; Local&lt;Kale&gt; <span class="kw">uses</span> <span class="kw">region</span> {
     <span class="kw">return</span> <span class="kw">region</span>.new(Kale(height: <span class="num">67</span>))
 }</code></pre>
-<p><code>scratch { ... }</code>, optionally naming the scratch region, provides temporary storage ending at the block. The caller’s ambient region remains usable for results. Scratch storage requires the runtime. For fixed storage without the runtime, use a sub-region instead. A closure captures an ambient region explicitly with <code>[region]</code>; its resulting environment remains scoped.</p>
+<p>Any <code>region</code> block automatically provides itself to <code>uses region</code> calls inside it (or switch with <code>provide region = other { ... }</code>). Use <code>scratch { ... }</code> for throwaway temporary storage while keeping the caller's ambient region available for return values. Closures capture the ambient region with <code>[region]</code>.</p>
 </section>
 <section id="region-collections" class="level3">
 <h3>Region collections<a class="anchor" href="#region-collections" aria-label="Link to Region collections">#</a></h3>
-<p><code>region.vector&lt;T&gt;()</code> creates <code>core.LocalVector&lt;T&gt;</code>, with append, fallible append, pop, indexed views, and count. Elements can themselves be scoped region values. Views must end before an exclusive mutation that can move elements.</p>
-<p><code>region.map&lt;K, V&gt;()</code> creates <code>core.LocalMap&lt;K, V&gt;</code> with hash lookup, insertion, replacement, and capacity queries. Individual removals and iteration are not implemented. <code>text.local_string()</code> and <code>text.local_copy(view)</code> use the ambient region. These strings append without changing existing bytes, so previously returned views remain valid. All these collections retain their region dependencies.</p>
+<ul>
+<li><code>region.vector&lt;T&gt;()</code> → <code>core.LocalVector&lt;T&gt;</code> (growable array inside a region; can even hold scoped region values).</li>
+<li><code>region.map&lt;K, V&gt;()</code> → <code>core.LocalMap&lt;K, V&gt;</code> (hash map inside a region; insert/lookup/replace).</li>
+<li><code>text.local_string()</code> / <code>text.local_copy(view)</code> → region-allocated UTF-8 strings whose existing views stay valid across appends.</li>
+</ul>
 </section>
 </section>
 <section id="extents" class="level2">
 <h2>Extents and validated indices<a class="anchor" href="#extents" aria-label="Link to Extents and validated indices">#</a></h2>
-<p>An extent fixes a count and ties spans and indices to it. After checking that participating spans have the same count, indexing a span with an index of that extent needs no native bounds check, including at <code>-O0</code>. This guarantee comes from mandatory typing.</p>
+<p>An <strong>extent</strong> binds a runtime length to a compile-time brand so that spans sharing that extent can be indexed with <strong>zero runtime bounds checks</strong>—even in <code>-O0</code> debug builds.</p>
 <p><strong>Complete program · extent.yugo</strong></p>
 <pre tabindex="0" id="example-extent" class="yugo complete"><code><span class="kw">import</span> core
 
@@ -1729,8 +1769,7 @@ mostar.pointee += <span class="num">7</span>
     ohrid_double(core.read_span(ohrid), core.write_span(&amp;mostar))
     assert(mostar[<span class="num">0</span>] + mostar[<span class="num">1</span>] == <span class="num">74</span>)
 }</code></pre>
-<p><code>extent n of (a, inout b)</code> rebinds operands to <code>ReadSpan&lt;T, n&gt;</code> or <code>WriteSpan&lt;T, n&gt;</code> within the block. Operands may be local names or field paths. Counts are checked once against the first operand; a mismatch traps. Overlapping operand paths are rejected.</p>
-<p><code>extent n(count: count)</code> creates an extent directly; the count cannot be negative. <code>n.view(value)</code> and <code>n.mutable_view(&amp;value)</code> check a source against it. An ordinary plain span cannot silently become a branded one.</p>
+<p><code>extent n of (a, inout b)</code> checks once that all listed spans have the same length (trapping on mismatch), then gives them branded types <code>ReadSpan&lt;T, n&gt;</code> / <code>WriteSpan&lt;T, n&gt;</code>. You can also create a standalone extent with <code>extent n(count: k)</code> and validate spans with <code>n.view(s)</code> / <code>n.mutable_view(&amp;s)</code>.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -1745,40 +1784,39 @@ mostar.pointee += <span class="num">7</span>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>n.count</code></td>
-<td style="text-align: left;">The extent’s count.</td>
+<td style="text-align: left;">The extent’s length.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>n.indices()</code></td>
-<td style="text-align: left;">All valid indices in increasing order.</td>
+<td style="text-align: left;">Iterator over all valid indices in order.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>n.index(raw)</code></td>
-<td style="text-align: left;"><code>Optional&lt;core.Index&lt;n&gt;&gt;</code>, none if out of range.</td>
+<td style="text-align: left;"><code>Optional&lt;core.Index&lt;n&gt;&gt;</code> (<code>.none</code> if out of range).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>n.first()</code>, <code>n.last()</code></td>
-<td style="text-align: left;">Optional endpoint indices.</td>
+<td style="text-align: left;">Optional first/last index.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>n.index_after(i)</code>, <code>n.index_before(i)</code></td>
-<td style="text-align: left;">Optional neighboring indices.</td>
+<td style="text-align: left;">Optional adjacent index.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>i.value</code></td>
-<td style="text-align: left;">The ordinary <code>Int</code> value of an index.</td>
+<td style="text-align: left;">Underlying <code>Int</code> (using <code>span[i.value]</code> falls back to checked indexing).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>span.extent</code></td>
-<td style="text-align: left;">The extent value of a branded span.</td>
+<td style="text-align: left;">The extent of a branded span.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Indices of different extents cannot mix. Indices support copying, comparison, hashing, and formatting, but no arithmetic. <code>span[i.value]</code> deliberately uses ordinary checked indexing.</p>
-<p>Functions and types can declare <code>&lt;extent n&gt;</code> parameters. Calls infer the extent from their spans and indices. A type mentioning a block’s extent cannot be named outside that block. Extent parameters do not produce separate machine-code specializations; an index has an <code>Int</code> representation. Compact indices and multidimensional extent shapes are not implemented.</p>
+<p>Indices from different extents can't be mixed. Generic functions can accept <code>&lt;extent n&gt;</code> parameters (with zero code duplication—an index is just an <code>Int</code> at runtime).</p>
 </section>
 <section id="generics" class="level2">
 <h2>Generics<a class="anchor" href="#generics" aria-label="Link to Generics">#</a></h2>
-<p>Generic bodies are checked against declared bounds, including when unused. Unconstrained <code>T</code> is opaque and owned: it may be moved, borrowed, stored, or destroyed; copying requires <code>Copyable</code>.</p>
+<p>Generic functions and types are type-checked up front against their declared bounds (even if never called) and specialized at compile time. An unconstrained <code>T</code> is owned, movable, and sized—if you need to copy it, add <code>T: Copyable</code>.</p>
 <p><strong>Complete program · generics.yugo</strong></p>
 <pre tabindex="0" id="example-generics" class="yugo complete"><code><span class="kw">func</span> belgrade_identity&lt;T&gt;(_ value: T) -&gt; T { <span class="kw">return</span> <span class="kw">consume</span> value }
 
@@ -1792,7 +1830,7 @@ mostar.pointee += <span class="num">7</span>
     assert(belgrade == <span class="num">67</span>)
     assert(sarajevo_count&lt;Int, _&gt;(sarajevo) == <span class="num">2</span>)
 }</code></pre>
-<p>Calls can provide all arguments, omit the list, or put <code>_</code> in individual slots. Input inference matches structure across nominal types, arrays, tuples, pointers, wrappers, and function signatures. Repeated parameters must agree. It does not search conversions or implementations and does not infer from the enclosing result annotation or later statements. A result-only factory therefore needs explicit arguments, such as <code>core.buffer&lt;Int&gt;(capacity: 67)</code>.</p>
+<p>Type arguments are inferred from call arguments (use <code>_</code> to infer individual slots), not from the return context—so factories like <code>core.buffer&lt;Int&gt;(capacity: 67)</code> need an explicit type argument.</p>
 <section id="generic-capabilities" class="level3">
 <h3>Generic capabilities<a class="anchor" href="#generic-capabilities" aria-label="Link to Generic capabilities">#</a></h3>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
@@ -1809,67 +1847,66 @@ mostar.pointee += <span class="num">7</span>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>Copyable</code></td>
-<td style="text-align: left;">Structural copying is permitted.</td>
+<td style="text-align: left;">Can be copied by copying its fields.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>BitwiseCopyable</code></td>
-<td style="text-align: left;">The type supports the bitwise-copy contract. Human note: This means you can copy the type simply by copying its underlying byte representation.</td>
+<td style="text-align: left;">Safe to copy by copying raw bytes. Human note: This means you can copy the type simply by copying its underlying byte representation.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>Send</code>, <code>Sync</code></td>
-<td style="text-align: left;">Structural transfer/share capabilities; unsafe assertions have separate rules.</td>
+<td style="text-align: left;">Safe to move across threads (<code>Send</code>) or share across threads (<code>Sync</code>).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>ConstValue</code></td>
-<td style="text-align: left;">A runtime-representable value usable by constant evaluation; implies Copyable.</td>
+<td style="text-align: left;">Usable in compile-time <code>const</code> evaluation (implies <code>Copyable</code>).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>Reflectable</code>, <code>ReflectMutable</code>, <code>ReflectConstructible</code></td>
-<td style="text-align: left;">Explicit reflection permissions.</td>
+<td style="text-align: left;">Opt-in permissions for reading, mutating, or building a type via reflection.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>ZeroValid</code></td>
-<td style="text-align: left;">All-zero bits represent a valid value.</td>
+<td style="text-align: left;">All-zero bytes form a valid value of this type.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>AnyBitsValid</code></td>
-<td style="text-align: left;">Every bit pattern of the size is valid. (Human note: This basically means any arbitrary collection of bytes that is the same size as the relevant type, can be interpreted as a instance of relevant type.)</td>
+<td style="text-align: left;">Every bit pattern of this size is a valid value. (Human note: This basically means any arbitrary collection of bytes that is the same size as the relevant type, can be interpreted as a instance of relevant type.)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>?Sized</code></td>
-<td style="text-align: left;">Admit an unsized type through supported indirection and borrowed access.</td>
+<td style="text-align: left;">Allows unsized types like <code>any Protocol</code> behind a reference or owner.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>?Movable</code></td>
-<td style="text-align: left;">Permit an immovable type; code must respect placement.</td>
+<td style="text-align: left;">Allows <code>immovable</code> types (must be handled in place).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>?Owned</code></td>
-<td style="text-align: left;">Permit the supported scoped values selected by the other bounds.</td>
+<td style="text-align: left;">Allows scoped/borrowed values (by itself, read-only views; not arbitrary heap storage).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>?Storable</code></td>
-<td style="text-align: left;">A function parameter may accept any value, including exclusive views and Locals; it remains opaque.</td>
+<td style="text-align: left;">Allows any value as an opaque function parameter, including mutable views and <code>Local</code>s.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>?Owned</code> is not universal heap storage permission. Without another qualifying bound it admits Copyable read-only views. Callable, iterator, and opted-in protocol bounds have their own scoped rules. Generic payloads cannot be <code>Void</code>; use <code>()</code>.</p>
+<p>Generic type arguments cannot be <code>Void</code>—use <code>()</code> instead.</p>
 </section>
 <section id="size-parameters" class="level3">
 <h3>Size parameters<a class="anchor" href="#size-parameters" aria-label="Link to Size parameters">#</a></h3>
-<p><code>const N: Int</code> declares a nonnegative size parameter. It can be used in array types and runtime expressions. Types may use <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, and <code>%</code> over size parameters, integer literals, and named Int constants, as in <code>[T; N + 1]</code>.</p>
-<p>Instantiation evaluates sizes and rejects negative extents, division by zero, overflow, or excessive expression complexity. Inference binds simple parameters and checks derived expressions after those parameters are known; it does not solve an equation such as <code>N / 2</code> to infer <code>N</code>. Conditional constant extents and integer-valued layout queries are supported as typed recipes resolved at specialization.</p>
+<p><code>const N: Int</code> declares a non-negative compile-time integer parameter usable in array lengths and expressions, including basic arithmetic like <code>[T; N + 1]</code>. Inference binds direct parameters like <code>N</code>, but won't solve algebra like <code>N / 2</code> backwards.</p>
 </section>
 <section id="type-aliases" class="level3">
 <h3>Type aliases<a class="anchor" href="#type-aliases" aria-label="Link to Type aliases">#</a></h3>
 <pre tabindex="0" class="yugo"><code><span class="kw">typealias</span> BalkanNumber = Int
 <span class="kw">typealias</span> BalkanPair&lt;T&gt; = (T, T)</code></pre>
-<p>Aliases transparently name existing types; they do not introduce a new nominal type or a conversion. Visibility and generic constraints still apply.</p>
+<p>Aliases are transparent synonyms—they don't create a distinct type.</p>
 </section>
 </section>
 <section id="protocols" class="level2">
 <h2>Protocols<a class="anchor" href="#protocols" aria-label="Link to Protocols">#</a></h2>
-<p>A protocol declares requirements; a type explicitly declares its conformance. Generic calls specialize to static dispatch.</p>
+<p>Protocols define interfaces (like Rust traits or Swift protocols). Types opt in explicitly; generic calls dispatch statically with zero overhead.</p>
 <p><strong>Complete program · protocol.yugo</strong></p>
 <pre tabindex="0" id="example-protocol" class="yugo complete"><code><span class="kw">protocol</span> BalkanMeasure {
     <span class="kw">func</span> measure() -&gt; Int
@@ -1888,11 +1925,10 @@ mostar.pointee += <span class="num">7</span>
 <span class="kw">func</span> main() {
     assert(nis_read(Mostar(height: <span class="num">67</span>)) == <span class="num">67</span>)
 }</code></pre>
-<p>Protocols can inherit protocols and structural capabilities. Requirements may be ordinary, mutating, or static methods, and can declare their own type and size parameters for static dispatch. Witnesses must match labels, types, ownership conventions, result, safety, mutability, effects, and return dependencies after substitution.</p>
-<p>A requirement body is a default implementation checked against the protocol’s declared guarantees. A concrete implementation overrides it. Competing distinct defaults require an explicit concrete method; an inheritance diamond does not duplicate the same declaration.</p>
+<p>Protocols can inherit other protocols, require instance/mutating/static/generic methods, and include default method bodies (which concrete types can override).</p>
 <section id="associated-types" class="level3">
 <h3>Associated requirements and conditional conformance<a class="anchor" href="#associated-types" aria-label="Link to Associated requirements and conditional conformance">#</a></h3>
-<p>Protocols can declare associated types, associated constants, and constraints using <code>where</code>. A conforming type supplies associated types with <code>typealias</code> and constants with <code>const</code>, or uses a permitted default. A generic caller refers to <code>T.Element</code> or <code>T.width</code>.</p>
+<p>Protocols can require <code>associatedtype</code>s and associated <code>const</code>s; conforming types fill them in with <code>typealias</code> and <code>const</code>, and callers refer to <code>T.Element</code>:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">protocol</span> BalkanContainer {
     <span class="kw">associatedtype</span> Element
     <span class="kw">func</span> first() -&gt; Optional&lt;Self.Element&gt;
@@ -1902,17 +1938,19 @@ mostar.pointee += <span class="num">7</span>
     <span class="kw">typealias</span> Element = Int
     <span class="kw">func</span> first() -&gt; Int? { <span class="kw">return</span> .some(<span class="num">67</span>) }
 }</code></pre>
-<p>A <code>where</code> clause on an extension makes its members and conformances conditional. At most one conformance per protocol may be declared for a type. There are no generic protocol parameters, protocol extensions, blanket implicit conformances, or overload-based implementation search.</p>
+<p>Use <code>extension Foo: MyProto where T: MyProto {}</code> for conditional conformance. Each type can conform to a given protocol at most once (there are no blanket impls or generic protocol parameters).</p>
 </section>
 <section id="numeric-protocols" class="level3">
 <h3>Numeric and derived protocols<a class="anchor" href="#numeric-protocols" aria-label="Link to Numeric and derived protocols">#</a></h3>
-<p>The closed numeric families include <code>core.Numeric</code>, <code>Integer</code>, signed/unsigned integer refinements, and <code>Floating</code>. Bounds authorize the corresponding built-in scalar operations. User records use explicit operator protocols instead of joining the closed built-in families.</p>
-<p><code>core.Equatable</code>, <code>Hashable</code>, <code>Comparable</code>, and <code>Format</code> can derive behavior for eligible structs and enums from their components. Tuples, fixed arrays, Optional, and Result conform structurally when their elements or payloads do. Derivation keeps declaration order even if physical field layout is reordered.</p>
+<ul>
+<li><strong>Built-in numeric families:</strong> <code>core.Numeric</code>, <code>Integer</code>, signed/unsigned refinements, and <code>Floating</code> cover the built-in scalar types (custom structs use operator protocols like <code>core.Add</code> instead).</li>
+<li><strong>Auto-derivation:</strong> Declaring conformance to <code>core.Equatable</code>, <code>Hashable</code>, <code>Comparable</code>, or <code>Format</code> automatically derives the implementation for eligible structs and enums in field declaration order.</li>
+</ul>
 </section>
 </section>
 <section id="dynamic-protocols" class="level2">
 <h2>Runtime polymorphism<a class="anchor" href="#dynamic-protocols" aria-label="Link to Runtime polymorphism">#</a></h2>
-<p><code>any P</code> hides a concrete type behind a dynamically compatible protocol. The bare type is unsized; store it through <code>Ref</code>, <code>MutRef</code>, <code>Unique</code>, <code>Shared</code>, <code>Weak</code>, <code>sync.Shared</code>, or <code>sync.Weak</code>. Construct the wrapper explicitly to erase a concrete value. Erasing to <code>any P &amp; Send &amp; Sync</code> does not make a plain Shared/Weak handle transferable; use the atomic family for shared ownership across threads.</p>
+<p>Use <code>any Protocol</code> when you want runtime (vtable) dispatch over different concrete types. Because <code>any P</code> is unsized, wrap it in a reference or heap owner (<code>Ref</code>, <code>MutRef</code>, <code>Unique</code>, <code>Shared</code>, <code>Weak</code>, <code>sync.Shared</code>, or <code>sync.Weak</code>).</p>
 <p><strong>Complete program · dynamic.yugo</strong></p>
 <pre tabindex="0" id="example-dynamic" class="yugo complete"><code><span class="kw">protocol</span> BalkanValue { <span class="kw">func</span> value() -&gt; Int }
 
@@ -1926,20 +1964,21 @@ mostar.pointee += <span class="num">7</span>
     <span class="kw">let</span> nis = Ref&lt;<span class="kw">any</span> BalkanValue&gt;(<span class="kw">borrow</span> mostar)
     assert(nis.pointee.value() == <span class="num">67</span>)
 }</code></pre>
-<p>Erasure adds a witness table reference but does not allocate or move the payload. Existing owner destruction and allocator identity are preserved. Calls keep the protocol’s conventions and borrow dependencies. The hidden payload cannot be copied, consumed, assigned, or field-accessed as a concrete value.</p>
-<p>Use one named protocol, optionally refined by <code>&amp; Send</code> and/or <code>&amp; Sync</code>. Multiple behavior interfaces require a named child protocol. Bind every associated type explicitly by name, for example <code>any core.IndexedCollection&lt;Element = Int&gt;</code>.</p>
-<p>Static requirements, generic requirements, associated constants, const requirements, or concrete <code>Self</code> outside the receiver prevent dynamic use. Ancestor upcasts and removing capabilities are supported; downcasts, unrelated conversions, and capability strengthening are not. Read-only scoped implementations have restricted reference-only erasure.</p>
+<ul>
+<li><strong>Zero extra allocation:</strong> Wrapping an existing <code>Ref</code>, <code>Unique</code>, or <code>Shared</code> in <code>any P</code> just attaches a witness table pointer.</li>
+<li><strong>Combining constraints:</strong> Write one protocol plus optional <code>&amp; Send</code> / <code>&amp; Sync</code>, and bind any associated types (e.g., <code>any core.IndexedCollection&lt;Element = Int&gt;</code>).</li>
+<li><strong>Dynamic compatibility:</strong> Protocols with static methods, generic methods, associated constants, or <code>Self</code> outside the receiver can't be used with <code>any</code>. Upcasting to a parent protocol works; downcasting does not.</li>
+</ul>
 </section>
 <section id="modules" class="level2">
 <h2>Modules and visibility<a class="anchor" href="#modules" aria-label="Link to Modules and visibility">#</a></h2>
-<p>A compilation’s input files form one module, named <code>Main</code> unless overridden. Declarations are shared across those files. Imports belong to individual files and always use a qualifier.</p>
+<p>Files compiled together share one module (default name <code>Main</code>). Imports are file-scoped and always qualified—using the module's last name component or an alias via <code>as</code>:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">import</span> Geometry <span class="kw">as</span> geo
 <span class="kw">import</span> host.audio
 
 <span class="kw">func</span> mostar_origin() -&gt; geo.Point {
     <span class="kw">return</span> geo.Point(x: <span class="num">60</span>, y: <span class="num">7</span>)
 }</code></pre>
-<p>Without <code>as</code>, the qualifier is the module name or the last component of a dotted name. Imports never inject unqualified declarations. A local can shadow a qualifier; a top-level declaration cannot conflict with one in its file.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <thead>
 <tr>
@@ -1949,12 +1988,12 @@ mostar.pointee += <span class="num">7</span>
 </thead>
 <tbody>
 <tr>
-<td style="text-align: left;">Default / internal</td>
-<td style="text-align: left;">Other files of the same module.</td>
+<td style="text-align: left;">Default (internal)</td>
+<td style="text-align: left;">Any file in the same module.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>private</code></td>
-<td style="text-align: left;">The same source file.</td>
+<td style="text-align: left;">Only the current source file.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>package</code></td>
@@ -1962,21 +2001,22 @@ mostar.pointee += <span class="num">7</span>
 </tr>
 <tr>
 <td style="text-align: left;"><code>public</code></td>
-<td style="text-align: left;">Importing modules, subject to member visibility.</td>
+<td style="text-align: left;">Any importing module.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Fields and methods have their own visibility. Constructing a record needs access to all its fields, including defaulted ones; a public factory can expose controlled construction. An extension in another file does not bypass private access.</p>
-<p><code>public import Other</code> re-exports Other’s public declarations through the current module qualifier. Local declarations win over re-exports; conflicting re-exported names are errors. Re-exports are transitive and preserve declaration identity.</p>
+<p>Constructing a struct directly requires access to all of its fields—use a <code>public</code> factory function when fields are private. Use <code>public import Other</code> to re-export another module's public items.</p>
 <section id="module-search" class="level3">
 <h3>Search and nested modules<a class="anchor" href="#module-search" aria-label="Link to Search and nested modules">#</a></h3>
-<p><code>-I directory</code> supplies a module search root. A top-level module can be <code>Name.yugo</code> or a directory <code>Name/</code> of source files; both forms in one root conflict. Directory files load in sorted order. The first matching root is authoritative.</p>
-<p><code>import host.audio</code> resolves to the directory <code>host/audio/</code>, not <code>host/audio.yugo</code>. Parents and children are independent modules and must import each other explicitly. Dotted paths have at most eight components and 128 bytes. <code>-I NAME=DIR</code> aliases an entire module tree to a directory.</p>
-<p>In projects, <code>yugo.toml</code> defines package boundaries and dependency names. Imports resolve in the current package scope; another package’s internal modules are not public import paths. <code>yugoc --emit-interface</code> reports public declarations without bodies; its JSON form supports tooling.</p>
+<ul>
+<li><code>-I dir</code> adds a module search root (<code>-I NAME=DIR</code> maps a specific module tree). A top-level module is either <code>Name.yugo</code> or a folder <code>Name/</code>.</li>
+<li>Dotted names like <code>import host.audio</code> map to folders (<code>host/audio/</code>). Parent and child modules are independent and must import each other explicitly.</li>
+<li>In projects, <code>yugo.toml</code> manages package and dependency roots. Use <code>yugoc --emit-interface</code> to inspect a module's public signatures.</li>
+</ul>
 </section>
 <section id="globals" class="level3">
 <h3>Global initialization<a class="anchor" href="#globals" aria-label="Link to Global initialization">#</a></h3>
-<p>Top-level <code>let</code> and <code>var</code> require an explicit type and initializer. An initializer that can run at compile time becomes link-time data. Other initializers run eagerly before entry, including unused globals. Accessing a runtime-initialized global before its initializer finishes traps. There is no lazy initialization or automatic dependency reordering.</p>
+<p>Top-level <code>let</code> and <code>var</code> variables need an explicit type and initializer. Compile-time initializers are baked into the binary; runtime initializers run eagerly before <code>main</code> (use <code>-Wruntime-global</code> to spot them). Globals live for the entire process and never run destructors on exit.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">public</span> <span class="kw">let</span> mostar_limit: Int = <span class="num">67</span>
 <span class="kw">var</span> belgrade_counter: Int = <span class="num">0</span>
 
@@ -1986,14 +2026,14 @@ mostar.pointee += <span class="num">7</span>
         <span class="kw">return</span> belgrade_counter
     }
 }</code></pre>
-<p>Every access to a global <code>var</code> is unsafe, including reads and borrows. A global <code>let</code> is safe to access only when its type is <code>Sync</code>. Globals own their values for process lifetime and have no automatic shutdown destruction. They cannot be consumed or explicitly dropped, or hold scoped views. Replacing a mutable global destroys its old value normally. Keep resources needing deterministic shutdown in locally owned application state.</p>
-<p>Plain <code>Shared</code>, <code>Weak</code>, <code>core.Array</code>, and <code>text.String</code> globals are not Sync. Use the corresponding <code>sync</code> types when their globals need safe access; atomic containers still require suitable element capabilities.</p>
-<p>Type-member variables, function-local statics, inferred global types, and destructuring global declarations are not implemented. <code>-Wruntime-global</code> explains which initializers still need startup execution.</p>
+<ul>
+<li><strong>Safety:</strong> Every access to a global <code>var</code> requires <code>unsafe</code>. A global <code>let</code> is safe to read only if its type is <code>Sync</code>—use <code>sync.Array</code> / <code>sync.String</code> / <code>sync.Shared</code> for shared read-only globals.</li>
+</ul>
 </section>
 </section>
 <section id="effects" class="level2">
 <h2>Capability effects<a class="anchor" href="#effects" aria-label="Link to Capability effects">#</a></h2>
-<p>An effect names operations a function needs. A handler implements them. A <code>uses</code> clause declares requirements, and <code>provide</code> supplies a handler for a lexical block. Ordinary effect operations return like ordinary calls.</p>
+<p>Effects are typed, scoped dependencies (like dependency injection checked by the compiler). Declare an <code>effect</code> interface, list it with <code>uses</code> on functions that need it, and supply a handler for a block with <code>provide</code>:</p>
 <p><strong>Complete program · effect.yugo</strong></p>
 <pre tabindex="0" id="example-effect" class="yugo complete"><code><span class="kw">effect</span> BalkanClock {
     <span class="kw">func</span> tick() -&gt; Int
@@ -2014,14 +2054,15 @@ mostar.pointee += <span class="num">7</span>
         assert(nis_time() == <span class="num">67</span>)
     }
 }</code></pre>
-<p>An effect’s operations are instance methods. A mutating operation makes the effect exclusive; supply a mutable handler with <code>provide Effect = &amp;handler</code>. Effects can inherit other effects and <code>Send</code>/<code>Sync</code>; a derived handler can serve a parent requirement. The innermost applicable provider wins. A known concrete handler can inline; an erased <code>any Effect</code> handler dispatches indirectly.</p>
-<p>Effect operations cannot be static, mention concrete <code>Self</code> outside the receiver, return views, or declare their own <code>uses</code>. A handler that needs another service stores that service explicitly. Functions and protocol requirements can carry <code>uses</code>, as can supported function and callable signatures. Closure captures can name a handler, <code>[BalkanClock]</code>, or require one from each caller through their signature.</p>
-<p>Generic effects bind primary associated types, for example <code>effect State&lt;S&gt;</code> and <code>uses State&lt;Int&gt;</code>. Each handler type binds those types once. Generic effects in function types and closure headers are not implemented. Effect variables allow generic functions to forward callback requirements; signatures continue to match their declared contracts.</p>
-<p><code>core.Alloc</code>, <code>core.Log</code>, and <code>core.Console</code> are contextual services that can be replaced by <code>provide</code> without a <code>uses</code> clause. Standard system services include clock, entropy, files, process, environment, and input handlers. The absence of <code>uses</code> is therefore not a claim of mathematical purity.</p>
+<ul>
+<li><strong>Mutable &amp; nested handlers:</strong> Effects with <code>mutating</code> methods need <code>provide Effect = &amp;handler</code>. The innermost <code>provide</code> wins; concrete handlers can inline with zero overhead.</li>
+<li><strong>Generic &amp; closure effects:</strong> Effects support associated types (e.g., <code>effect State&lt;S&gt;</code>, <code>uses State&lt;Int&gt;</code>). Closures can capture a handler with <code>[BalkanClock]</code> or ask callers to provide it.</li>
+<li><strong>Built-in contextual services:</strong> <code>core.Alloc</code>, <code>core.Log</code>, and <code>core.Console</code> can be overridden with <code>provide</code> even without a <code>uses</code> clause. OS services like <code>system.Files</code>, <code>Clock</code>, <code>Entropy</code>, and <code>Process</code> use explicit <code>uses</code> clauses so they're easy to mock in tests.</li>
+</ul>
 </section>
 <section id="compile-time" class="level2">
 <h2>Compile-time evaluation<a class="anchor" href="#compile-time" aria-label="Link to Compile-time evaluation">#</a></h2>
-<p><code>const</code> declares a value evaluated at compilation. Constants may be local, module-level, or type members; they have no runtime global storage. Lookup and visibility follow the declaration site.</p>
+<p><code>const</code> computes values at compile time (no runtime storage). Mark pure helper functions <code>const func</code> so they can run both at compile time and at runtime:</p>
 <p><strong>Complete program · const.yugo</strong></p>
 <pre tabindex="0" id="example-const" class="yugo complete"><code><span class="kw">const</span> belgrade = <span class="num">60</span> + <span class="num">7</span>
 
@@ -2037,11 +2078,10 @@ mostar.pointee += <span class="num">7</span>
     assert(belgrade == <span class="num">67</span>)
     assert(sarajevo == <span class="num">10</span>)
 }</code></pre>
-<p>Const functions are safe free functions, static methods, or read-only instance methods. They can use local mutation, control flow, assertions, and other const calls. A runtime call with ordinary representable inputs and outputs remains a runtime call; a constant context requests evaluation.</p>
-<p>Constant-capable values include scalars, static text/bytes, and recursively Copyable destructor-free inline aggregates. <code>ConstValue</code> expresses this runtime-representable subset. Constant evaluation cannot read runtime globals, perform ordinary I/O, use FFI or raw addresses, allocate heap owners, or call closures and indirect functions. It detects cycles, traps, and bounded-work exhaustion.</p>
+<p><code>const</code> functions can use local variables, loops, and assertions over <code>ConstValue</code> types (scalars, static strings/bytes, and copyable plain structs/enums/arrays). They cannot allocate on the heap, do I/O, call C functions, or read runtime globals.</p>
 <section id="static-regions" class="level3">
 <h3>Static branches and loops<a class="anchor" href="#static-regions" aria-label="Link to Static branches and loops">#</a></h3>
-<p><code>const if</code> type-checks only its selected branch. <code>const for</code> expands an integer range or constant fixed array, giving each expansion an immutable constant binding. Generic-dependent values resolve when a specialization becomes concrete.</p>
+<p><code>const if</code> only type-checks the taken branch, and <code>const for</code> unrolls at compile time—ideal for writing generic code with reflection:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">func</span> belgrade_fields&lt;T: Reflectable&gt;(_ value: <span class="kw">borrowing</span> T) {
     <span class="kw">const</span> <span class="kw">if</span> #is_struct(T) {
         <span class="kw">const</span> <span class="kw">for</span> nis <span class="kw">in</span> <span class="num">0</span>..&lt;#field_count(T) {
@@ -2051,13 +2091,12 @@ mostar.pointee += <span class="num">7</span>
         #error(<span class="str">&quot;expected a struct&quot;</span>)
     }
 }</code></pre>
-<p>Ordinary constant <code>if</code> and <code>switch</code> values check every branch, then evaluate only the selected path. They do not have <code>const if</code>’s branch-selection typing rule. Full initialization, move, cleanup, and applicable borrowing checks run after static expansion.</p>
-<p><code>where const predicate</code> adds a constant Boolean requirement. A concrete use must evaluate it to true; symbolic forwarding follows supported structural matching, not arbitrary theorem proving. A false conditional extension predicate makes the conformance unavailable; evaluation errors remain errors.</p>
+<p>You can also add compile-time boolean constraints with <code>where const predicate</code> on generics and extensions.</p>
 </section>
 </section>
 <section id="reflection" class="level2">
 <h2>Reflection and attributes<a class="anchor" href="#reflection" aria-label="Link to Reflection and attributes">#</a></h2>
-<p>Reflection uses typed <code>#query(...)</code> expressions. It reads semantic information and produces typed field accesses, constructions, and constants. There is no token substitution, declaration injection, or runtime type registry.</p>
+<p>Yugo provides compile-time reflection via typed <code>#query(...)</code> expressions—no text macros or runtime RTTI overhead.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2108,10 +2147,10 @@ mostar.pointee += <span class="num">7</span>
 </tr>
 </tbody>
 </table></div>
-<p>Indices are zero-based constant Int values. Reflection preserves declaration order even when memory layout reorders fields. Queries check kinds, bounds, and access permissions. Queries using <code>of:</code> usually inspect an expression’s type without evaluating it; <code>#case_index(of: value)</code> and <code>#case_name(of: value)</code> evaluate and inspect the active runtime case.</p>
-<p>Normal visibility permits reflection of accessible fields. A defining module may grant metadata/read access with <code>Reflectable</code>, mutation with <code>ReflectMutable</code>, and construction with <code>ReflectConstructible</code>. Mutation and construction are independent permissions. These grants do not turn a <code>let</code> into a <code>var</code> or bypass borrowing and initialization.</p>
+<p>Field indices are zero-based and follow source declaration order. Visibility still applies unless the type opts in via <code>Reflectable</code> (read), <code>ReflectMutable</code> (write <code>var</code> fields), or <code>ReflectConstructible</code> (build via <code>#builder</code>).</p>
 <section id="builders" class="level3">
 <h3>Checked builders<a class="anchor" href="#builders" aria-label="Link to Checked builders">#</a></h3>
+<p><code>#builder(T)</code> lets generic reflection code initialize a struct or tuple field-by-field in any order, then produce the finished value with <code>#finish(...)</code> (all fields must be assigned; abandoning a builder cleans up assigned fields automatically):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">struct</span> Sarajevo { <span class="kw">let</span> first: Int; <span class="kw">var</span> second: Int }
 
 <span class="kw">func</span> sarajevo_build() -&gt; Sarajevo {
@@ -2120,32 +2159,27 @@ mostar.pointee += <span class="num">7</span>
     #field(nis, <span class="num">0</span>) = <span class="num">60</span>
     <span class="kw">return</span> #finish(nis)
 }</code></pre>
-<p>A builder directly initializes an unannotated local and supports owned structs and tuples. Fields can initialize in any order; <code>let</code> fields initialize exactly once, and <code>var</code> fields can be replaced. Finish requires every field and ends the builder’s lifetime. Defaults do not fill missing fields.</p>
-<p>Abandoning a builder destroys initialized fields in reverse declaration order without running the incomplete outer destructor. The builder cannot be returned, passed, copied, or captured as a whole. Scoped records, unions, and records with immovable fields are excluded.</p>
 </section>
 <section id="typed-attributes" class="level3">
 <h3>Typed attributes<a class="anchor" href="#typed-attributes" aria-label="Link to Typed attributes">#</a></h3>
-<p>An <code>attribute</code> schema declares typed, labeled constant parameters. Apply it with <code>@Name(...)</code>. Reflection can inspect applications through indexed queries or schema-based <code>#has_attribute</code>, <code>#attribute</code>, and <code>#attributes</code> lookup. Schema identity and visibility are preserved across modules; attributes do not expand tokens or replace compiler-defined attributes.</p>
-<p><code>#error(message)</code> emits a compile-time diagnostic in selected static code. <code>#error(message, at: descriptor)</code> targets a field or case and includes the emitting code and active instantiation as related locations.</p>
+<p>Declare custom metadata schemas with <code>attribute</code>, attach them with <code>@Name(...)</code>, and inspect them at compile time via <code>#has_attribute</code>, <code>#attribute</code>, and <code>#attributes</code>. Use <code>#error("message")</code> (or <code>#error("message", at: field)</code>) inside <code>const if</code> to emit custom compile-time errors.</p>
 </section>
 </section>
 <section id="embedded-files" class="level2">
 <h2>Embedded files<a class="anchor" href="#embedded-files" aria-label="Link to Embedded files">#</a></h2>
+<p>Bake data files straight into your binary at compile time as <code>StaticBytes</code> or UTF-8-checked <code>StaticString</code>—no runtime file I/O or heap allocation:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">const</span> belgrade_logo = #embed_bytes(<span class="str">&quot;assets/logo.bin&quot;</span>)
 <span class="kw">const</span> izmir_message = #embed_string(<span class="str">&quot;assets/message.txt&quot;</span>)</code></pre>
-<p><code>#embed_bytes</code> yields <code>StaticBytes</code>; <code>#embed_string</code> yields a UTF-8-validated <code>StaticString</code>. Both take exactly one unlabeled, non-interpolated string-literal path. Paths are relative to the declaring source file and must stay inside its owning package, including after symlink resolution. Absolute, empty, NUL-containing, and nonregular paths are rejected.</p>
-<p>Contents are not parsed as Yugo or decoded as literal escapes. Empty files, embedded NULs, BOMs, and line endings are preserved. Copies duplicate the descriptor, not the backing bytes. No runtime file access or allocation is needed, and the executable does not require the original file.</p>
-<p>Default limits are 64 MiB per file and 256 MiB across distinct resolved files used by a compilation. A discarded <code>const if</code> branch does not diagnose an unavailable embedded resource. Ordinary runtime branches are still checked. File embedding does not grant general I/O to const functions.</p>
+<p>Paths are relative to the current source file and must stay inside the package (default limits: 64 MiB per file, 256 MiB total).</p>
 </section>
 <section id="static-storage" class="level2">
 <h2>Static storage and representation<a class="anchor" href="#static-storage" aria-label="Link to Static storage and representation">#</a></h2>
-<p><code>static let</code> and <code>static var</code> declare globals whose initializers must complete at compile time. They follow ordinary global visibility and safety rules and are never automatically destroyed. An initializer that cannot complete is an error rather than a runtime initializer.</p>
+<p><code>static let</code> and <code>static var</code> declare globals guaranteed to initialize at compile time (never at startup, never destroyed on exit). Use <code>= zeroed</code> for all-zero <code>ZeroValid</code> buffers (e.g., placed in <code>.bss</code>):</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">static</span> <span class="kw">let</span> mostar_limit: Int = <span class="num">67</span>
 <span class="kw">static</span> <span class="kw">var</span> kotor_table: [u64; <span class="num">512</span>] = <span class="kw">zeroed</span></code></pre>
-<p><code>zeroed</code> immediately after a static’s <code>=</code> requests all-zero bytes and requires <code>ZeroValid</code>. Mutable zero storage can occupy <code>.bss</code>. Immutable storage without cells is read-only data. Static evaluation permits eligible program computation and addresses of appropriate static data but excludes external effects and heap ownership. It is bounded by step, depth, and memory limits.</p>
 <section id="layout" class="level3">
 <h3>Layout contracts<a class="anchor" href="#layout" aria-label="Link to Layout contracts">#</a></h3>
-<p>Without a representation contract, structs and tuples place fields by descending alignment, retaining declaration order among equally aligned fields. Constructors, reflection, patterns, and derived behavior still use source declaration order. Use layout queries instead of assuming field offsets.</p>
+<p>By default, Yugo reorders struct and tuple fields by descending alignment to minimize padding (constructors and reflection still use source order). Add <code>@repr</code> or <code>@align</code> when you need a specific memory layout:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2154,38 +2188,37 @@ mostar.pointee += <span class="num">7</span>
 <thead>
 <tr>
 <th scope="col" style="text-align: left;">Declaration</th>
-<th scope="col" style="text-align: left;">Contract</th>
+<th scope="col" style="text-align: left;">Layout</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>@repr(ordered) struct</code></td>
-<td style="text-align: left;">Fields in declaration order with natural alignment; no promise of C ABI compatibility.</td>
+<td style="text-align: left;">Declaration order with natural alignment (not C ABI).</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@repr("C") struct</code> or union</td>
-<td style="text-align: left;">Explicit C-compatible layout under the supported field restrictions.</td>
+<td style="text-align: left;"><code>@repr("C") struct</code> / union</td>
+<td style="text-align: left;">C-compatible field layout.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@repr("C", packed) struct</code> or union</td>
-<td style="text-align: left;">Consecutive field offsets and alignment 1, unless raised with <code>@align</code>.</td>
+<td style="text-align: left;"><code>@repr("C", packed) struct</code> / union</td>
+<td style="text-align: left;">No padding (alignment 1 unless raised with <code>@align</code>); fields cannot be borrowed if unaligned.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@repr(transparent) struct</code></td>
-<td style="text-align: left;">One stored field, with that field’s representation and supported C calling convention.</td>
+<td style="text-align: left;">Single-field wrapper with the exact same layout and C ABI as its inner field.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@repr(u8) enum</code></td>
-<td style="text-align: left;">A payload-free integer enum stored as its declared raw value. Other fixed-width integer representations are supported.</td>
+<td style="text-align: left;"><code>@repr(u8) enum</code> (etc.)</td>
+<td style="text-align: left;">Payload-free enum stored as the given fixed-width integer.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@align(N)</code></td>
-<td style="text-align: left;">Raise alignment to a power of two up to 65,536 and round size accordingly.</td>
+<td style="text-align: left;">Minimum alignment (power of two up to 65,536).</td>
 </tr>
 </tbody>
 </table></div>
-<p>Packed field reads and writes use unaligned accesses; a borrow or address of a field below its natural alignment is rejected. Packed C records are nongeneric and Copyable and have no destructor. Ordered structs can be generic and contain owners. Transparent wrappers are nongeneric and cannot add an independent alignment contract.</p>
-<p>Invalid raw bits for an integer-represented enum are not a valid value. Convert incoming integers with <code>from_raw_value</code>; do not manufacture an invalid case through raw storage. <code>ZeroValid</code> and <code>AnyBitsValid</code> declarations are structurally checked, not unchecked promises. Generic packed/transparent records and Yugo-declared bitfields are not implemented.</p>
+<p>For <code>@repr(u8)</code> enums, always convert raw integers via <code>from_raw_value</code>—invalid bit patterns are undefined. <code>ZeroValid</code> and <code>AnyBitsValid</code> are compiler-verified, not unchecked promises.</p>
 </section>
 <section id="linkage-attributes" class="level3">
 <h3>Linkage and code attributes<a class="anchor" href="#linkage-attributes" aria-label="Link to Linkage and code attributes">#</a></h3>
@@ -2197,62 +2230,49 @@ mostar.pointee += <span class="num">7</span>
 <thead>
 <tr>
 <th scope="col" style="text-align: left;">Attribute</th>
-<th scope="col" style="text-align: left;">Meaning</th>
+<th scope="col" style="text-align: left;">Effect</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>@export("C", name: "symbol")</code></td>
-<td style="text-align: left;">Export a C symbol; exported data needs a compatible type.</td>
+<td style="text-align: left;">Export with C ABI and symbol name.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@section("name")</code></td>
-<td style="text-align: left;">Place a definition in an ELF section; Mach-O section specifiers are not implemented.</td>
+<td style="text-align: left;">Place a static/function in a named ELF section (Mach-O not yet implemented).</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@used</code></td>
-<td style="text-align: left;">Retain a definition even if unreferenced.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>@retain</code></td>
-<td style="text-align: left;">Also retain against ELF section garbage collection; implies <code>@used</code>.</td>
+<td style="text-align: left;"><code>@used</code> / <code>@retain</code></td>
+<td style="text-align: left;">Keep even if unreferenced (<code>@retain</code> also survives ELF linker GC).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@weak</code></td>
-<td style="text-align: left;">A weak exported definition.</td>
+<td style="text-align: left;">Weak exported symbol.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@inline(.always)</code>, <code>@inline(.never)</code></td>
-<td style="text-align: left;">Explicit inlining controls at all optimization levels.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>@inline</code></td>
-<td style="text-align: left;">Make a body available for cross-module inlining in supported module builds.</td>
+<td style="text-align: left;"><code>@inline</code> / <code>@inline(.always)</code> / <code>@inline(.never)</code></td>
+<td style="text-align: left;">Allow cross-module inlining, or force/forbid inlining.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@cold</code></td>
-<td style="text-align: left;">Mark rarely executed code for size and placement decisions.</td>
+<td style="text-align: left;">Hint that a function runs rarely.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>@no_alloc</code></td>
-<td style="text-align: left;">Check that reachable operations do not allocate; asserted on extern declarations.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>@no_trap</code></td>
-<td style="text-align: left;">Check that reachable operations do not trap; asserted on extern declarations.</td>
+<td style="text-align: left;"><code>@no_alloc</code> / <code>@no_trap</code></td>
+<td style="text-align: left;">Compiler-checked guarantee that reachable code never allocates or traps.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>@needs_drop(T, ...)</code></td>
-<td style="text-align: left;">Keep a generic struct’s destructor only for instances whose named parameters need cleanup.</td>
+<td style="text-align: left;">Only generate a generic struct's destructor when the named type parameters need drop.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Data placement attributes require statics. Attributes have declaration and argument restrictions; they do not disable ordinary safety checks. <code>@no_alloc</code> and <code>@no_trap</code> are checked contracts, and indirect operations can prevent them from being established.</p>
 </section>
 </section>
 <section id="unsafe" class="level2">
 <h2>Unsafe code and raw pointers<a class="anchor" href="#unsafe" aria-label="Link to Unsafe code and raw pointers">#</a></h2>
-<p><code>unsafe { ... }</code> permits explicit unsafe operations. <code>unsafe func</code> authorizes them throughout its body and requires unsafe callers. <code>unsafe module</code> selects the default callable contract; <code>safe func</code> overrides it. <code>deinit</code> remains safe. Unsafe code does not disable normal types, moves, initialization, numeric checks, or cleanup.</p>
+<p><code>unsafe { ... }</code> (or <code>unsafe func</code> / <code>unsafe module</code>) unlocks low-level operations like dereferencing raw pointers, calling C, and reading global <code>var</code>s. Normal type checking, moves, bounds checks, and cleanup still apply inside <code>unsafe</code>.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2266,65 +2286,54 @@ mostar.pointee += <span class="num">7</span>
 </thead>
 <tbody>
 <tr>
-<td style="text-align: left;"><code>*T</code></td>
-<td style="text-align: left;">Raw pointer to a read-only pointee; alias of <code>UnsafePointer&lt;T&gt;</code>.</td>
+<td style="text-align: left;"><code>*T</code> / <code>*mut T</code></td>
+<td style="text-align: left;">Read-only / writable raw pointer (aliases of <code>UnsafePointer&lt;T&gt;</code> / <code>UnsafeMutablePointer&lt;T&gt;</code>).</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>*mut T</code></td>
-<td style="text-align: left;">Raw pointer to a writable pointee; alias of <code>UnsafeMutablePointer&lt;T&gt;</code>.</td>
+<td style="text-align: left;"><code>*Void</code> / <code>*mut Void</code></td>
+<td style="text-align: left;">Opaque raw pointer (like C's <code>void*</code>).</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>*Void</code>, <code>*mut Void</code></td>
-<td style="text-align: left;">Opaque raw pointers with no accessible pointee value.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>*T?</code></td>
-<td style="text-align: left;">Pointer to an Optional T.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>(*T)?</code></td>
-<td style="text-align: left;">Optional pointer to T.</td>
+<td style="text-align: left;"><code>*T?</code> vs. <code>(*T)?</code></td>
+<td style="text-align: left;">Pointer to an Optional vs. nullable pointer to <code>T</code>.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>*((Int) -&gt; Int)</code></td>
-<td style="text-align: left;">Pointer to storage holding a function-pointer value.</td>
+<td style="text-align: left;">Pointer to a function pointer.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Pointer prefixes associate rightward. <code>let</code>/<code>var</code> controls rebinding; <code>mut</code> controls pointee writes. Taking a raw address, dereferencing with <code>*p</code> or <code>p.pointee</code>, and raw element indexing <code>p[i]</code> require unsafe context. Postfix operations bind first: <code>(*p).field</code> accesses the pointee’s field.</p>
-<p>Raw pointers have no bounds length. Indexing converts an integer index to Int with range checks, then uses an element offset. Negative offsets from an interior pointer are permitted only when the addressed storage remains valid. The caller is responsible for liveness, bounds, alignment, initialization, and exclusivity.</p>
-<p>Reading a pointee follows its copying rules. Assignment replaces an initialized value and destroys the old one. It is not initialization of arbitrary bytes. Use the <code>raw</code> module’s explicit lifetime operations for manual storage.</p>
+<p>Dereference with <code>*p</code> or <code>p.pointee</code> (write <code>(*p).field</code> for fields), and index with <code>p[i]</code>. Raw pointers carry no bounds—you are responsible for validity, alignment, initialization, and aliasing. Assigning <code>*p = val</code> expects initialized storage and drops the old value.</p>
 <section id="manual-storage" class="level3">
 <h3>Manual storage<a class="anchor" href="#manual-storage" aria-label="Link to Manual storage">#</a></h3>
-<p><code>raw.initialize</code>, <code>raw.take</code>, and <code>raw.destroy</code> explicitly start, transfer, and end values in storage. <code>consume *p</code> and <code>drop(*p)</code> are rejected. <code>Uninit</code> and <code>Manual</code> provide manual stack storage and suppress automatic payload destruction; they remain noncopyable. Unsafe callers must maintain the initialization and lifetime contracts.</p>
-<p><code>raw.read_unaligned</code> and <code>write_unaligned</code> handle values whose storage lacks natural alignment. <code>raw.zero_value&lt;T&gt;()</code> requires <code>ZeroValid</code>, and byte-to-value APIs such as <code>raw.read_value&lt;T&gt;</code> require the specified representation validity. Unsafe manual moves of immovable values are explicit escape hatches: no live observer may depend on the old address.</p>
+<p>For uninitialized or manually managed memory, use the <code>raw</code> module: <code>raw.initialize</code>, <code>raw.take</code>, <code>raw.destroy</code>, <code>raw.read_unaligned</code> / <code>write_unaligned</code>, and the wrapper types <code>Uninit&lt;T&gt;</code> and <code>Manual&lt;T&gt;</code> (which disable automatic drop).</p>
 </section>
 </section>
 <section id="c-interop" class="level2">
 <h2>C interoperability<a class="anchor" href="#c-interop" aria-label="Link to C interoperability">#</a></h2>
+<p>Import C functions with <code>@extern("C") unsafe func</code> and export Yugo functions with <code>@export("C")</code>; link objects or archives with <code>--link-object</code>:</p>
 <pre tabindex="0" class="yugo"><code>@extern(<span class="str">&quot;C&quot;</span>, name: <span class="str">&quot;abs&quot;</span>)
 <span class="kw">unsafe</span> <span class="kw">func</span> c_abs(_ value: i32) -&gt; i32
 
 @export(<span class="str">&quot;C&quot;</span>, name: <span class="str">&quot;mostar_height&quot;</span>)
 <span class="kw">func</span> mostar_height() -&gt; i32 { <span class="kw">return</span> <span class="num">67</span> }</code></pre>
-<p>Foreign declarations use <code>@extern("C")</code>; exported definitions use <code>@export("C")</code>. An optional <code>name:</code> chooses the linkage symbol. Foreign functions must be unsafe; exported functions need not be. Link objects or archives with <code>--link-object</code>.</p>
-<p>C boundaries support eligible owned scalars, raw pointers, thin function pointers, and supported concrete C-layout records/unions. Use explicit fixed-width types and layout contracts. <code>Char</code> is not a by-value C ABI type; use <code>u32</code> and validate on conversion. Capturing closures, borrowed function signatures, scoped values, and erased callbacks cannot be passed as ordinary C callbacks.</p>
-<p>Null function pointers received through foreign contracts trap when called. <code>Never</code> can express C’s nonreturning result contract. Generated bindings, opaque handles, external globals, and outgoing variadics are available within the compiler’s documented target and ABI scope.</p>
+<p>Use fixed-width scalars, raw pointers, non-capturing function pointers, and <code>@repr("C")</code> structs/unions across C boundaries (pass <code>u32</code> instead of <code>Char</code>). Calling a null C function pointer traps cleanly.</p>
 </section>
 <section id="simd" class="level2">
 <h2>SIMD and machine code<a class="anchor" href="#simd" aria-label="Link to SIMD and machine code">#</a></h2>
-<p><code>import simd</code> provides <code>simd.Vector&lt;T, N&gt;</code> for 2–16 lanes of Bool, an integer, or a floating type. An expected vector type accepts an element or repetition literal. Indexing accesses a lane; vectors of up to four lanes support swizzles such as <code>.xy</code>, <code>.zyx</code>, and <code>.rgba</code>.</p>
+<p><code>import simd</code> gives you <code>simd.Vector&lt;T, N&gt;</code> (2–16 lanes of Bool/int/float), lane-wise math, <code>.xy</code>/<code>.rgba</code> swizzles (up to 4 lanes), and <code>simd.Matrix</code> with <code>@</code> multiplication:</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">import</span> simd
 
 <span class="kw">let</span> mostar: simd.Vector&lt;f32, <span class="num">3</span>&gt; = [<span class="num">60</span>, <span class="num">7</span>, <span class="num">0</span>]
 <span class="kw">let</span> izmir = mostar * mostar</code></pre>
-<p>Operators generally apply lane by lane, while <code>==</code> compares whole vectors. <code>simd.Matrix</code> and <code>@</code> provide matrix/vector products. Vector layout and target feature contracts are explicit; do not treat a language vector as a promise that every operation is one machine instruction.</p>
-<p><code>@target_features(...)</code> permits additional CPU instructions in a function. Calls from a function without the required features need an unsafe contract. The <code>arm64</code> and <code>x86_64</code> modules provide target-specific operations and runtime feature queries.</p>
-<p>Inline assembly is an unsafe expression with named operands, for example <code>asm("add {r}, {a}, {a}", a: in value, r: out u64)</code>. Operand modes include <code>in</code>, <code>out</code>, <code>lateout</code>, <code>inout &amp;place</code>, and <code>sym</code>, with explicit register/options/clobber support. A <code>@naked @export("C") unsafe func</code> consists of one assembly statement and has no generated prologue. Assembly validity and instruction availability remain target-specific.</p>
+<ul>
+<li><strong>CPU features:</strong> Use <code>@target_features(...)</code> for architecture-specific instructions, and query runtime support via the <code>arm64</code> / <code>x86_64</code> modules.</li>
+<li><strong>Inline assembly:</strong> Inside <code>unsafe</code>, write <code>asm("add {r}, {a}, {a}", a: in value, r: out u64)</code> (supports <code>in</code>, <code>out</code>, <code>lateout</code>, <code>inout &amp;x</code>, <code>sym</code>, and <code>@naked</code> functions).</li>
+</ul>
 </section>
 <section id="tail-calls" class="level2">
 <h2>Guaranteed tail calls<a class="anchor" href="#tail-calls" aria-label="Link to Guaranteed tail calls">#</a></h2>
-<p><code>become callee(arguments)</code> ends a function with a guaranteed tail transfer. A chain of transfers uses stack space independent of its length. This guarantee applies at native O0 and O2 and in the interpreter and eligible constant evaluation.</p>
+<p><code>become callee(args)</code> performs a guaranteed tail call—reusing the current stack frame even at <code>-O0</code>, in the interpreter, and in <code>const</code> evaluation:</p>
 <p><strong>Complete program · tail.yugo</strong></p>
 <pre tabindex="0" id="example-tail" class="yugo complete"><code><span class="kw">func</span> belgrade_count(_ remaining: Int, _ total: Int) -&gt; Int {
     <span class="kw">if</span> remaining == <span class="num">0</span> { <span class="kw">return</span> total }
@@ -2334,13 +2343,14 @@ mostar.pointee += <span class="num">7</span>
 <span class="kw">func</span> main() {
     assert(belgrade_count(<span class="num">67</span>, <span class="num">0</span>) == <span class="num">67</span>)
 }</code></pre>
-<p>Evaluation order is precise: evaluate the callee and arguments left to right; run temporary, local, and deferred cleanup; then transfer control. <code>return callee(...)</code> calls before the caller’s cleanup, so it is not equivalent.</p>
-<p>The callee’s receiver/parameters, parameter conventions, ordered effects, and result must match the caller’s signature. Labels and defaults do not matter. Borrowed arguments, views, and forwarded handlers must refer to storage that outlives the caller, not its locals or owned inputs.</p>
-<p>Tail transfer is rejected in closures, deferred/provide blocks, tests, functions with out parameters, and proof code, and for dynamic protocol calls, callable-bound calls, effect operations, and variadic C calls. GPU code does not support it. A diagnostic suggesting ordinary <code>return</code> is a suggestion, since it changes both cleanup timing and the stack guarantee.</p>
+<ul>
+<li><strong>Order of operations:</strong> Evaluates arguments, runs all local cleanup and <code>defer</code> blocks, <em>then</em> jumps to <code>callee</code> (unlike <code>return callee()</code>, which runs cleanup after the call).</li>
+<li><strong>Requirements:</strong> Callee must match the caller's parameter/return/effect signature, and arguments cannot borrow the caller's own locals. Not supported in closures, <code>defer</code>/<code>provide</code> blocks, <code>out</code>-parameter functions, or dynamic calls.</li>
+</ul>
 </section>
 <section id="tests" class="level2">
 <h2>Tests<a class="anchor" href="#tests" aria-label="Link to Tests">#</a></h2>
-<p><code>@test</code> marks a parameterless free function returning <code>Void</code> or <code>Result&lt;(), E&gt;</code>. Tests are type-checked in every build and run with <code>yugoc --test</code>, each in isolation.</p>
+<p>Mark parameterless functions returning <code>Void</code> or <code>Result&lt;(), E&gt;</code> with <code>@test</code> and run them with <code>yugoc --test</code> (each test runs in isolation):</p>
 <p><strong>Complete test file · mostar.test.yugo</strong></p>
 <pre tabindex="0" id="example-tests" class="yugo test-file"><code><span class="kw">import</span> core
 <span class="kw">import</span> test
@@ -2358,12 +2368,11 @@ mostar.pointee += <span class="num">7</span>
 @test(skip: <span class="str">&quot;requires a device&quot;</span>) <span class="kw">func</span> kotor_device() {}</code></pre>
 <pre tabindex="0" class="sh"><code>yugoc --test mostar.test.yugo
 yugoc --test --interpret mostar.test.yugo</code></pre>
-<p>A normal return or <code>.ok</code> passes. A trap, <code>.err</code>, or nonzero process exit fails. <code>traps: "text"</code> requires a trap message containing the text; <code>skip:</code> reports without running. A test must be safe, nongeneric, not C-linked, and not named <code>main</code>.</p>
-<p>The <code>test</code> module includes equality, ordering, Boolean, Optional, Result, and approximate-float assertions. <code>test.fail</code> returns <code>Never</code>. <code>test.scratch_path</code> supplies a path inside an isolated per-test directory. In project test builds, tests from the root package’s modules run; plain file builds select the root module.</p>
+<p>Use <code>@test(traps: "msg")</code> to assert a trap, <code>@test(skip: "reason")</code> to skip, and the <code>test</code> module for assertions and per-test scratch directories (<code>test.scratch_path</code>).</p>
 </section>
 <section id="verification" class="level2">
 <h2>Contracts and verification<a class="anchor" href="#verification" aria-label="Link to Contracts and verification">#</a></h2>
-<p>Verification is opt-in and applies to an explicitly modeled subset. <code>@verify</code> marks roots; normal compilation and <code>--check</code> do not automatically run a solver. Invoke <code>yugoc --verify</code> separately.</p>
+<p>Formal verification is opt-in: annotate functions with <code>@verify</code> and run <code>yugoc --verify</code> (normal builds don't invoke a solver).</p>
 <pre tabindex="0" class="yugo"><code>@verify
 <span class="kw">func</span> mostar_increment(_ value: <span class="kw">inout</span> Int)
     <span class="kw">requires</span> <span class="num">0</span> &lt;= value &amp;&amp; value &lt; <span class="num">67</span>
@@ -2379,52 +2388,45 @@ yugoc --test --interpret mostar.test.yugo</code></pre>
 </colgroup>
 <thead>
 <tr>
-<th scope="col" style="text-align: left;">Form</th>
-<th scope="col" style="text-align: left;">Contract</th>
+<th scope="col" style="text-align: left;">Keyword</th>
+<th scope="col" style="text-align: left;">Role</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>requires</code></td>
-<td style="text-align: left;">Legal inputs; callers must establish it.</td>
+<td style="text-align: left;">Precondition callers must satisfy.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>ensures</code></td>
-<td style="text-align: left;">Every normal return; <code>result</code> names a non-Void result.</td>
+<td style="text-align: left;">Postcondition guaranteed on normal return (<code>result</code> names the return value).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>modifies</code></td>
-<td style="text-align: left;">Caller storage the function may change.</td>
+<td style="text-align: left;">Caller state the function is allowed to mutate.</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>old(expression)</code></td>
-<td style="text-align: left;">An expression evaluated in entry memory, in postconditions.</td>
+<td style="text-align: left;"><code>old(expr)</code></td>
+<td style="text-align: left;">Value of <code>expr</code> at function entry (for use in <code>ensures</code>).</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>ghost</code></td>
-<td style="text-align: left;">Logical state erased from executable code.</td>
-</tr>
-<tr>
-<td style="text-align: left;"><code>proof { ... }</code></td>
-<td style="text-align: left;">Explicit proof statements.</td>
+<td style="text-align: left;"><code>ghost</code> / <code>proof { ... }</code></td>
+<td style="text-align: left;">Proof-only state and hints erased before codegen.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>spec func</code></td>
-<td style="text-align: left;">A total logical definition, with permitted termination annotations.</td>
+<td style="text-align: left;">Pure mathematical helper function for specs.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>invariant</code></td>
-<td style="text-align: left;">A loop or eligible private-field type invariant.</td>
+<td style="text-align: left;">Loop or type invariant.</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>MathInt</code> is an unbounded logical integer; conversion from machine integers is explicit. Machine operations in specifications keep the selected profile’s semantics. Snapshot and sequence operations describe contents; copying a view descriptor with <code>old(view)</code> does not snapshot its pointee memory.</p>
-<p>The verifier checks modeled arithmetic, bounds, mutation, and call obligations. Unsupported operations are reported, not silently proved. An unmarked callee in verified code is unsupported. Verification does not remove runtime checks or add optimizer assumptions. A successful proof concerns the stated source contract under the models; it is not certification of the entire compiler or operating environment.</p>
-<p>The default solver integration uses Z3 4.15.4. Optional Lean and HOL4 certificate workflows can independently check supported obligations. <code>--verify-json</code> emits structured reports, and <code>--verify-only</code> selects roots and their dependencies. Zero exit status requires every selected obligation to prove.</p>
+<p><code>MathInt</code> is an unbounded mathematical integer for specs. The verifier checks bounds, overflow, mutation, and contracts via Z3 (with optional Lean and HOL4 certificate export), and reports unsupported constructs honestly rather than skipping them. Verification never removes runtime safety checks.</p>
 </section>
 <section id="build-profiles" class="level2">
 <h2>Build profiles and execution<a class="anchor" href="#build-profiles" aria-label="Link to Build profiles and execution">#</a></h2>
-<p>The compiler’s own build configuration does not select the arithmetic profile of generated programs.</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2433,21 +2435,21 @@ yugoc --test --interpret mostar.test.yugo</code></pre>
 <thead>
 <tr>
 <th scope="col" style="text-align: left;">Option</th>
-<th scope="col" style="text-align: left;">Behavior</th>
+<th scope="col" style="text-align: left;">What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>--profile=debug</code></td>
-<td style="text-align: left;">O0 with checked ordinary integer arithmetic.</td>
+<td style="text-align: left;"><code>-O0</code> with checked integer overflow (default).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--profile=release</code></td>
-<td style="text-align: left;">O2 with wrapping ordinary integer arithmetic.</td>
+<td style="text-align: left;"><code>-O2</code> with wrapping integer overflow.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>-O0</code> … <code>-O3</code></td>
-<td style="text-align: left;">Override optimization independently.</td>
+<td style="text-align: left;">Override optimization level.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--overflow-checks=on</code> / <code>off</code></td>
@@ -2455,36 +2457,35 @@ yugoc --test --interpret mostar.test.yugo</code></pre>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--check</code></td>
-<td style="text-align: left;">Check without generating an executable.</td>
+<td style="text-align: left;">Type-check only (no binary).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--run</code></td>
-<td style="text-align: left;">Compile and execute in a temporary directory.</td>
+<td style="text-align: left;">Compile and execute immediately.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--interpret</code></td>
-<td style="text-align: left;">Run the bounded interpreter.</td>
+<td style="text-align: left;">Run in the built-in bounded interpreter.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>-o program</code></td>
-<td style="text-align: left;">Choose executable or output destination.</td>
+<td style="text-align: left;">Output file path.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>-c</code>, <code>-S</code>, <code>--emit-llvm</code>, <code>--emit-mir</code></td>
-<td style="text-align: left;">Emit an object, assembly, LLVM IR, or MIR.</td>
+<td style="text-align: left;">Emit object, assembly, LLVM IR, or MIR.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>--diagnostics=json</code></td>
-<td style="text-align: left;">Structured compiler diagnostics.</td>
+<td style="text-align: left;">Emit machine-readable diagnostics.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Bounds, checked numeric conversions, invalid division/remainder, and shift validity remain checked independently of optimization and ordinary-overflow settings. Explicit wrapping operations always wrap. <code>assert</code>, <code>core.panic</code>, and <code>core.panic_bytes</code> remain fatal in every profile.</p>
-<p>Current hosted native targets are macOS arm64 and Linux arm64/x86-64. Frontend-only builds retain checking, MIR, interpretation, and applicable verification without LLVM. Runtime-free profiles have additional restrictions on library operations and initialization; passing ordinary source checks does not imply that every environment supports every runtime service.</p>
+<p>Bounds checks, checked conversions, divide-by-zero, bad shifts, <code>assert</code>, and <code>core.panic</code> stay active in <em>all</em> profiles. Native hosted targets are macOS arm64 and Linux arm64/x86-64.</p>
 </section>
 <section id="diagnostics" class="level2">
 <h2>Diagnostics and limits<a class="anchor" href="#diagnostics" aria-label="Link to Diagnostics and limits">#</a></h2>
-<p>Diagnostics carry stable codes, source ranges, related locations, and actionable messages. Suggested edits are distinct from machine-applicable fixes. <code>--diagnostics=json</code> supplies structured output for tools.</p>
+<p>Errors and warnings have stable codes, source spans, and optional JSON output (<code>--diagnostics=json</code>). Common codes:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -2499,31 +2500,31 @@ yugoc --test --interpret mostar.test.yugo</code></pre>
 <tbody>
 <tr>
 <td style="text-align: left;">E0203</td>
-<td style="text-align: left;">Type mismatch or unsatisfied operation constraint.</td>
+<td style="text-align: left;">Type mismatch or unsatisfied bound.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0207</td>
-<td style="text-align: left;">Invalid function arguments or labels.</td>
+<td style="text-align: left;">Wrong function arguments or labels.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0211</td>
-<td style="text-align: left;">Borrow conflict or invalid lifetime.</td>
+<td style="text-align: left;">Borrow conflict or dangling lifetime.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0215</td>
-<td style="text-align: left;">Invalid size expression or generic extent.</td>
+<td style="text-align: left;">Invalid generic size expression.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0220</td>
-<td style="text-align: left;">Invalid copy or missing explicit ownership transfer.</td>
+<td style="text-align: left;">Cannot copy noncopyable value (missing <code>consume</code>).</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0221</td>
-<td style="text-align: left;">Use before definite initialization.</td>
+<td style="text-align: left;">Use of uninitialized variable.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0223</td>
-<td style="text-align: left;">Invalid, covered, or nonexhaustive pattern.</td>
+<td style="text-align: left;">Invalid, unreachable, or non-exhaustive pattern.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0242</td>
@@ -2531,60 +2532,47 @@ yugoc --test --interpret mostar.test.yugo</code></pre>
 </tr>
 <tr>
 <td style="text-align: left;">E0250 / E0256</td>
-<td style="text-align: left;">Unsatisfied structural capability or invalid capability refinement during dynamic erasure; notes identify responsible members.</td>
+<td style="text-align: left;">Missing <code>Send</code>/<code>Sync</code> or capability requirement.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0255</td>
-<td style="text-align: left;">A protocol cannot be used dynamically.</td>
+<td style="text-align: left;">Protocol cannot be used with <code>any</code>.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0273</td>
-<td style="text-align: left;">A region value outlives its region.</td>
+<td style="text-align: left;">Region value outlives its region.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0293</td>
 <td style="text-align: left;">Mismatched extents.</td>
 </tr>
 <tr>
-<td style="text-align: left;">E0350–E0356</td>
-<td style="text-align: left;">Constant evaluation, reflection, builder, or attribute error.</td>
+<td style="text-align: left;">E0350–E0360</td>
+<td style="text-align: left;"><code>const</code> evaluation, reflection, attribute, or <code>#embed_*</code> error.</td>
 </tr>
 <tr>
-<td style="text-align: left;">E0357–E0360</td>
-<td style="text-align: left;">Invalid embedded resource or embedding limit.</td>
-</tr>
-<tr>
-<td style="text-align: left;">E0847</td>
-<td style="text-align: left;">Invalid out storage or incomplete output initialization.</td>
-</tr>
-<tr>
-<td style="text-align: left;">E0848</td>
-<td style="text-align: left;">Moving or otherwise misusing an immovable value.</td>
+<td style="text-align: left;">E0847 / E0848</td>
+<td style="text-align: left;">Incomplete <code>out</code> initialization / moving an <code>immovable</code> value.</td>
 </tr>
 <tr>
 <td style="text-align: left;">E0851 / E0852</td>
-<td style="text-align: left;">An allocation-free / trap-free contract cannot be established.</td>
+<td style="text-align: left;"><code>@no_alloc</code> / <code>@no_trap</code> violation.</td>
 </tr>
 <tr>
-<td style="text-align: left;">W0001</td>
-<td style="text-align: left;">Discarded result requiring attention.</td>
-</tr>
-<tr>
-<td style="text-align: left;">W0002 / W0003 / W0005</td>
-<td style="text-align: left;">Unused binding / unreachable statement / never-mutated variable.</td>
+<td style="text-align: left;">W0001–W0005</td>
+<td style="text-align: left;">Discarded <code>Result</code>/<code>@must_use</code>, unused binding, unreachable code, or unused <code>var</code>.</td>
 </tr>
 <tr>
 <td style="text-align: left;">W0011 / W0012</td>
-<td style="text-align: left;">An unsafe capability assertion omits a stored type parameter’s bound / hides a non-atomic reference count.</td>
+<td style="text-align: left;">Unsafe <code>Send</code>/<code>Sync</code> assertion missing generic bound or hiding non-atomic refcount.</td>
 </tr>
 </tbody>
 </table></div>
-<p>Compilation deliberately bounds recursion, specialization, diagnostics, and constant work. A limit diagnostic is not permission to assume an unchecked program valid. Default constant evaluation allows one million steps per request and depth 64; aggregate budgets scale with source size, while static expansions do not enlarge their own budget. File embedding has separate payload limits.</p>
-<p>The interpreter defaults to one million executed steps; <code>--steps N</code> selects another budget. General foreign C calls are unsupported. Modeled system services, including formatted console output, need a selected backend such as <code>--interpret --system=virtual</code> or <code>--interpret --system=host</code>. Resource limits and unsupported behavior are reported rather than treated as successful execution.</p>
+<p><strong>Safety budgets:</strong> Compile-time evaluation defaults to 1,000,000 steps and depth 64; the interpreter defaults to 1,000,000 steps (override with <code>--steps N</code>, and pass <code>--system=virtual</code> or <code>--system=host</code> for interpreted I/O).</p>
 </section>
 <section id="standard-library" class="level2">
 <h2>Standard library map<a class="anchor" href="#standard-library" aria-label="Link to Standard library map">#</a></h2>
-<p>This is a language reference, not an exhaustive API catalog. The following modules are useful starting points; importing a module does not import every optional library.</p>
+<p>Quick overview of bundled modules—see the <a href="yugo-stdlib-reference.html">Standard Library Reference</a> for full APIs:</p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
 <colgroup>
 <col style="width: 50%" />
