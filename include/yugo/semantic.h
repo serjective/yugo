@@ -1176,6 +1176,15 @@ struct Module {
         bool growable = false;
     };
     std::unordered_map<uint32_t, ColumnView> column_views;
+    // Borrowed growable-row loops may cache a typed column view. Canonical bodies
+    // retain the row helpers; concrete lowering uses the view under the same loan.
+    // Whole-row replacement disables it because a write view keeps let fields readonly.
+    struct ColumnIterationView {
+        NodeId binding;
+        bool enabled = true;
+    };
+    std::unordered_map<uint32_t, ColumnIterationView> column_iteration_views;
+    std::unordered_map<uint32_t, NodeId> column_iteration_bindings;
     TypeId extent_definition, index_definition;
     FunctionId main;
     // Canonical checked bodies retain symbolic parameters for diagnostics and

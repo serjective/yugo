@@ -1087,6 +1087,7 @@ template <class Context> class Lowerer {
         bool in_range = false;
         TypeId collection;
         bool growable = false;
+        mir::LocalId view;
     };
     LocatedRow column_base(NodeId row) {
         if (node(row).kind == NodeKind::Name) {
@@ -1099,11 +1100,24 @@ template <class Context> class Lowerer {
         // A growable collection is addressed once per field, so a computed one is held.
         auto base =
             info(collection).place ? place(collection) : computed_place(collection, growable);
-        return {std::move(base), index_operand(row),
-                c_.semantics.in_range_indexes.contains(row.value), type(collection), growable};
+        mir::LocalId view;
+        if constexpr (!Context::symbolic) {
+            if (auto cached = c_.semantics.column_iteration_views.find(row.value);
+                cached != c_.semantics.column_iteration_views.end() && cached->second.enabled) {
+                view = local(info(cached->second.binding).target);
+            }
+        }
+        return {
+            std::move(base),  index_operand(row), c_.semantics.in_range_indexes.contains(row.value),
+            type(collection), growable,           view};
     }
     mir::Place growable_field(const LocatedRow& row, NodeId call, bool writes, uint32_t field,
                               SourceSpan span) {
+        if (row.view) {
+            return {row.view,
+                    {{mir::ProjectionKind::Field, field, {}},
+                     {mir::ProjectionKind::SpanIndex, 0, row.index, row.in_range}}};
+        }
         mir::Instruction borrow;
         borrow.op = mir::Op::Address;
         borrow.span = span;
@@ -4524,6 +4538,12 @@ template <class Context> class Lowerer {
         }
         switch (syntax.kind) {
         case NodeKind::Binding: {
+            if (auto cached = c_.semantics.column_iteration_bindings.find(id.value);
+                cached != c_.semantics.column_iteration_bindings.end() &&
+                (Context::symbolic ||
+                 !c_.semantics.column_iteration_views.at(cached->second.value).enabled)) {
+                break;
+            }
             if (auto found = c_.metaprogramming.builders.find(id.value);
                 found != c_.metaprogramming.builders.end()) {
                 const auto& builder = found->second;

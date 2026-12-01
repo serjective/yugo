@@ -131,6 +131,11 @@ void Collector::check_assignment_target(NodeId id) {
         column_parts_.insert(syntax.lhs().value);
         if (growable_columns(info(node(column_row_node(syntax.lhs())).base()).type) &&
             syntax.op == TokenKind::Equal) {
+            auto row = column_row_node(syntax.lhs());
+            if (auto view = sem_.column_iteration_views.find(row.value);
+                view != sem_.column_iteration_views.end()) {
+                view->second.enabled = false;
+            }
             sem_.column_row_writes[syntax.lhs().value] = column_accessors(syntax.lhs(), true);
         }
         if (syntax.op != TokenKind::Equal) {
@@ -1164,4 +1169,4 @@ void Collector::exit_loop() {
           {"no 'break' or 'continue' names this label"},
           {{{span.file, span.begin, end}, "", false, 0}}});
 }
-}
+} // namespace yugo::detail

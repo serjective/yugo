@@ -331,6 +331,17 @@ bool Collector::check_iteration(NodeId id) {
         const auto elements = viewed ? "view" : "source";
         // A growable core.Columns counts its rows once, at the start (the loop holds it).
         const bool growable = columns && sem_.types.record(source).growable_columns;
+        NodeId column_view;
+        if (growable && !copying) {
+            // Read count before the view takes its reborrow. The source binding still
+            // holds the owner for the whole loop, including every early exit.
+            auto count_call = call(member(member(reference("source"), "pointee"), "count"), {});
+            statements.push_back(binding(c_.atoms.intern(prefix + "count"), count_call, false));
+            auto method = member(member(reference("source"), "pointee"),
+                                 writable ? "mutable_columns" : "columns");
+            column_view = binding(c_.atoms.intern(prefix + "columns"), call(method, {}), false);
+            statements.push_back(column_view);
+        }
         const auto count = columns && !growable
                                ? sem_.types.array(sem_.types.record(source).fields[0].type).count
                            : array ? sem_.types.array(source).count
@@ -339,6 +350,7 @@ bool Collector::check_iteration(NodeId id) {
         range.op = TokenKind::RangeOpen;
         range.set_lhs(integer(0));
         range.set_rhs(span || viewed ? member(reference(elements), "count")
+                      : column_view  ? reference("count")
                       : growable ? call(member(member(reference("source"), "pointee"), "count"), {})
                                  : integer(count.value, count.parameter));
         Node index{NodeKind::Index, mode.span};
@@ -351,6 +363,10 @@ bool Collector::check_iteration(NodeId id) {
         loop.set_condition(add(std::move(range)));
         auto value = add(std::move(index));
         sem_.in_range_indexes.insert(value.value);
+        if (column_view) {
+            sem_.column_iteration_views[value.value] = {column_view};
+            sem_.column_iteration_bindings[column_view.value] = value;
+        }
         if (columns && !copying) {
             auto body = block_node({syntax.body()});
             row_alias_blocks_[body.value] = {syntax.name, value};
@@ -467,4 +483,4 @@ bool Collector::check_iteration(NodeId id) {
     }
     return false;
 }
-}
+} // namespace yugo::detail

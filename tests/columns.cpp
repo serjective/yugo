@@ -73,7 +73,7 @@ struct KotorParticle: core.Columnar, core.Format {
     func speed() -> f64 { return self.velocity.x + self.velocity.y }
 }
 )yugo";
-}
+} // namespace
 
 TEST_CASE("fixed columns store each field of the element in its own array",
           "[columns][target-layout]") {
@@ -278,6 +278,215 @@ func main() -> Int {
 )yugo");
 }
 
+TEST_CASE("borrowed growable rows cache spans across field uses and loop exits",
+          "[columns][hl-yugo-003]") {
+    execute_io(R"yugo(
+import core
+struct Bosna {}
+struct Ankara: core.Columnar {
+    let izmir: u8
+    var edirne: Int
+    var drina: [Int; 2]
+    var nis: Bosna
+}
+func kotor(_ mostar: inout Int) { mostar += 1 }
+func main() -> Int {
+    for sarajevo in [0, 1, 67] {
+        var belgrade = core.columns<Ankara>(capacity: sarajevo)
+        for sofia in 0..<sarajevo {
+            belgrade.append(Ankara(izmir: u8(sofia % 2), edirne: sofia,
+                                   drina: [sofia, 1], nis: Bosna()))
+        }
+        plovdiv: for skopje in inout belgrade {
+            skopje.nis = Bosna()
+            if skopje.izmir == 0 {
+                kotor(&skopje.edirne)
+                skopje.drina[1] += 2
+                continue plovdiv
+            }
+            for prizren in [0, 1] {
+                if prizren == 1 { break }
+                skopje.edirne += 2
+            }
+        }
+        var ohrid = 0
+        for tetovo in borrow belgrade {
+            let trabzon = tetovo
+            ohrid += trabzon.edirne
+            if trabzon.drina[1] != (if trabzon.izmir == 0 { 3 } else { 1 }) { return 1 }
+        }
+        if ohrid != sarajevo * (sarajevo - 1) / 2 + (sarajevo + 1) / 2 + 2 * (sarajevo / 2) {
+            return 2
+        }
+    }
+    return 67
+}
+)yugo",
+               {67, ""});
+}
+
+TEST_CASE("cached row views keep computed owners alive and whole replacements valid",
+          "[columns][hl-yugo-003]") {
+    execute_io(R"yugo(
+import core
+var ankara: Int = 0
+var edirne: Int = 0
+struct Bosna {
+    let sarajevo: Int
+    deinit { unsafe { edirne += 1 } }
+}
+struct Izmir: core.Columnar {
+    let kotor: Int
+    var mostar: Shared<Bosna>
+}
+func nis() -> core.Columns<Izmir> {
+    unsafe { ankara += 1 }
+    var sofia = core.columns<Izmir>(capacity: 2)
+    for skopje in 0..<2 {
+        sofia.append(Izmir(kotor: skopje, mostar: core.shared(Bosna(sarajevo: 67 + skopje))))
+    }
+    return consume sofia
+}
+func ohrid() -> Int {
+    for prizren in borrow nis() { return prizren.mostar.pointee.sarajevo }
+    return 1
+}
+func plovdiv() -> Int {
+    var drina = nis()
+    for tetovo in inout drina {
+        tetovo = Izmir(kotor: 67, mostar: core.shared(Bosna(sarajevo: 67)))
+    }
+    for trabzon in borrow drina {
+        if trabzon.kotor != 67 || trabzon.mostar.pointee.sarajevo != 67 { return 1 }
+    }
+    return 0
+}
+func main() -> Int {
+    if ohrid() != 67 { return 1 }
+    unsafe { if ankara != 1 || edirne != 2 { return 2 } }
+    if plovdiv() != 0 { return 3 }
+    unsafe { if ankara != 2 || edirne != 6 { return 4 } }
+    return 67
+}
+)yugo",
+               {67, ""});
+}
+
+TEST_CASE("cached row views specialize for each generic element layout", "[columns][hl-yugo-003]") {
+    execute_io(R"yugo(
+import core
+struct Bosna<T: Copyable>: core.Columnar { let kotor: T; var edirne: Int }
+func sarajevo<T: Copyable>(_ mostar: inout core.Columns<Bosna<T>>) -> Int {
+    for nis in inout mostar { nis.edirne += 1 }
+    var ohrid = 0
+    for drina in borrow mostar {
+        let izmir = drina
+        ohrid += izmir.edirne
+    }
+    return ohrid
+}
+func main() -> Int {
+    var ankara = core.columns_repeating<Bosna<u8>>(Bosna<u8>(kotor: 1, edirne: 3), count: 2)
+    var belgrade = core.columns_repeating<Bosna<[Int; 2]>>(
+        Bosna<[Int; 2]>(kotor: [2, 3], edirne: 4), count: 3)
+    return sarajevo(&ankara) + sarajevo(&belgrade) + 44
+}
+)yugo",
+               {67, ""});
+}
+
+TEST_CASE("cached row loops retain borrow and field mutability diagnostics",
+          "[columns][diagnostics][hl-yugo-003]") {
+    struct Bosna {
+        const char* source;
+        const char* code;
+    };
+    for (auto izmir :
+         {Bosna{"for kotor in inout mostar { mostar.append(Ankara(edirne: 1, nis: 2)); "
+                "kotor.nis += 1 }",
+                "E0211"},
+          Bosna{"for kotor in inout mostar { kotor.edirne = 1 }", "E0206"},
+          Bosna{"for kotor in borrow mostar { kotor.nis = 1 }", "E0206"}}) {
+        auto sarajevo = compile(
+            std::string(
+                "import core\nstruct Ankara: core.Columnar { let edirne: Int; var nis: Int }\n"
+                "func main() { var mostar = core.columns<Ankara>(capacity: 1)\n"
+                "mostar.append(Ankara(edirne: 0, nis: 0))\n") +
+            izmir.source + "\n}");
+        INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+        auto drina = find_error(*sarajevo, izmir.code);
+        REQUIRE(drina);
+        CHECK(drina->span.file);
+        CHECK(drina->span.begin < drina->span.end);
+    }
+}
+
+TEST_CASE("cached rows retain arithmetic traps and checked standalone indexing",
+          "[columns][hl-yugo-003]") {
+    traps(R"yugo(import core
+struct Bosna: core.Columnar { var edirne: Int }
+func main() {
+    var mostar = core.columns_repeating<Bosna>(Bosna(edirne: Int.max_value), count: 1)
+    for kotor in inout mostar { kotor.edirne += 1 }
+})yugo",
+          "overflow");
+    traps(R"yugo(import core
+struct Bosna: core.Columnar { var edirne: Int }
+func main() -> Int {
+    let mostar = core.columns_repeating<Bosna>(Bosna(edirne: 67), count: 1)
+    for kotor in borrow mostar { if kotor.edirne != 67 { return 1 } }
+    return mostar[1].edirne
+})yugo",
+          "index out of bounds");
+}
+
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("borrowed row fields use typed span addresses at O0 and O2",
+          "[columns][llvm][hl-yugo-003]") {
+    auto izmir = compile(R"yugo(import core
+struct Bosna: core.Columnar { let nis: Int; var edirne: Int; let kotor: Int }
+@inline(.never)
+func sarajevo(_ mostar: inout core.Columns<Bosna>, _ drina: Bool) -> Int {
+    var ohrid = 0
+    for plovdiv in inout mostar {
+        if drina { ohrid += plovdiv.kotor }
+        ohrid += plovdiv.edirne
+        plovdiv.edirne = plovdiv.nis + 1
+    }
+    return ohrid
+}
+func main() -> Int {
+    var ankara = core.columns_repeating<Bosna>(Bosna(nis: 1, edirne: 2, kotor: 3), count: 2)
+    return sarajevo(&ankara, false) + sarajevo(&ankara, true) + 53
+})yugo");
+    INFO(izmir->diagnostics.render_text(izmir->sources));
+    REQUIRE(izmir->ok());
+    CHECK(mir::interpret(izmir->module).result == 67);
+    for (auto sofia : {0u, 2u}) {
+        auto trabzon = concurrency_test::llvm_ir(*izmir, sofia);
+        std::string belgrade;
+        for (auto nis = trabzon.find("define "); nis != std::string::npos;
+             nis = trabzon.find("\ndefine ", nis + 1)) {
+            auto kotor = trabzon.find('\n', nis + 1);
+            if (trabzon.substr(nis, kotor - nis).find("_Main_sarajevo(") != std::string::npos) {
+                belgrade = trabzon.substr(nis, trabzon.find("\n}", kotor) - nis);
+                break;
+            }
+        }
+        INFO(belgrade);
+        REQUIRE_FALSE(belgrade.empty());
+        CHECK(belgrade.find("_core_column_ref_in_range(") == std::string::npos);
+        CHECK(belgrade.find("_core_column_mut_in_range(") == std::string::npos);
+        CHECK(belgrade.find("getelementptr inbounds") != std::string::npos);
+        if (sofia == 2) {
+            CHECK(belgrade.find("icmp eq ptr") == std::string::npos);
+            CHECK(belgrade.find("icmp ne ptr") == std::string::npos);
+        }
+        CHECK(concurrency_test::native(*izmir, sofia).exit_code == 67);
+    }
+}
+#endif
+
 TEST_CASE("growable columns append, grow, pop and loop like a buffer of records", "[columns]") {
     execute_io(R"yugo(
 import core
@@ -287,6 +496,7 @@ struct Spark: core.Columnar, core.Format {
     var vx: f64
     var tag: u8
 }
+
 func total<T: core.Columnar>(_ c: borrowing core.Columns<T>) -> Int {
     return c.count() * 100 + c.capacity()
 }
