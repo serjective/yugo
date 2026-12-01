@@ -71,6 +71,58 @@ std::map<std::string, uint64_t> frames(const std::string& assembly) {
 }
 #endif
 
+TEST_CASE("O0 promotes anonymous temporaries while preserving source storage",
+          "[placement][debugging][hl-yugo-002-next]") {
+    auto edirne = placed(R"(unsafe module
+@inline(.always) func nis(_ bosna: Int) -> Int { return bosna + 1 }
+@inline(.never) func kotor(_ drina: *mut Int, _ izmir: Bool) -> Int {
+    var sarajevo = if izmir { nis(drina.pointee) } else { drina.pointee }
+    for mostar in 0..<2 {
+        sarajevo += if mostar == 0 { 3 } else { 2 }
+    }
+    drina.pointee = sarajevo
+    return sarajevo
+}
+func main() -> Int {
+    var belgrade = 61
+    let ankara = &belgrade
+    if kotor(ankara, true) != 67 || belgrade != 67 { return 1 }
+    return kotor(ankara, false) - 5
+})");
+    INFO(edirne->diagnostics.render_text(edirne->sources));
+    REQUIRE(edirne->ok());
+    auto sarajevo = mir::interpret(edirne->module);
+    REQUIRE(sarajevo.ok());
+    CHECK(sarajevo.result == 67);
+#ifdef YUGO_HAS_LLVM
+    for (auto izmir_level : {DebugInfoLevel::None, DebugInfoLevel::Lines, DebugInfoLevel::Full}) {
+        BackendOptions ankara_options;
+        ankara_options.kind = OutputKind::LLVM;
+        ankara_options.optimization = 0;
+        ankara_options.debug_info = izmir_level;
+        auto bosna =
+            emit_llvm(edirne->module, edirne->sources, edirne->diagnostics, ankara_options);
+        INFO(edirne->diagnostics.render_text(edirne->sources));
+        REQUIRE(bosna.success);
+        std::smatch mostar;
+        REQUIRE(std::regex_search(
+            bosna.bytes, mostar,
+            std::regex(R"(define internal i64 @yugo_[0-9a-f]{20}_Main_kotor\()")));
+        const auto kotor_start = static_cast<size_t>(mostar.position());
+        const auto kotor_end = bosna.bytes.find("\n}", kotor_start);
+        REQUIRE(kotor_end != std::string::npos);
+        const auto drina = bosna.bytes.substr(kotor_start, kotor_end - kotor_start);
+        CHECK(drina.find("%sarajevo = alloca i64") != std::string::npos);
+        CHECK(drina.find("%mostar = alloca i64") != std::string::npos);
+        CHECK_FALSE(std::regex_search(drina, std::regex(R"(%[0-9]+ = alloca (i64|i1|ptr)\b)")));
+        CHECK(drina.find("phi i64") != std::string::npos);
+    }
+    for (auto izmir : {0u, 2u}) {
+        CHECK(native_run(*edirne, izmir).exit_code == 67);
+    }
+#endif
+}
+
 const std::string large_values = R"(import core
 import sync
 import task

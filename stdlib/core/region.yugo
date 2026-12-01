@@ -853,6 +853,7 @@ public scoped struct LocalVector<T: ?Storable> {
     public safe func is_empty() -> Bool {
         return self.storage_.pointee.count == 0
     }
+    @inline(.always)
     public safe mutating func try_append(_ value: T) -> Result<(), T> from value {
         unsafe {
             let storage: *mut LocalVectorStorage<T> = &self.storage_.pointee
@@ -874,6 +875,7 @@ public scoped struct LocalVector<T: ?Storable> {
             return .ok(())
         }
     }
+    @inline(.always)
     public safe mutating func append(_ value: T) {
         switch self.try_append(consume value) {
             case .ok(_):

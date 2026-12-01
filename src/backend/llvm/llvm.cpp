@@ -2,6 +2,7 @@
 #include "debug_info.h"
 #include "pointer_guards.h"
 #include "sysv_abi.h"
+#include "temporary_slots.h"
 #include "yugo/backend.h"
 #include "yugo/cfg/initialization.h"
 #include "yugo/cfg/raw.h"
@@ -6375,7 +6376,12 @@ class Emitter {
                     builder_.CreateStore(builder_.getInt1(false), live_[i]);
                 }
             } else if (!ssa_locals_[i]) {
-                locals_[i] = builder_.CreateAlloca(type(local.type), nullptr, local.name);
+                auto slot = builder_.CreateAlloca(type(local.type), nullptr, local.name);
+                locals_[i] = slot;
+                if (!optimizing_ && !local.parameter && local.name.empty() &&
+                    local.origin == mir::LocalOrigin::Temporary) {
+                    PromoteTemporarySlots::mark(slot);
+                }
                 if (local.parameter) {
                     auto parameter = plan.parameters[i - 1];
                     llvm::Value* incoming = function->getArg(first_argument[i - 1]);
@@ -6929,6 +6935,7 @@ class Emitter {
         passes.crossRegisterProxies(loops, functions, cgscc, modules);
         llvm::ModulePassManager pipeline;
         pipeline.addPass(llvm::AlwaysInlinerPass(false));
+        pipeline.addPass(llvm::createModuleToFunctionPassAdaptor(PromoteTemporarySlots()));
         pipeline.run(module_, modules);
     }
     bool check() {

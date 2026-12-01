@@ -1852,6 +1852,39 @@ func main() -> Int {
 })");
 }
 
+TEST_CASE("local vector append destroys only the rejected value before trapping",
+          "[regions][native][hl-yugo-002-next]") {
+    const std::string edirne = R"(import core
+struct Bosna { let sarajevo: Int; deinit { print(self.sarajevo) } }
+func main() {
+    var nis: [UInt; 16] = [0; 16]
+    region kotor(over: &nis) {
+        guard case .some(var mostar) = kotor.try_vector<Bosna>(capacity: 4) else { return }
+        for izmir in 0..<8 { mostar.append(Bosna(sarajevo: izmir)) }
+        mostar.append(Bosna(sarajevo: 67))
+    }
+})";
+    for (auto izmir_profile : {Profile::Debug, Profile::Release}) {
+        for (bool bosna_checking : {true, false}) {
+            auto sarajevo = concurrency_test::compile(edirne, bosna_checking, izmir_profile);
+            INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+            REQUIRE(sarajevo->ok());
+            auto bosna = mir::interpret(sarajevo->module);
+            REQUIRE_FALSE(bosna.ok());
+            CHECK(bosna.error.find("region allocation failed") != std::string::npos);
+            CHECK(bosna.output == "67\n");
+#ifdef YUGO_HAS_LLVM
+            for (auto izmir : {0u, 2u}) {
+                auto mostar = concurrency_test::native(*sarajevo, izmir);
+                CHECK(mostar.exit_code == 101);
+                CHECK(mostar.out == "67\n");
+                CHECK(mostar.err.find("region allocation failed") != std::string::npos);
+            }
+#endif
+        }
+    }
+}
+
 TEST_CASE("local vectors keep the borrowing rules of their region", "[regions]") {
     expect(R"(import core
 func main() -> Int {
