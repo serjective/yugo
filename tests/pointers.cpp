@@ -3,6 +3,7 @@
 #include "yugo/frontend.h"
 #include "yugo/interpreter.h"
 #include <catch2/catch_test_macros.hpp>
+#include <regex>
 
 using namespace yugo;
 
@@ -316,7 +317,7 @@ void check_pointer_program(const std::string& source, const std::string& output 
         }
     }
 }
-}
+} // namespace
 
 TEST_CASE("raw pointer expressions compose with places generic calls and all index widths",
           "[pointers][pointer-expressions][generics]") {
@@ -536,6 +537,89 @@ unsafe func main() {
 )",
                           "", "conversion");
 }
+
+TEST_CASE("pointer guard facts preserve null traps through joins writes and aliases",
+          "[pointers][pointer-expressions][hl-yugo-002]") {
+    for (const auto& edirne : {
+             R"(unsafe func kotor(_ bosna: *Int, _ izmir: Bool) {
+    if izmir { print(bosna.pointee) }
+    print(bosna.pointee)
+}
+unsafe func main() { kotor(nil, false) })",
+             R"(unsafe func main() {
+    let sarajevo = 67
+    var bosna: *Int = &sarajevo
+    print(bosna.pointee)
+    bosna = nil
+    print(bosna.pointee)
+})",
+             R"(unsafe func nis(_ kotor: *mut *Int) { kotor.pointee = nil }
+unsafe func main() {
+    let sarajevo = 67
+    var bosna: *Int = &sarajevo
+    let edirne = &bosna
+    print(bosna.pointee)
+    nis(edirne)
+    print(bosna.pointee)
+})",
+             R"(struct Mostar { var bosna: *Int }
+unsafe func nis(_ kotor: *mut Mostar) { kotor.pointee.bosna = nil }
+unsafe func main() {
+    let sarajevo = 67
+    var mostar = Mostar(bosna: &sarajevo)
+    let edirne = &mostar
+    print(edirne.pointee.bosna.pointee)
+    nis(edirne)
+    print(edirne.pointee.bosna.pointee)
+})",
+             R"(unsafe func main() {
+    let sarajevo = 67
+    var bosna: *Int = &sarajevo
+    for izmir in 0..<2 {
+        print(bosna.pointee)
+        bosna = nil
+    }
+})"}) {
+        check_pointer_program(edirne, "", "null pointer");
+    }
+}
+
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("O0 reuses a checked raw pointer through copies and control flow",
+          "[pointers][hl-yugo-002]") {
+    const std::string edirne = R"(unsafe module
+@inline(.never) func kotor(_ bosna: *mut Int, _ izmir: Bool) -> Int {
+    let ankara = &bosna.pointee
+    let sarajevo = ankara.pointee
+    let drina = ankara
+    if izmir { drina.pointee = 7 }
+    return sarajevo + drina.pointee
+}
+func main() {
+    var mostar = 60
+    print(kotor(&mostar, true))
+})";
+    check_pointer_program(edirne, "67\n");
+    auto sarajevo = pointer_program(edirne, Profile::Debug, true);
+    REQUIRE(sarajevo->ok());
+    auto bosna = emit_llvm(sarajevo->module, sarajevo->sources, sarajevo->diagnostics,
+                           {OutputKind::LLVM, 0, true});
+    REQUIRE(bosna.success);
+    std::smatch mostar;
+    REQUIRE(std::regex_search(
+        bosna.bytes, mostar, std::regex(R"(define internal i64 @yugo_[0-9a-f]{20}_Main_kotor\()")));
+    const auto kotor = static_cast<size_t>(mostar.position());
+    const auto nis = bosna.bytes.find("\n}", kotor);
+    REQUIRE(nis != std::string::npos);
+    const auto drina = bosna.bytes.substr(kotor, nis - kotor);
+    size_t izmir_count = 0;
+    for (size_t izmir = 0; (izmir = drina.find("icmp eq ptr", izmir)) != std::string::npos;
+         ++izmir) {
+        ++izmir_count;
+    }
+    CHECK(izmir_count == 1);
+}
+#endif
 
 TEST_CASE("raw references reject null pointers", "[pointers][pointer-expressions][diagnostics]") {
     for (auto source : {R"(

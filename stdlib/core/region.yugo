@@ -856,16 +856,21 @@ public scoped struct LocalVector<T: ?Storable> {
     public safe mutating func try_append(_ value: T) -> Result<(), T> from value {
         unsafe {
             let storage: *mut LocalVectorStorage<T> = &self.storage_.pointee
-            if storage.pointee.count == Int.max_value ||
-                !local_reserve<T>(storage, storage.pointee.count + 1) {
+            let count = storage.pointee.count
+            if count == Int.max_value {
                 return .err(consume value)
             }
-            let count = storage.pointee.count
+            let next = count + 1
+            // The header stays put when growth relocates the elements. Reserve does
+            // not change count; read the element pointer only after it succeeds.
+            if next > storage.pointee.capacity && !local_reserve<T>(storage, next) {
+                return .err(consume value)
+            }
             builtin.raw_initialize<T>(
                 local_element<T>(storage.pointee.elements, count),
                 consume value
             )
-            storage.pointee.count = count + 1
+            storage.pointee.count = next
             return .ok(())
         }
     }

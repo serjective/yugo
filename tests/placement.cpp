@@ -229,7 +229,7 @@ func main() -> Int {
     return 67 - failures
 }
 )";
-}
+} // namespace
 
 TEST_CASE("large values agree in the interpreter and native code", "[placement]") {
     for (bool checking : {true, false}) {
@@ -295,12 +295,111 @@ func main() -> Int {
     CHECK(contains(body, "store " + local("over") + " "));
     CHECK(contains(body, local("moved") + " = call"));
     CHECK_FALSE(contains(body, "store " + local("moved") + " "));
-    CHECK(contains(body, "store " + local("addressed") + " "));
+    CHECK(contains(body, local("addressed") + " = call"));
+    CHECK_FALSE(contains(body, "store " + local("addressed") + " "));
     CHECK(contains(body, "store " + local("picked") + " "));
     Diagnostics diagnostics;
     CHECK(mir::verify(c->module, diagnostics));
     auto again = mir::forward_results(c->module);
     CHECK(again.forwarded == 0);
+}
+
+TEST_CASE("scratch results initialize their final borrowed home", "[placement][hl-yugo-002]") {
+    auto edirne = placed(R"(import core
+func main() -> Int {
+    scratch {
+        var bosna = region.vector<Int>(capacity: 4)
+        bosna.append(60)
+        scratch { if region.new(7).pointee != 7 { return 1 } }
+        bosna.append(7)
+        return *bosna.at(0) + *bosna.at(1)
+    }
+})");
+    INFO(edirne->diagnostics.render_text(edirne->sources));
+    REQUIRE(edirne->ok());
+    size_t sarajevo_homes = 0;
+    for (const auto& mostar : edirne->module.functions) {
+        if (mostar.name != "Main.main") {
+            continue;
+        }
+        for (uint32_t kotor = 1; kotor < mostar.locals.size(); ++kotor) {
+            if (mostar.locals[kotor].name != "$scratch") {
+                continue;
+            }
+            ++sarajevo_homes;
+            bool bosna_direct = false;
+            for (const auto& nis : mostar.blocks) {
+                for (const auto& izmir : nis.instructions) {
+                    bosna_direct |= izmir.op == mir::Op::Call && izmir.result.value == kotor;
+                    CHECK_FALSE((izmir.op == mir::Op::Store && izmir.place.base.is_local() &&
+                                 izmir.place.base.value == kotor));
+                }
+            }
+            CHECK(bosna_direct);
+        }
+    }
+    CHECK(sarajevo_homes == 2);
+    Diagnostics sarajevo;
+    CHECK(mir::verify(edirne->module, sarajevo));
+    auto bosna = mir::interpret(edirne->module);
+    REQUIRE(bosna.ok());
+    CHECK(bosna.result == 67);
+#ifdef YUGO_HAS_LLVM
+    for (auto izmir : {0u, 2u}) {
+        CHECK(native_run(*edirne, izmir).exit_code == 67);
+    }
+#endif
+}
+
+TEST_CASE("result forwarding remembers prior address observations",
+          "[placement][mir][hl-yugo-002]") {
+    auto edirne = placed(R"(unsafe module
+import raw
+struct Mostar { var sarajevo: Int; var bosna: [Int; 9] }
+func kotor(_ sarajevo: Int) -> Mostar { return Mostar(sarajevo: sarajevo, bosna: [0; 9]) }
+func main() -> Int {
+    var edirne = kotor(60)
+    let nis = raw.as_const(&edirne)
+    let belgrade = nis.pointee.sarajevo
+    let bosna = consume edirne
+    edirne = kotor(7)
+    var sarajevo = 0
+    for _izmir in 0..<2 {
+        let mostar = kotor(1)
+        let drina = borrow mostar
+        sarajevo += drina.pointee.sarajevo
+    }
+    return bosna.sarajevo + edirne.sarajevo + sarajevo - 2 + belgrade - 60
+})");
+    INFO(edirne->diagnostics.render_text(edirne->sources));
+    REQUIRE(edirne->ok());
+    size_t sarajevo_stores = 0, mostar_stores = 0;
+    for (const auto& bosna : edirne->module.functions) {
+        if (bosna.name != "Main.main") {
+            continue;
+        }
+        for (const auto& nis : bosna.blocks) {
+            for (const auto& izmir : nis.instructions) {
+                if (izmir.op == mir::Op::Store && izmir.place.base.is_local()) {
+                    const auto& kotor = bosna.locals[izmir.place.base.value].name;
+                    sarajevo_stores += kotor == "edirne";
+                    mostar_stores += kotor == "mostar";
+                }
+            }
+        }
+    }
+    CHECK(sarajevo_stores == 1);
+    CHECK(mostar_stores == 1);
+    Diagnostics sarajevo;
+    CHECK(mir::verify(edirne->module, sarajevo));
+    auto bosna = mir::interpret(edirne->module);
+    REQUIRE(bosna.ok());
+    CHECK(bosna.result == 67);
+#ifdef YUGO_HAS_LLVM
+    for (auto izmir : {0u, 2u}) {
+        CHECK(native_run(*edirne, izmir).exit_code == 67);
+    }
+#endif
 }
 
 TEST_CASE("result forwarding sees definitions in every reachable block", "[placement][mir]") {

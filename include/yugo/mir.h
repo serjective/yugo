@@ -565,6 +565,7 @@ struct ResultForwardingStats {
     size_t limit = 0;
     size_t candidates = 0, forwarded = 0;
     size_t live = 0;
+    size_t addressed = 0;
     size_t mentioned = 0;
     size_t budget = 0;
 };

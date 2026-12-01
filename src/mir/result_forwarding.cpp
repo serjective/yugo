@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstdint>
 
-// Forward only into dead, unaddressed storage with no intervening mention. The unnamed
+// Forward only into dead storage whose address has not been observed, with no intervening
+// mention. A later borrow of the destination does not prevent direct initialization.
+// Address observations persist across drops and loop backedges. The unnamed
 // temporary must have one definition and one use; otherwise a drop or early observation
 // could change. Transient call-only addresses do not escape.
 namespace yugo::mir {
@@ -48,7 +50,8 @@ class Forwarding {
         LocalId temporary, destination;
     };
     std::vector<uint32_t> definitions_, operands_;
-    std::vector<bool> other_uses_, addressed_;
+    std::vector<bool> other_uses_;
+    std::vector<std::vector<LocalId>> exposed_;
 
     bool spend(size_t units) {
         work_ += units;
@@ -63,8 +66,10 @@ class Forwarding {
         definitions_.assign(locals, 0);
         operands_.assign(locals, 0);
         other_uses_.assign(locals, false);
-        addressed_.assign(locals, false);
-        for (const auto& block : function_.blocks) {
+        exposed_.resize(function_.blocks.size());
+        for (size_t b = 0; b < function_.blocks.size(); ++b) {
+            const auto& block = function_.blocks[b];
+            exposed_[b].resize(block.instructions.size());
             for (size_t i = 0; i < block.instructions.size(); ++i) {
                 const auto& in = block.instructions[i];
                 if (in.result) {
@@ -94,7 +99,8 @@ class Forwarding {
                            transient_address(module_, function_, block, i)) {
                     other_uses_[base] = true;
                 } else {
-                    other_uses_[base] = addressed_[base] = true;
+                    other_uses_[base] = true;
+                    exposed_[b][i] = LocalId{base};
                 }
             }
             if (block.terminator.value) {
@@ -121,7 +127,7 @@ class Forwarding {
                     if (t != x && !temporary.parameter && !destination.parameter &&
                         temporary.origin == LocalOrigin::Temporary && temporary.name.empty() &&
                         temporary.type == destination.type && definitions_[t.value] == 1 &&
-                        operands_[t.value] == 1 && !other_uses_[t.value] && !addressed_[x.value]) {
+                        operands_[t.value] == 1 && !other_uses_[t.value]) {
                         ++stats_.candidates;
                         if (defined[t.value] < at(0)) {
                             ++stats_.mentioned;
@@ -144,20 +150,27 @@ class Forwarding {
         }
         return found;
     }
-    std::vector<bool> may_live(const std::vector<Candidate>& found) {
+    std::vector<uint8_t> unavailable(const std::vector<Candidate>& found) {
         std::vector<int32_t> bit(function_.locals.size(), -1);
         std::vector<LocalId> tracked;
         for (const auto& candidate : found) {
             if (bit[candidate.destination.value] < 0) {
-                bit[candidate.destination.value] = static_cast<int32_t>(tracked.size());
+                bit[candidate.destination.value] = static_cast<int32_t>(2 * tracked.size());
                 tracked.push_back(candidate.destination);
             }
         }
-        size_t blocks = function_.blocks.size(), words = (tracked.size() + 63) / 64;
+        // Adjacent bits track whether the destination may be live or its address may
+        // have escaped. Only the live bit can be cleared by consuming the value.
+        size_t blocks = function_.blocks.size(), words = (2 * tracked.size() + 63) / 64;
         if (!spend(blocks * words)) {
-            return std::vector<bool>(found.size(), true);
+            return std::vector<uint8_t>(found.size(), 3);
         }
-        auto step = [&](const Instruction& in, std::vector<uint64_t>& state) {
+        auto step = [&](const Instruction& in, LocalId exposed, std::vector<uint64_t>& state) {
+            if (exposed) {
+                if (auto i = bit[exposed.value]; i >= 0) {
+                    state[i / 64] |= uint64_t{2} << (i % 64);
+                }
+            }
             auto clear = [&](LocalId local) {
                 if (auto i = bit[local.value]; i >= 0) {
                     state[i / 64] &= ~(uint64_t{1} << (i % 64));
@@ -205,11 +218,12 @@ class Forwarding {
             work.pop_back();
             queued[b] = false;
             if (!spend(function_.blocks[b].instructions.size() + words)) {
-                return std::vector<bool>(found.size(), true);
+                return std::vector<uint8_t>(found.size(), 3);
             }
             auto state = entry[b];
-            for (const auto& in : function_.blocks[b].instructions) {
-                step(in, state);
+            const auto& instructions = function_.blocks[b].instructions;
+            for (size_t i = 0; i < instructions.size(); ++i) {
+                step(instructions[i], exposed_[b][i], state);
             }
             for (auto next : successors(function_.blocks[b])) {
                 bool grew = false;
@@ -225,7 +239,7 @@ class Forwarding {
             }
         }
         // Replay each block once for all candidates. Replaying it per Store is quadratic.
-        std::vector<bool> result(found.size(), true);
+        std::vector<uint8_t> result(found.size(), 3);
         for (size_t c = 0; c < found.size();) {
             auto block = found[c].block;
             if (!seen[block]) {
@@ -238,10 +252,10 @@ class Forwarding {
             uint32_t replayed = 0;
             for (; c < found.size() && found[c].block == block; ++c) {
                 for (; replayed < found[c].store; ++replayed) {
-                    step(instructions[replayed], state);
+                    step(instructions[replayed], exposed_[block][replayed], state);
                 }
                 auto i = bit[found[c].destination.value];
-                result[c] = (state[i / 64] >> (i % 64)) & 1;
+                result[c] = (state[i / 64] >> (i % 64)) & 3;
             }
         }
         return result;
@@ -259,12 +273,13 @@ class Forwarding {
         if (found.empty()) {
             return;
         }
-        auto live = may_live(found);
+        auto blocked = unavailable(found);
         std::vector<std::vector<uint32_t>> erase(function_.blocks.size());
         std::vector<bool> forwarded(function_.locals.size(), false);
         for (size_t c = 0; c < found.size(); ++c) {
-            if (live[c]) {
-                ++stats_.live;
+            if (blocked[c]) {
+                stats_.live += (blocked[c] & 1) != 0;
+                stats_.addressed += (blocked[c] & 2) != 0;
                 continue;
             }
             const auto& candidate = found[c];
@@ -440,7 +455,7 @@ class Initializing {
         }
     }
 };
-}
+} // namespace
 
 std::vector<bool> mentioned_locals(const Function& function) {
     std::vector<bool> mentioned(function.locals.size(), false);
@@ -473,4 +488,4 @@ ResultForwardingStats forward_results(Module& module, size_t limit) {
     }
     return stats;
 }
-}
+} // namespace yugo::mir

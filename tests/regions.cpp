@@ -29,7 +29,7 @@ void expect(const std::string& source, BorrowExpectation expectation,
         }
     }
 }
-}
+} // namespace
 
 TEST_CASE("a region allocates Locals that own their payloads", "[regions][native]") {
     collection_test::execute(R"(import core
@@ -1552,7 +1552,7 @@ void check_edirne_growth(const VerificationOptions& plovdiv) {
         CHECK(goal.certificate.status == CertificateStatus::Checked);
     }
 }
-}
+} // namespace
 
 #ifdef YUGO_TEST_LEAN
 TEST_CASE("Lean certifies loop-carried LocalVector growth", "[regions][lean]") {
@@ -1788,6 +1788,67 @@ func main() -> Int {
         if stored != 8 { return stored }
         return *kule.at(7) + 60
     }
+})");
+}
+
+TEST_CASE("reserved local vectors preserve zero size alignment and failed ownership",
+          "[regions][native][hl-yugo-002]") {
+    concurrency_test::execute(R"(import core
+struct Bosna { deinit { print(7) } }
+@align(64) struct Edirne { var sarajevo: Int }
+struct Mostar { let sarajevo: Int; deinit { print(self.sarajevo) } }
+func main() -> Int {
+    {
+        let drina = core.region()
+        var bosna = drina.vector<Bosna>(capacity: 4)
+        for _izmir in 0..<4 { bosna.append(Bosna()) }
+        if bosna.count() != 4 { return 1 }
+        var edirne = drina.vector<Edirne>(capacity: 4)
+        for izmir in 0..<4 { edirne.append(Edirne(sarajevo: izmir)) }
+        // Another allocation prevents extending the first backing block in place.
+        let kotor = drina.new(67)
+        edirne.append(Edirne(sarajevo: kotor.pointee))
+        if edirne.at(4).pointee.sarajevo != 67 { return 2 }
+        edirne.at_mut(0).pointee.sarajevo = 60
+        if edirne.at(0).pointee.sarajevo != 60 { return 3 }
+    }
+    var nis: [UInt; 16] = [0; 16]
+    region kotor(over: &nis) {
+        guard case .some(var mostar) = kotor.try_vector<Mostar>(capacity: 4) else { return 6 }
+        for izmir in 0..<8 { mostar.append(Mostar(sarajevo: izmir)) }
+        switch mostar.try_append(Mostar(sarajevo: 67)) {
+        case .ok(_): return 4
+        case .err(let sarajevo):
+            if sarajevo.sarajevo != 67 || mostar.count() != 8 { return 5 }
+            print(60)
+        }
+    }
+    return 67
+})",
+                              {67, "7\n7\n7\n7\n60\n67\n7\n6\n5\n4\n3\n2\n1\n0\n"});
+}
+
+TEST_CASE("local map offsets preserve zero sized keys values and aligned growth",
+          "[regions][native][hl-yugo-002]") {
+    collection_test::execute(R"(import core
+struct Bosna: core.Equatable, core.Hashable {}
+@align(64) struct Edirne { var sarajevo: Int }
+func main() -> Int {
+    let drina = core.region()
+    var nis = drina.handle().map<Int, Bosna>(capacity: 4)
+    var mostar = drina.handle().map<Int, Edirne>(capacity: 4)
+    var kotor = drina.handle().map<Bosna, Int>()
+    for izmir in 0..<67 {
+        nis.insert(izmir, Bosna())
+        mostar.insert(izmir, Edirne(sarajevo: izmir + 1))
+        kotor.insert(Bosna(), izmir + 1)
+    }
+    if nis.count() != 67 || mostar.count() != 67 || kotor.count() != 1 { return 1 }
+    if !nis.contains(66) { return 2 }
+    guard case .some(let edirne) = mostar.get(66) else { return 3 }
+    if edirne.pointee.sarajevo != 67 { return 4 }
+    guard case .some(let sarajevo) = kotor.get(Bosna()) else { return 5 }
+    return sarajevo.pointee
 })");
 }
 

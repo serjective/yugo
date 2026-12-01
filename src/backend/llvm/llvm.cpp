@@ -1,5 +1,6 @@
 #include "c_abi.h"
 #include "debug_info.h"
+#include "pointer_guards.h"
 #include "sysv_abi.h"
 #include "yugo/backend.h"
 #include "yugo/cfg/initialization.h"
@@ -363,6 +364,7 @@ class Emitter {
     std::vector<llvm::Function*> drop_functions_;
     std::vector<llvm::Function*> retain_functions_;
     const mir::Function* function_ = nullptr;
+    PointerGuards pointer_guards_;
     std::vector<llvm::Value*> locals_;
     std::vector<bool> ssa_locals_;
     std::vector<bool> unmentioned_;
@@ -1657,7 +1659,10 @@ class Emitter {
                     c_load(pointer, current, mir::c_place_access(source_, *function_, prefix));
                 // A raw operation still needs unsafe in Collect. This check improves
                 // diagnostics; it does not make an arbitrary address valid.
-                guard(builder_.CreateIsNull(pointer), span, YUGO_TRAP_NULL_POINTER, "null pointer");
+                if (!prefix.projections.empty() || !pointer_guards_.checked(prefix.base.local())) {
+                    guard(builder_.CreateIsNull(pointer), span, YUGO_TRAP_NULL_POINTER,
+                          "null pointer");
+                }
                 current = source_.types.pointer(current).element;
             } else {
                 auto array = source_.types.array(current);
@@ -6267,6 +6272,7 @@ class Emitter {
         if (function_->external) {
             return;
         }
+        pointer_guards_.reset(source_.types, *function_);
         ++functions_emitted_;
         described_ = debug_ && debug_->begin(mir::FunctionId{static_cast<uint32_t>(index)});
         // Prologue setup has no location, so debuggers stop at the first statement.
@@ -6413,9 +6419,11 @@ class Emitter {
         builder_.CreateBr(blocks_[1]);
         for (auto b : emission_order()) {
             builder_.SetInsertPoint(blocks_[b]);
+            pointer_guards_.begin(b);
             for (auto& in : function_->blocks[b].instructions) {
                 locate(in.scope, in.span);
                 instruction(in);
+                pointer_guards_.advance(in);
             }
             if (const auto& body = function_->blocks[b].instructions;
                 !body.empty() && body.back().tail) {
