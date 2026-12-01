@@ -17,6 +17,7 @@ struct Instance {
     std::unordered_map<uint32_t, mir::FunctionId> calls;
     std::unordered_map<uint32_t, mir::WitnessId> witnesses;
     std::unordered_map<uint32_t, std::vector<mir::FunctionId>> view_calls;
+    std::unordered_map<uint32_t, mir::FunctionId> column_span_calls;
 };
 class Instances {
     Compilation& c_;
@@ -60,5 +61,5 @@ class Instances {
     void prepare();
     void check_layouts(bool frames);
 };
-}
+} // namespace yugo::detail
 #endif

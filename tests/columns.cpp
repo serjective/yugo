@@ -12,6 +12,269 @@ using concurrency_test::compile;
 using concurrency_test::Expectation;
 using concurrency_test::traps;
 
+TEST_CASE("indexed columns preserve random reads and writes through view parameters",
+          "[columns][indexed]") {
+    concurrency_test::execute(R"yugo(
+import core
+struct EdirneNode: core.Columnar {
+    let child: Int
+    var value: Int
+    let kind: u8
+}
+@inline(.never)
+func belgrade_rows(_ rows: inout core.Columns<EdirneNode>) -> Int {
+    var result = 0
+    for i in 0..<rows.count() {
+        let child = rows[i].child
+        result += rows[child].value + Int(rows[child].kind)
+        rows[i].value = rows[child].value + 1
+    }
+    return result
+}
+@inline(.never)
+func sarajevo_view(_ view: core.ColumnsWrite<EdirneNode>) -> Int {
+    var result = 0
+    for i in 0..<view.child.count {
+        let child = view.child[i]
+        result += view.value[child] + Int(view.kind[child])
+        view.value[i] = view.value[child] + 1
+    }
+    return result
+}
+@inline(.never)
+func mostar_read(_ view: borrowing core.ColumnsRead<EdirneNode>) -> Int {
+    var result = 0
+    for i in 0..<view.child.count {
+        result += view.value[view.child[i]]
+    }
+    return result
+}
+func ohrid_check(_ count: Int) -> Bool {
+    var rows = core.columns<EdirneNode>(capacity: count)
+    var other = core.columns<EdirneNode>(capacity: count)
+    for i in 0..<count {
+        let child = if i == 0 { 0 } else { ((i * 40503 + 67) ^ (i >> 3)) % i }
+        let node = EdirneNode(child: child, value: i + 67, kind: u8(i % 19))
+        rows.append(node)
+        other.append(node)
+    }
+    for pass in 0..<3 {
+        let first = belgrade_rows(&rows)
+        let view = other.mutable_columns()
+        if first != sarajevo_view(consume view) { return false }
+    }
+    let first = rows.columns()
+    let second = other.columns()
+    if mostar_read(first) != mostar_read(second) { return false }
+    for i in 0..<count {
+        if first.value[i] != second.value[i] { return false }
+    }
+    return true
+}
+func main() -> Int {
+    if !ohrid_check(0) || !ohrid_check(1) || !ohrid_check(67) { return 1 }
+    return 67
+}
+)yugo");
+}
+
+TEST_CASE("indexed columns reload metadata after growth and replacement",
+          "[columns][indexed][lifetimes]") {
+    concurrency_test::execute(R"yugo(
+import core
+struct BursaRow: core.Columnar { var value: Int }
+@inline(.never)
+func ankara_grow(_ rows: inout core.Columns<BursaRow>, _ value: Int) {
+    rows.append(BursaRow(value: value))
+}
+@inline(.never)
+func skopje_replace(_ rows: inout core.Columns<BursaRow>) {
+    rows = core.columns_repeating<BursaRow>(BursaRow(value: 67), count: 1)
+}
+func main() -> Int {
+    var rows = core.columns<BursaRow>(capacity: 0)
+    for i in 0..<67 {
+        ankara_grow(&rows, i)
+        if rows[i].value != i { return 1 }
+        rows[i].value += 1
+        rows.reserve((i + 1) * 2)
+        if rows[i].value != i + 1 { return 2 }
+    }
+    skopje_replace(&rows)
+    if rows[0].value != 67 { return 3 }
+    return rows.count() + 66
+}
+)yugo");
+}
+
+TEST_CASE("indexed columns retain signed and child bounds checks", "[columns][indexed][traps]") {
+    for (const auto& index : {"-1", "67"}) {
+        for (bool view : {false, true}) {
+            auto read = view ? "let v = rows.columns()\n return v.value[v.child[0]]"
+                             : "return rows[rows[0].child].value";
+            traps(std::string(R"yugo(
+import core
+struct PrizrenRow: core.Columnar { let child: Int
+    var value: Int }
+func main() -> Int {
+    var rows = core.columns_repeating<PrizrenRow>(PrizrenRow(child: )yugo") +
+                      index + ", value: 67), count: 1)\n" + read + "\n}",
+                  "index out of bounds");
+        }
+    }
+}
+
+TEST_CASE("indexed column writes retain bounds checks through view parameters",
+          "[columns][indexed][traps]") {
+    for (const auto& index : {"-1", "67"}) {
+        traps(std::string(R"yugo(
+import core
+struct AnkaraRow: core.Columnar { var value: Int }
+@inline(.never)
+func edirne_write(_ view: core.ColumnsWrite<AnkaraRow>, _ index: Int) {
+    view.value[index] = 67
+}
+func main() {
+    var rows = core.columns_repeating<AnkaraRow>(AnkaraRow(value: 0), count: 1)
+    let view = rows.mutable_columns()
+    edirne_write(consume view, )yugo") +
+                  index + ")\n}",
+              "index out of bounds");
+    }
+}
+
+TEST_CASE("indexed columns preserve zero-sized fields and whole-view calls",
+          "[columns][indexed][lifetimes]") {
+    concurrency_test::execute(R"yugo(
+import core
+struct EdirneEmpty {}
+struct PrizrenEntry: core.Columnar { var marker: EdirneEmpty; var value: Int }
+@inline(.never)
+func kotor_read(_ view: borrowing core.ColumnsRead<PrizrenEntry>) -> Int {
+    return view.value[0]
+}
+@inline(.never)
+func ohrid_read(_ view: borrowing core.ColumnsRead<PrizrenEntry>) -> Int {
+    let first = view.value[0]
+    return first + kotor_read(view) + view.value[0]
+}
+func main() -> Int {
+    var rows = core.columns_repeating<PrizrenEntry>(PrizrenEntry(marker: EdirneEmpty(), value: 20), count: 1)
+    rows[0].marker = EdirneEmpty()
+    let writes = rows.mutable_columns()
+    writes.marker[0] = EdirneEmpty()
+    writes.value[0] = 21
+    let reads = rows.columns()
+    return ohrid_read(reads) + 4
+}
+)yugo");
+}
+
+TEST_CASE("column view construction checks equal lengths in arbitrary MIR",
+          "[columns][indexed][mir][hardening]") {
+    for (bool writable : {false, true}) {
+        auto c = compile(std::string(R"yugo(
+import core
+struct MostarRow: core.Columnar { var left: Int; var right: u8 }
+func main() -> Int {
+    var rows = core.columns_repeating<MostarRow>(MostarRow(left: 67, right: 0), count: 1)
+    let view = rows.)yugo") +
+                         (writable ? "mutable_columns()" : "columns()") +
+                         "\n return Int(view.right[0]) + 67\n}");
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        bool changed = false;
+        for (auto& fn : c->module.functions) {
+            for (auto& block : fn.blocks) {
+                for (size_t i = 0; i < block.instructions.size(); ++i) {
+                    auto& in = block.instructions[i];
+                    if (in.op != mir::Op::Raw ||
+                        (in.raw != cfg::RawOp::WriteSpan &&
+                         in.raw != cfg::RawOp::AnchoredReadSpan) ||
+                        in.element_type.value != mir::builtin(mir::Builtin::U8).value) {
+                        continue;
+                    }
+                    // A valid empty span alongside the other column's one-element
+                    // span is structurally well typed, but is not a valid row view.
+                    auto count = mir::LocalId{static_cast<uint32_t>(fn.locals.size())};
+                    fn.locals.push_back({"prizren_count", mir::builtin(mir::Builtin::I64), {}});
+                    mir::Instruction zero;
+                    zero.op = mir::Op::Constant;
+                    zero.result = count;
+                    zero.span = in.span;
+                    in.operands.back() = count;
+                    block.instructions.insert(block.instructions.begin() + i, std::move(zero));
+                    ++i;
+                    changed = true;
+                }
+            }
+        }
+        REQUIRE(changed);
+        Diagnostics diagnostics;
+        REQUIRE(mir::verify(c->module, diagnostics));
+        auto result = mir::interpret(c->module, {}, 50000000);
+        CHECK(result.error.find("inconsistent column view lengths") != std::string::npos);
+#ifdef YUGO_HAS_LLVM
+        for (unsigned optimization : {0u, 2u}) {
+            auto run = concurrency_test::native(*c, optimization);
+            CHECK(run.exit_code != 0);
+            CHECK(run.err.find("inconsistent column view lengths") != std::string::npos);
+        }
+#endif
+    }
+}
+
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("indexed column loops hoist metadata and retain only child bounds checks",
+          "[columns][indexed][llvm]") {
+    for (bool view : {false, true}) {
+        auto source = std::string(R"yugo(
+import core
+struct BosnaRow: core.Columnar { let left: u32; let right: u32; var value: u32; let kind: u8 }
+@inline(.never)
+func sarajevo(_ rows: )yugo") +
+                      (view ? "core.ColumnsWrite<BosnaRow>" : "inout core.Columns<BosnaRow>") +
+                      R"yugo(, _ phase: u32) -> u64 {
+    var sum: u64 = 0
+    for i in 0..<)yugo" +
+                      (view ? "rows.left.count" : "rows.count()") + " {\n";
+        auto field = [&](std::string_view name, std::string_view index) {
+            return view ? "rows." + std::string(name) + "[" + std::string(index) + "]"
+                        : "rows[" + std::string(index) + "]." + std::string(name);
+        };
+        source += "let left = Int(" + field("left", "i") + ")\nlet right = Int(" +
+                  field("right", "i") + ")\nsum = sum &+ u64(" + field("value", "left") +
+                  ") &+ u64(" + field("kind", "right") + ")\n" + field("value", "i") + " = " +
+                  field("value", "left") + " &+ phase\n}\nreturn sum\n}\n";
+        source += R"yugo(func main() -> Int {
+    var rows = core.columns_repeating<BosnaRow>(BosnaRow(left: 0, right: 1, value: 67, kind: 1), count: 2)
+)yugo";
+        source +=
+            view ? "let view = rows.mutable_columns()\n return Int(sarajevo(consume view, 1))\n}"
+                 : "return Int(sarajevo(&rows, 1))\n}";
+        auto c = compile(source);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto ir = concurrency_test::llvm_ir(*c, 2);
+        auto begin = ir.find("Main_sarajevo(");
+        REQUIRE(begin != std::string::npos);
+        auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
+        INFO(body);
+        CHECK(body.find("icmp eq ptr") == std::string::npos);
+        auto loop = body.find(" = phi ");
+        REQUIRE(loop != std::string::npos);
+        auto hot = body.substr(loop);
+        CHECK(hot.find("load ptr") == std::string::npos);
+        size_t traps = 0;
+        for (auto at = hot.find("@_yugo_rt_trap("); at != std::string::npos;
+             at = hot.find("@_yugo_rt_trap(", at + 1)) {
+            ++traps;
+        }
+        CHECK(traps == 2);
+    }
+}
+#endif
+
 namespace {
 std::vector<std::string> error_codes(const std::string& source) {
     auto c = compile(source);

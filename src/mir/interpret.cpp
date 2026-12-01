@@ -4625,6 +4625,16 @@ class Interpreter {
                 case Op::Construct:
                     if (auto type = fn.locals[in.result.value].type;
                         module_.types[type].kind == TypeKind::Record &&
+                        module_.types.record(type).column_view && in.operands.size() > 1) {
+                        auto count = operand(0).integer;
+                        for (size_t i = 1; i < in.operands.size(); ++i) {
+                            if (operand(i).integer != count) {
+                                trap(in.span, "inconsistent column view lengths");
+                            }
+                        }
+                    }
+                    if (auto type = fn.locals[in.result.value].type;
+                        module_.types[type].kind == TypeKind::Record &&
                         module_.types.record(type).c_layout.explicit_layout) {
                         std::vector<Value> values;
                         for (size_t i = 0; i < in.operands.size(); ++i) {

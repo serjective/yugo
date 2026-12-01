@@ -1,5 +1,6 @@
 #include "instances.h"
 #include "collect.h"
+#include "column_view.h"
 #include <cassert>
 #include <unordered_set>
 
@@ -978,6 +979,16 @@ void Instances::prepare() {
                         instances[index].view_calls[call.value] = std::move(spans);
                     }
                 }
+                if (auto writes =
+                        column_accessor_writes(semantics.functions[target.value].qualified_name);
+                    writes && arguments.size() == 2) {
+                    auto accessor = semantics.names.find(*writes ? "core.column_write_span"
+                                                                 : "core.column_read_span");
+                    if (accessor != semantics.names.end()) {
+                        instances[index].column_span_calls[call.value] =
+                            request(accessor->second, arguments, c_.ast[call].span, index + 1);
+                    }
+                }
                 instances[index].calls[call.value] =
                     request(target, std::move(arguments), c_.ast[call].span, index + 1);
             }
@@ -1116,7 +1127,7 @@ void Instances::check_layouts(bool frames) {
         }
     }
 }
-}
+} // namespace yugo::detail
 
 namespace yugo::detail {
 mir::FunctionId Instances::callable_entry(sem::TypeId concrete, sem::TypeId contract,
@@ -1361,7 +1372,7 @@ bool device_plain(const mir::Types& types, mir::TypeId type, unsigned depth = 0)
         return false;
     }
 }
-}
+} // namespace
 void Instances::kernel_instance(const sem::Entry& kernel,
                                 const std::vector<sem::Argument>& arguments,
                                 mir::FunctionId function, SourceSpan origin) {
@@ -1464,4 +1475,4 @@ void Instances::kernel_instance(const sem::Entry& kernel,
     module.functions[function.value].gpu_entry = true;
     module.entries.push_back(std::move(entry));
 }
-}
+} // namespace yugo::detail

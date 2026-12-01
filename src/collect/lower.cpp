@@ -1118,6 +1118,30 @@ template <class Context> class Lowerer {
                     {{mir::ProjectionKind::Field, field, {}},
                      {mir::ProjectionKind::SpanIndex, 0, row.index, row.in_range}}};
         }
+        if constexpr (!Context::symbolic) {
+            if (auto found = context_.instance.column_span_calls.find(call.value);
+                found != context_.instance.column_span_calls.end()) {
+                // Canonical checking retains the original field loan. Materialize only
+                // this access's descriptor: it cannot outlive a resize/replacement. LLVM
+                // may hoist its loads when it proves the collection metadata stable.
+                mir::Instruction address;
+                address.op = mir::Op::Address;
+                address.span = span;
+                address.place = row.base;
+                address.result =
+                    temporary(program_.types.pointer(row.collection, writes, !writes), span);
+                auto collection = emit(std::move(address));
+                mir::Instruction descriptor;
+                descriptor.op = mir::Op::Call;
+                descriptor.span = span;
+                descriptor.callee = found->second;
+                descriptor.operands = {collection,
+                                       constant(builtin(mir::Builtin::I64), field, span)};
+                descriptor.result = temporary(program_.functions[found->second.value].result, span);
+                return {emit(std::move(descriptor)),
+                        {{mir::ProjectionKind::SpanIndex, 0, row.index, row.in_range}}};
+            }
+        }
         mir::Instruction borrow;
         borrow.op = mir::Op::Address;
         borrow.span = span;

@@ -1,4 +1,5 @@
 #include "c_abi.h"
+#include "column_parameters.h"
 #include "debug_info.h"
 #include "pointer_guards.h"
 #include "sysv_abi.h"
@@ -367,6 +368,7 @@ class Emitter {
     const mir::Function* function_ = nullptr;
     PointerGuards pointer_guards_;
     std::vector<llvm::Value*> locals_;
+    std::unordered_map<uint64_t, llvm::Value*> column_parameter_spans_;
     std::vector<bool> ssa_locals_;
     std::vector<bool> unmentioned_;
     struct FieldHome {
@@ -1586,6 +1588,22 @@ class Emitter {
         trap(span, kind, message);
         builder_.SetInsertPoint(pass);
     }
+    llvm::Value* cached_column_span(const mir::Place& place) {
+        if (!place.base.is_local() || place.projections.size() != 1 ||
+            place.projections[0].kind != mir::ProjectionKind::Field) {
+            return nullptr;
+        }
+        auto key = (uint64_t(place.base.value) << 32) | place.projections[0].field;
+        auto found = column_parameter_spans_.find(key);
+        return found == column_parameter_spans_.end() ? nullptr : found->second;
+    }
+    llvm::Value* span_descriptor(const mir::Place& place, SourceSpan span) {
+        if (auto cached = cached_column_span(place)) {
+            return cached;
+        }
+        auto span_type = mir::place_type(source_, *function_, place);
+        return builder_.CreateLoad(type(span_type), address(place, span));
+    }
     llvm::Value* address(const mir::Place& place, SourceSpan span) {
         llvm::Value* pointer;
         mir::TypeId current;
@@ -1628,7 +1646,10 @@ class Emitter {
                 pointer = payload_address(current, pointer);
                 current = source_.types.enumeration(current).variants[projection.field].payload;
             } else if (projection.kind == mir::ProjectionKind::SpanIndex) {
-                auto descriptor = builder_.CreateLoad(type(current), pointer);
+                auto descriptor = cached_column_span(prefix);
+                if (!descriptor) {
+                    descriptor = builder_.CreateLoad(type(current), pointer);
+                }
                 auto scalar = source_.types.numeric(function_->locals[projection.index.value].type);
                 auto index = builder_.CreateIntCast(value(projection.index), builder_.getInt64Ty(),
                                                     scalar.is_signed);
@@ -4655,6 +4676,16 @@ class Emitter {
         }
         case mir::Op::Construct:
             if (source_.types[result_type].kind == mir::TypeKind::Record &&
+                source_.types.record(result_type).column_view && in.operands.size() > 1) {
+                auto count = builder_.CreateExtractValue(value(in.operands[0]), 1);
+                llvm::Value* mismatch = builder_.getFalse();
+                for (size_t i = 1; i < in.operands.size(); ++i) {
+                    auto length = builder_.CreateExtractValue(value(in.operands[i]), 1);
+                    mismatch = builder_.CreateOr(mismatch, builder_.CreateICmpNE(length, count));
+                }
+                guard(mismatch, in.span, YUGO_TRAP_STATE, "inconsistent column view lengths");
+            }
+            if (source_.types[result_type].kind == mir::TypeKind::Record &&
                 source_.types.record(result_type).c_layout.explicit_layout) {
                 auto pointer = locals_[in.result.value];
                 const auto& record = source_.types.record(result_type);
@@ -4996,12 +5027,10 @@ class Emitter {
             result = value(in.operands[0]);
             break;
         case mir::Op::SpanReborrow:
-            result = builder_.CreateLoad(type(result_type), address(in.place, in.span));
+            result = span_descriptor(in.place, in.span);
             break;
         case mir::Op::SpanCount: {
-            auto span_type = mir::place_type(source_, *function_, in.place);
-            result = builder_.CreateExtractValue(
-                builder_.CreateLoad(type(span_type), address(in.place, in.span)), 1);
+            result = builder_.CreateExtractValue(span_descriptor(in.place, in.span), 1);
             break;
         }
         case mir::Op::SystemAllocator:
@@ -5827,6 +5856,7 @@ class Emitter {
         }
     }
     void begin_locals() {
+        column_parameter_spans_.clear();
         locals_.assign(function_->locals.size(), nullptr);
         live_.assign(function_->locals.size(), nullptr);
         blocks_.assign(function_->blocks.size(), nullptr);
@@ -6285,6 +6315,36 @@ class Emitter {
         described_ = false;
         builder_.SetCurrentDebugLocation(llvm::DebugLoc());
     }
+    void snapshot_column_parameters() {
+        auto selected = column_parameter_fields(source_.types, *function_);
+        for (size_t i = 1; i < selected.size(); ++i) {
+            if (selected[i].empty()) {
+                continue;
+            }
+            const auto& local = function_->locals[i];
+            const auto& fields = source_.types.record(local.type).fields;
+            llvm::Value* count = nullptr;
+            llvm::Value* mismatch = builder_.getFalse();
+            for (auto field : selected[i]) {
+                auto pointer = builder_.CreateStructGEP(type(local.type), locals_[i],
+                                                        field_element(local.type, field));
+                auto descriptor = builder_.CreateLoad(type(fields[field].type), pointer);
+                auto length = builder_.CreateExtractValue(descriptor, 1);
+                if (!count) {
+                    count = length;
+                } else {
+                    mismatch = builder_.CreateOr(mismatch, builder_.CreateICmpNE(length, count));
+                }
+                column_parameter_spans_[(uint64_t(i) << 32) | field] =
+                    builder_.CreateInsertValue(descriptor, count, 1);
+            }
+            // A legitimate columns view has one row count. Check rather than assume
+            // this for arbitrary input MIR before sharing bounds facts across fields.
+            if (selected[i].size() > 1) {
+                guard(mismatch, local.span, YUGO_TRAP_STATE, "inconsistent column view lengths");
+            }
+        }
+    }
     void emit_body(size_t index) {
         if (function_->coroutine) {
             coroutine_body(index);
@@ -6414,6 +6474,7 @@ class Emitter {
                 home_address(mir::LocalId{static_cast<uint32_t>(i)});
             }
         }
+        snapshot_column_parameters();
         for (size_t b = 1; b < blocks_.size(); ++b) {
             blocks_[b] = llvm::BasicBlock::Create(context_, "bb" + std::to_string(b), function);
         }

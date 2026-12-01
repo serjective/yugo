@@ -399,10 +399,12 @@ package func column_mut_in_range<T: Columnar, F>(_ c: inout Columns<T>, _ field:
 }
 // Anchor the whole write view after constructing its spans; separate exclusive
 // anchors would overlap.
+@inline(.always)
 package unsafe func column_read_span<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int) -> ReadSpan<F> from c {
     return builtin.raw_anchored_read_span<F, Columns<T>>(
         builtin.raw_as_const<F>(column_element<T, F>(c, field, 0)), c, c.count_)
 }
+@inline(.always)
 package unsafe func column_write_span<T: Columnar, F>(_ c: *mut Columns<T>, _ field: Int) -> WriteSpan<F> from c {
     return builtin.raw_write_span<F>(column_element<T, F>(c.pointee, field, 0), c.pointee.count_)
 }
