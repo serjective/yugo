@@ -134,7 +134,7 @@ bool argument_addresses_only(const Program& module, const typename Program::Func
     }
     return true;
 }
-}
+} // namespace borrow
 
 template <class Program>
 bool check_borrows(const Program& module, Diagnostics& diagnostics,
@@ -164,9 +164,11 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
     };
     using Engine = borrow::Engine<Program>;
     std::vector<AccessSummary> accesses;
+    std::vector<bool> recursive;
     try {
         AccessInference inference(module, limits.cancel, limits.access_work);
         accesses = inference.run();
+        recursive = inference.recursive();
         counters.access_work += inference.work();
         for (const auto& summary : accesses) {
             counters.access_regions += summary.regions.size();
@@ -182,6 +184,7 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
         return false;
     }
     std::vector<borrow::Summary> summaries(module.functions.size());
+    std::vector<borrow::RetentionSummary> retentions(module.functions.size());
     borrow::TypeCache<Program> type_cache(module);
     std::vector<std::unique_ptr<Engine>> engines(module.functions.size());
     std::vector<std::optional<borrow::Exhausted>> precise_limits(module.functions.size());
@@ -281,9 +284,10 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
                 bool settled = false;
                 {
                     Share shared(module, order);
-                    settled = shared.ready && borrow::settled_in_parallel(
-                                                  module, accesses, order, callees, limits, points,
-                                                  diagnostics.warning_options(), limits.jobs);
+                    settled =
+                        shared.ready && borrow::settled_in_parallel(
+                                            module, accesses, recursive, order, callees, limits,
+                                            points, diagnostics.warning_options(), limits.jobs);
                 }
                 if (settled) {
                     if (limits.parallel_proof) {
@@ -308,9 +312,9 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
                     borrow::Resource::Iterations, iterations, limits.summary_iterations,
                     borrow::Stage::Summaries,     {},         true};
             }
-            auto engine =
-                std::make_unique<Engine>(module, module.functions[current], summaries, accesses,
-                                         limits, counters, FunctionId{current}, type_cache);
+            auto engine = std::make_unique<Engine>(module, module.functions[current], summaries,
+                                                   accesses, retentions, limits, counters,
+                                                   FunctionId{current}, type_cache);
             precise_limits[current].reset();
             try {
                 engine->build();
@@ -328,8 +332,8 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
                 engine.reset();
                 budget(borrow::Stage::Provenance);
                 engine = std::make_unique<Engine>(module, module.functions[current], summaries,
-                                                  accesses, limits, counters, FunctionId{current},
-                                                  type_cache, true);
+                                                  accesses, retentions, limits, counters,
+                                                  FunctionId{current}, type_cache, true);
                 try {
                     engine->build();
                 } catch (const borrow::Exhausted&) {
@@ -337,10 +341,13 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
                 }
             }
             auto summary = engine->summary();
+            auto retention =
+                recursive[current] ? borrow::RetentionSummary{} : engine->retention_summary();
             engine->record();
             budget(borrow::Stage::Summaries);
             engines[current] = std::move(engine);
-            if (summary != summaries[current]) {
+            if (summary != summaries[current] || retention != retentions[current]) {
+                retentions[current] = std::move(retention);
                 summaries[current] = std::move(summary);
                 for (auto caller : callers[current]) {
                     if (!queued[caller]) {
@@ -394,5 +401,5 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
         return false;
     }
 }
-}
+} // namespace yugo::cfg
 #endif

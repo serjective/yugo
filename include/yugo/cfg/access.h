@@ -185,6 +185,7 @@ template <class Program> class AccessInference {
     size_t work_limit_;
     FunctionId current_;
     std::vector<AccessSummary> summaries_;
+    std::vector<bool> recursive_;
     ScopedTypes<Program> scoped_;
     void step(size_t count = 1) {
         if (count > work_limit_ - std::min(work_, work_limit_)) {
@@ -320,15 +321,18 @@ template <class Program> class AccessInference {
     AccessInference(const Program& module, const std::atomic<bool>* cancel = nullptr,
                     size_t work_limit = 8000000)
         : module_(module), cancel_(cancel), work_limit_(work_limit),
-          summaries_(module.functions.size()), scoped_(module) {}
+          summaries_(module.functions.size()), recursive_(module.functions.size()),
+          scoped_(module) {}
     size_t work() const {
         return work_;
+    }
+    const std::vector<bool>& recursive() const {
+        return recursive_;
     }
     std::vector<AccessSummary> run() {
         // Iterative DFS. Back edges mark every active member of a recursive group
         // broad; callers still compose that broad summary onto their actual field.
         std::vector<uint8_t> state(module_.functions.size());
-        std::vector<bool> recursive(module_.functions.size());
         std::vector<std::vector<uint32_t>> callees(module_.functions.size());
         for (uint32_t f = 1; f < module_.functions.size(); ++f) {
             current_ = FunctionId{f};
@@ -363,13 +367,13 @@ template <class Program> class AccessInference {
                             (void)position;
                             step();
                             cycle |= member == callee;
-                            recursive[member] = recursive[member] || cycle;
+                            recursive_[member] = recursive_[member] || cycle;
                         }
                     }
                     continue;
                 }
                 check_cancelled(cancel_);
-                if (!recursive[current]) {
+                if (!recursive_[current]) {
                     summaries_[current] = body(current);
                 }
                 state[current] = 2;
@@ -379,5 +383,5 @@ template <class Program> class AccessInference {
         return std::move(summaries_);
     }
 };
-}
+} // namespace yugo::cfg
 #endif

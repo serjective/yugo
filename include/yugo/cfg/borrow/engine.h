@@ -19,7 +19,7 @@ namespace yugo::cfg::borrow {
 template <class Program> class TypeCache {
     using TypeId = typename Program::TypeId;
     const Program& module_;
-    std::vector<uint8_t> scoped_, addressable_, resource_; // 0 unknown, 1 no, 2 yes
+    std::vector<uint8_t> scoped_, addressable_, resource_, drop_; // 0 unknown, 1 no, 2 yes
 
     template <class Query> bool cached(std::vector<uint8_t>& cache, TypeId type, Query query) {
         if (!module_.types.valid(type)) {
@@ -43,10 +43,12 @@ template <class Program> class TypeCache {
     bool addressable(TypeId type) {
         return cached(addressable_, type, [&] { return addressable_views(module_.types, type); });
     }
+    bool needs_drop(TypeId type) {
+        return cached(drop_, type, [&] { return module_.types.needs_drop(type); });
+    }
     bool resource(TypeId type) {
-        return cached(resource_, type, [&] {
-            return module_.types.needs_drop(type) || !module_.types.copyable(type);
-        });
+        return cached(resource_, type,
+                      [&] { return needs_drop(type) || !module_.types.copyable(type); });
     }
 };
 // Each state retains branch correlations; exact repetitions close the worklist.
@@ -72,6 +74,7 @@ template <class Program> class Engine {
     FunctionId function_id_;
     const std::vector<Summary>& summaries_;
     const std::vector<AccessSummary>& accesses_;
+    const std::vector<RetentionSummary>& retentions_;
     Limits limits_;
     Report& report_;
     TypeCache<Program>& type_cache_;
@@ -1539,45 +1542,65 @@ template <class Program> class Engine {
                    [&](Value& value) { add_weak(value, path, incoming, state.facts); });
         }
     }
-    std::pair<Edges, std::vector<const Loan*>> absorption(const State& state,
-                                                          const Instruction& in) const {
-        Edges absorbable;
-        std::vector<const Loan*> targets;
+    struct Absorption {
+        const Loan* target;
+        Edges incoming;
+    };
+    std::vector<Absorption> absorption(const State& state, const Instruction& in) {
         if (in.op != Op::Call && in.op != Op::DynamicCall && in.op != Op::CallableConsume &&
             in.op != Op::IndirectCall && in.op != Op::StorageAppend && in.op != Op::StorageMove) {
             return {};
         }
+        std::vector<std::pair<uint32_t, LoanId>> sources, targets;
         std::set<LoanId> writable;
         for (uint32_t j = 0; j < in.operands.size(); ++j) {
             const auto& views = value_of(state, in.operands[j].value).views;
             for (const auto& edge : views) {
+                step();
                 const auto& loan = loans_[edge.loan.value];
                 if (loan.writable && loan.top) {
-                    targets.push_back(&loan);
+                    targets.push_back({j, edge.loan});
                     writable.insert(edge.loan);
                 }
             }
             if (by_reference_views(in, j)) {
                 for (const auto& edge : views) {
                     if (has_deref(edge.path)) {
-                        absorbable.push_back({{}, edge.loan});
+                        sources.push_back({j, edge.loan});
                     }
                 }
             } else if (by_reference_plain(in, j)) {
-                // A borrowed or inout argument whose type holds no views: the callee can store
-                // no view of it (a view of an input itself is E0232 there), and it reaches
-                // nothing else, so it lends nothing to the targets.
+                // Borrowing plain input storage cannot lend a storable view: the
+                // callee's own sink checks reject that escape.
             } else if (type_cache_.scoped(function_.locals[in.operands[j].value].type) &&
                        !(in.op == Op::IndirectCall && j == 0)) {
                 for (const auto& edge : views) {
-                    absorbable.push_back({{}, edge.loan});
+                    sources.push_back({j, edge.loan});
                 }
             }
         }
-        // A target's own exclusive view cannot be stored into what it designates.
-        std::erase_if(absorbable, [&](const Edge& edge) { return writable.contains(edge.loan); });
-        canonical(absorbable);
-        return {std::move(absorbable), std::move(targets)};
+        const auto* summary =
+            in.op == Op::Call ? &retentions_[definition(module_, in.callee).value] : nullptr;
+        std::vector<Absorption> result;
+        for (auto [target_input, id] : targets) {
+            const auto& target = loans_[id.value];
+            // Deferred dispatches still check everything their submission pins,
+            // independently of synchronous retention precision.
+            bool broad = !summary || deferred_target(target);
+            Edges incoming;
+            for (auto [source_input, loan] : sources) {
+                step();
+                if (!writable.contains(loan) &&
+                    (broad || summary->retains(target_input, source_input))) {
+                    incoming.push_back({{}, loan});
+                }
+            }
+            canonical(incoming);
+            if (!incoming.empty()) {
+                result.push_back({&target, std::move(incoming)});
+            }
+        }
+        return result;
     }
     // Whether a writable target designates gpu.Batch storage: a deferred sink, which checks
     // the views passed with it (check_deferred) but never holds them, so dependent dispatches
@@ -1598,11 +1621,7 @@ template <class Program> class Engine {
         return false;
     }
     void absorb(State& state, const Instruction& in) {
-        auto [absorbable, targets] = absorption(state, in);
-        if (targets.empty() || absorbable.empty()) {
-            return;
-        }
-        for (const auto* target : targets) {
+        for (const auto& [target, absorbable] : absorption(state, in)) {
             if (deferred_target(*target)) {
                 continue;
             }
@@ -2756,7 +2775,8 @@ template <class Program> class Engine {
                                     diagnostics.emit(std::move(diagnostic));
                                     return false;
                                 }
-                                // The tail callee needs this borrow after caller cleanup has ended its storage.
+                                // The tail callee needs this borrow after caller cleanup has ended
+                                // its storage.
                                 if (writable && witness.file && tail_call_at(witness)) {
                                     diagnostics.emit(
                                         {Severity::Error,
@@ -3058,25 +3078,69 @@ template <class Program> class Engine {
         }
         return true;
     }
+    bool check_storage_sinks(const std::vector<Origin>& targets, const Edges& incoming,
+                             const Instruction& in, Diagnostics& diagnostics) {
+        for (const auto& target : targets) {
+            // A shared origin is borrowed for its lifetime, never written through.
+            if ((target.kind != RootKind::Local && target.kind != RootKind::Input) ||
+                target.shared) {
+                continue;
+            }
+            for (const auto& edge : incoming) {
+                const auto& loan = loans_[edge.loan.value];
+                for (const auto& origin : loan.origins) {
+                    bool self = target.kind == RootKind::Local && origin.kind == RootKind::Local &&
+                                origin.root == target.root && !has_deref(origin.path);
+                    bool escapes = target.kind == RootKind::Input &&
+                                   !(origin.kind == RootKind::Input && has_deref(origin.path)) &&
+                                   !(origin.kind == RootKind::Raw && function_.unsafe);
+                    if (!self && !escapes) {
+                        continue;
+                    }
+                    Diagnostic diagnostic{
+                        Severity::Error,
+                        self ? "E0233" : "E0232",
+                        self ? "scoped storage cannot hold a view of its own storage"
+                             : "this view cannot be stored into storage the caller lent",
+                        in.span,
+                        {{loan.span, "the stored view borrows here"}},
+                        {self ? "the view would dangle or alias when the storage is replaced "
+                                "or moved; keep the viewed value in separate storage"
+                              : "borrowed input storage may receive only views that inputs "
+                                "passed by value or already reach; a borrowing parameter's own "
+                                "storage or a local ends with this call"},
+                        {}};
+                    if (origin.kind == RootKind::Local && origin.root < function_.locals.size()) {
+                        diagnostic.labels.push_back(
+                            {function_.locals[origin.root].span, "this storage is declared here"});
+                    }
+                    diagnostics.emit(std::move(diagnostic));
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
     // Views stored into storage a caller lent (a by-reference parameter or what its
     // views reach) must outlive this call: they may come only from what inputs reach
     // (E0232). No scoped storage may hold a view of its own storage (E0233).
     bool check_sinks(const Point& point, const Instruction& in, Diagnostics& diagnostics) {
         const auto& state = point.state;
-        std::vector<Origin> targets;
         Edges incoming;
         if (in.op == Op::Store && in.place.base.is_local()) {
             incoming = value_of(state, in.operands[0].value).views;
             if (incoming.empty()) {
                 return true;
             }
-            targets = access(state, in.place).origins;
+            return check_storage_sinks(access(state, in.place).origins, incoming, in, diagnostics);
         } else {
-            auto [absorbable, writable] = absorption(state, in);
-            if (writable.empty() || absorbable.empty()) {
+            auto transfers = absorption(state, in);
+            if (transfers.empty()) {
                 return true;
             }
-            incoming = std::move(absorbable);
+            for (const auto& transfer : transfers) {
+                include(incoming, transfer.incoming);
+            }
             // gpu.Batch passed by reference: a deferred sink. A batch inside a by-value
             // argument (a closure capturing it) is not: uses through such a reference are
             // E0610 where they happen.
@@ -3114,11 +3178,6 @@ template <class Program> class Engine {
                     own.insert(edge.loan);
                 }
             }
-            for (const auto* loan : writable) {
-                if (!deferred_target(*loan)) {
-                    include(targets, loan->origins);
-                }
-            }
             if (deferred) {
                 Edges carried;
                 for (const auto& edge : incoming) {
@@ -3130,42 +3189,10 @@ template <class Program> class Engine {
                     return false;
                 }
             }
-        }
-        for (const auto& target : targets) {
-            // A shared origin is borrowed for its lifetime, never written through.
-            if ((target.kind != RootKind::Local && target.kind != RootKind::Input) ||
-                target.shared) {
-                continue;
-            }
-            for (const auto& edge : incoming) {
-                const auto& loan = loans_[edge.loan.value];
-                for (const auto& origin : loan.origins) {
-                    bool self = target.kind == RootKind::Local && origin.kind == RootKind::Local &&
-                                origin.root == target.root && !has_deref(origin.path);
-                    bool escapes = target.kind == RootKind::Input &&
-                                   !(origin.kind == RootKind::Input && has_deref(origin.path)) &&
-                                   !(origin.kind == RootKind::Raw && function_.unsafe);
-                    if (!self && !escapes) {
-                        continue;
-                    }
-                    Diagnostic diagnostic{
-                        Severity::Error,
-                        self ? "E0233" : "E0232",
-                        self ? "scoped storage cannot hold a view of its own storage"
-                             : "this view cannot be stored into storage the caller lent",
-                        in.span,
-                        {{loan.span, "the stored view borrows here"}},
-                        {self ? "the view would dangle or alias when the storage is replaced "
-                                "or moved; keep the viewed value in separate storage"
-                              : "borrowed input storage may receive only views that inputs "
-                                "passed by value or already reach; a borrowing parameter's own "
-                                "storage or a local ends with this call"},
-                        {}};
-                    if (origin.kind == RootKind::Local && origin.root < function_.locals.size()) {
-                        diagnostic.labels.push_back(
-                            {function_.locals[origin.root].span, "this storage is declared here"});
-                    }
-                    diagnostics.emit(std::move(diagnostic));
+            for (const auto& transfer : transfers) {
+                if (!deferred_target(*transfer.target) &&
+                    !check_storage_sinks(transfer.target->origins, transfer.incoming, in,
+                                         diagnostics)) {
                     return false;
                 }
             }
@@ -3530,11 +3557,13 @@ template <class Program> class Engine {
 
   public:
     Engine(const Program& module, const Function& function, const std::vector<Summary>& summaries,
-           const std::vector<AccessSummary>& accesses, Limits limits, Report& report,
+           const std::vector<AccessSummary>& accesses,
+           const std::vector<RetentionSummary>& retentions, Limits limits, Report& report,
            FunctionId function_id, TypeCache<Program>& type_cache, bool merge_branches = false)
         : module_(module), function_(function), function_id_(function_id), summaries_(summaries),
-          accesses_(accesses), limits_(limits), report_(report), type_cache_(type_cache),
-          scalar_demand_(module, function), merge_branches_(merge_branches) {}
+          accesses_(accesses), retentions_(retentions), limits_(limits), report_(report),
+          type_cache_(type_cache), scalar_demand_(module, function),
+          merge_branches_(merge_branches) {}
     void build() {
         ++report_.functions;
         check_cancelled(limits_.cancel);
@@ -3572,6 +3601,125 @@ template <class Program> class Engine {
         } else {
             report_.per_function[report_slot_] = entry;
         }
+    }
+    RetentionSummary retention_summary() {
+        stage_ = Stage::Summaries;
+        current_span_ = function_.span;
+        if (function_.external || function_.blocks.size() < 2 || function_.coroutine ||
+            function_.unsafe || !function_.partition_summary) {
+            return {};
+        }
+        // These operations do not yet have retention transfer contracts. Never
+        // infer absence of retention from missing provenance facts.
+        for (const auto& block : function_.blocks) {
+            for (const auto& in : block.instructions) {
+                step();
+                switch (in.op) {
+                case Op::Drop:
+                case Op::Store:
+                    // Replacing or destroying a resource may run code that is
+                    // not represented by the ordinary store/call transfers.
+                    if (type_cache_.needs_drop(cfg::place_type(module_, function_, in.place))) {
+                        return {};
+                    }
+                    break;
+                case Op::Constant:
+                case Op::Load:
+                case Op::Move:
+                case Op::Unary:
+                case Op::Binary:
+                case Op::LaneUnary:
+                case Op::LaneBinary:
+                case Op::Cast:
+                case Op::Call:
+                case Op::FunctionAddress:
+                case Op::IndirectCall:
+                case Op::DynamicBorrow:
+                case Op::DynamicErase:
+                case Op::DynamicUpcast:
+                case Op::DynamicCall:
+                case Op::CallableConsume:
+                case Op::SpanFromArray:
+                case Op::SpanSplit:
+                case Op::SpanReadOnly:
+                case Op::SpanReborrow:
+                case Op::SpanCount:
+                case Op::StorageAppend:
+                case Op::StorageMove:
+                case Op::Construct:
+                case Op::ArrayRepeat:
+                case Op::Variant:
+                case Op::Tag:
+                case Op::PlaceTag:
+                case Op::ExtractPayload:
+                case Op::Unpack:
+                case Op::Address:
+                case Op::Print:
+                case Op::Assert:
+                case Op::Trap:
+                    break;
+                default:
+                    return {};
+                }
+            }
+        }
+        std::set<RetentionPair> pairs;
+        auto record = [&](const std::vector<Origin>& targets, const Edges& incoming) {
+            if (incoming.empty()) {
+                return true;
+            }
+            for (const auto& target : targets) {
+                step();
+                if (target.shared || target.kind == RootKind::Local) {
+                    continue;
+                }
+                // Detached allocations and raw/global sinks need a separate
+                // escape contract. Keep them conservative for now.
+                if (target.kind != RootKind::Input) {
+                    return false;
+                }
+                for (const auto& edge : incoming) {
+                    for (const auto& source : loans_[edge.loan.value].origins) {
+                        step();
+                        if (source.kind != RootKind::Input || !has_deref(source.path)) {
+                            return false;
+                        }
+                        if (pairs.insert({target.root, source.root}).second) {
+                            charge_cells(1);
+                            if (pairs.size() > 128) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        };
+        // Union every reachable store, including stores overwritten before return.
+        // Exit-state liveness pruning must not hide an externally visible store.
+        for (size_t p = 1; p < points_.size(); ++p) {
+            step();
+            const auto& point = points_[p];
+            const auto& block = function_.blocks[point.block.value];
+            if (point.instruction == block.instructions.size()) {
+                continue;
+            }
+            const auto& in = block.instructions[point.instruction];
+            if (in.op == Op::Store) {
+                if (!record(access(point.state, in.place).origins,
+                            value_of(point.state, in.operands[0].value).views)) {
+                    return {};
+                }
+            } else {
+                for (const auto& transfer : absorption(point.state, in)) {
+                    if (deferred_target(*transfer.target) ||
+                        !record(transfer.target->origins, transfer.incoming)) {
+                        return {};
+                    }
+                }
+            }
+        }
+        return {true, {pairs.begin(), pairs.end()}};
     }
     Summary summary() {
         stage_ = Stage::Summaries;
@@ -3649,5 +3797,5 @@ template <class Program> class Engine {
         return true;
     }
 };
-}
+} // namespace yugo::cfg::borrow
 #endif

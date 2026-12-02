@@ -779,5 +779,22 @@ struct SplitPair {
     auto operator<=>(const SplitPair&) const = default;
 };
 using Summary = std::vector<SplitPair>;
-}
+// May-retain relation, separate from call access and returned-loan disjointness.
+// Unknown permits every input-to-target transfer. A known empty relation proves
+// that no input views are stored in externally reachable writable input storage.
+// Parameters are deliberately whole: projections must never erase a dependency.
+struct RetentionPair {
+    uint32_t target = 0, source = 0;
+    auto operator<=>(const RetentionPair&) const = default;
+};
+struct RetentionSummary {
+    bool known = false;
+    std::vector<RetentionPair> pairs;
+    auto operator<=>(const RetentionSummary&) const = default;
+    bool retains(uint32_t target, uint32_t source) const {
+        return !known ||
+               std::binary_search(pairs.begin(), pairs.end(), RetentionPair{target, source});
+    }
+};
+} // namespace yugo::cfg::borrow
 #endif

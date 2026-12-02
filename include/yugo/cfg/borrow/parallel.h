@@ -15,7 +15,7 @@ namespace yugo::cfg::borrow {
 // Cancellation and other exceptions still propagate.
 template <class Program>
 bool settled_in_parallel(const Program& module, const std::vector<AccessSummary>& accesses,
-                         const std::vector<uint32_t>& order,
+                         const std::vector<bool>& recursive, const std::vector<uint32_t>& order,
                          const std::vector<std::vector<uint32_t>>& callees, const Limits& limits,
                          size_t points, const WarningOptions& warnings, unsigned jobs) {
     using Engine = borrow::Engine<Program>;
@@ -112,6 +112,7 @@ bool settled_in_parallel(const Program& module, const std::vector<AccessSummary>
     // Each entry is written by its component's thread and read only by components that
     // start after it is done.
     std::vector<Summary> summaries(count);
+    std::vector<RetentionSummary> retentions(count);
     auto worker = [&](unsigned) {
         TypeCache<Program> types(module);
         Report counters;
@@ -131,12 +132,15 @@ bool settled_in_parallel(const Program& module, const std::vector<AccessSummary>
                 ++builds;
                 engines[at].reset();
                 auto engine = std::make_unique<Engine>(module, module.functions[function],
-                                                       summaries, accesses, limits, counters,
-                                                       FunctionId{function}, types);
+                                                       summaries, accesses, retentions, limits,
+                                                       counters, FunctionId{function}, types);
                 engine->build();
                 auto summary = engine->summary();
+                auto retention =
+                    recursive[function] ? RetentionSummary{} : engine->retention_summary();
                 engines[at] = std::move(engine);
-                if (summary != summaries[function]) {
+                if (summary != summaries[function] || retention != retentions[function]) {
+                    retentions[function] = std::move(retention);
                     summaries[function] = std::move(summary);
                     for (uint32_t i = 0; i < group.size(); ++i) {
                         const auto& calls = callees[group[i]];
@@ -220,5 +224,5 @@ bool settled_in_parallel(const Program& module, const std::vector<AccessSummary>
            shared.cells <=
                std::max(limits.total_cells, budget_product(limits.cells_per_point, points));
 }
-}
+} // namespace yugo::cfg::borrow
 #endif

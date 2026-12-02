@@ -857,7 +857,7 @@ template <class TypeId> struct Function {
     SourceSpan span;
     bool external = false, exported = false, unsafe = false;
     bool variadic = false;
-    // Unresolved compile-time regions/metadata cannot establish result partitions.
+    // Unresolved compile-time regions/metadata cannot establish body summaries.
     bool partition_summary = true;
     // Iterator values and next results promise disjoint mutable components. The borrow
     // pass validates this on return and instantiates it for opaque associated types.
