@@ -1,4 +1,7 @@
 import core
+import target
+import arm64
+import x86_64
 
 public enum Crc32Polynomial: core.Equatable, core.Format {
     case ieee
@@ -13,7 +16,44 @@ public struct Crc32 {
     public mutating func reset() {
         self.state_ = 0xffff_ffff
     }
-    public mutating func update(_ bytes: ReadSpan<u8>) {
+    @inline(.always) public mutating func update(_ bytes: ReadSpan<u8>) {
+        if bytes.count == 0 {
+            return
+        }
+        const if target.is_arm64 {
+            const if target.cpu_has_crc {
+                self.state_ = crc_arm_update(self.state_, bytes, self.polynomial_)
+                return
+            } else {
+                const if target.has_runtime {
+                    // Amortize the runtime feature query over at least two words.
+                    if bytes.count >= 16 && arm64.is_supported(.crc) {
+                        unsafe {
+                            self.state_ = crc_arm_update(self.state_, bytes, self.polynomial_)
+                        }
+                        return
+                    }
+                }
+            }
+        } else {
+            const if target.is_x86_64 {
+                if self.polynomial_ == .castagnoli {
+                    const if target.cpu_has_sse4_2 {
+                        self.state_ = crc_x86_update(self.state_, bytes)
+                        return
+                    } else {
+                        const if target.has_runtime {
+                            if bytes.count >= 16 && x86_64.is_supported(.sse4_2) {
+                                unsafe {
+                                    self.state_ = crc_x86_update(self.state_, bytes)
+                                }
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for byte in bytes {
             let index = Int((self.state_ ^ u32(byte)) & 255)
             if self.polynomial_ == .ieee {

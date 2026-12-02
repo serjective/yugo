@@ -1,0 +1,107 @@
+import core
+import arm64
+import bits
+import raw
+
+// Keep short updates inline; the word loops stay shared across call sites.
+@target_features(.crc)
+@inline(.always) func crc_arm_update(
+    _ state: u32,
+    _ bytes: ReadSpan<u8>,
+    _ polynomial: Crc32Polynomial
+) -> u32 {
+    if bytes.count == 1 {
+        if polynomial == .ieee {
+            return arm64.crc32(state, bytes[0])
+        }
+        return arm64.crc32c(state, bytes[0])
+    }
+    if bytes.count == 2 {
+        let word = bits.from_little(raw.read_value<u16>(bytes, at: 0))
+        if polynomial == .ieee {
+            return arm64.crc32(state, word)
+        }
+        return arm64.crc32c(state, word)
+    }
+    if polynomial == .ieee {
+        if bytes.count < 8 {
+            return crc_arm_ieee_tail(state, bytes, 0)
+        }
+        return crc_arm_ieee_bulk(state, bytes)
+    }
+    if bytes.count < 8 {
+        return crc_arm_castagnoli_tail(state, bytes, 0)
+    }
+    return crc_arm_castagnoli_bulk(state, bytes)
+}
+
+// Consumes only the remaining 0..7 bytes, without reading beyond the span.
+@target_features(.crc)
+@inline(.always) func crc_arm_ieee_tail(_ initial: u32, _ bytes: ReadSpan<u8>, _ start: Int)
+    -> u32 {
+    var state = initial
+    var position = start
+    if bytes.count - position >= 4 {
+        state = arm64.crc32(state, bits.from_little(raw.read_value<u32>(bytes, at: position)))
+        position += 4
+    }
+    if bytes.count - position >= 2 {
+        state = arm64.crc32(state, bits.from_little(raw.read_value<u16>(bytes, at: position)))
+        position += 2
+    }
+    if position < bytes.count {
+        state = arm64.crc32(state, bytes[position])
+    }
+    return state
+}
+
+@target_features(.crc)
+@inline(.never) func crc_arm_ieee_bulk(_ initial: u32, _ bytes: ReadSpan<u8>) -> u32 {
+    var state = initial
+    var position = 0
+    while bytes.count - position >= 8 {
+        state = arm64.crc32(state, bits.from_little(raw.read_value<u64>(bytes, at: position)))
+        position += 8
+    }
+    return crc_arm_ieee_tail(state, bytes, position)
+}
+
+// Consumes only the remaining 0..7 bytes, without reading beyond the span.
+@target_features(.crc)
+@inline(.always) func crc_arm_castagnoli_tail(_ initial: u32, _ bytes: ReadSpan<u8>, _ start: Int)
+    -> u32 {
+    var state = initial
+    var position = start
+    if bytes.count - position >= 4 {
+        state = arm64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u32>(bytes, at: position))
+        )
+        position += 4
+    }
+    if bytes.count - position >= 2 {
+        state = arm64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u16>(bytes, at: position))
+        )
+        position += 2
+    }
+    if position < bytes.count {
+        state = arm64.crc32c(state, bytes[position])
+    }
+    return state
+}
+
+@target_features(.crc)
+@inline(.never) func crc_arm_castagnoli_bulk(_ initial: u32, _ bytes: ReadSpan<u8>) -> u32 {
+    var state = initial
+    var position = 0
+    while bytes.count - position >= 8 {
+        state = arm64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u64>(bytes, at: position))
+        )
+        position += 8
+    }
+    return crc_arm_castagnoli_tail(state, bytes, position)
+}

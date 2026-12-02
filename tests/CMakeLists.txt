@@ -96,7 +96,7 @@ target_sources(yugo_tests PRIVATE debug_foundations.cpp debug_metadata.cpp debug
 target_sources(yugo_tests PRIVATE support.cpp toml.cpp project.cpp project_cli.cpp package_scopes.cpp packages.cpp resolution.cpp git_packages.cpp archive_packages.cpp package_commands.cpp lsp_projects.cpp nested_modules.cpp)
 target_sources(yugo_tests PRIVATE positions.cpp body_scope.cpp validation.cpp source_format.cpp lsp_protocol.cpp lsp_process.cpp nvim.cpp recovery.cpp ide.cpp query.cpp query_cli.cpp lsp_features.cpp lsp_editing.cpp)
 find_program(YUGO_TEST_NVIM_EXECUTABLE nvim)
-target_sources(yugo_tests PRIVATE conventional_stdlib.cpp system_process.cpp system_jit.cpp system_services.cpp system_network.cpp system_dns.cpp system_reactor.cpp time.cpp locale.cpp dylib.cpp system_terminal.cpp system_signals.cpp)
+target_sources(yugo_tests PRIVATE conventional_stdlib.cpp crc32.cpp system_process.cpp system_jit.cpp system_services.cpp system_network.cpp system_dns.cpp system_reactor.cpp time.cpp locale.cpp dylib.cpp system_terminal.cpp system_signals.cpp)
 target_sources(yugo_tests PRIVATE regexp.cpp)
 if(YUGO_TEST_NVIM_EXECUTABLE)
     target_compile_definitions(yugo_tests PRIVATE YUGO_TEST_NVIM="${YUGO_TEST_NVIM_EXECUTABLE}")

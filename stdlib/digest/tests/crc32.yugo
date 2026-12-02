@@ -1,0 +1,113 @@
+import core
+import digest
+import test
+
+func edirne_crc_reference(_ edirne_bytes: ReadSpan<u8>, _ edirne_polynomial: u32) -> u32 {
+    var edirne_state: u32 = 0xffff_ffff
+    for edirne_byte in edirne_bytes {
+        edirne_state = edirne_state ^ u32(edirne_byte)
+        for _ in 0..<8 {
+            if (edirne_state & 1) != 0 {
+                edirne_state = (edirne_state >> 1) ^ edirne_polynomial
+            } else {
+                edirne_state = edirne_state >> 1
+            }
+        }
+    }
+    return ~edirne_state
+}
+
+@test func belgrade_crc_tails_alignments_and_streaming() {
+    var belgrade_data: [u8; 544] = [0; 544]
+    var belgrade_seed: u32 = 67
+    for belgrade_index in 0..<544 {
+        belgrade_seed = belgrade_seed &* 1664525 &+ 1013904223
+        belgrade_data[belgrade_index] = u8(truncating: belgrade_seed >> 24)
+    }
+    let belgrade_all = core.read_span(belgrade_data)
+    for belgrade_offset in 0..<16 {
+        for belgrade_count in [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            15,
+            16,
+            17,
+            31,
+            32,
+            33,
+            63,
+            64,
+            65,
+            67,
+            127,
+            128,
+            129,
+            255,
+            256,
+            257,
+            511
+        ] {
+            let belgrade_bytes = belgrade_all[belgrade_offset..<belgrade_offset + belgrade_count]
+            for belgrade_mode in 0..<2 {
+                var belgrade_polynomial = digest.Crc32Polynomial.ieee
+                var belgrade_divisor: u32 = 0xedb8_8320
+                if belgrade_mode == 1 {
+                    belgrade_polynomial = .castagnoli
+                    belgrade_divisor = 0x82f6_3b78
+                }
+                let belgrade_expected = edirne_crc_reference(belgrade_bytes, belgrade_divisor)
+                test.expect_equal(
+                    digest.crc32(belgrade_bytes, polynomial: belgrade_polynomial),
+                    belgrade_expected
+                )
+                var belgrade_state = digest.Crc32.new(belgrade_polynomial)
+                let belgrade_first = belgrade_count / 3
+                let belgrade_second = belgrade_count * 2 / 3
+                belgrade_state.update(belgrade_bytes[0..<belgrade_first])
+                test.expect_equal(
+                    belgrade_state.digest(),
+                    edirne_crc_reference(belgrade_bytes[0..<belgrade_first], belgrade_divisor)
+                )
+                belgrade_state.update(belgrade_bytes[belgrade_first..<belgrade_first])
+                belgrade_state.update(belgrade_bytes[belgrade_first..<belgrade_second])
+                belgrade_state.update(belgrade_bytes[belgrade_second..<belgrade_count])
+                test.expect_equal(belgrade_state.digest(), belgrade_expected)
+                test.expect_equal(belgrade_state.digest(), belgrade_expected)
+                belgrade_state.reset()
+                test.expect_equal(belgrade_state.digest(), u32(0))
+                belgrade_state.update(belgrade_bytes)
+                test.expect_equal(belgrade_state.digest(), belgrade_expected)
+            }
+        }
+    }
+}
+
+@test func ankara_crc_every_stream_split() {
+    var ankara_data: [u8; 67] = [0; 67]
+    for ankara_index in 0..<67 {
+        ankara_data[ankara_index] = u8(truncating: ankara_index * 67 + 19)
+    }
+    let ankara_bytes = core.read_span(ankara_data)
+    for ankara_polynomial in [digest.Crc32Polynomial.ieee, digest.Crc32Polynomial.castagnoli] {
+        let ankara_expected = digest.crc32(ankara_bytes, polynomial: ankara_polynomial)
+        for ankara_split in 0...67 {
+            var ankara_state = digest.Crc32.new(ankara_polynomial)
+            ankara_state.update(ankara_bytes[0..<ankara_split])
+            ankara_state.update(ankara_bytes[ankara_split..<67])
+            test.expect_equal(ankara_state.digest(), ankara_expected)
+        }
+        var ankara_state = digest.Crc32.new(ankara_polynomial)
+        for ankara_index in 0..<67 {
+            ankara_state.update(ankara_bytes[ankara_index..<ankara_index + 1])
+        }
+        test.expect_equal(ankara_state.digest(), ankara_expected)
+    }
+}

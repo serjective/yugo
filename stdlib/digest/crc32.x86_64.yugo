@@ -1,0 +1,59 @@
+import core
+import x86_64
+import bits
+import raw
+
+// x86 CRC32 implements Castagnoli, not the IEEE polynomial.
+@target_features(.sse4_2)
+@inline(.always) func crc_x86_update(_ state: u32, _ bytes: ReadSpan<u8>) -> u32 {
+    if bytes.count == 1 {
+        return x86_64.crc32c(state, bytes[0])
+    }
+    if bytes.count == 2 {
+        return x86_64.crc32c(state, bits.from_little(raw.read_value<u16>(bytes, at: 0)))
+    }
+    if bytes.count < 8 {
+        return crc_x86_castagnoli_tail(state, bytes, 0)
+    }
+    return crc_x86_castagnoli_bulk(state, bytes)
+}
+
+// Consumes only the remaining 0..7 bytes, without reading beyond the span.
+@target_features(.sse4_2)
+@inline(.always) func crc_x86_castagnoli_tail(_ initial: u32, _ bytes: ReadSpan<u8>, _ start: Int)
+    -> u32 {
+    var state = initial
+    var position = start
+    if bytes.count - position >= 4 {
+        state = x86_64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u32>(bytes, at: position))
+        )
+        position += 4
+    }
+    if bytes.count - position >= 2 {
+        state = x86_64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u16>(bytes, at: position))
+        )
+        position += 2
+    }
+    if position < bytes.count {
+        state = x86_64.crc32c(state, bytes[position])
+    }
+    return state
+}
+
+@target_features(.sse4_2)
+@inline(.never) func crc_x86_castagnoli_bulk(_ initial: u32, _ bytes: ReadSpan<u8>) -> u32 {
+    var state = initial
+    var position = 0
+    while bytes.count - position >= 8 {
+        state = x86_64.crc32c(
+            state,
+            bits.from_little(raw.read_value<u64>(bytes, at: position))
+        )
+        position += 8
+    }
+    return crc_x86_castagnoli_tail(state, bytes, position)
+}
