@@ -306,14 +306,14 @@ func main() -> Int {
         return ir.substr(begin, ir.find("\n}\n", begin) - begin);
     };
     auto unoptimized = concurrency_test::llvm_ir(*c, 0);
-    auto append = body(unoptimized, "core_local_columns_try_append(");
+    auto append = body(unoptimized, "core_local_columns_try_append_");
     INFO(append);
     CHECK(append.find("icmp eq ptr") == std::string::npos);
     auto optimized = concurrency_test::llvm_ir(*c, 2);
-    auto fill = body(optimized, "Main_mostar_fill(");
+    auto fill = body(optimized, "Main_mostar_fill_");
     INFO(fill);
     CHECK(fill.find("@llvm.sadd.with.overflow") == std::string::npos);
-    CHECK(fill.find("core_local_columns_try_append(") == std::string::npos);
+    CHECK(fill.find("core_local_columns_try_append_") == std::string::npos);
     for (auto optimization : {0u, 2u}) {
         CHECK(concurrency_test::native(*c, optimization).exit_code == 67);
     }
@@ -349,14 +349,14 @@ func main() -> Int { return kotor_build() }
     REQUIRE(c->ok());
     for (auto optimization : {0u, 2u}) {
         auto ir = concurrency_test::llvm_ir(*c, optimization);
-        auto begin = ir.find("Main_mostar_sum(");
+        auto begin = ir.find("Main_mostar_sum_");
         REQUIRE(begin != std::string::npos);
         auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
         INFO(body);
         CHECK(body.find("core_local_column_ref") == std::string::npos);
         CHECK(body.find("core_local_column_read_span") == std::string::npos);
         CHECK(body.find("core_column_cell") == std::string::npos);
-        auto indexed = ir.find("Main_mostar_index(");
+        auto indexed = ir.find("Main_mostar_index_");
         REQUIRE(indexed != std::string::npos);
         auto indexed_body = ir.substr(indexed, ir.find("\n}\n", indexed) - indexed);
         CHECK(indexed_body.find("core_LocalColumns_count") == std::string::npos);

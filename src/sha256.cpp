@@ -142,13 +142,16 @@ std::string sha256_hex(std::string_view bytes) {
     return hex_digest(hasher.finish());
 }
 std::string stable_symbol(std::string_view name, std::string_view identity) {
-    std::string symbol = "yugo_" + sha256_hex(identity).substr(0, 20) + "_";
+    std::string symbol = "yugo_";
+    symbol.reserve(26 + std::min<size_t>(name.size(), 64));
     for (size_t i = name.size() > 64 ? name.size() - 64 : 0; i < name.size(); ++i) {
         auto byte = static_cast<unsigned char>(name[i]);
         bool plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
                      (byte >= '0' && byte <= '9') || byte == '_';
         symbol += plain ? static_cast<char>(byte) : '_';
     }
+    symbol += '_';
+    symbol.append(sha256_hex(identity), 0, 20);
     return symbol;
 }
 }

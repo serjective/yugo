@@ -10,7 +10,7 @@ namespace {
     bool inside = false;
     while (std::getline(lines, line)) {
         if (!inside && line.starts_with("define") &&
-            line.find(std::string(name) + "(") != std::string::npos) {
+            line.find("@yugo_Main_" + std::string(name) + "_") != std::string::npos) {
             inside = true;
         } else if (inside && line == "}") {
             break;

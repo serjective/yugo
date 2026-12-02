@@ -495,7 +495,7 @@ std::string function_body(const std::string& ir, std::string_view name) {
     bool inside = false;
     while (std::getline(lines, line)) {
         if (!inside && line.starts_with("define") &&
-            line.find(std::string(name) + "(") != std::string::npos) {
+            line.find("@yugo_Main_" + std::string(name) + "_") != std::string::npos) {
             inside = true;
         } else if (inside && line == "}") {
             break;
@@ -815,7 +815,8 @@ func main() -> Int { return ohrid_tree(5) + 4 }
     REQUIRE_FALSE(build.empty());
     for (const auto& callee : calls(build)) {
         INFO(callee);
-        CHECK((callee.ends_with("Main_ohrid_build") || callee.ends_with("core_region_slow") ||
+        CHECK((callee.starts_with("yugo_Main_ohrid_build_") ||
+               callee.starts_with("yugo_core_region_slow_") ||
                callee.starts_with("_yugo_rt_trap") || callee.starts_with("llvm.")));
     }
     auto tree = function_body(emitted.bytes, "ohrid_tree");
@@ -824,7 +825,7 @@ func main() -> Int { return ohrid_tree(5) + 4 }
     for (const auto& callee : calls(tree)) {
         INFO(callee);
         CHECK_FALSE(callee.starts_with("yugo_drop_"));
-        frees += callee.ends_with("core_region_free_chunks");
+        frees += callee.starts_with("yugo_core_region_free_chunks_");
     }
     CHECK(frees == 1);
 }
@@ -875,10 +876,11 @@ func main() -> Int { return ohrid_tree(5) + 4 }
     REQUIRE_FALSE(build.empty());
     CHECK(std::regex_search(
         emitted.bytes,
-        std::regex(R"(define[^\n]*Main_ohrid_build\(i64 [^\n]*%0, ptr [^\n,]*%1\))")));
+        std::regex(R"(define[^\n]*Main_ohrid_build_[0-9a-f]{20}\(i64 [^\n]*%0, ptr [^\n,]*%1\))")));
     for (const auto& callee : calls(build)) {
         INFO(callee);
-        CHECK((callee.ends_with("Main_ohrid_build") || callee.ends_with("core_region_slow") ||
+        CHECK((callee.starts_with("yugo_Main_ohrid_build_") ||
+               callee.starts_with("yugo_core_region_slow_") ||
                callee.starts_with("_yugo_rt_trap") || callee.starts_with("llvm.")));
     }
     auto tree = function_body(emitted.bytes, "ohrid_tree");
@@ -887,7 +889,7 @@ func main() -> Int { return ohrid_tree(5) + 4 }
     for (const auto& callee : calls(tree)) {
         INFO(callee);
         CHECK_FALSE(callee.starts_with("yugo_drop_"));
-        frees += callee.ends_with("core_region_free_chunks");
+        frees += callee.starts_with("yugo_core_region_free_chunks_");
     }
     CHECK(frees == 1);
     auto run = concurrency_test::native(*c, 2);
@@ -933,7 +935,7 @@ func main() -> Int {
         std::string line;
         while (std::getline(lines, line)) {
             if (line.starts_with("define") &&
-                line.find(std::string(name) + "(") != std::string::npos) {
+                line.find("@yugo_Main_" + std::string(name) + "_") != std::string::npos) {
                 return line;
             }
         }

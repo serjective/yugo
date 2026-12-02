@@ -994,8 +994,10 @@ func main() -> Int {
         std::string line, result;
         bool inside = false;
         while (std::getline(lines, line)) {
-            if (!inside && (line.starts_with("_yugo_") || line.starts_with("yugo_")) &&
-                line.ends_with(std::string(name) + ":")) {
+            if (!inside &&
+                (line.starts_with("_yugo_Main_" + std::string(name) + "_") ||
+                 line.starts_with("yugo_Main_" + std::string(name) + "_")) &&
+                line.ends_with(":")) {
                 inside = true;
             } else if (inside && line.find(".cfi_endproc") != std::string::npos) {
                 break;
@@ -1066,7 +1068,7 @@ func main() -> Int {
         bool inside = false;
         while (std::getline(lines, line)) {
             if (!inside && line.starts_with("define") &&
-                line.find(std::string(name) + "(") != std::string::npos) {
+                line.find("@yugo_Main_" + std::string(name) + "_") != std::string::npos) {
                 inside = true;
             } else if (inside && line == "}") {
                 break;

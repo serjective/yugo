@@ -152,7 +152,7 @@ TEST_CASE("Direct registers compile to one access of their width", "[mmio][codeg
         CHECK(contains(code, access));
         for (const auto& callee : callees(code)) {
             CAPTURE(callee);
-            CHECK((callee == "yugo_env_trap" || callee.ends_with("_uart")));
+            CHECK((callee == "yugo_env_trap" || callee.starts_with("yugo_Main_uart_")));
         }
     }
 }

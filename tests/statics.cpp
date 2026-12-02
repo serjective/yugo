@@ -699,7 +699,7 @@ func kotor_entry(_ n: Int) -> Int {
         auto undefined = object_audit::undefined_symbols(object);
         CHECK(std::find(undefined.begin(), undefined.end(), "__this_module") != undefined.end());
         auto ir = emitted(*c, OutputKind::LLVM, optimization);
-        CHECK_FALSE(std::regex_search(ir, std::regex("@yugo_[0-9a-f]{20}_[A-Za-z0-9_]*_ready = ")));
+        CHECK_FALSE(std::regex_search(ir, std::regex("@yugo_[A-Za-z0-9_]*_ready_[0-9a-f]{20} = ")));
         CHECK(contains(ir, "@llvm.used = appending global"));
         CHECK(contains(ir, "@llvm.compiler.used = appending global"));
         CHECK(std::regex_search(
@@ -717,7 +717,8 @@ func kotor_entry(_ n: Int) -> Int {
                 std::regex_search(ir, slow, std::regex(R"(define [^\n]*kotor_slow[^\n]*#(\d+))")));
             CHECK(std::regex_search(ir, std::regex("attributes #" + slow[1].str() +
                                                    R"( = \{[^\n]*cold[^\n]*noinline)")));
-            CHECK_FALSE(std::regex_search(ir, std::regex(R"(@[\w.]*kotor_fast\()")));
+            CHECK_FALSE(
+                std::regex_search(ir, std::regex(R"(@yugo_Main_kotor_fast_[0-9a-f]{20}\()")));
         }
     }
 }

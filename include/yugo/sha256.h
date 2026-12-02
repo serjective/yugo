@@ -24,6 +24,7 @@ class Sha256 {
 };
 std::string hex_digest(const Sha256::Digest& digest);
 std::string sha256_hex(std::string_view bytes);
+// Symbols use yugo_<sanitized name>_<20 hex digest>, retaining the last 64 name bytes.
 // Symbol identity must use declaration names and type identities, never traversal-order
 // NodeId, FunctionId or TypeId values. Only the digest distinguishes symbols.
 std::string stable_symbol(std::string_view name, std::string_view identity);

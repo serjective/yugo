@@ -275,8 +275,10 @@ TEST_CASE("the vector table hands every slot to the environment's handler",
             CHECK(saved_vectors == (build.features.empty() ? 0 : 16));
             bool table = false;
             for (const auto& symbol : object_audit::symbols(object)) {
-                table |= symbol.name.ends_with(build.symbol) && symbol.binding == 0;
-                CHECK_FALSE((build.features.empty() && symbol.name.ends_with("_simd")));
+                table |=
+                    contains(symbol.name, std::string(build.symbol) + "_") && symbol.binding == 0;
+                CHECK_FALSE(
+                    (build.features.empty() && contains(symbol.name, "_exception_vectors_simd_")));
             }
             CHECK(table);
             for (const auto& symbol : object_audit::undefined_symbols(object)) {

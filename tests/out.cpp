@@ -723,19 +723,19 @@ func kotor_create(_ seed: Int) -> Int {
     CHECK(std::regex_search(
         ir,
         std::regex(
-            R"(define internal void @yugo_[0-9a-f]{20}_Main_create\(ptr noalias nonnull dereferenceable\(4120\))")));
+            R"(define internal void @yugo_Main_create_[0-9a-f]{20}\(ptr noalias nonnull dereferenceable\(4120\))")));
     auto measured = frames(emitted(*c, OutputKind::Assembly, 0));
-    auto frame_of = [&](std::string_view prefix, std::string_view suffix) {
+    auto frame_of = [&](std::string_view prefix) {
         for (const auto& [name, frame] : measured) {
-            if (name.starts_with(prefix) && name.ends_with(suffix)) {
+            if (name.starts_with(prefix)) {
                 return frame;
             }
         }
-        FAIL("no function " << suffix);
+        FAIL("no function " << prefix);
         return uint64_t{0};
     };
-    CHECK(frame_of("yugo_", "_create") <= 512);
-    CHECK(frame_of("kotor", "_create") <= 4128 + 512);
+    CHECK(frame_of("yugo_Main_create_") <= 512);
+    CHECK(frame_of("kotor_create") <= 4128 + 512);
 }
 #endif
 

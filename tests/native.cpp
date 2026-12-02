@@ -122,7 +122,8 @@ func main() -> Int {
         for (size_t at = ir.find("\ndefine "); at != std::string::npos;
              at = ir.find("\ndefine ", at + 1)) {
             auto line = ir.substr(at, ir.find('\n', at + 1) - at);
-            if (line.find(std::string(name) + "(") != std::string::npos) {
+            if (line.find("@" + std::string(name) + "(") != std::string::npos ||
+                line.find("_" + std::string(name) + "_") != std::string::npos) {
                 return true;
             }
         }

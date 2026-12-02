@@ -82,7 +82,7 @@ TEST_CASE("symbols name declarations and instances, never traversal numbers", "[
     auto c = balkan_program({{"main.yugo", large_root}}, drina_modules);
     CHECK(mir::interpret(c->module).result == 67);
     CHECK(c->module.stable_symbols);
-    static const std::regex stable("yugo_[0-9a-f]{20}_[A-Za-z0-9_]*");
+    static const std::regex stable("yugo_[A-Za-z0-9_]*_[0-9a-f]{20}");
     std::set<std::string> seen;
     size_t checked = 0;
     for (size_t i = 1; i < c->module.functions.size(); ++i) {
@@ -98,9 +98,9 @@ TEST_CASE("symbols name declarations and instances, never traversal numbers", "[
     }
     CHECK(checked > 8);
     auto symbols = symbols_by_name(*c);
-    CHECK(symbols.at("drina.bridge").ends_with("_drina_bridge"));
-    CHECK(symbols.at("drina.ferry.closure0").ends_with("_drina_ferry_closure0"));
-    CHECK(symbols.at("drina.ferry.closure1").ends_with("_drina_ferry_closure1"));
+    CHECK(symbols.at("drina.bridge").starts_with("yugo_drina_bridge_"));
+    CHECK(symbols.at("drina.ferry.closure0").starts_with("yugo_drina_ferry_closure0_"));
+    CHECK(symbols.at("drina.ferry.closure1").starts_with("yugo_drina_ferry_closure1_"));
     CHECK(symbols.at("drina.crossing<Bool>") != symbols.at("drina.bridge"));
 }
 

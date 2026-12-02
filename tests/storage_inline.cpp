@@ -579,13 +579,13 @@ func main() -> Int { return napravi(67) }
         const auto& ir = emitted.bytes;
         CHECK(ir.find("@_yugo_rt_storage_extend_uninit(") != std::string::npos);
         if (optimization == 0) {
-            auto begin = ir.find("_core_try_collection_slots(");
+            auto begin = ir.find("_core_try_collection_slots_");
             REQUIRE(begin != std::string::npos);
             begin = ir.rfind("\ndefine ", begin);
             auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
             INFO(body);
-            CHECK(body.find("_core_Buffer_append(") == std::string::npos);
-            CHECK(body.find("_core_Buffer_try_append(") == std::string::npos);
+            CHECK(body.find("_core_Buffer_append_") == std::string::npos);
+            CHECK(body.find("_core_Buffer_try_append_") == std::string::npos);
         }
     }
 }

@@ -107,7 +107,7 @@ func main() -> Int {
         std::smatch mostar;
         REQUIRE(std::regex_search(
             bosna.bytes, mostar,
-            std::regex(R"(define internal i64 @yugo_[0-9a-f]{20}_Main_kotor\()")));
+            std::regex(R"(define internal i64 @yugo_Main_kotor_[0-9a-f]{20}\()")));
         const auto kotor_start = static_cast<size_t>(mostar.position());
         const auto kotor_end = bosna.bytes.find("\n}", kotor_start);
         REQUIRE(kotor_end != std::string::npos);
@@ -519,14 +519,14 @@ func kotor_entry(_ seed: Int) -> Int {
     CHECK(std::regex_search(
         ir,
         std::regex(
-            R"(define internal void @yugo_[0-9a-f]{20}_Main_make\(ptr noalias sret\(%"?Main.Kotor"?\))")));
+            R"(define internal void @yugo_Main_make_[0-9a-f]{20}\(ptr noalias sret\(%"?Main.Kotor"?\))")));
     CHECK(std::regex_search(
         ir,
         std::regex(
-            R"(define internal i64 @yugo_[0-9a-f]{20}_Main_take\(ptr noalias nonnull dereferenceable\(4112\))")));
+            R"(define internal i64 @yugo_Main_take_[0-9a-f]{20}\(ptr noalias nonnull dereferenceable\(4112\))")));
     CHECK(std::regex_search(
         ir,
-        std::regex(R"re(define internal %"\(i64, i64\)" @yugo_[0-9a-f]{20}_Main_small\(i64)re")));
+        std::regex(R"re(define internal %"\(i64, i64\)" @yugo_Main_small_[0-9a-f]{20}\(i64)re")));
     CHECK(
         std::regex_search(ir, std::regex(R"(define void @wire_make\(ptr sret\(%"?Main.Wire"?\))")));
     CHECK_FALSE(contains(ir, "insertvalue %\"Main.Kotor\""));
@@ -535,17 +535,17 @@ func kotor_entry(_ seed: Int) -> Int {
     CHECK_FALSE(contains(ir, "load %Main.Kotor"));
     auto assembly = emitted(*c, OutputKind::Assembly, 0);
     auto measured = frames(assembly);
-    auto frame_of = [&](std::string_view suffix) {
+    auto frame_of = [&](std::string_view prefix) {
         for (const auto& [name, frame] : measured) {
-            if (name.ends_with(suffix)) {
+            if (name.starts_with(prefix)) {
                 return frame;
             }
         }
-        FAIL("no function " << suffix);
+        FAIL("no function " << prefix);
         return uint64_t{0};
     };
-    CHECK(frame_of("_make") <= 256);
-    CHECK(frame_of("_take") <= 256);
+    CHECK(frame_of("yugo_Main_make_") <= 256);
+    CHECK(frame_of("yugo_Main_take_") <= 256);
     CHECK(frame_of("kotor_entry") <= 4112 + 1024);
 }
 
@@ -596,10 +596,10 @@ func main() -> Int {
     REQUIRE(c->ok());
     auto ir = emitted(*c, OutputKind::LLVM, 0);
     CHECK(std::regex_search(
-        ir, std::regex(R"(define internal (fastcc )?void @yugo_[0-9a-f]{20}_Main_decide\(ptr )"
+        ir, std::regex(R"(define internal (fastcc )?void @yugo_Main_decide_[0-9a-f]{20}\(ptr )"
                        R"(noalias [^)]*sret\(\{ i32, \[7 x i64\] \}\))")));
     CHECK(std::regex_search(ir, std::regex(R"(define internal (fastcc )?\{ i32, \[2 x i64\] \} )"
-                                           R"(@yugo_[0-9a-f]{20}_Main_pair\(i64)")));
+                                           R"(@yugo_Main_pair_[0-9a-f]{20}\(i64)")));
     auto host = placed(source);
     REQUIRE(host->ok());
     CHECK(mir::interpret(host->module).result == 128);
@@ -632,7 +632,7 @@ func kotor_use(_ seed: Int) -> Int {
         auto measured = frames(emitted(*c, OutputKind::Assembly, optimization));
         for (const auto& [name, frame] : measured) {
             CAPTURE(name);
-            if (name.ends_with("_wrap") || name.ends_with("_make")) {
+            if (name.starts_with("yugo_Main_wrap_") || name.starts_with("yugo_Main_make_")) {
                 CHECK(frame <= 256);
             } else if (name == "kotor_use") {
                 CHECK(frame <= 2 * 4112 + 1024);

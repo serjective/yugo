@@ -679,11 +679,12 @@ func main() -> Int {
     CHECK(optimized.find("carsi_kisa") == std::string::npos);
     CHECK(optimized.find("carsi_uzun_acik") == std::string::npos);
     CHECK(optimized.find("carsi_asla") != std::string::npos);
-    CHECK(optimized.find("carsi_uzun\n") != std::string::npos);
+    CHECK(std::regex_search(optimized, std::regex("yugo_carsi_uzun_[0-9a-f]{20}\n")));
     auto plain = undefined_in_han(0);
-    for (auto name : {"carsi_kisa", "carsi_uzun_acik", "carsi_asla", "carsi_uzun\n"}) {
+    for (auto name : {"carsi_kisa", "carsi_uzun_acik", "carsi_asla", "carsi_uzun"}) {
         CAPTURE(name);
-        CHECK(plain.find(name) != std::string::npos);
+        CHECK(
+            std::regex_search(plain, std::regex("yugo_" + std::string(name) + "_[0-9a-f]{20}\n")));
     }
 }
 

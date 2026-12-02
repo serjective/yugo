@@ -607,7 +607,7 @@ func main() {
     REQUIRE(bosna.success);
     std::smatch mostar;
     REQUIRE(std::regex_search(
-        bosna.bytes, mostar, std::regex(R"(define internal i64 @yugo_[0-9a-f]{20}_Main_kotor\()")));
+        bosna.bytes, mostar, std::regex(R"(define internal i64 @yugo_Main_kotor_[0-9a-f]{20}\()")));
     const auto kotor = static_cast<size_t>(mostar.position());
     const auto nis = bosna.bytes.find("\n}", kotor);
     REQUIRE(nis != std::string::npos);

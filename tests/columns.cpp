@@ -256,7 +256,7 @@ func sarajevo(_ rows: )yugo") +
         INFO(c->diagnostics.render_text(c->sources));
         REQUIRE(c->ok());
         auto ir = concurrency_test::llvm_ir(*c, 2);
-        auto begin = ir.find("Main_sarajevo(");
+        auto begin = ir.find("Main_sarajevo_");
         REQUIRE(begin != std::string::npos);
         auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
         INFO(body);
@@ -731,15 +731,15 @@ func main() -> Int {
         for (auto nis = trabzon.find("define "); nis != std::string::npos;
              nis = trabzon.find("\ndefine ", nis + 1)) {
             auto kotor = trabzon.find('\n', nis + 1);
-            if (trabzon.substr(nis, kotor - nis).find("_Main_sarajevo(") != std::string::npos) {
+            if (trabzon.substr(nis, kotor - nis).find("_Main_sarajevo_") != std::string::npos) {
                 belgrade = trabzon.substr(nis, trabzon.find("\n}", kotor) - nis);
                 break;
             }
         }
         INFO(belgrade);
         REQUIRE_FALSE(belgrade.empty());
-        CHECK(belgrade.find("_core_column_ref_in_range(") == std::string::npos);
-        CHECK(belgrade.find("_core_column_mut_in_range(") == std::string::npos);
+        CHECK(belgrade.find("_core_column_ref_in_range_") == std::string::npos);
+        CHECK(belgrade.find("_core_column_mut_in_range_") == std::string::npos);
         CHECK(belgrade.find("getelementptr inbounds") != std::string::npos);
         if (sofia == 2) {
             CHECK(belgrade.find("icmp eq ptr") == std::string::npos);
@@ -1291,7 +1291,7 @@ func main() -> Int {
     INFO(c->diagnostics.render_text(c->sources));
     REQUIRE(c->ok());
     auto ir = concurrency_test::llvm_ir(*c, 2);
-    auto begin = ir.find("Main_ohrid_drift(");
+    auto begin = ir.find("Main_ohrid_drift_");
     REQUIRE(begin != std::string::npos);
     auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
     INFO(body);
@@ -1331,7 +1331,7 @@ func main() -> Int {
     INFO(c->diagnostics.render_text(c->sources));
     REQUIRE(c->ok());
     auto ir = concurrency_test::llvm_ir(*c, 2);
-    auto begin = ir.find("Main_ohrid_drift(");
+    auto begin = ir.find("Main_ohrid_drift_");
     REQUIRE(begin != std::string::npos);
     auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
     INFO(body);
@@ -1373,12 +1373,12 @@ func main() -> Int {
     CHECK(mir::interpret(c->module).result == 67);
     auto ir = concurrency_test::llvm_ir(*c, 0);
     CHECK(ir.find("column_offset") == std::string::npos);
-    CHECK(ir.find("_core_column_starts(") != std::string::npos);
+    CHECK(ir.find("_core_column_starts_") != std::string::npos);
     size_t checked = 0;
     for (std::string_view operation :
-         {"core_Columns_try_append(", "core_Columns_pop(", "core_Columns_truncate(",
-          "core_Columns_try_reserve(", "core_try_resize_columns(", "core_fill_column(",
-          "core_column_ref(", "core_column_mut("}) {
+         {"core_Columns_try_append_", "core_Columns_pop_", "core_Columns_truncate_",
+          "core_Columns_try_reserve_", "core_try_resize_columns_", "core_fill_column_",
+          "core_column_ref_", "core_column_mut_"}) {
         for (auto begin = ir.find("define "); begin != std::string::npos;
              begin = ir.find("\ndefine ", begin + 1)) {
             auto header = ir.substr(begin, ir.find('\n', begin + 1) - begin);
@@ -1429,7 +1429,7 @@ func main() -> Int {
     INFO(c->diagnostics.render_text(c->sources));
     REQUIRE(c->ok());
     auto ir = concurrency_test::llvm_ir(*c, 2);
-    auto begin = ir.find("Main_bosphorus_drift(");
+    auto begin = ir.find("Main_bosphorus_drift_");
     REQUIRE(begin != std::string::npos);
     auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
     INFO(body);
