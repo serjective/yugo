@@ -1,3 +1,4 @@
+#include "concurrency_support.h"
 #include "hosted_compile.h"
 #include "yugo/driver.h"
 #include "yugo/frontend.h"
@@ -293,6 +294,151 @@ func main() { switch geo.mostar() { case geo.Tacka(zastava: true, ...): return }
     CHECK(diagnostic.find("tajna") == std::string::npos);
     CHECK(diagnostic.find("zastava: false") != std::string::npos);
     CHECK(diagnostic.find("...") != std::string::npos);
+}
+
+TEST_CASE("module constants share scalar pattern matching through aliases and reexports",
+          "[patterns][modules][qualified-constants]") {
+    const Modules balkan{{"balkan.vrste", {{"vrste.yugo", R"(
+public const plus: u8 = 1
+public const minus: u8 = 2
+public const eksi: i8 = -67
+public const slovo: Char = 'K'
+public const da: Bool = true
+public const ne: Bool = false
+public enum Izbor { case broj(u8); case prazno }
+public struct Tacka { public let broj: u8 }
+)"}}},
+                         {"most", {{"most.yugo", "public import balkan.vrste"}}}};
+    for (bool provera : {true, false}) {
+        for (auto profil : {Profile::Debug, Profile::Release}) {
+            CompileOptions opcije;
+            opcije.borrow_check = provera;
+            opcije.profile = profil;
+            opcije.load_module = [&balkan](std::string_view ime) -> ModuleLoadResult {
+                return {balkan.at(std::string(ime)), {}};
+            };
+            auto beograd = compile_for_host({{"beograd.yugo", R"(
+import balkan.vrste as znak
+import most
+const izbor = switch znak.minus { case most.plus: 0 case most.minus: 67 default: 1 }
+const uslov = if case znak.eksi = most.eksi { 67 } else { 0 }
+const func ohrid(_ broj: u8) -> Int {
+    return switch broj { case znak.plus: 67 default: 0 }
+}
+const prespa = ohrid(1)
+func skoplje(_ broj: u8) -> Int {
+    switch broj {
+    case znak . plus where false: return 0
+    case most.plus, znak.minus: return 67
+    default: return 1
+    }
+}
+func nis(_ slovo: Char, _ zastava: Bool, _ broj: i8) -> Int {
+    switch (slovo, zastava, broj) {
+    case (znak.slovo, most.da, znak.eksi): return 67
+    default: return 0
+    }
+}
+func izmir(_ zastava: Bool) -> Int {
+    return switch zastava { case znak.da: 67 case most.ne: 0 }
+}
+func mostar(_ izbor: znak.Izbor) -> Int {
+    switch izbor {
+    case znak.Izbor.broj(znak.plus): return 67
+    case znak.Izbor.broj(_), znak.Izbor.prazno: return 0
+    }
+}
+func tuzla<T>(_ broj: u8, _ vrednost: T) -> Int {
+    guard case znak.plus = broj else { return 0 }
+    return 67
+}
+func main() -> Int {
+    assert(izbor == 67 && uslov == 67 && prespa == 67)
+    assert(skoplje(1) == 67 && skoplje(2) == 67 && skoplje(3) == 1)
+    assert(nis('K', true, -67) == 67 && nis('K', false, -67) == 0)
+    assert(izmir(true) == 67 && izmir(false) == 0)
+    assert(mostar(.broj(1)) == 67 && mostar(.broj(2)) == 0 && mostar(.prazno) == 0)
+    assert(tuzla(1, 67) == 67 && tuzla(1, true) == 67 && tuzla(2, true) == 0)
+    if case znak.Tacka(broj: most.plus) = znak.Tacka(broj: 1) {
+        return 67
+    }
+    return 0
+}
+)"}},
+                                            opcije);
+            INFO(beograd->diagnostics.render_text(beograd->sources));
+            REQUIRE(beograd->ok());
+            auto ishod = mir::interpret(beograd->module);
+            INFO(ishod.error);
+            REQUIRE(ishod.ok());
+            CHECK(ishod.result == 67);
+#ifdef YUGO_HAS_LLVM
+            for (unsigned optimizacija : {0u, 2u}) {
+                auto izvrseno = concurrency_test::native(*beograd, optimizacija);
+                INFO(izvrseno.err);
+                CHECK(izvrseno.exit_code == 67);
+            }
+#endif
+        }
+    }
+}
+
+TEST_CASE("qualified constant patterns preserve typing coverage and visibility diagnostics",
+          "[patterns][modules][qualified-constants][diagnostics]") {
+    const Modules balkan{{"vrste", {{"vrste.yugo", R"(
+public const plus: u8 = 1
+public const veliki: u16 = 300
+public const da: Bool = true
+public const eksi: i8 = -67
+public const tekst: StaticString = "mostar"
+private const tajna: u8 = 1
+public static var promena: u8 = 1
+public func poziv() -> u8 { return 1 }
+)"}}}};
+    struct Slucaj {
+        std::string telo, kod, raspon;
+    };
+    for (const auto& nis : {
+             Slucaj{"switch u8(1) { case vrste.veliki: return; default: return }", "E0223",
+                    "vrste.veliki"},
+             Slucaj{"switch u8(1) { case 1: return; case vrste.plus: return; default: return }",
+                    "E0223", "vrste.plus"},
+             Slucaj{"switch i8(-67) { case -67: return; case vrste.eksi: return; default: return }",
+                    "E0223", "vrste.eksi"},
+             Slucaj{"switch true { case vrste.da: return }", "E0223", "switch"},
+             Slucaj{"switch u8(1) { case vrste.tajna: return; default: return }", "E0242",
+                    "vrste.tajna"},
+             Slucaj{"switch \"mostar\" { case vrste.tekst: return; default: return }", "E0223",
+                    "vrste.tekst"},
+             Slucaj{"switch u8(1) { case vrste.plus(): return; default: return }", "E0223",
+                    "vrste.plus()"},
+             Slucaj{"switch u8(1) { case vrste.promena: return; default: return }", "E0223",
+                    "vrste.promena"},
+             Slucaj{"switch u8(1) { case vrste.poziv: return; default: return }", "E0223",
+                    "vrste.poziv"},
+             Slucaj{"let vrste = 67; switch u8(1) { case vrste.plus: return; default: return }",
+                    "E0223", "vrste.plus"},
+         }) {
+        INFO(nis.telo);
+        auto beograd =
+            modules({{"beograd.yugo", "import vrste\nfunc main() { " + nis.telo + " }"}}, balkan);
+        INFO(beograd->diagnostics.render_text(beograd->sources));
+        REQUIRE_FALSE(beograd->ok());
+        REQUIRE(beograd->diagnostics.error_count() == 1);
+        const auto& greska = beograd->diagnostics.all().front();
+        CHECK(greska.code == nis.kod);
+        CHECK(beograd->sources.text(greska.span) == nis.raspon);
+        if (nis.kod == "E0242") {
+            CHECK_FALSE(greska.labels.empty());
+        }
+    }
+    auto beograd = modules({{"beograd.yugo", "import vrste"},
+                            {"nis.yugo", "func main() { switch u8(1) { case vrste.plus: return; "
+                                         "default: return } }"}},
+                           balkan);
+    REQUIRE_FALSE(beograd->ok());
+    CHECK(beograd->diagnostics.all().front().code == "E0223");
+    CHECK(beograd->sources.text(beograd->diagnostics.all().front().span) == "vrste.plus");
 }
 
 TEST_CASE("nested modules are named by their path and qualified by its last component",

@@ -769,6 +769,7 @@ class Collector {
     sem::TypeId match_subject(NodeId subject, MatchMode& mode);
     void bind_pattern(NodeId id, sem::TypeId type, PatternNames& names);
     void declare_unchecked_names(NodeId id, PatternNames& names);
+    void resolve_module_constant_pattern(NodeId id);
     bool check_constant_pattern(NodeId id, sem::TypeId type);
     bool check_pattern(NodeId id, sem::TypeId type, MatchMode mode, PatternNames& names,
                        NodeId destructor = {});

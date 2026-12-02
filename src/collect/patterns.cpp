@@ -102,12 +102,56 @@ void Collector::declare_unchecked_names(NodeId id, PatternNames& names) {
     }
 }
 
+void Collector::resolve_module_constant_pattern(NodeId id) {
+    const auto syntax = node(id);
+    if (syntax.kind != NodeKind::PatternConstructor || syntax.op != TokenKind::Identifier ||
+        (syntax.marks & Grouped) || !syntax.annotation()) {
+        return;
+    }
+    const auto path = node(syntax.annotation());
+    if (path.kind != NodeKind::Type || !c_.ast.children(syntax.annotation()).empty()) {
+        return;
+    }
+    auto spelling = name(path.name);
+    auto dot = spelling.find('.');
+    if (dot == std::string::npos || dot != spelling.rfind('.')) {
+        return;
+    }
+    auto qualifier = c_.atoms.intern(spelling.substr(0, dot));
+    if (!imported_module(qualifier, id)) {
+        return;
+    }
+    auto declaration = constant_declaration(spelling, id);
+    if (!declaration || declaration->owner) {
+        return;
+    }
+    // The parser cannot distinguish module constants from nominal constructors.
+    // Normalize only declaration-backed module paths, before coverage or lowering
+    // sees them. Keep ordinary member lookup so value bindings still shadow imports.
+    Node base{NodeKind::Name, path.span};
+    base.name = qualifier;
+    base.name_offset = path.name_offset;
+    base.span.end = base.span.begin + dot;
+    Node member{NodeKind::Member, path.span};
+    member.name = syntax.name;
+    member.name_offset = path.span.end - name(syntax.name).size();
+    member.set_base(c_.ast.add(base));
+    Node pattern{NodeKind::PatternLiteral, syntax.span};
+    pattern.set_operand(c_.ast.add(member));
+    c_.ast[id] = pattern;
+    sem_.info.resize(c_.ast.size());
+}
+
 bool Collector::check_constant_pattern(NodeId id, sem::TypeId type) {
     auto literal = node(id).operand();
-    auto spelling = name(node(literal).name);
+    bool qualified = node(literal).kind == NodeKind::Member;
+    auto spelling =
+        qualified ? std::string(c_.sources.text(node(literal).span)) : name(node(literal).name);
     auto kind = sem_.types[type].kind;
     auto found = c_.metaprogramming.resolved.end();
-    if (auto constant_type = constant_reference(literal)) {
+    auto errors = c_.diagnostics.error_count();
+    bool failed = false;
+    if (auto constant_type = constant_reference(literal, &failed)) {
         found = c_.metaprogramming.resolved.find(literal.value);
         if (found == c_.metaprogramming.resolved.end()) {
             error(literal, "E0223", "a dependent constant cannot be a pattern");
@@ -115,6 +159,13 @@ bool Collector::check_constant_pattern(NodeId id, sem::TypeId type) {
         }
     }
     if (found == c_.metaprogramming.resolved.end()) {
+        if (silence(failed) || c_.diagnostics.error_count() != errors) {
+            return false;
+        }
+        if (qualified) {
+            error(literal, "E0223", "a qualified constant pattern must name a module constant");
+            return false;
+        }
         auto at = node(id).span;
         c_.diagnostics.emit({Severity::Error,
                              "E0223",
@@ -148,6 +199,7 @@ bool Collector::check_constant_pattern(NodeId id, sem::TypeId type) {
 
 bool Collector::check_pattern(NodeId id, sem::TypeId type, MatchMode mode, PatternNames& names,
                               NodeId destructor) {
+    resolve_module_constant_pattern(id);
     const auto syntax = node(id);
     info(id).type = type;
     auto kind = sem_.types[type].kind;
@@ -221,7 +273,7 @@ bool Collector::check_pattern(NodeId id, sem::TypeId type, MatchMode mode, Patte
     case NodeKind::PatternLiteral: {
         auto literal = syntax.operand();
         const auto& value = node(literal);
-        if (value.kind == NodeKind::Name) {
+        if (value.kind == NodeKind::Name || value.kind == NodeKind::Member) {
             return check_constant_pattern(id, type);
         }
         bool negative = value.kind == NodeKind::Unary && value.op == TokenKind::Minus &&
@@ -778,4 +830,4 @@ bool Collector::diverges(NodeId id) {
         return false;
     }
 }
-}
+} // namespace yugo::detail
