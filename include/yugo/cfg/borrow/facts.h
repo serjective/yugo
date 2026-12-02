@@ -1,6 +1,7 @@
 #ifndef YUGO_CFG_BORROW_FACTS_H
 #define YUGO_CFG_BORROW_FACTS_H
 #include "yugo/cfg.h"
+#include "yugo/cfg/borrow/bits.h"
 #include <deque>
 #include <map>
 #include <set>
@@ -641,57 +642,6 @@ struct Values {
         return std::lower_bound(entries.begin(), entries.end(), local,
                                 [](const Entry& entry, uint32_t key) { return entry.first < key; });
     }
-};
-// A fixed-size bit set stored in words, for per-local flags that every point copies,
-// masks and compares. Bits past size() stay zero, so equal sets compare equal.
-class Bits {
-    std::vector<uint64_t> words_;
-    size_t size_ = 0;
-
-  public:
-    class Reference {
-        uint64_t& word_;
-        uint64_t mask_;
-
-      public:
-        Reference(uint64_t& word, uint64_t mask) : word_(word), mask_(mask) {}
-        operator bool() const {
-            return word_ & mask_;
-        }
-        Reference& operator=(bool value) {
-            word_ = value ? word_ | mask_ : word_ & ~mask_;
-            return *this;
-        }
-    };
-    Bits() = default;
-    explicit Bits(size_t size) : words_((size + 63) / 64), size_(size) {}
-    size_t size() const {
-        return size_;
-    }
-    void resize(size_t size) {
-        words_.resize((size + 63) / 64);
-        if (size < size_ && size % 64) {
-            words_.back() &= (uint64_t{1} << (size % 64)) - 1;
-        }
-        size_ = size;
-    }
-    bool operator[](size_t i) const {
-        return words_[i / 64] >> (i % 64) & 1;
-    }
-    Reference operator[](size_t i) {
-        return {words_[i / 64], uint64_t{1} << (i % 64)};
-    }
-    void intersect(const Bits& other) {
-        for (size_t i = 0; i < words_.size(); ++i) {
-            words_[i] &= other.words_[i];
-        }
-    }
-    void unite(const Bits& other) {
-        for (size_t i = 0; i < words_.size(); ++i) {
-            words_[i] |= other.words_[i];
-        }
-    }
-    auto operator<=>(const Bits&) const = default;
 };
 struct State {
     Values values;

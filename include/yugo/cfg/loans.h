@@ -319,11 +319,12 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
             try {
                 engine->build();
             } catch (const borrow::Exhausted& exhausted) {
-                if (exhausted.resource != borrow::Resource::States) {
+                if (exhausted.resource != borrow::Resource::States &&
+                    exhausted.resource != borrow::Resource::Facts) {
                     throw;
                 }
                 // Try one bounded over-approximation only after precise exploration
-                // exhausts its point budget. Joining loses facts without losing loans; success
+                // exhausts its point or relation-fact budget. Losing facts preserves loans; success
                 // proves safety, but a conflict could be spurious. Keep the original
                 // diagnostic unless the retry proves the complete body. Both attempts
                 // count toward the pass budget, and the first graph is freed before retry.
@@ -340,9 +341,18 @@ bool check_borrows(const Program& module, Diagnostics& diagnostics,
                     throw *precise_limits[current];
                 }
             }
-            auto summary = engine->summary();
-            auto retention =
-                recursive[current] ? borrow::RetentionSummary{} : engine->retention_summary();
+            borrow::Summary summary;
+            borrow::RetentionSummary retention;
+            try {
+                summary = engine->summary();
+                retention =
+                    recursive[current] ? borrow::RetentionSummary{} : engine->retention_summary();
+            } catch (const borrow::Exhausted&) {
+                if (precise_limits[current]) {
+                    throw *precise_limits[current];
+                }
+                throw;
+            }
             engine->record();
             budget(borrow::Stage::Summaries);
             engines[current] = std::move(engine);

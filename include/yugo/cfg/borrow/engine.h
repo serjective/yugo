@@ -83,7 +83,7 @@ template <class Program> class Engine {
     Stage stage_ = Stage::Sites;
     SourceSpan current_span_ = {};
     size_t max_variants_ = 0, report_slot_ = SIZE_MAX;
-    bool merge_branches_ = false;
+    bool conservative_ = false;
     [[noreturn]] void exhaust(Resource resource, size_t used, size_t limit) const {
         throw Exhausted{resource, used, limit, stage_, current_span_};
     }
@@ -1101,7 +1101,7 @@ template <class Program> class Engine {
         }
     }
     bool same_provenance(const State& a, const State& b) {
-        step((a.alive.size() + 63) / 64);
+        step(a.alive.cells() + b.alive.cells());
         if (a.alive != b.alive) {
             return false;
         }
@@ -1129,7 +1129,7 @@ template <class Program> class Engine {
         }
     }
     size_t state_cells(const State& state) const {
-        size_t cells = state.values.entries.size() + (state.alive.size() + 63) / 64 +
+        size_t cells = state.values.entries.size() + state.alive.capacity_cells() +
                        state.facts.relations.size();
         for (const auto& [local, id] : state.values.entries) {
             const auto& value = table_[id];
@@ -1141,11 +1141,9 @@ template <class Program> class Engine {
     // keeps, and only the scalar data, tags and facts both agree on.
     State join(const State& a, const State& b) {
         State result;
-        result.alive.resize(std::max(a.alive.size(), b.alive.size()));
-        for (size_t i = 0; i < result.alive.size(); ++i) {
-            result.alive[i] =
-                (i < a.alive.size() && a.alive[i]) || (i < b.alive.size() && b.alive[i]);
-        }
+        step(a.alive.cells() + b.alive.cells());
+        result.alive = a.alive;
+        result.alive.unite(b.alive);
         auto common = [](std::vector<Datum> left, std::vector<Datum> right) {
             canonical(left);
             canonical(right);
@@ -1186,7 +1184,7 @@ template <class Program> class Engine {
         sites_.resize(function_.blocks.size());
         states_.resize(function_.blocks.size());
         widened_.resize(function_.blocks.size());
-        if (merge_branches_) {
+        if (conservative_) {
             merged_.resize(function_.blocks.size());
         }
         next_definition_ = static_cast<uint32_t>(function_.parameters.size() + 1);
@@ -1271,7 +1269,6 @@ template <class Program> class Engine {
     }
     State initial_state() {
         State state;
-        state.alive.resize(slot_count_);
         for (uint32_t i = 1; i <= function_.parameters.size(); ++i) {
             Value value;
             set_live(state.alive, i, true);
@@ -2214,6 +2211,15 @@ template <class Program> class Engine {
 
     // Ordinary local liveness bounds state size. It is deliberately distinct
     // from dependent-view liveness: an implicit descriptor drop is not a view use.
+    void save_liveness(Bits& into, const Bits& from) {
+        auto before = into.capacity_cells();
+        auto charged = std::max(before, from.cells());
+        charge_cells(charged - before);
+        into = from;
+        if (into.capacity_cells() > charged) {
+            charge_cells(into.capacity_cells() - charged);
+        }
+    }
     void local_liveness() {
         charge_cells(function_.locals.size());
         local_slots_.resize(function_.locals.size());
@@ -2230,17 +2236,16 @@ template <class Program> class Engine {
                 local_slots_[local] = static_cast<uint32_t>(slot_count_++);
             }
         }
-        auto count = slot_count_;
-        if (function_.blocks.size() > limits_.cells / count) {
-            exhaust(Resource::Cells, budget_product(function_.blocks.size(), count), limits_.cells);
-        }
+        charge_cells(budget_product(function_.blocks.size(), 6));
         needed_.resize(function_.blocks.size());
         drop_needed_.resize(function_.blocks.size());
         for (size_t b = 1; b < needed_.size(); ++b) {
-            auto cells = 2 * (function_.blocks[b].instructions.size() + 1) * ((count + 63) / 64);
-            charge_cells(cells);
-            needed_[b].resize(function_.blocks[b].instructions.size() + 1, Bits(count));
-            drop_needed_[b].resize(function_.blocks[b].instructions.size() + 1, Bits(count));
+            auto points = budget_sum(function_.blocks[b].instructions.size(), 1);
+            // Empty sets own only their headers/inline word. Charge sparse blocks
+            // when storing a set, rather than charging the whole local universe.
+            charge_cells(budget_product(points, 2 * sizeof(Bits) / sizeof(uint64_t)));
+            needed_[b].resize(points);
+            drop_needed_[b].resize(points);
         }
         // Solve only block entries first. Revisiting every instruction table on each
         // fixed-point round multiplies the cost of large straight-line initializers
@@ -2259,26 +2264,40 @@ template <class Program> class Engine {
             }
             queue.push_front(b);
         }
+        size_t scratch_cells = 0;
+        auto account_scratch = [&](const Bits& live, const Bits& drops) {
+            // Current sets, union temporaries, and the pair returned by scan().
+            auto cells =
+                budget_product(3, budget_sum(live.capacity_cells(), drops.capacity_cells()));
+            if (cells > scratch_cells) {
+                charge_cells(cells - scratch_cells);
+                scratch_cells = cells;
+            }
+        };
         auto scan = [&](uint32_t b, bool store) {
             const auto& block = function_.blocks[b];
-            Bits live(count), drops(count);
+            Bits live, drops;
             for (auto target : {block.terminator.first, block.terminator.second}) {
                 if (target) {
-                    step(2 * ((count + 63) / 64));
+                    step(live.cells() + drops.cells() + needed_[target.value][0].cells() +
+                         drop_needed_[target.value][0].cells());
                     live.unite(needed_[target.value][0]);
                     drops.unite(drop_needed_[target.value][0]);
+                    account_scratch(live, drops);
                 }
             }
             if (block.terminator.value) {
                 set_live(live, block.terminator.value.value, true);
             }
+            account_scratch(live, drops);
             if (store) {
-                needed_[b].back() = live;
-                drop_needed_[b].back() = drops;
+                save_liveness(needed_[b].back(), live);
+                save_liveness(drop_needed_[b].back(), drops);
             }
             for (size_t i = block.instructions.size(); i > 0; --i) {
                 const auto& in = block.instructions[i - 1];
-                step(1 + in.operands.size() + in.outputs.size() + in.place.projections.size());
+                step(1 + in.operands.size() + in.outputs.size() + in.place.projections.size() +
+                     live.cells() + drops.cells());
                 current_span_ = in.span;
                 // Presence is observed only by Drop. Definitions, moves and
                 // transfers overwrite it without consulting the old bit.
@@ -2316,10 +2335,11 @@ template <class Program> class Engine {
                 if (in.op == Op::Drop) {
                     set_live(drops, in.place.base.value, true);
                 }
+                account_scratch(live, drops);
                 if (store) {
-                    step(2 * ((count + 63) / 64));
-                    needed_[b][i - 1] = live;
-                    drop_needed_[b][i - 1] = drops;
+                    step(live.cells() + drops.cells());
+                    save_liveness(needed_[b][i - 1], live);
+                    save_liveness(drop_needed_[b][i - 1], drops);
                 }
             }
             return std::pair{std::move(live), std::move(drops)};
@@ -2329,10 +2349,10 @@ template <class Program> class Engine {
             queue.pop_front();
             queued[b] = false;
             auto [live, drops] = scan(b, false);
-            step(2 * ((count + 63) / 64));
+            step(live.cells() + drops.cells());
             if (live != needed_[b][0] || drops != drop_needed_[b][0]) {
-                needed_[b][0] = std::move(live);
-                drop_needed_[b][0] = std::move(drops);
+                save_liveness(needed_[b][0], live);
+                save_liveness(drop_needed_[b][0], drops);
                 for (auto previous : predecessors[b]) {
                     if (!queued[previous]) {
                         queued[previous] = true;
@@ -2405,17 +2425,25 @@ template <class Program> class Engine {
             return !is_live(needed, entry.first) || !entry.second;
         });
         const auto& drops = drop_needed_[block.value][instruction];
-        step((state.alive.size() + 63) / 64);
+        step(state.alive.cells() + drops.cells());
         bool none = state.alive[0];
         state.alive.intersect(drops);
         state.alive[0] = none;
         normalize(state);
+        if (conservative_ && state.facts.relations.size() > limits_.facts) {
+            // Only the retry may forget path restrictions. Keep every possible
+            // loan/owner, normalize before state lookup, and never mistake an
+            // inconclusive coarse proof for a borrowing violation.
+            step(state.facts.relations.size());
+            state.facts.relations.resize(limits_.facts);
+            normalize(state);
+        }
         auto& known = states_[block.value][instruction];
         auto [position, found] = find_state(known, state);
         if (found) {
             return *position;
         }
-        if (entry && merge_branches_) {
+        if (entry && conservative_) {
             auto& merged = merged_[block.value];
             if (!merged || same_provenance(*merged, state)) {
                 if (merged) {
@@ -3559,11 +3587,10 @@ template <class Program> class Engine {
     Engine(const Program& module, const Function& function, const std::vector<Summary>& summaries,
            const std::vector<AccessSummary>& accesses,
            const std::vector<RetentionSummary>& retentions, Limits limits, Report& report,
-           FunctionId function_id, TypeCache<Program>& type_cache, bool merge_branches = false)
+           FunctionId function_id, TypeCache<Program>& type_cache, bool conservative = false)
         : module_(module), function_(function), function_id_(function_id), summaries_(summaries),
           accesses_(accesses), retentions_(retentions), limits_(limits), report_(report),
-          type_cache_(type_cache), scalar_demand_(module, function),
-          merge_branches_(merge_branches) {}
+          type_cache_(type_cache), scalar_demand_(module, function), conservative_(conservative) {}
     void build() {
         ++report_.functions;
         check_cancelled(limits_.cancel);

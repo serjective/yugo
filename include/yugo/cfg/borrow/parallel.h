@@ -134,7 +134,23 @@ bool settled_in_parallel(const Program& module, const std::vector<AccessSummary>
                 auto engine = std::make_unique<Engine>(module, module.functions[function],
                                                        summaries, accesses, retentions, limits,
                                                        counters, FunctionId{function}, types);
-                engine->build();
+                try {
+                    engine->build();
+                } catch (const Exhausted& exhausted) {
+                    if (exhausted.resource != Resource::States &&
+                        exhausted.resource != Resource::Facts) {
+                        throw;
+                    }
+                    // As in the sequential scheduler, one bounded retry may lose
+                    // facts but never loans. Any inconclusive proof returns to the
+                    // sequential scheduler, which preserves the precise diagnostic.
+                    ++counters.precision_retries;
+                    engine.reset();
+                    engine = std::make_unique<Engine>(module, module.functions[function], summaries,
+                                                      accesses, retentions, limits, counters,
+                                                      FunctionId{function}, types, true);
+                    engine->build();
+                }
                 auto summary = engine->summary();
                 auto retention =
                     recursive[function] ? RetentionSummary{} : engine->retention_summary();
