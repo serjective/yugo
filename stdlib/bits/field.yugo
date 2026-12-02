@@ -2,18 +2,22 @@ import builtin
 import core
 
 public struct Field<const OFFSET: Int, const WIDTH: Int> {
+    @inline(.always)
     @no_trap @no_alloc
     public static func mask<T: core.UnsignedInteger>() -> T {
         return Self.ones<T>() << T(OFFSET)
     }
+    @inline(.always)
     @no_trap @no_alloc
     public static func max_value<T: core.UnsignedInteger>() -> T {
         return Self.ones<T>()
     }
+    @inline(.always)
     @no_trap @no_alloc
     public static func get<T: core.UnsignedInteger>(_ value: T) -> T {
         return (value >> T(OFFSET)) & Self.ones<T>()
     }
+    @inline(.always)
     public static func set<T: core.UnsignedInteger>(_ value: T, to field: T) -> T {
         let ones = Self.ones<T>()
         if field > ones {
@@ -21,11 +25,13 @@ public struct Field<const OFFSET: Int, const WIDTH: Int> {
         }
         return (value & ~(ones << T(OFFSET))) | (field << T(OFFSET))
     }
+    @inline(.always)
     @no_trap @no_alloc
     public static func set_truncating<T: core.UnsignedInteger>(_ value: T, to field: T) -> T {
         let ones = Self.ones<T>()
         return (value & ~(ones << T(OFFSET))) | ((field & ones) << T(OFFSET))
     }
+    @inline(.always)
     static func ones<T: core.UnsignedInteger>() -> T {
         const if WIDTH == 0 {
             #error("a bits.Field needs a width of at least 1")

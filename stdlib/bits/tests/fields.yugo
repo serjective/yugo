@@ -5,6 +5,11 @@ typealias Ohrid = bits.Field<16, 12>
 typealias Bosphorus = bits.Field<0, 1>
 typealias Tara = bits.Field<63, 1>
 
+@inline(.never)
+func sarajevo_set(_ word: u32, _ value: u32) -> u32 {
+    return bits.Field<8, 4>.set(word, to: value)
+}
+
 @test func a_field_reads_and_replaces_its_bits() {
     var kontrola: u32 = 0xF000_000F
     kontrola = Ohrid.set(kontrola, to: 67)
@@ -33,7 +38,8 @@ typealias Tara = bits.Field<63, 1>
 @test func set_truncating_keeps_the_low_bits() {
     test.expect_equal(bits.Field<8, 4>.set_truncating(u32(0), to: 0x167), u32(0x700))
     test.expect_equal(bits.Field<8, 4>.set_truncating(u32(0xFFFF), to: 0), u32(0xF0FF))
+    test.expect_equal(sarajevo_set(0xF0FF, 15), u32(0xFFFF))
 }
 @test(traps: "bits.Field value does not fit the field") func set_refuses_a_wider_value() {
-    _ = bits.Field<8, 4>.set(u32(0), to: 67)
+    _ = sarajevo_set(0, 67)
 }

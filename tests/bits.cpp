@@ -9,8 +9,8 @@ struct Width {
     unsigned bits;
     bool is_signed;
 };
-constexpr Width widths[] = {{"i8", 8, true},   {"u8", 8, false},   {"i16", 16, true},
-                            {"u16", 16, false}, {"i32", 32, true},  {"u32", 32, false},
+constexpr Width widths[] = {{"i8", 8, true},    {"u8", 8, false},  {"i16", 16, true},
+                            {"u16", 16, false}, {"i32", 32, true}, {"u32", 32, false},
                             {"i64", 64, true},  {"u64", 64, false}};
 uint64_t mask(unsigned bits) {
     return bits == 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
@@ -31,7 +31,7 @@ uint64_t rotate(uint64_t value, int64_t amount, unsigned bits, bool left) {
                        : (value >> shift) | (value << (bits - shift));
     return result & mask(bits);
 }
-}
+} // namespace
 
 TEST_CASE("bit operations match a reference on every integer width",
           "[numeric-generics][bits][native]") {
@@ -41,8 +41,8 @@ TEST_CASE("bit operations match a reference on every integer width",
     size_t index = 0;
     for (const auto& width : widths) {
         auto top = uint64_t{1} << (width.bits - 1);
-        const uint64_t patterns[] = {0,          1,   67, mask(width.bits), top,
-                                     0x5A3C'9F10'0E4D'7B21 & mask(width.bits), top | 1};
+        const uint64_t patterns[] = {
+            0, 1, 67, mask(width.bits), top, 0x5A3C'9F10'0E4D'7B21 & mask(width.bits), top | 1};
         for (auto pattern : patterns) {
             pattern &= mask(width.bits);
             auto name = "sarajevo" + std::to_string(index++);
@@ -61,8 +61,8 @@ TEST_CASE("bit operations match a reference on every integer width",
             show("byte_swap(" + name + ")");
             expected << decimal(__builtin_bswap64(pattern) >> (64 - width.bits), width) << "\n";
             for (auto amount : amounts) {
-                auto spelled = amount < 0 ? "0 - " + std::to_string(-amount)
-                                          : std::to_string(amount);
+                auto spelled =
+                    amount < 0 ? "0 - " + std::to_string(-amount) : std::to_string(amount);
                 show("rotate_left(" + name + ", by: " + spelled + ")");
                 expected << decimal(rotate(pattern, amount, width.bits, true), width) << "\n";
                 show("rotate_right(" + name + ", by: " + spelled + ")");
@@ -140,4 +140,42 @@ TEST_CASE("MIR rejects bit operations on non-integer elements", "[mir][hardening
     CHECK_FALSE(mir::verify(c->module, diagnostics));
     REQUIRE_FALSE(diagnostics.all().empty());
     CHECK(diagnostics.all()[0].message.find("raw operation differs") != std::string::npos);
+}
+
+TEST_CASE("bit field accessors lower without helper calls at O0 and O2", "[bits][codegen]") {
+    for (auto profil : {Profile::Debug, Profile::Release}) {
+        auto sarajevo = concurrency_test::compile(R"(import bits
+@export("C", name: "sarajevo_fields")
+func sarajevo_fields(_ word: u32, _ other: u64) -> u64 {
+    let kind = bits.Field<8, 4>.get(word)
+    let replaced = bits.Field<16, 4>.set_truncating(word, to: kind)
+    let full = bits.Field<0, 64>.set(other, to: other)
+    return u64(replaced) ^ full ^ u64(bits.Field<8, 4>.mask<u32>()) ^
+        u64(bits.Field<16, 4>.max_value<u32>())
+}
+@export("C", name: "sarajevo_checked")
+func sarajevo_checked(_ word: u32, _ value: u32) -> u32 {
+    return bits.Field<8, 4>.set(word, to: value)
+}
+func main() -> Int { return Int(sarajevo_fields(0, 67) & 255) }
+)",
+                                                  true, profil);
+        INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+        REQUIRE(sarajevo->ok());
+#ifdef YUGO_HAS_LLVM
+        for (unsigned optimizacija : {0u, 2u}) {
+            auto ir = concurrency_test::llvm_ir(*sarajevo, optimizacija);
+            REQUIRE(ir.find("@sarajevo_fields(") != std::string::npos);
+            REQUIRE(ir.find("@sarajevo_checked(") != std::string::npos);
+            std::istringstream redovi(ir);
+            std::string red;
+            while (std::getline(redovi, red)) {
+                if (red.find("call ") != std::string::npos) {
+                    INFO(red);
+                    CHECK(red.find("_bits_Field_") == std::string::npos);
+                }
+            }
+        }
+#endif
+    }
 }
