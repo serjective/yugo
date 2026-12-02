@@ -49,7 +49,7 @@ void Collector::check_columns_contract() {
         bool valid = columnar != protocol_names_.end() && parameters.size() == 1 &&
                      !sem_.types.parameter(parameters[0]).size && record.fields.empty() &&
                      record.scoped && record.noncopyable == (record.column_view == 2) &&
-                     !record.columns && !record.growable_columns;
+                     !record.columns && !record.growable_columns();
         if (!valid) {
             error(NodeId{syntax_id}, "E0901",
                   "core.ColumnsRead/ColumnsWrite differ from the compiler's contract: "
@@ -60,7 +60,7 @@ void Collector::check_columns_contract() {
     }
     for (auto [syntax_id, type] : records_) {
         auto& record = sem_.types.record(type);
-        if (!record.growable_columns) {
+        if (!record.growable_columns()) {
             continue;
         }
         const auto& parameters = sem_.types[type].parameters;
@@ -70,12 +70,17 @@ void Collector::check_columns_contract() {
             std::find(sem_.types.parameter(parameters[0]).protocols.begin(),
                       sem_.types.parameter(parameters[0]).protocols.end(),
                       columnar->second) != sem_.types.parameter(parameters[0]).protocols.end() &&
-            !record.columns;
+            !record.columns &&
+            record.scoped == (record.column_storage == sem::ColumnStorage::Local) &&
+            sem_.types[type].name == (record.column_storage == sem::ColumnStorage::Local
+                                          ? "core.LocalColumns"
+                                          : "core.Columns");
         if (!valid) {
             error(NodeId{syntax_id}, "E0901",
-                  "core.Columns differs from the compiler's contract: `@columns(\"growable\") "
-                  "struct Columns<T: Columnar>`");
-            record.growable_columns = false;
+                  "growable column storage differs from the compiler's contract: "
+                  "`@columns(\"growable\") struct Columns<T: Columnar>` or "
+                  "`@columns(\"local\") scoped struct LocalColumns<T: Columnar>`");
+            record.column_storage = sem::ColumnStorage::None;
         }
     }
 }
@@ -136,7 +141,7 @@ sem::TypeId Collector::column_element(sem::TypeId type) {
     if (!type || sem_.types[type].kind != sem::TypeKind::Record) {
         return {};
     }
-    if (sem_.types.record(type).growable_columns) {
+    if (sem_.types.record(type).growable_columns()) {
         return growable_column_element(sem_.types, type);
     }
     if (!sem_.types.record(type).columns || sem_.types.record(type).fields.size() != 1) {
@@ -223,10 +228,10 @@ void Collector::check_column_rows(sem::FunctionId function) {
         }
         if (auto view = column_view_placeholder(callee.qualified_name)) {
             sem_.column_views[call.value] = *view;
-            if (view->growable && (!sem_.names.contains("core.column_read_span") ||
-                                   !sem_.names.contains("core.column_write_span"))) {
+            if (view->growable() && (!sem_.names.contains(column_span_name(view->storage, false)) ||
+                                     !sem_.names.contains(column_span_name(view->storage, true)))) {
                 error(call, "E0901",
-                      "core.Columns needs core.column_read_span and core.column_write_span");
+                      "column storage needs its matching read-span and write-span helpers");
             }
         }
     }
@@ -315,16 +320,17 @@ bool Collector::columnar_access(sem::TypeId type, NodeId where) {
 }
 bool Collector::growable_columns(sem::TypeId type) {
     return type && sem_.types[type].kind == sem::TypeKind::Record &&
-           sem_.types.record(type).growable_columns;
+           sem_.types.record(type).growable_columns();
 }
 NodeId Collector::column_accessor(NodeId use, sem::TypeId collection, uint32_t field, bool writes) {
     auto row = node(use).kind == NodeKind::Member ? column_row_node(node(use).base())
                                                   : column_row_node(use);
     bool in_range = sem_.in_range_indexes.contains(row.value);
-    auto accessor = sem_.names.find(column_accessor_name(writes, in_range));
+    auto accessor = sem_.names.find(
+        column_accessor_name(sem_.types.record(collection).column_storage, writes, in_range));
     auto element = column_element(collection);
     if (accessor == sem_.names.end() || !element) {
-        error(use, "E0901", "core.Columns needs core.column_ref and core.column_mut");
+        error(use, "E0901", "column storage needs its matching reference helpers");
         return {};
     }
     auto field_type = sem_.types.record(element).fields[field].type;
@@ -359,4 +365,4 @@ std::vector<NodeId> Collector::column_accessors(NodeId row, bool writes) {
     }
     return calls;
 }
-}
+} // namespace yugo::detail

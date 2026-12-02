@@ -196,6 +196,8 @@ struct Field {
     cfg::CFieldLayout c_layout = {};
 };
 enum class MetadataKind : uint8_t { None, Field, Case, Attribute };
+enum class ColumnStorage : uint8_t { None, Owned, Local };
+
 struct RecordType {
     std::vector<Field> fields;
     MetadataKind metadata = MetadataKind::None;
@@ -228,7 +230,10 @@ struct RecordType {
     // Semantic rows become physical columns; only checked indexing and core constructors
     // may access the rows field.
     bool columns = false;
-    bool growable_columns = false;
+    ColumnStorage column_storage = ColumnStorage::None;
+    bool growable_columns() const {
+        return column_storage != ColumnStorage::None;
+    }
     uint8_t column_view = 0;
     bool columnar = false;
     // An async function's frame. Fields are its parameters as held (borrowed ones as
@@ -1173,7 +1178,10 @@ struct Module {
     std::unordered_map<uint32_t, std::vector<NodeId>> column_row_reads, column_row_writes;
     struct ColumnView {
         bool writes = false;
-        bool growable = false;
+        ColumnStorage storage = ColumnStorage::None;
+        bool growable() const {
+            return storage != ColumnStorage::None;
+        }
     };
     std::unordered_map<uint32_t, ColumnView> column_views;
     // Borrowed growable-row loops may cache a typed column view. Canonical bodies

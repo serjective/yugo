@@ -160,6 +160,7 @@ class Generator {
     // Each payload token names a separate logical location in its region.
     std::map<uint32_t, uint32_t> region_payloads_;
     std::set<uint32_t> local_vectors_;
+    std::map<uint32_t, sem::TypeId> local_columns_;
     bool carries_vector_growth_ = false;
     std::vector<std::array<TermId, 4>> allocation_cases_;
     uint64_t next_chunk_ = 0;
@@ -306,7 +307,11 @@ class Generator {
                                            State& state, const cfg::Function<sem::TypeId>& body);
     Value open_local_vector(TypeId result, sem::TypeId element, const Value& receiver,
                             RegionKind kind, TermId capacity, bool fallible, State& state,
-                            SourceSpan span);
+                            SourceSpan span, bool columns = false);
+    std::pair<TermId, TermId> local_column_bytes(sem::TypeId row, TermId capacity, SourceSpan span);
+    TermId reserve_local_columns(uint32_t owner, LocalVector& vector, sem::TypeId row,
+                                 TermId minimum, TermId guard, State& state, SourceSpan span,
+                                 bool initial = false);
     TypeLayout local_vector_layout(sem::TypeId element, SourceSpan span);
     TermId reserve_local_vector(uint32_t owner, LocalVector& vector, TermId minimum,
                                 TypeLayout element, TermId guard, State& state, SourceSpan span,

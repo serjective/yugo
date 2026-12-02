@@ -771,7 +771,7 @@ template <class Context> class Lowerer {
             if (row && node(row).kind == NodeKind::Index) {
                 auto collection = info(node(row).base()).type;
                 if (c_.semantics.types[collection].kind == sem::TypeKind::Record &&
-                    c_.semantics.types.record(collection).growable_columns) {
+                    c_.semantics.types.record(collection).growable_columns()) {
                     return true;
                 }
             }
@@ -1096,7 +1096,7 @@ template <class Context> class Lowerer {
         auto collection = node(row).base();
         auto semantic = info(collection).type;
         bool growable = c_.semantics.types[semantic].kind == sem::TypeKind::Record &&
-                        c_.semantics.types.record(semantic).growable_columns;
+                        c_.semantics.types.record(semantic).growable_columns();
         // A growable collection is addressed once per field, so a computed one is held.
         auto base =
             info(collection).place ? place(collection) : computed_place(collection, growable);
@@ -1327,7 +1327,7 @@ template <class Context> class Lowerer {
         auto view_type = type(call);
         const auto fields = program_.types.record(view_type).fields;
         auto collection = borrowed_place(argument);
-        bool growable = role.growable;
+        bool growable = role.growable();
         mir::Instruction construct;
         construct.op = mir::Op::Construct;
         construct.span = span;

@@ -11,7 +11,7 @@ constexpr uint64_t region_chunk_alignment = 16;
 constexpr uint64_t region_maximum_step = 1048576;
 constexpr uint64_t region_growth_size_limit = uint64_t{1} << 62;
 
-}
+} // namespace
 
 std::optional<uint64_t> Generator::region_constant(TermId value) const {
     const auto& term = logic_.terms.at(value.value);
@@ -712,15 +712,15 @@ std::optional<Value> Generator::region_call(const sem::Function& target, const c
     cfg::LayoutQuery<sem::Types, sem::TypeId> layouts(types, target_layout);
     if (open_fixed) {
         constexpr uint64_t header = 32;
-        if (region_kind(output) != RegionKind::Fixed ||
-            types[receiver_type].kind != sem::TypeKind::Array ||
-            !types.integer(types.array(receiver_type).element) ||
-            !types.pointer(pointer).writable ||
+        if (region_kind(output) != RegionKind::Fixed || !types.any_bits_valid(receiver_type) ||
+            has_invariants(receiver_type) || stored_views(receiver_type) ||
+            observable_drop(receiver_type) || !types.pointer(pointer).writable ||
             std::any_of(receiver.targets.begin(), receiver.targets.end(), [&](const auto& backing) {
                 return region_payloads_.contains(backing.root);
             })) {
             unsupported(in.span,
-                        "fixed-region backing must be a writable integer array outside a region");
+                        "fixed-region backing must be writable AnyBitsValid storage without "
+                        "invariants, views or destruction, outside a region");
         }
         auto layout = layouts.layout(receiver_type);
         if (!layout) {
@@ -844,4 +844,4 @@ std::optional<Value> Generator::region_call(const sem::Function& target, const c
     auto err = construct(result, {payload}, 1, &state, in.span);
     return merge_value(fits, ok, err);
 }
-}
+} // namespace yugo::proof

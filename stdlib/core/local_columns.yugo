@@ -1,0 +1,256 @@
+import builtin
+
+// Only the current starts/count own initialized fields. Relocation leaves the old
+// bytes in the region, but transfers ownership to the new allocation.
+@needs_drop(T)
+noncopyable struct LocalColumnsStorage<T: Columnar> {
+    var starts_: [*mut u8; #field_count(T)]
+    var count_: Int
+    var capacity_: Int
+    var state_: *mut RegionState
+
+    deinit {
+        unsafe { local_columns_truncate<T>(&self, 0) }
+    }
+}
+
+unsafe func local_columns_truncate<T: Columnar>(
+    _ storage: *mut LocalColumnsStorage<T>, _ count: Int
+) {
+    const if #is_bitwise_copyable(T) {
+        storage.pointee.count_ = count
+    } else {
+        while storage.pointee.count_ > count {
+            storage.pointee.count_ -= 1
+            const for k in 0..<#field_count(T) {
+                const if !#is_bitwise_copyable(#field_type(T, k)) {
+                    builtin.raw_destroy<#field_type(T, k)>(column_cell<#field_type(T, k)>(
+                        storage.pointee.starts_[k], storage.pointee.count_))
+                }
+            }
+        }
+    }
+}
+
+func local_column_bytes<T: Columnar>(_ capacity: Int) -> Optional<Int> {
+    const if #alignment_of(T) <= 64 {
+        guard let blocks = column_blocks<T>(capacity) else { return .none }
+        return checked_multiply(blocks, 64)
+    } else {
+        if capacity < 0 { return .none }
+        let alignment = #alignment_of(T)
+        var bytes = 0
+        const for k in 0..<#field_count(T) {
+            guard let column = checked_multiply(capacity, #stride_of(#field_type(T, k))),
+                  let rounded = checked_add(column, alignment - 1),
+                  let total = checked_add(bytes, rounded) else { return .none }
+            bytes = total / alignment * alignment
+        }
+        return .some(max(alignment, bytes))
+    }
+}
+
+unsafe func local_column_starts<T: Columnar>(
+    _ base: *mut u8, _ capacity: Int
+) -> [*mut u8; #field_count(T)] {
+    const if #alignment_of(T) <= 64 {
+        return column_starts<T>(base, capacity)
+    } else {
+        // local_column_bytes validated this arithmetic before allocation.
+        let alignment = #alignment_of(T)
+        var starts: [*mut u8; #field_count(T)] = [base; #field_count(T)]
+        const for k in 1..<#field_count(T) {
+            let size = (capacity &* #stride_of(#field_type(T, k - 1)) &+ (alignment - 1)) /
+                       alignment * alignment
+            starts[k] = builtin.raw_offset<u8>(starts[k - 1], size)
+        }
+        return starts
+    }
+}
+
+unsafe func local_columns_reserve<T: Columnar>(
+    _ storage: *mut LocalColumnsStorage<T>, _ minimum: Int
+) -> Bool {
+    if minimum <= storage.pointee.capacity_ && storage.pointee.starts_[0] != nil {
+        return true
+    }
+    guard let doubled = checked_multiply(storage.pointee.capacity_, 2) else { return false }
+    let capacity = max(minimum, doubled)
+    guard let bytes = local_column_bytes<T>(capacity) else { return false }
+    let base = region_allocate(storage.pointee.state_, UInt(bytes), UInt(max(64, #alignment_of(T))))
+    if base == nil { return false }
+    let starts = local_column_starts<T>(base, capacity)
+    if storage.pointee.count_ != 0 {
+        const for k in 0..<#field_count(T) {
+            builtin.raw_move_bytes(starts[k], builtin.raw_as_const<u8>(storage.pointee.starts_[k]),
+                                   storage.pointee.count_ * #stride_of(#field_type(T, k)))
+        }
+    }
+    storage.pointee.starts_ = starts
+    storage.pointee.capacity_ = capacity
+    return true
+}
+
+// Like LocalVector, this handle owns values but borrows the region's bytes.
+@columns("local")
+public scoped struct LocalColumns<T: Columnar> {
+    var storage_: Local<LocalColumnsStorage<T>>
+
+    public safe func count() -> Int { return self.storage_.pointee.count_ }
+    public safe func capacity() -> Int { return self.storage_.pointee.capacity_ }
+    public safe func is_empty() -> Bool { return self.count() == 0 }
+
+    public safe mutating func try_reserve(_ minimum: Int) -> Bool {
+        unsafe { return local_columns_reserve<T>(&self.storage_.pointee, minimum) }
+    }
+    public safe mutating func reserve(_ minimum: Int) {
+        if !self.try_reserve(minimum) { builtin.trap("local columns allocation failed") }
+    }
+    public safe mutating func try_append(_ row: T) -> Result<(), T> {
+        let count = self.storage_.pointee.count_
+        if count == self.storage_.pointee.capacity_ {
+            guard let minimum = checked_add(count, 1) else { return .err(consume row) }
+            if !self.try_reserve(minimum) { return .err(consume row) }
+        }
+        unsafe {
+            var shell = builtin.raw_manual<T>(consume row)
+            let source = builtin.raw_cast<T, u8>(builtin.raw_manual_pointer<T>(&shell))
+            const for k in 0..<#field_count(T) {
+                let field = builtin.raw_cast<u8, #field_type(T, k)>(
+                    builtin.raw_offset<u8>(source, #field_offset(T, k)))
+                builtin.raw_initialize<#field_type(T, k)>(
+                    column_cell<#field_type(T, k)>(self.storage_.pointee.starts_[k], count),
+                    builtin.raw_take<#field_type(T, k)>(field))
+            }
+        }
+        self.storage_.pointee.count_ = count + 1
+        return .ok(())
+    }
+    public safe mutating func append(_ row: T) {
+        switch self.try_append(consume row) {
+        case .ok(_): return
+        case .err(let back):
+            drop(back)
+            builtin.trap("local columns allocation failed")
+        }
+    }
+    public safe mutating func pop() -> Optional<T> {
+        if self.storage_.pointee.count_ == 0 { return .none }
+        self.storage_.pointee.count_ -= 1
+        const if #is_struct(T) {
+            unsafe {
+                let row = #builder(T)
+                const for k in 0..<#field_count(T) {
+                    #field(row, k) = builtin.raw_take<#field_type(T, k)>(
+                        column_cell<#field_type(T, k)>(self.storage_.pointee.starts_[k],
+                                                      self.storage_.pointee.count_))
+                }
+                return .some(#finish(row))
+            }
+        } else { #error("core.LocalColumns holds structs") }
+    }
+    public safe mutating func truncate(_ count: Int) {
+        if count < 0 { builtin.trap("truncate to a negative count") }
+        if count < self.storage_.pointee.count_ {
+            unsafe { local_columns_truncate<T>(&self.storage_.pointee, count) }
+        }
+    }
+    public safe mutating func clear() { self.truncate(0) }
+    public safe func columns() -> ColumnsRead<T> from self { return local_columns_view<T>(self) }
+    public safe mutating func mutable_columns() -> ColumnsWrite<T> from self {
+        return local_columns_mutable_view<T>(&self)
+    }
+}
+
+
+package func local_columns_view<T: Columnar>(_ c: borrowing LocalColumns<T>) -> ColumnsRead<T>
+    from c { builtin.trap("internal: a columns view is built by the compiler") }
+package func local_columns_mutable_view<T: Columnar>(_ c: inout LocalColumns<T>) -> ColumnsWrite<T>
+    from c { builtin.trap("internal: a columns view is built by the compiler") }
+
+@inline(.always)
+unsafe func local_column_element<T: Columnar, F>(
+    _ c: borrowing LocalColumns<T>, _ field: Int, _ index: Int
+) -> *mut F {
+    return column_cell<F>(c.storage_.pointee.starts_[field], index)
+}
+package func local_column_ref<T: Columnar, F>(
+    _ c: borrowing LocalColumns<T>, _ field: Int, _ index: Int
+) -> Ref<F> from c {
+    if index < 0 || index >= c.count() { builtin.trap("index out of bounds") }
+    unsafe {
+        return builtin.raw_anchored_ref<F, LocalColumns<T>>(
+            builtin.raw_as_const<F>(local_column_element<T, F>(c, field, index)), c)
+    }
+}
+package func local_column_mut<T: Columnar, F>(
+    _ c: inout LocalColumns<T>, _ field: Int, _ index: Int
+) -> MutRef<F> from c {
+    if index < 0 || index >= c.count() { builtin.trap("index out of bounds") }
+    unsafe {
+        return builtin.raw_anchored_mut_ref<F, LocalColumns<T>>(
+            local_column_element<T, F>(c, field, index), &c)
+    }
+}
+package func local_column_ref_in_range<T: Columnar, F>(
+    _ c: borrowing LocalColumns<T>, _ field: Int, _ index: Int
+) -> Ref<F> from c {
+    unsafe {
+        return builtin.raw_anchored_ref<F, LocalColumns<T>>(
+            builtin.raw_as_const<F>(local_column_element<T, F>(c, field, index)), c)
+    }
+}
+package func local_column_mut_in_range<T: Columnar, F>(
+    _ c: inout LocalColumns<T>, _ field: Int, _ index: Int
+) -> MutRef<F> from c {
+    unsafe {
+        return builtin.raw_anchored_mut_ref<F, LocalColumns<T>>(
+            local_column_element<T, F>(c, field, index), &c)
+    }
+}
+@inline(.always)
+package unsafe func local_column_read_span<T: Columnar, F>(
+    _ c: borrowing LocalColumns<T>, _ field: Int
+) -> ReadSpan<F> from c {
+    return builtin.raw_anchored_read_span<F, LocalColumns<T>>(
+        builtin.raw_as_const<F>(local_column_element<T, F>(c, field, 0)), c, c.storage_.pointee.count_)
+}
+@inline(.always)
+package unsafe func local_column_write_span<T: Columnar, F>(
+    _ c: *mut LocalColumns<T>, _ field: Int
+) -> WriteSpan<F> from c {
+    return builtin.raw_write_span<F>(local_column_element<T, F>(c.pointee, field, 0),
+                                     c.pointee.storage_.pointee.count_)
+}
+
+extension Region {
+    public safe func try_columns<T: Columnar>(capacity: Int = 0) -> Optional<LocalColumns<T>>
+        from self { return self.handle().try_columns<T>(capacity: capacity) }
+    public safe func columns<T: Columnar>(capacity: Int = 0) -> LocalColumns<T> from self {
+        return self.handle().columns<T>(capacity: capacity)
+    }
+}
+
+extension FixedRegion {
+    public safe func try_columns<T: Columnar>(capacity: Int = 0) -> Optional<LocalColumns<T>>
+        from self { return self.handle().try_columns<T>(capacity: capacity) }
+    public safe func columns<T: Columnar>(capacity: Int = 0) -> LocalColumns<T> from self {
+        return self.handle().columns<T>(capacity: capacity)
+    }
+}
+
+extension SubRegion {
+    public safe func try_columns<T: Columnar>(capacity: Int = 0) -> Optional<LocalColumns<T>>
+        from self { return self.handle().try_columns<T>(capacity: capacity) }
+    public safe func columns<T: Columnar>(capacity: Int = 0) -> LocalColumns<T> from self {
+        return self.handle().columns<T>(capacity: capacity)
+    }
+}
+
+extension Scratch {
+    public safe func try_columns<T: Columnar>(capacity: Int = 0) -> Optional<LocalColumns<T>>
+        from self { return self.handle().try_columns<T>(capacity: capacity) }
+    public safe func columns<T: Columnar>(capacity: Int = 0) -> LocalColumns<T> from self {
+        return self.handle().columns<T>(capacity: capacity)
+    }
+}

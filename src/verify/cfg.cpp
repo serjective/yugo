@@ -59,7 +59,7 @@ std::vector<uint32_t> successors(const cfg::Block& block) {
     }
     return {};
 }
-}
+} // namespace
 Value Generator::input_span(sem::TypeId type, uint32_t parameter, std::string prefix,
                             State& state) {
     const auto span = c_.semantics.types.span(type);
@@ -251,10 +251,15 @@ Value Generator::call(const cfg::Instruction& in, State& state,
     const auto& target = c_.semantics.functions[canonical.value];
     if (in.op == cfg::Op::Call) {
         if (auto view = detail::column_view_placeholder(target.qualified_name)) {
-            return columns_view(in, view->writes, view->growable, state, body);
+            return columns_view(in, view->writes, view->growable(), state, body);
         }
-        if (auto writable = detail::column_accessor_writes(target.qualified_name)) {
-            return column_access(in, *writable, state, body);
+        if (target.qualified_name == "core.LocalColumns.columns" ||
+            target.qualified_name == "core.LocalColumns.mutable_columns") {
+            return columns_view(in, target.qualified_name.ends_with("mutable_columns"), true, state,
+                                body);
+        }
+        if (auto access = detail::column_accessor(target.qualified_name)) {
+            return column_access(in, access->writes, state, body);
         }
         if (auto result = growable_columns_call(target, in, state, body)) {
             return std::move(*result);
@@ -1491,7 +1496,8 @@ void Generator::executable(State state) {
                                 const auto& target = c_.semantics.functions.at(callee->value);
                                 region_writes =
                                     region_kind(target.owner).has_value() ||
-                                    target.qualified_name.starts_with("core.LocalVector.");
+                                    target.qualified_name.starts_with("core.LocalVector.") ||
+                                    target.qualified_name.starts_with("core.LocalColumns.");
                             }
                         }
                         for (size_t i = 0;
@@ -2052,4 +2058,4 @@ Generation Generator::run(bool builtin_solver) {
     generated.report.assumptions.assign(assumptions_.begin(), assumptions_.end());
     return generated;
 }
-}
+} // namespace yugo::proof

@@ -32,7 +32,7 @@ std::optional<ColumnsOperation> columns_operation(std::string_view name) {
     }
     return std::nullopt;
 }
-}
+} // namespace
 
 Value Generator::columns_view(const cfg::Instruction& in, bool writable, bool growable,
                               State& state, const cfg::Function<sem::TypeId>& body) {
@@ -71,9 +71,16 @@ Value Generator::columns_view(const cfg::Instruction& in, bool writable, bool gr
     }
     TermId length;
     if (growable) {
-        length = count(read(state, reference.targets, in.span));
-        for (auto& target : reference.targets) {
-            target.path.push_back({Projection::Kind::Elements, 0, {}});
+        if (detail::local_column_element(types, collection)) {
+            auto local =
+                observe_local_vector(read(state, reference.targets, in.span), state, in.span);
+            length = local.count;
+            reference.targets = local.data.targets;
+        } else {
+            length = count(read(state, reference.targets, in.span));
+            for (auto& target : reference.targets) {
+                target.path.push_back({Projection::Kind::Elements, 0, {}});
+            }
         }
     } else {
         for (auto& target : reference.targets) {
@@ -121,11 +128,21 @@ Value Generator::column_access(const cfg::Instruction& in, bool writable, State&
         unsupported(in.span, "column field access requires a matching constant field index");
     }
     auto index = integer_term(operand(2));
-    auto length = count(read(state, reference.targets, in.span));
+    auto local = bool(detail::local_column_element(types, types.pointer(pointer).element));
+    TermId length;
+    if (local) {
+        auto vector = observe_local_vector(read(state, reference.targets, in.span), state, in.span);
+        length = vector.count;
+        reference.targets = vector.data.targets;
+    } else {
+        length = count(read(state, reference.targets, in.span));
+    }
     require(state, logic_.both(compare("<=", number(0), index), compare("<", index, length)),
             "bounds", in.span, "column row index must be within its count");
     for (auto& target : reference.targets) {
-        target.path.push_back({Projection::Kind::Elements, 0, {}});
+        if (!local) {
+            target.path.push_back({Projection::Kind::Elements, 0, {}});
+        }
         target.path.push_back({Projection::Kind::Index, 0, index});
         target.path.push_back({Projection::Kind::Field, field, {}});
     }
@@ -273,4 +290,4 @@ std::optional<Value> Generator::growable_columns_call(const sem::Function& targe
     }
     return result;
 }
-}
+} // namespace yugo::proof

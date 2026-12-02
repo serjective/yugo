@@ -957,14 +957,13 @@ void Instances::prepare() {
                     continue;
                 }
                 if (auto view = semantics.column_views.find(call.value);
-                    view != semantics.column_views.end() && view->second.growable &&
+                    view != semantics.column_views.end() && view->second.growable() &&
                     !arguments.empty()) {
                     auto element = arguments[0].type;
                     auto& types = semantics.types;
                     {
-                        auto accessor =
-                            semantics.names.find(view->second.writes ? "core.column_write_span"
-                                                                     : "core.column_read_span");
+                        auto accessor = semantics.names.find(
+                            column_span_name(view->second.storage, view->second.writes));
                         std::vector<mir::FunctionId> spans;
                         if (accessor != semantics.names.end() &&
                             types[element].kind == sem::TypeKind::Record) {
@@ -979,11 +978,10 @@ void Instances::prepare() {
                         instances[index].view_calls[call.value] = std::move(spans);
                     }
                 }
-                if (auto writes =
-                        column_accessor_writes(semantics.functions[target.value].qualified_name);
-                    writes && arguments.size() == 2) {
-                    auto accessor = semantics.names.find(*writes ? "core.column_write_span"
-                                                                 : "core.column_read_span");
+                if (auto access = column_accessor(semantics.functions[target.value].qualified_name);
+                    access && arguments.size() == 2) {
+                    auto accessor =
+                        semantics.names.find(column_span_name(access->storage, access->writes));
                     if (accessor != semantics.names.end()) {
                         instances[index].column_span_calls[call.value] =
                             request(accessor->second, arguments, c_.ast[call].span, index + 1);

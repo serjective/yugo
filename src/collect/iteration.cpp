@@ -330,7 +330,7 @@ bool Collector::check_iteration(NodeId id) {
     if (!consume && (array || span || viewed || columns)) {
         const auto elements = viewed ? "view" : "source";
         // A growable core.Columns counts its rows once, at the start (the loop holds it).
-        const bool growable = columns && sem_.types.record(source).growable_columns;
+        const bool growable = columns && sem_.types.record(source).growable_columns();
         NodeId column_view;
         if (growable && !copying) {
             // Read count before the view takes its reborrow. The source binding still

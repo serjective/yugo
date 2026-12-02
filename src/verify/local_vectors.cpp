@@ -1,3 +1,4 @@
+#include "collect/column_view.h"
 #include "engine.h"
 #include "yugo/cfg/layout.h"
 
@@ -12,6 +13,10 @@ sem::TypeId Generator::local_vector_element(sem::TypeId type) const {
         return {};
     }
     const auto& record = types[type];
+    if (record.definition && types[record.definition].name == "core.LocalColumns" &&
+        record.arguments.size() == 1) {
+        return record.arguments.front().type;
+    }
     if (record.definition && types[record.definition].name == "core.LocalVector" &&
         record.arguments.size() == 1) {
         return record.arguments.front().type;
@@ -64,6 +69,53 @@ TypeLayout Generator::local_vector_layout(sem::TypeId element, SourceSpan span) 
     }
     unsupported(span,
                 "LocalVector needs concrete elements without views or observable destruction");
+}
+
+std::pair<TermId, TermId> Generator::local_column_bytes(sem::TypeId row, TermId capacity,
+                                                        SourceSpan span) {
+    auto& types = c_.semantics.types;
+    cfg::LayoutQuery<sem::Types, sem::TypeId> layouts(types, c_.module.target.layout);
+    const auto alignment = std::max(64u, local_vector_layout(row, span).alignment);
+    auto bytes = number(0);
+    auto valid = compare("<=", number(0), capacity);
+    for (const auto& field : types.record(row).fields) {
+        auto layout = layouts.layout(field.type);
+        if (!layout) {
+            unsupported(span, "LocalColumns requires a concrete field layout");
+        }
+        auto column = vector_bytes(capacity, layout->size);
+        auto rounded = region_add(column, number(alignment - 1));
+        auto total = region_add(bytes, rounded);
+        valid = logic_.both(valid, region_le(total, number(INT64_MAX)));
+        auto known = region_constant(total);
+        bytes = known ? number(*known / alignment * alignment)
+                      : op("*", op("div", total, number(alignment)), number(alignment));
+    }
+    return {region_max(number(alignment), bytes), valid};
+}
+
+TermId Generator::reserve_local_columns(uint32_t owner, LocalVector& vector, sem::TypeId row,
+                                        TermId minimum, TermId guard, State& state, SourceSpan span,
+                                        bool initial) {
+    auto fits = initial ? truth(false) : region_le(minimum, vector.capacity);
+    if (fits == truth(true) || guard == truth(false)) {
+        return fits;
+    }
+    auto doubled = vector_bytes(vector.capacity, 2);
+    auto capacity = region_max(minimum, doubled);
+    auto [bytes, valid] = local_column_bytes(row, capacity, span);
+    valid = logic_.both(valid, region_le(doubled, number(INT64_MAX)));
+    auto attempt = logic_.both(guard, logic_.both(logic_.negate(fits), valid));
+    auto current = RegionChunk::unpack(state.values.at(owner));
+    require(state, logic_.implies(attempt, logic_.negate(current.frozen)), "region", span,
+            "LocalColumns cannot grow while its parent region is frozen");
+    const auto alignment = std::max(64u, local_vector_layout(row, span).alignment);
+    auto [after, allocated] = advance_region(current, bytes, alignment, attempt);
+    write(state, {{owner, {}, truth(true)}}, after.pack(), span);
+    vector.capacity = logic_.choose(allocated, capacity, vector.capacity);
+    vector.end = logic_.choose(allocated, after.cursor, vector.end);
+    vector.chunk = logic_.choose(allocated, after.identity, vector.chunk);
+    return logic_.either(fits, allocated);
 }
 
 TermId Generator::reserve_local_vector(uint32_t owner, LocalVector& vector, TermId minimum,
@@ -225,6 +277,10 @@ std::array<TermId, 3> Generator::loop_vector_bounds(const LocalVector& entry,
 
 void Generator::abstract_loop_local_vectors(LoopRegions& summary, State& state, SourceSpan span) {
     for (const auto& [root, varying] : summary.varying_vectors) {
+        if (local_columns_.contains(root)) {
+            unsupported(span,
+                        "loop-carried LocalColumns mutation requires a column-region loop model");
+        }
         auto& storage = state.values.at(root);
         auto entry = LocalVector::unpack(storage);
         auto vector = entry;
@@ -328,7 +384,7 @@ void Generator::loop_local_vector_step(uint32_t root, const Value& before, const
 
 Value Generator::open_local_vector(TypeId result, sem::TypeId element, const Value& receiver,
                                    RegionKind kind, TermId capacity, bool fallible, State& state,
-                                   SourceSpan span) {
+                                   SourceSpan span, bool columns) {
     auto layout = local_vector_layout(element, span);
     auto array = native(c_.semantics.types.array(element, 0));
     auto zero = number(0);
@@ -361,17 +417,27 @@ Value Generator::open_local_vector(TypeId result, sem::TypeId element, const Val
                     "LocalVector header cannot be allocated while its parent region is frozen");
         }
         // LocalVectorStorage<T> is four eight-byte words on the core layout.
-        auto [chunk, reserved] = advance_region(current, number(32), 8, guard);
+        uint64_t header = 32;
+        if (columns) {
+            header = 8 * (c_.semantics.types.record(element).fields.size() + 3);
+            guard = logic_.both(guard, compare("<=", zero, capacity));
+        }
+        auto [chunk, reserved] = advance_region(current, number(header), 8, guard);
         write(state, {{owner, {}, truth(true)}}, chunk.pack(), span);
         forget_region_backing(owner, reserved, state, span);
         LocalVector vector{{array, {}, {}, {}, {}, {}}, zero, zero, zero, zero};
-        auto fits = reserve_local_vector(owner, vector, region_max(capacity, zero), layout,
-                                         reserved, state, span);
+        auto fits = columns ? reserve_local_columns(owner, vector, element, capacity, reserved,
+                                                    state, span, true)
+                            : reserve_local_vector(owner, vector, region_max(capacity, zero),
+                                                   layout, reserved, state, span);
         auto success = logic_.both(reserved, fits);
         replace_local_vector_data(
             owner, vector, {array, fresh(array, "local_elements"), {}, {}, {}, {}}, success, state);
         auto root = region_root(vector.pack(), success, state);
         local_vectors_.insert(root);
+        if (columns) {
+            local_columns_.emplace(root, element);
+        }
         region_payloads_.emplace(root, owner);
         created = logic_.either(created, success);
         token = logic_.choose(guard, number(root), token);
@@ -392,9 +458,11 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
                                                   const cfg::Function<sem::TypeId>& body) {
     const auto& name = target.qualified_name;
     auto kind = region_kind(target.owner);
-    const bool try_open = kind && name.ends_with(".try_vector");
-    const bool open = try_open || (kind && name.ends_with(".vector"));
-    if (!open && !name.starts_with("core.LocalVector.")) {
+    const bool columns = name.starts_with("core.LocalColumns.") ||
+                         (kind && (name.ends_with(".columns") || name.ends_with(".try_columns")));
+    const bool try_open = kind && name.ends_with(columns ? ".try_columns" : ".try_vector");
+    const bool open = try_open || (kind && name.ends_with(columns ? ".columns" : ".vector"));
+    if (!open && !name.starts_with("core.LocalVector.") && !columns) {
         return std::nullopt;
     }
     enum class Operation {
@@ -406,7 +474,12 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
         Append,
         TryAppend,
         AppendAll,
-        TryAppendAll
+        TryAppendAll,
+        Capacity,
+        Reserve,
+        TryReserve,
+        Truncate,
+        Clear
     };
     using enum Operation;
     static const std::map<std::string_view, Operation> operations{
@@ -419,7 +492,17 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
         {"core.LocalVector.append", Append},
         {"core.LocalVector.try_append", TryAppend},
         {"core.LocalVector.append_all", AppendAll},
-        {"core.LocalVector.try_append_all", TryAppendAll}};
+        {"core.LocalVector.try_append_all", TryAppendAll},
+        {"core.LocalColumns.count", Count},
+        {"core.LocalColumns.capacity", Capacity},
+        {"core.LocalColumns.is_empty", Empty},
+        {"core.LocalColumns.pop", Pop},
+        {"core.LocalColumns.append", Append},
+        {"core.LocalColumns.try_append", TryAppend},
+        {"core.LocalColumns.reserve", Reserve},
+        {"core.LocalColumns.try_reserve", TryReserve},
+        {"core.LocalColumns.truncate", Truncate},
+        {"core.LocalColumns.clear", Clear}};
     auto operation = operations.find(name);
     if (!open && operation == operations.end()) {
         return std::nullopt;
@@ -443,7 +526,7 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
             type = types.record(variants.at(1).payload).fields.at(0).type;
         }
         return open_local_vector(result_type, local_vector_element(type), receiver, *kind,
-                                 integer_term(operand(1)), try_open, state, in.span);
+                                 integer_term(operand(1)), try_open, state, in.span, columns);
     }
     auto element = local_vector_element(native_type(receiver.type));
     auto layout = local_vector_layout(element, in.span);
@@ -464,7 +547,8 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
             continue;
         }
         auto vector = LocalVector::unpack(state.values.at(root));
-        if (this->element_type(vector.data.type) != element_type) {
+        if (this->element_type(vector.data.type) != element_type ||
+            local_columns_.contains(root) != columns) {
             continue;
         }
         auto guard = region_guard(state, present->second, selected);
@@ -474,6 +558,41 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
         value.type = result_type;
         auto empty = region_equal(vector.count, zero);
         switch (operation->second) {
+        case Capacity:
+            value.term = vector.capacity;
+            break;
+        case TryReserve:
+        case Reserve: {
+            auto before = vector.capacity;
+            auto success = reserve_local_columns(owner, vector, element, integer_term(operand(1)),
+                                                 guard, state, in.span);
+            if (operation->second == Reserve) {
+                require(state, logic_.implies(guard, success), "allocation", in.span,
+                        "LocalColumns reserve must have enough space");
+            } else {
+                value.term = success;
+            }
+            auto changed = logic_.both(guard, logic_.negate(region_equal(before, vector.capacity)));
+            if (changed != truth(false)) {
+                auto previous = vector.data;
+                replace_local_vector_data(owner, vector, read(state, previous.targets, in.span),
+                                          changed, state);
+                vector.data = merge_value(changed, vector.data, previous);
+                forget_region_backing(owner, changed, state, in.span);
+            }
+            state.values.at(root) = vector.pack();
+            break;
+        }
+        case Clear:
+        case Truncate: {
+            auto keep = operation->second == Clear ? zero : integer_term(operand(1));
+            require(state, logic_.implies(guard, compare("<=", zero, keep)), "bounds", in.span,
+                    "LocalColumns truncate count must not be negative");
+            auto changed = logic_.both(guard, compare("<", keep, vector.count));
+            vector.count = logic_.choose(changed, keep, vector.count);
+            state.values.at(root) = vector.pack();
+            break;
+        }
         case Count:
             value.term = vector.count;
             break;
@@ -523,8 +642,11 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
             auto count = bulk ? item.count : one;
             auto minimum = region_add(vector.count, count);
             auto valid = region_le(minimum, number(INT64_MAX));
-            auto resized = reserve_local_vector(owner, vector, minimum, layout,
-                                                logic_.both(guard, valid), state, in.span, !bulk);
+            auto resized =
+                columns ? reserve_local_columns(owner, vector, element, minimum,
+                                                logic_.both(guard, valid), state, in.span)
+                        : reserve_local_vector(owner, vector, minimum, layout,
+                                               logic_.both(guard, valid), state, in.span, !bulk);
             auto success = logic_.both(valid, resized);
             const bool trapping = operation->second == Append || operation->second == AppendAll;
             if (trapping) {
@@ -587,4 +709,4 @@ std::optional<Value> Generator::local_vector_call(const sem::Function& target,
     require(state, connected, "region", in.span, "LocalVector must refer to live region storage");
     return result;
 }
-}
+} // namespace yugo::proof

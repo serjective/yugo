@@ -842,12 +842,14 @@ void Collector::run() {
                     auto role = value.kind == NodeKind::String ? name(value.name) : std::string();
                     if (c_.source_modules[source_module(id).value].name != "core") {
                         error(attribute, "E0102", "@columns is reserved for the core module");
-                    } else if (!arguments.empty() && role != "growable" && role != "read" &&
-                               role != "write") {
+                    } else if (!arguments.empty() && role != "growable" && role != "local" &&
+                               role != "read" && role != "write") {
                         error(attribute, "E0102",
-                              "@columns takes nothing, \"growable\", \"read\" or \"write\"");
-                    } else if (role == "growable") {
-                        sem_.types.record(type).growable_columns = true;
+                              "@columns takes nothing, \"growable\", \"local\", \"read\" or "
+                              "\"write\"");
+                    } else if (role == "growable" || role == "local") {
+                        sem_.types.record(type).column_storage =
+                            role == "local" ? sem::ColumnStorage::Local : sem::ColumnStorage::Owned;
                     } else if (role == "read" || role == "write") {
                         sem_.types.record(type).column_view = role == "read" ? 1 : 2;
                     } else {
@@ -1257,8 +1259,8 @@ void Collector::run() {
             for (auto member : c_.ast.children(id)) {
                 if (node(member).kind == NodeKind::Function ||
                     node(member).kind == NodeKind::Deinit) {
-                    // Destructors would make scoped descriptor transfers observable. SubRegion alone
-                    // is noncopyable and its destructor keeps the views live.
+                    // Destructors would make scoped descriptor transfers observable. SubRegion
+                    // alone is noncopyable and its destructor keeps the views live.
                     if (sem_.types.record(found->second).scoped &&
                         node(member).kind == NodeKind::Deinit &&
                         c_.source_modules[source_module(id).value].name != "core") {
@@ -1731,4 +1733,4 @@ void Collector::check_body_impl(sem::FunctionId id) {
               "contain static regions");
     }
 }
-}
+} // namespace yugo::detail

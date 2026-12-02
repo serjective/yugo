@@ -1291,3 +1291,28 @@ public func release_scratch() {
         }
     }
 }
+
+extension RegionHandle {
+    public safe func try_columns<T: Columnar>(capacity: Int = 0) -> Optional<LocalColumns<T>>
+        from self {
+        if capacity < 0 { return .none }
+        let empty = LocalColumnsStorage<T>(starts_: [nil; #field_count(T)], count_: 0,
+                                           capacity_: 0, state_: self.state_)
+        switch self.try_new<LocalColumnsStorage<T>>(consume empty) {
+        case .err(let back):
+            unsafe { _ = builtin.raw_manual<LocalColumnsStorage<T>>(consume back) }
+            return .none
+        case .ok(let storage):
+            unsafe {
+                if !local_columns_reserve<T>(&storage.pointee, capacity) { return .none }
+            }
+            return .some(LocalColumns<T>(storage_: consume storage))
+        }
+    }
+    public safe func columns<T: Columnar>(capacity: Int = 0) -> LocalColumns<T> from self {
+        switch self.try_columns<T>(capacity: capacity) {
+        case .some(let result): return consume result
+        case .none: builtin.trap("local columns allocation failed")
+        }
+    }
+}

@@ -247,7 +247,7 @@ TypeId Generator::element_type(TypeId type) {
         c_.semantics.types.owner(t).kind == cfg::OwnerKind::Storage) {
         return native(c_.semantics.types.owner(t).element);
     }
-    if (auto row = detail::growable_column_element(c_.semantics.types, t)) {
+    if (auto row = detail::owned_column_element(c_.semantics.types, t)) {
         return native(row);
     }
     throw std::logic_error("value has no element type");
@@ -522,7 +522,7 @@ TermId Generator::count(const Value& value) {
         return logic_.app(selector(value.type, 2), logic::Context::integer, {value.term});
     }
     if (c_.semantics.types[type.native].kind == sem::TypeKind::Owner ||
-        detail::growable_column_element(c_.semantics.types, type.native)) {
+        detail::owned_column_element(c_.semantics.types, type.native)) {
         return storage_field(value, 2).term;
     }
     auto count = c_.semantics.types.array(type.native).count;
@@ -700,7 +700,7 @@ bool Generator::has_invariants(sem::TypeId type, unsigned depth) {
     has_invariants_[type.value] = result;
     const auto& t = types[type];
     if (!result) {
-        if (auto row = detail::growable_column_element(types, type)) {
+        if (auto row = detail::owned_column_element(types, type)) {
             return has_invariants_[type.value] = has_invariants(row, depth + 1);
         }
         switch (t.kind) {
@@ -915,7 +915,7 @@ Value Generator::field(const Value& value, uint32_t index, SourceSpan span) {
         return value.components[index];
     }
     auto t = native_type(value.type);
-    if (detail::growable_column_element(c_.semantics.types, t)) {
+    if (detail::owned_column_element(c_.semantics.types, t)) {
         const auto& name = c_.semantics.types.record(t).fields.at(index).name;
         if (name == "count_" || name == "capacity_") {
             auto part = storage_field(value, name == "count_" ? 2 : 3);
@@ -951,7 +951,7 @@ Value Generator::construct(TypeId type, const std::vector<Value>& values, uint32
     if (region_kind(t) || local_vector_element(t)) {
         unsupported(span, "raw construction of a region has no verification model");
     }
-    if (detail::growable_column_element(c_.semantics.types, t)) {
+    if (detail::owned_column_element(c_.semantics.types, t)) {
         unsupported(span, "raw construction of growable columns has no verification model");
     }
     if (std::any_of(values.begin(), values.end(),
@@ -1020,6 +1020,12 @@ Value Generator::column(const Value& rows, uint32_t index) {
             {}};
 }
 Value Generator::index(const Value& value, TermId selected, State& state, SourceSpan span) {
+    if (local_vector_element(native_type(value.type))) {
+        auto vector = observe_local_vector(value, state, span);
+        vector.data.count = vector.count;
+        vector.data.offset = number(0);
+        return index(vector.data, selected, state, span);
+    }
     check_region_targets(value.targets, state, span);
     require(state,
             logic_.both(compare("<=", number(0), selected), compare("<", selected, count(value))),
@@ -1046,7 +1052,7 @@ Value Generator::index(const Value& value, TermId selected, State& state, Source
                           logic_.sort("(Array Int " + logic_.sorts[sort(element).value] + ")"),
                           {value.term});
         offset = logic_.app(selector(value.type, 1), logic::Context::integer, {value.term});
-    } else if (detail::growable_column_element(c_.semantics.types, native_type(value.type))) {
+    } else if (detail::owned_column_element(c_.semantics.types, native_type(value.type))) {
         data = storage_field(value, 0).term;
     }
     return {element, logic_.app("select", sort(element), {data, op("+", offset, selected)}),
@@ -1071,7 +1077,7 @@ Value Generator::snapshot(const Value& value, State& state, SourceSpan span) {
     } else if (p_.types[value.type.value].kind == TypeKind::Sequence) {
         return value;
     } else if (c_.semantics.types[native_type(value.type)].kind == sem::TypeKind::Owner ||
-               detail::growable_column_element(c_.semantics.types, native_type(value.type))) {
+               detail::owned_column_element(c_.semantics.types, native_type(value.type))) {
         data = storage_field(value, 0).term;
         offset = storage_field(value, 1).term;
     }
@@ -1547,7 +1553,7 @@ bool Generator::observable_drop(sem::TypeId type, unsigned depth) {
     observable_[type.value] = true; // a cycle is conservatively observable
     bool result = true;
     const auto& t = types[type];
-    if (auto row = detail::growable_column_element(types, type)) {
+    if (auto row = detail::owned_column_element(types, type)) {
         // As with Storage, allocator callbacks are abstract. Row destruction is separate.
         result = observable_drop(row, depth + 1);
     } else if (auto element = local_vector_element(type)) {
@@ -1594,7 +1600,7 @@ TermId Generator::drop_condition(const Value& value, sem::TypeId type, SourceSpa
     const auto& t = types[type];
     if (value.term &&
         ((t.kind == sem::TypeKind::Owner && types.owner(type).kind == cfg::OwnerKind::Storage) ||
-         detail::growable_column_element(types, type))) {
+         detail::owned_column_element(types, type))) {
         return logic_.equal(count(value), number(0));
     }
     if ((t.kind == sem::TypeKind::Record || t.kind == sem::TypeKind::Tuple) && value.term &&
@@ -1667,7 +1673,7 @@ void Generator::drop(State& state, uint32_t local, const Value& value, sem::Type
 }
 TypeId Generator::storage_model(TypeId type) {
     auto& types = c_.semantics.types;
-    if (auto row = detail::growable_column_element(types, native_type(type))) {
+    if (auto row = detail::owned_column_element(types, native_type(type))) {
         return native(types.owner(cfg::OwnerKind::Storage, row));
     }
     return type;
