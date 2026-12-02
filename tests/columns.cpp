@@ -1823,3 +1823,156 @@ func main() -> Int {
 }
 )");
 }
+
+TEST_CASE("growable columns preserve over-alignment across construction and growth",
+          "[columns][alignment]") {
+    for (const auto alignment : {128, 256}) {
+        auto source = std::string(R"yugo(
+import core
+import raw
+@align(ALIGNMENT) struct Edirne: ZeroValid { var value: Int = 67 }
+struct KotorRow: core.Columnar, ZeroValid {
+    var tag: u8
+    var wide: Edirne
+    var tail: Int
+}
+func kotor_check(_ rows: borrowing core.Columns<KotorRow>) {
+    let view = rows.columns()
+    for i in 0..<rows.count() {
+        assert(rows[i].wide.value == view.wide[i].value)
+        unsafe { assert(raw.address(&view.wide[i]) % UInt(#alignment_of(Edirne)) == 0) }
+    }
+}
+func main() -> Int {
+    for capacity in [0, 1, 3] {
+        var rows = core.columns<KotorRow>(capacity: capacity)
+        assert(rows.is_empty() && rows.columns().wide.count == 0)
+        for i in 0..<67 {
+            rows.append(KotorRow(tag: u8(i), wide: Edirne(value: i + 67), tail: i))
+            kotor_check(rows)
+        }
+        rows.reserve(200)
+        for row in inout rows { row.wide.value += 1 }
+        kotor_check(rows)
+        for i in 0..<67 {
+            assert(rows[i].tag == u8(i) && rows[i].wide.value == i + 68 && rows[i].tail == i)
+        }
+        rows[0] = KotorRow(tag: 7, wide: Edirne(value: 60), tail: 67)
+        let view = rows.mutable_columns()
+        view.wide[0].value += 7
+        assert(rows[0].wide.value == 67)
+        guard let last = rows.pop() else { return 1 }
+        assert(last.wide.value == 134)
+        rows.truncate(1)
+        rows.clear()
+        rows.append(KotorRow(tag: 7, wide: Edirne(value: 67), tail: 60))
+        kotor_check(rows)
+        assert(rows[0].wide.value == 67)
+    }
+    for count in [0, 1, 3] {
+        var zeroed = core.columns_zeroed<KotorRow>(count: count)
+        kotor_check(zeroed)
+        for row in borrow zeroed {
+            assert(row.tag == 0 && row.wide.value == 0 && row.tail == 0)
+        }
+        zeroed.append(KotorRow(tag: 7, wide: Edirne(value: 67), tail: 60))
+        kotor_check(zeroed)
+        assert(zeroed[count].wide.value == 67)
+    }
+    let row = KotorRow(tag: 7, wide: Edirne(value: 67), tail: 60)
+    var repeated = core.columns_repeating(row, count: 3)
+    assert(core.try_resize_columns(&repeated, count: 67, fill: row))
+    kotor_check(repeated)
+    assert(repeated[66].wide.value == 67)
+    var listed = core.columns_from([row, row, row])
+    listed.reserve(9)
+    kotor_check(listed)
+    let allocator = core.allocator()
+    for capacity in [-1, Int.max_value, Int.max_value / #stride_of(Edirne)] {
+        if case .some(_) = core.try_columns<KotorRow>(capacity: capacity, allocator: allocator) {
+            return 2
+        }
+        if case .some(_) = core.try_columns_zeroed<KotorRow>(count: capacity, allocator: allocator) {
+            return 3
+        }
+    }
+    return listed[2].wide.value
+}
+)yugo");
+        source.replace(source.find("ALIGNMENT"), std::string_view("ALIGNMENT").size(),
+                       std::to_string(alignment));
+        CAPTURE(alignment);
+        concurrency_test::execute(source);
+    }
+}
+
+TEST_CASE("over-aligned column fields move and destroy exactly once", "[columns][alignment]") {
+    concurrency_test::execute(R"yugo(
+import core
+@align(256) noncopyable struct EdirneLamp {
+    let value: Int
+    deinit { print(self.value) }
+}
+struct KotorRow: core.Columnar { var tag: u8; var lamp: EdirneLamp; var tail: Int }
+func kotor_row(_ value: Int) -> KotorRow {
+    return KotorRow(tag: 7, lamp: EdirneLamp(value: value), tail: value)
+}
+func main() -> Int {
+    var rows = core.columns<KotorRow>(capacity: 0)
+    rows.append(kotor_row(1))
+    rows.append(kotor_row(2))
+    rows.append(kotor_row(3))
+    rows.reserve(67)
+    rows[0] = kotor_row(4)
+    guard let last = rows.pop() else { return 1 }
+    assert(last.lamp.value == 3 && last.tail == 3)
+    drop(last)
+    rows.truncate(1)
+    rows.clear()
+    rows.append(kotor_row(67))
+    return rows[0].lamp.value
+}
+)yugo",
+                              {.output = "1\n3\n2\n4\n67\n"});
+}
+
+TEST_CASE("over-aligned columns preserve owned rows after allocation failure",
+          "[columns][alignment]") {
+    concurrency_test::execute(R"yugo(
+import core
+@align(256) noncopyable struct EdirneLamp {
+    let value: Int
+    deinit { print(self.value) }
+}
+struct KotorRow: core.Columnar { var tag: u8; var lamp: EdirneLamp; var tail: Int }
+func kotor_row(_ value: Int) -> KotorRow {
+    return KotorRow(tag: 7, lamp: EdirneLamp(value: value), tail: value)
+}
+func main() -> Int {
+    let arena = core.arena(capacity: 3072)
+    let allocator = core.arena_allocator(arena)
+    guard case .some(var rows) = core.try_columns<KotorRow>(capacity: 1, allocator: allocator)
+    else { return 1 }
+    rows.append(kotor_row(60))
+    assert(!rows.try_reserve(Int.max_value))
+    assert(!rows.try_reserve(67))
+    assert(rows.count() == 1 && rows.capacity() == 1 && rows[0].lamp.value == 60)
+    for i in 1..<67 {
+        let capacity = rows.capacity()
+        switch rows.try_append(kotor_row(7)) {
+        case .ok(_):
+            assert(rows.count() == i + 1)
+        case .err(let back):
+            assert(back.lamp.value == 7 && back.tail == 7)
+            assert(rows.count() == i && rows.capacity() == capacity)
+            assert(rows[0].lamp.value == 60 && rows[0].tail == 60)
+            drop(back)
+            rows.clear()
+            return 67
+        }
+    }
+    return 2
+}
+)yugo",
+                              {.output = "7\n7\n60\n"});
+}

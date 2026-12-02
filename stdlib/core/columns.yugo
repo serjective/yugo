@@ -58,17 +58,19 @@ public func fixed_columns_repeating<T: Columnar & Copyable, const N: Int>(_ row:
     return FixedColumns<T, N>(rows_: [row; N])
 }
 
-// 64 bytes at 64-byte alignment. A Columns allocation is a whole number of these, and every
-// column starts at one, so each column starts on its own cache line.
+// One block has size and alignment max(64, #alignment_of(T)). Every column
+// starts at a block boundary, preserving both cache-line and field alignment.
 @align(64)
-struct ColumnBlock {
+struct ColumnBlock<T: Columnar> {
     var bytes: [u8; 64]
+    // Carry the row's strongest field alignment without storing an initialized row.
+    var alignment_: [T; 0]
 }
 
 // Field access borrows the whole collection so no reference can outlive a growth.
 @columns("growable")
 public struct Columns<T: Columnar> {
-    var blocks_: Buffer<Uninit<ColumnBlock>>
+    var blocks_: Buffer<Uninit<ColumnBlock<T>>>
     var starts_: [*mut u8; #field_count(T)]
     var count_: Int
     var capacity_: Int
@@ -103,12 +105,12 @@ public struct Columns<T: Columnar> {
             return false
         }
         let allocator = self.blocks_.allocator()
-        switch try_collection_slots<ColumnBlock>(blocks, allocator) {
+        switch try_collection_slots<ColumnBlock<T>>(blocks, allocator) {
         case .none:
             return false
         case .some(var fresh):
             unsafe {
-                let starts = column_starts<T>(columns_base(&fresh), capacity)
+                let starts = column_starts<T>(columns_base<T>(&fresh), capacity)
                 const for k in 0..<#field_count(T) {
                     builtin.raw_move_bytes(starts[k], builtin.raw_as_const<u8>(self.starts_[k]),
                                            self.count_ * #stride_of(#field_type(T, k)))
@@ -219,17 +221,19 @@ unsafe extension Columns: Sync where T: Sync {}
 unsafe func column_starts<T: Columnar>(_ base: *mut u8, _ capacity: Int) -> [*mut u8; #field_count(T)] {
     var starts: [*mut u8; #field_count(T)] = [base; #field_count(T)]
     const for k in 1..<#field_count(T) {
-        starts[k] = next_column<#field_type(T, k - 1)>(starts[k - 1], capacity)
+        starts[k] = next_column<T, #field_type(T, k - 1)>(starts[k - 1], capacity)
     }
     return starts
 }
 @inline(.always)
-func column_size<F>(_ capacity: Int) -> Int {
-    return (capacity &* #stride_of(F) &+ 63) / 64 * 64
+func column_size<T: Columnar, F>(_ capacity: Int) -> Int {
+    const alignment = #alignment_of(ColumnBlock<T>)
+    const padding = alignment - 1
+    return (capacity &* #stride_of(F) &+ padding) / alignment * alignment
 }
 @inline(.always)
-unsafe func next_column<F>(_ column: *mut u8, _ capacity: Int) -> *mut u8 {
-    return builtin.raw_offset<u8>(column, column_size<F>(capacity))
+unsafe func next_column<T: Columnar, F>(_ column: *mut u8, _ capacity: Int) -> *mut u8 {
+    return builtin.raw_offset<u8>(column, column_size<T, F>(capacity))
 }
 @inline(.always)
 unsafe func column_cell<F>(_ column: *mut u8, _ index: Int) -> *mut F {
@@ -238,22 +242,24 @@ unsafe func column_cell<F>(_ column: *mut u8, _ index: Int) -> *mut F {
 // Allocate at least one block so even empty columns have an address.
 func column_blocks<T: Columnar>(_ capacity: Int) -> Optional<Int> {
     if capacity < 0 { return .none }
+    const alignment = #alignment_of(ColumnBlock<T>)
+    const padding = alignment - 1
     var bytes = 0
     const for k in 0..<#field_count(T) {
         guard case .some(let column) = checked_multiply(capacity, #stride_of(#field_type(T, k)))
         else {
             return .none
         }
-        guard case .some(let rounded) = checked_add(column, 63),
+        guard case .some(let rounded) = checked_add(column, padding),
               case .some(let total) = checked_add(bytes, rounded) else {
             return .none
         }
-        bytes = total / 64 * 64
+        bytes = total / alignment * alignment
     }
-    return .some(max(1, bytes / 64))
+    return .some(max(1, bytes / alignment))
 }
-unsafe func columns_base(_ blocks: inout Buffer<Uninit<ColumnBlock>>) -> *mut u8 {
-    return builtin.raw_cast<ColumnBlock, u8>(collection_write_slot<ColumnBlock>(&blocks, 0))
+unsafe func columns_base<T: Columnar>(_ blocks: inout Buffer<Uninit<ColumnBlock<T>>>) -> *mut u8 {
+    return builtin.raw_cast<ColumnBlock<T>, u8>(collection_write_slot<ColumnBlock<T>>(&blocks, 0))
 }
 @inline(.always)
 unsafe func column_element<T: Columnar, F>(_ c: borrowing Columns<T>, _ field: Int, _ index: Int) -> *mut F {
@@ -264,12 +270,12 @@ public func try_columns<T: Columnar>(capacity: Int, allocator: borrowing Allocat
     guard case .some(let blocks) = column_blocks<T>(capacity) else {
         return .none
     }
-    switch try_collection_slots<ColumnBlock>(blocks, allocator) {
+    switch try_collection_slots<ColumnBlock<T>>(blocks, allocator) {
     case .none:
         return .none
     case .some(var slots):
         unsafe {
-            let base = columns_base(&slots)
+            let base = columns_base<T>(&slots)
             return .some(Columns<T>(blocks_: consume slots, starts_: column_starts<T>(base, capacity),
                                     count_: 0,
                                     capacity_: capacity))
@@ -280,11 +286,11 @@ public func try_columns<T: Columnar>(capacity: Int, allocator: borrowing Allocat
 // initializes each separate column without constructing or copying row values.
 public func try_columns_zeroed<T: Columnar & ZeroValid>(count: Int, allocator: borrowing Allocator) -> Optional<Columns<T>> {
     guard case .some(let blocks) = column_blocks<T>(count) else { return .none }
-    switch try_buffer_zeroed<Uninit<ColumnBlock>>(count: blocks, allocator: allocator) {
+    switch try_buffer_zeroed<Uninit<ColumnBlock<T>>>(count: blocks, allocator: allocator) {
         case .none: return .none
         case .some(var slots):
             unsafe {
-                let base = columns_base(&slots)
+                let base = columns_base<T>(&slots)
                 return .some(Columns<T>(blocks_: consume slots, starts_: column_starts<T>(base, count),
                                         count_: count, capacity_: count))
             }
