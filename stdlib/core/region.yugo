@@ -86,6 +86,9 @@ public noncopyable struct Region {
             return LocalVector<T>(storage_: consume storage)
         }
     }
+    public safe func map<K: Hashable, V: ?Storable>(capacity: Int = 0) -> LocalMap<K, V> from self {
+        return self.handle().map<K, V>(capacity: capacity)
+    }
     public safe func sub_region() -> SubRegion from self {
         unsafe {
             let anchor = builtin.raw_anchored_ref<u8, Region>(
@@ -723,6 +726,7 @@ public scoped struct RegionHandle {
                 hashes: nil,
                 controls: nil,
                 size: 0,
+                deleted: 0,
                 buckets: 0,
                 seed: seed,
                 state: self.state_

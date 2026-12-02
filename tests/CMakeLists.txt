@@ -49,6 +49,7 @@ add_executable(yugo_tests globals.cpp char.cpp text.cpp runtime_io.cpp ../runtim
 target_sources(yugo_tests PRIVATE ranges.cpp field_defaults.cpp iteration_ergonomics.cpp literals.cpp system.cpp target.cpp gpu_frontend.cpp gpu_simulator.cpp gpu_metal.cpp gpu_device.cpp gpu_probe.cpp gpu_uniformity.cpp gpu_batches.cpp gpu_tile.cpp gpu_export.cpp float_math.cpp float16.cpp vectors.cpp extended_collections.cpp protocols.cpp associated.cpp dynamic_protocols.cpp closures.cpp closure_ergonomics.cpp effects.cpp verification.cpp verification_models.cpp verification_runs.cpp verification_text.cpp verification_bits.cpp array_repeat.cpp size_arithmetic.cpp gpu_group_programs.cpp metaprogramming.cpp)
 target_sources(yugo_tests PRIVATE embedding.cpp never_results.cpp view_iterators.cpp)
 target_sources(yugo_tests PRIVATE tail_calls.cpp borrow_retention.cpp borrow_dispatch.cpp)
+target_sources(yugo_tests PRIVATE local_map.cpp)
 target_sources(yugo_tests PRIVATE dependencies.cpp cmake_depfile.cpp)
 if(CMAKE_GENERATOR MATCHES "Ninja")
     set(YUGO_TEST_NINJA_PROGRAM "${CMAKE_MAKE_PROGRAM}")

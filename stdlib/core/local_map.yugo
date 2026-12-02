@@ -1,7 +1,8 @@
 import builtin
 
 // Growth moves entries into a new region table; old storage remains region-owned.
-// Entries are never removed, so controls need no tombstone state.
+// Only full controls own entries. Deleted controls preserve probe chains; cleanup
+// rehashes in place so erase/insert churn does not consume more region storage.
 @needs_drop(K, V)
 noncopyable struct LocalMapStorage<K: Hashable, V: ?Storable> {
     var keys: *mut K
@@ -9,6 +10,7 @@ noncopyable struct LocalMapStorage<K: Hashable, V: ?Storable> {
     var hashes: *mut UInt
     var controls: *mut u8
     var size: Int
+    var deleted: Int
     var buckets: Int
     var seed: HashSeed
     var state: *mut RegionState
@@ -41,24 +43,30 @@ public scoped struct LocalMap<K: Hashable, V: ?Storable> {
     public safe func contains(_ key: borrowing K) -> Bool {
         unsafe {
             let storage: *mut LocalMapStorage<K, V> = &self.storage_.pointee
-            return local_map_find<K, V>(storage, key, hash_value(key, seed: storage.pointee.seed)) >= 0
+            return local_map_find<K,
+                V>(storage, key, hash_value(key, seed: storage.pointee.seed)) >= 0
         }
     }
     public safe func get(_ key: borrowing K) -> Optional<Ref<V>> from self {
         unsafe {
             let storage: *mut LocalMapStorage<K, V> = &self.storage_.pointee
-            let index = local_map_find<K, V>(storage, key, hash_value(key, seed: storage.pointee.seed))
+            let index = local_map_find<K,
+                V>(storage, key, hash_value(key, seed: storage.pointee.seed))
             if index < 0 {
                 return .none
             }
             let value = local_element<V>(storage.pointee.values, index)
-            return .some(builtin.raw_anchored_ref<V, LocalMap<K, V>>(builtin.raw_as_const<V>(value), self))
+            return .some(
+                builtin.raw_anchored_ref<V, LocalMap<K,
+                    V>>(builtin.raw_as_const<V>(value), self)
+            )
         }
     }
     public safe mutating func get_mut(_ key: borrowing K) -> Optional<MutRef<V>> from self {
         unsafe {
             let storage: *mut LocalMapStorage<K, V> = &self.storage_.pointee
-            let index = local_map_find<K, V>(storage, key, hash_value(key, seed: storage.pointee.seed))
+            let index = local_map_find<K,
+                V>(storage, key, hash_value(key, seed: storage.pointee.seed))
             if index < 0 {
                 return .none
             }
@@ -75,15 +83,40 @@ public scoped struct LocalMap<K: Hashable, V: ?Storable> {
                 return .none
             }
             let value = local_element<V>(storage.pointee.values, index)
-            return .some(builtin.raw_anchored_ref<V, LocalMap<K, V>>(builtin.raw_as_const<V>(value), self))
+            return .some(
+                builtin.raw_anchored_ref<V, LocalMap<K,
+                    V>>(builtin.raw_as_const<V>(value), self)
+            )
         }
     }
     public safe func contains_matching<Q: ?Owned & KeyEquivalent>(_ query: borrowing Q) -> Bool
-        where Q.Key == K {
+    where Q.Key == K {
         unsafe {
             let storage: *mut LocalMapStorage<K, V> = &self.storage_.pointee
             return local_map_find_matching<K, V, Q>(storage, query) >= 0
         }
+    }
+    public safe mutating func remove(_ key: borrowing K) -> Optional<(K, V)> from self {
+        unsafe {
+            let storage: *mut LocalMapStorage<K, V> = &self.storage_.pointee
+            let index = local_map_find<K,
+                V>(storage, key, hash_value(key, seed: storage.pointee.seed))
+            if index < 0 {
+                return .none
+            }
+            local_map_vacate<K, V>(storage, index)
+            let removed_key = builtin.raw_take<K>(local_element<K>(storage.pointee.keys, index))
+            let removed_value = builtin.raw_anchored_take<V, LocalMap<K,
+                V>>(local_element<V>(storage.pointee.values, index), &self)
+            return .some((consume removed_key, consume removed_value))
+        }
+    }
+    @inline(.always)
+    public safe func entries() -> LocalMapEntries<K, V> from self {
+        return LocalMapEntries<K, V>(source_: borrow self, cursor_: 0)
+    }
+    public safe func next_entry(_ cursor: inout Int) -> Optional<LocalMapEntry<K, V>> from self {
+        return local_map_next_entry<K, V>(borrow self, &cursor)
     }
     public safe mutating func try_insert(_ key: K, _ value: V) -> Result<(), (K, V)> from value {
         unsafe {
@@ -102,9 +135,22 @@ public scoped struct LocalMap<K: Hashable, V: ?Storable> {
             if size >= buckets - buckets / 4 && !local_map_grow<K, V>(storage, size + 1) {
                 return .err((consume key, consume value))
             }
+            // Keep at least one eighth of the buckets empty without rebuilding
+            // after every erase near capacity. Each cleanup amortizes over at
+            // least buckets / 8 deletions and never allocates a second table.
+            if storage.pointee.deleted >= storage.pointee.buckets / 8 && size +
+                storage.pointee.deleted >= storage.pointee.buckets - storage.pointee.buckets / 4 {
+                local_map_compact<K, V>(storage)
+            }
             let index = local_map_claim<K, V>(storage, hash)
-            builtin.raw_initialize<K>(local_element<K>(storage.pointee.keys, index), consume key)
-            builtin.raw_initialize<V>(local_element<V>(storage.pointee.values, index), consume value)
+            builtin.raw_initialize<K>(
+                local_element<K>(storage.pointee.keys, index),
+                consume key
+            )
+            builtin.raw_initialize<V>(
+                local_element<V>(storage.pointee.values, index),
+                consume value
+            )
             return .ok(())
         }
     }
@@ -119,6 +165,112 @@ public scoped struct LocalMap<K: Hashable, V: ?Storable> {
     }
 }
 
+public scoped struct LocalMapEntry<K: Hashable, V: ?Storable> {
+    private let source_: Ref<LocalMap<K, V>>
+    private let index_: Int
+    @inline(.always)
+    public safe func key() -> Ref<K> from self {
+        unsafe {
+            let storage: *mut LocalMapStorage<K, V> = &self.source_.pointee.storage_.pointee
+            return builtin.raw_anchored_ref<K,
+                Self>(
+                    builtin.raw_as_const<K>(local_element<K>(storage.pointee.keys, self.index_)),
+                    self
+                )
+        }
+    }
+    @inline(.always)
+    public safe func value() -> Ref<V> from self {
+        unsafe {
+            let storage: *mut LocalMapStorage<K, V> = &self.source_.pointee.storage_.pointee
+            return builtin.raw_anchored_ref<V,
+                Self>(
+                    builtin.raw_as_const<V>(
+                        local_element<V>(storage.pointee.values, self.index_)
+                    ),
+                    self
+                )
+        }
+    }
+}
+
+// A lending iterator keeps the map and its payloads borrowed. Finish using each
+// returned entry before advancing or dropping its iterator.
+public scoped struct LocalMapEntries<K: Hashable, V: ?Storable>: Iterator {
+    public typealias Element = LocalMapEntry<K, V>
+    private let source_: Ref<LocalMap<K, V>>
+    private var cursor_: Int
+    @inline(.always)
+    public mutating func next() -> Optional<LocalMapEntry<K, V>> from self {
+        return local_map_next_entry<K, V>(self.source_, &self.cursor_)
+    }
+}
+
+@inline(.always)
+func local_map_next_entry<K: Hashable, V: ?Storable>(
+    _ source: Ref<LocalMap<K, V>>,
+    _ cursor: inout Int
+) -> Optional<LocalMapEntry<K, V>> from source {
+    if cursor < 0 {
+        return .none
+    }
+    unsafe {
+        let storage: *mut LocalMapStorage<K, V> = &source.pointee.storage_.pointee
+        while cursor < storage.pointee.buckets {
+            let index = cursor
+            cursor += 1
+            if builtin.raw_offset<u8>(storage.pointee.controls, index).pointee < hash_empty {
+                return .some(LocalMapEntry<K, V>(source_: source, index_: index))
+            }
+        }
+    }
+    return .none
+}
+
+@inline(.always)
+unsafe func local_map_set_control<K: Hashable, V: ?Storable>(
+    _ storage: *mut LocalMapStorage<K, V>,
+    _ index: Int,
+    _ value: u8
+) {
+    builtin.raw_offset<u8>(storage.pointee.controls, index).pointee = value
+    var copy = index
+    while copy < 16 {
+        builtin.raw_offset<u8>(storage.pointee.controls, storage.pointee.buckets +
+                copy).pointee = value
+        copy += storage.pointee.buckets
+    }
+}
+
+unsafe func local_map_vacate<K: Hashable, V: ?Storable>(
+    _ storage: *mut LocalMapStorage<K, V>,
+    _ index: Int
+) {
+    storage.pointee.size -= 1
+    let buckets = storage.pointee.buckets
+    // As in HashMap, an EMPTY is safe only if every group across this slot
+    // already contains an EMPTY. Small tables fit in one probe group.
+    if buckets > 16 {
+        let controls = builtin.raw_read_span<u8>(
+            builtin.raw_as_const<u8>(storage.pointee.controls),
+            buckets + 16
+        )
+        let after = builtin.byte_group(controls, index, hash_empty)
+        let before = builtin.byte_group(
+            controls,
+            (index + buckets - 16) & (buckets - 1),
+            hash_empty
+        )
+        if after == 0 || before == 0 || (leading_zeros(before) - 3) / 4 + trailing_zeros(after) /
+            4 >= 16 {
+            local_map_set_control<K, V>(storage, index, hash_deleted)
+            storage.pointee.deleted += 1
+            return
+        }
+    }
+    local_map_set_control<K, V>(storage, index, hash_empty)
+}
+
 unsafe func local_map_find<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
     _ key: borrowing K,
@@ -129,7 +281,10 @@ unsafe func local_map_find<K: Hashable, V: ?Storable>(
         return -1
     }
     let mask = buckets - 1
-    let controls = builtin.raw_read_span<u8>(builtin.raw_as_const<u8>(storage.pointee.controls), buckets + 16)
+    let controls = builtin.raw_read_span<u8>(
+        builtin.raw_as_const<u8>(storage.pointee.controls),
+        buckets + 16
+    )
     let tag = hash_tag(hash)
     var position = Int(hash & UInt(mask))
     for probe in 0..<(buckets + 15) / 16 {
@@ -148,10 +303,9 @@ unsafe func local_map_find<K: Hashable, V: ?Storable>(
     }
     return -1
 }
-unsafe func local_map_find_matching<K: Hashable, V: ?Storable, Q: ?Owned & KeyEquivalent>(
-    _ storage: *mut LocalMapStorage<K, V>,
-    _ query: borrowing Q
-) -> Int where Q.Key == K {
+unsafe func local_map_find_matching<K: Hashable, V: ?Storable,
+    Q: ?Owned & KeyEquivalent>(_ storage: *mut LocalMapStorage<K, V>, _ query: borrowing Q)
+    -> Int where Q.Key == K {
     let buckets = storage.pointee.buckets
     if buckets == 0 {
         return -1
@@ -160,7 +314,10 @@ unsafe func local_map_find_matching<K: Hashable, V: ?Storable, Q: ?Owned & KeyEq
     query.hash_into(&state)
     let hash = state.finish()
     let mask = buckets - 1
-    let controls = builtin.raw_read_span<u8>(builtin.raw_as_const<u8>(storage.pointee.controls), buckets + 16)
+    let controls = builtin.raw_read_span<u8>(
+        builtin.raw_as_const<u8>(storage.pointee.controls),
+        buckets + 16
+    )
     let tag = hash_tag(hash)
     var position = Int(hash & UInt(mask))
     for probe in 0..<(buckets + 15) / 16 {
@@ -179,33 +336,128 @@ unsafe func local_map_find_matching<K: Hashable, V: ?Storable, Q: ?Owned & KeyEq
     }
     return -1
 }
-unsafe func local_map_claim<K: Hashable, V: ?Storable>(
+unsafe func local_map_free_index<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
     _ hash: UInt
 ) -> Int {
     let buckets = storage.pointee.buckets
     let mask = buckets - 1
-    let controls = builtin.raw_read_span<u8>(builtin.raw_as_const<u8>(storage.pointee.controls), buckets + 16)
-    let tag = hash_tag(hash)
+    let controls = builtin.raw_read_span<u8>(
+        builtin.raw_as_const<u8>(storage.pointee.controls),
+        buckets + 16
+    )
     var position = Int(hash & UInt(mask))
     for probe in 0..<(buckets + 15) / 16 {
         let free = builtin.byte_group_high(controls, position)
         if free != 0 {
-            let index = (position + trailing_zeros(free) / 4) & mask
-            local_element<UInt>(storage.pointee.hashes, index).pointee = hash
-            builtin.raw_offset<u8>(storage.pointee.controls, index).pointee = tag
-            var copy = index
-            while copy < 16 {
-                builtin.raw_offset<u8>(storage.pointee.controls, buckets + copy).pointee = tag
-                copy += buckets
-            }
-            storage.pointee.size = storage.pointee.size + 1
-            return index
+            return (position + trailing_zeros(free) / 4) & mask
         }
         position = (position + 16 * (probe + 1)) & mask
     }
     builtin.trap("hash table has no free slot")
 }
+@inline(.always)
+unsafe func local_map_claim<K: Hashable, V: ?Storable>(
+    _ storage: *mut LocalMapStorage<K, V>,
+    _ hash: UInt
+) -> Int {
+    let index = local_map_free_index<K, V>(storage, hash)
+    if builtin.raw_offset<u8>(storage.pointee.controls, index).pointee == hash_deleted {
+        storage.pointee.deleted -= 1
+    }
+    local_element<UInt>(storage.pointee.hashes, index).pointee = hash
+    local_map_set_control<K, V>(storage, index, hash_tag(hash))
+    storage.pointee.size += 1
+    return index
+}
+
+// Swap representations without reading padding as initialized scalar values.
+// The bounded scratch buffer also preserves scoped and move-only payloads: no
+// constructor, destructor, allocation or user hash function runs during cleanup.
+unsafe func local_map_swap_slots<T: ?Storable>(_ first: *mut T, _ second: *mut T) {
+    var scratch: [u8; 64] = [0; 64]
+    let temporary = builtin.raw_cast<[u8; 64], u8>(&scratch)
+    let left = builtin.raw_cast<T, u8>(first)
+    let right = builtin.raw_cast<T, u8>(second)
+    let stride = builtin.raw_stride<T>()
+    var offset = 0
+    while offset < stride {
+        let count = if stride - offset < 64 { stride - offset } else { 64 }
+        let a = builtin.raw_offset<u8>(left, offset)
+        let b = builtin.raw_offset<u8>(right, offset)
+        builtin.raw_copy_bytes(temporary, builtin.raw_as_const<u8>(a), count)
+        builtin.raw_copy_bytes(a, builtin.raw_as_const<u8>(b), count)
+        builtin.raw_copy_bytes(b, builtin.raw_as_const<u8>(temporary), count)
+        offset += count
+    }
+}
+
+unsafe func local_map_compact<K: Hashable, V: ?Storable>(_ storage: *mut LocalMapStorage<K, V>) {
+    let buckets = storage.pointee.buckets
+    // During cleanup DELETED means an unplaced live entry; EMPTY owns nothing.
+    // Each inner step places one entry permanently, so even collision chains
+    // finish after at most size steps in total.
+    for index in 0..<buckets {
+        let control = builtin.raw_offset<u8>(storage.pointee.controls, index).pointee
+        local_map_set_control<K, V>(
+            storage,
+            index,
+            if control < hash_empty { hash_deleted } else { hash_empty }
+        )
+    }
+    for index in 0..<buckets {
+        while builtin.raw_offset<u8>(storage.pointee.controls, index).pointee == hash_deleted {
+            let hash = local_element<UInt>(storage.pointee.hashes, index).pointee
+            let target = local_map_free_index<K, V>(storage, hash)
+            let control = builtin.raw_offset<u8>(storage.pointee.controls, target).pointee
+            local_map_set_control<K, V>(storage, target, hash_tag(hash))
+            if target != index {
+                if control == hash_empty {
+                    builtin.raw_copy_bytes(
+                        builtin.raw_cast<K,
+                            u8>(local_element<K>(storage.pointee.keys, target)),
+                        builtin.raw_cast_const<K,
+                            u8>(
+                                builtin.raw_as_const<K>(
+                                    local_element<K>(storage.pointee.keys, index)
+                                )
+                            ),
+                        builtin.raw_stride<K>()
+                    )
+                    builtin.raw_copy_bytes(
+                        builtin.raw_cast<V,
+                            u8>(local_element<V>(storage.pointee.values, target)),
+                        builtin.raw_cast_const<V,
+                            u8>(
+                                builtin.raw_as_const<V>(
+                                    local_element<V>(storage.pointee.values, index)
+                                )
+                            ),
+                        builtin.raw_stride<V>()
+                    )
+                    local_element<UInt>(storage.pointee.hashes, target).pointee = hash
+                    local_map_set_control<K, V>(storage, index, hash_empty)
+                } else {
+                    local_map_swap_slots<K>(
+                        local_element<K>(storage.pointee.keys, index),
+                        local_element<K>(storage.pointee.keys, target)
+                    )
+                    local_map_swap_slots<V>(
+                        local_element<V>(storage.pointee.values, index),
+                        local_element<V>(storage.pointee.values, target)
+                    )
+                    local_element<UInt>(storage.pointee.hashes, index).pointee = local_element<UInt>(
+                        storage.pointee.hashes,
+                        target
+                    ).pointee
+                    local_element<UInt>(storage.pointee.hashes, target).pointee = hash
+                }
+            }
+        }
+    }
+    storage.pointee.deleted = 0
+}
+
 unsafe func local_map_grow<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
     _ minimum: Int
@@ -219,13 +471,22 @@ unsafe func local_map_grow<K: Hashable, V: ?Storable>(
     }
     let key_stride = builtin.raw_stride<K>()
     let value_stride = builtin.raw_stride<V>()
-    if (key_stride != 0 && buckets > 4611686018427387903 / key_stride) ||
-        (value_stride != 0 && buckets > 4611686018427387903 / value_stride) {
+    if (key_stride != 0 && buckets > 4611686018427387903 / key_stride) || (
+        value_stride != 0 && buckets > 4611686018427387903 / value_stride
+    ) {
         return false
     }
     let state = storage.pointee.state
-    let keys = region_allocate(state, UInt(buckets * key_stride), UInt(builtin.raw_alignment<K>()))
-    let values = region_allocate(state, UInt(buckets * value_stride), UInt(builtin.raw_alignment<V>()))
+    let keys = region_allocate(
+        state,
+        UInt(buckets * key_stride),
+        UInt(builtin.raw_alignment<K>())
+    )
+    let values = region_allocate(
+        state,
+        UInt(buckets * value_stride),
+        UInt(builtin.raw_alignment<V>())
+    )
     let hashes = region_allocate(state, UInt(buckets * 8), 8)
     // Probes read the controls 16 at a time without an alignment requirement (as from
     // HashMap's byte buffer), so word alignment serves fixed regions too.
@@ -246,19 +507,24 @@ unsafe func local_map_grow<K: Hashable, V: ?Storable>(
     storage.pointee.controls = controls
     storage.pointee.buckets = buckets
     storage.pointee.size = 0
+    storage.pointee.deleted = 0
     var index = 0
     while index < old_buckets {
         if builtin.raw_offset<u8>(old_controls, index).pointee < hash_empty {
             let hash = local_element<UInt>(old_hashes, index).pointee
             let target = local_map_claim<K, V>(storage, hash)
             builtin.raw_copy_bytes(
-                builtin.raw_cast<K, u8>(local_element<K>(storage.pointee.keys, target)),
-                builtin.raw_cast_const<K, u8>(builtin.raw_as_const<K>(local_element<K>(old_keys, index))),
+                builtin.raw_cast<K,
+                    u8>(local_element<K>(storage.pointee.keys, target)),
+                builtin.raw_cast_const<K,
+                    u8>(builtin.raw_as_const<K>(local_element<K>(old_keys, index))),
                 key_stride
             )
             builtin.raw_copy_bytes(
-                builtin.raw_cast<V, u8>(local_element<V>(storage.pointee.values, target)),
-                builtin.raw_cast_const<V, u8>(builtin.raw_as_const<V>(local_element<V>(old_values, index))),
+                builtin.raw_cast<V,
+                    u8>(local_element<V>(storage.pointee.values, target)),
+                builtin.raw_cast_const<V,
+                    u8>(builtin.raw_as_const<V>(local_element<V>(old_values, index))),
                 value_stride
             )
         }
