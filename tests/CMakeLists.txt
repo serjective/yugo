@@ -50,6 +50,7 @@ target_sources(yugo_tests PRIVATE ranges.cpp field_defaults.cpp iteration_ergono
 target_sources(yugo_tests PRIVATE embedding.cpp never_results.cpp view_iterators.cpp)
 target_sources(yugo_tests PRIVATE tail_calls.cpp borrow_retention.cpp borrow_dispatch.cpp)
 target_sources(yugo_tests PRIVATE local_map.cpp)
+target_sources(yugo_tests PRIVATE dispatch.cpp)
 target_sources(yugo_tests PRIVATE dependencies.cpp cmake_depfile.cpp)
 if(CMAKE_GENERATOR MATCHES "Ninja")
     set(YUGO_TEST_NINJA_PROGRAM "${CMAKE_MAKE_PROGRAM}")

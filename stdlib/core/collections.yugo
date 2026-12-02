@@ -55,6 +55,7 @@ public struct Buffer<T: ?Owned>: MutableContiguousCollection, MutableIterable, C
     }
     private var storage_: Storage<T>
 
+    @inline(.always)
     @verify
     public func count() -> Int
         ensures MathInt(result) == contents(self).count
@@ -65,16 +66,19 @@ public struct Buffer<T: ?Owned>: MutableContiguousCollection, MutableIterable, C
     { return builtin.storage_capacity<T>(self.storage_) }
     @verify
     public func allocator() -> Allocator { return builtin.storage_allocator<T>(self.storage_) }
+    @inline(.always)
     @verify
     public func span() -> ReadSpan<T> from self
         ensures snapshot(result) == contents(self)
     { return builtin.storage_read<T>(self.storage_) }
+    @inline(.always)
     @verify
     public mutating func mutable_span() -> WriteSpan<T> from self
         ensures snapshot(result) == contents(self)
     {
         return builtin.storage_write<T>(&self.storage_)
     }
+    @inline(.always)
     @verify
     public func at(_ index: Int) -> Ref<T> from self
         requires 0 <= index && MathInt(index) < contents(self).count
@@ -83,6 +87,7 @@ public struct Buffer<T: ?Owned>: MutableContiguousCollection, MutableIterable, C
         let view = self.span()
         return borrow view[index]
     }
+    @inline(.always)
     @verify
     public mutating func at_mut(_ index: Int) -> MutRef<T> from self
         requires 0 <= index && MathInt(index) < contents(self).count

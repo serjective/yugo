@@ -1,5 +1,6 @@
 #include "c_abi.h"
 #include "column_parameters.h"
+#include "constant_switches.h"
 #include "debug_info.h"
 #include "pointer_guards.h"
 #include "sysv_abi.h"
@@ -6997,6 +6998,7 @@ class Emitter {
         llvm::ModulePassManager pipeline;
         pipeline.addPass(llvm::AlwaysInlinerPass(false));
         pipeline.addPass(llvm::createModuleToFunctionPassAdaptor(PromoteTemporarySlots()));
+        pipeline.addPass(llvm::createModuleToFunctionPassAdaptor(FormConstantSwitches()));
         pipeline.run(module_, modules);
     }
     bool check() {
@@ -7498,6 +7500,9 @@ class Emitter {
             }
         } else {
             inline_always();
+            if (!check()) {
+                return {};
+            }
         }
         clock.mark("llvm-opt");
         if (options.report_passes) {
