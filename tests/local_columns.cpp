@@ -86,6 +86,37 @@ func main() -> Int {
 )");
 }
 
+TEST_CASE("moved local columns keep interleaved headers independent while refilling",
+          "[local-columns]") {
+    concurrency_test::execute(R"(
+import core
+struct KotorRow: core.Columnar { var value: Int; var kind: u8 }
+struct MostarRow: core.Columnar { var kind: u16; var value: Int }
+func main() -> Int {
+    region drina {
+        var left = drina.columns<KotorRow>(capacity: 1)
+        var right = drina.columns<MostarRow>(capacity: 3)
+        left.append(KotorRow(value: 67, kind: 7))
+        var moved = consume left
+        for phase in 0..<3 {
+            moved.clear()
+            right.clear()
+            for i in 0..<67 {
+                moved.append(KotorRow(value: i + phase * 67, kind: u8(i)))
+                right.append(MostarRow(kind: u16(67 - i), value: 200 - i - phase))
+                assert(moved.count() == i + 1 && right.count() == i + 1)
+            }
+            for i in 0..<67 {
+                assert(moved[i].value == i + phase * 67 && moved[i].kind == u8(i))
+                assert(right[i].value == 200 - i - phase && right[i].kind == u16(67 - i))
+            }
+        }
+    }
+    return 67
+}
+)");
+}
+
 TEST_CASE("local columns preserve input and rows on fixed region exhaustion", "[local-columns]") {
     concurrency_test::execute(R"(
 import core
@@ -242,6 +273,52 @@ func main() -> Int {
 }
 
 #ifdef YUGO_HAS_LLVM
+TEST_CASE("local column append borrows one header and proves the count increment safe",
+          "[local-columns][llvm]") {
+    auto c = concurrency_test::compile(R"(
+import core
+struct KotorRow: core.Columnar { var value: Int; var kind: u8 }
+@inline(.never)
+func mostar_fill(_ rows: inout core.LocalColumns<KotorRow>, _ count: Int) {
+    for i in 0..<count { rows.append(KotorRow(value: i, kind: 7)) }
+}
+func main() -> Int {
+    region drina {
+        var rows = drina.columns<KotorRow>(capacity: 1)
+        mostar_fill(&rows, 67)
+        assert(rows.count() == 67 && rows[66].value == 66)
+    }
+    return 67
+}
+)");
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    auto body = [](const std::string& ir, std::string_view name) {
+        size_t begin = 0;
+        while ((begin = ir.find("\ndefine ", begin)) != std::string::npos) {
+            if (ir.substr(begin, ir.find('\n', begin + 1) - begin).find(name) !=
+                std::string::npos) {
+                break;
+            }
+            ++begin;
+        }
+        REQUIRE(begin != std::string::npos);
+        return ir.substr(begin, ir.find("\n}\n", begin) - begin);
+    };
+    auto unoptimized = concurrency_test::llvm_ir(*c, 0);
+    auto append = body(unoptimized, "core_local_columns_try_append(");
+    INFO(append);
+    CHECK(append.find("icmp eq ptr") == std::string::npos);
+    auto optimized = concurrency_test::llvm_ir(*c, 2);
+    auto fill = body(optimized, "Main_mostar_fill(");
+    INFO(fill);
+    CHECK(fill.find("@llvm.sadd.with.overflow") == std::string::npos);
+    CHECK(fill.find("core_local_columns_try_append(") == std::string::npos);
+    for (auto optimization : {0u, 2u}) {
+        CHECK(concurrency_test::native(*c, optimization).exit_code == 67);
+    }
+}
+
 TEST_CASE("local column loops preserve direct field lowering and trivial teardown",
           "[local-columns][llvm]") {
     auto c = concurrency_test::compile(R"(

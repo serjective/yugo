@@ -69,26 +69,50 @@ unsafe func local_column_starts<T: Columnar>(
 }
 
 unsafe func local_columns_reserve<T: Columnar>(
-    _ storage: *mut LocalColumnsStorage<T>, _ minimum: Int
+    _ storage: inout LocalColumnsStorage<T>, _ minimum: Int
 ) -> Bool {
-    if minimum <= storage.pointee.capacity_ && storage.pointee.starts_[0] != nil {
+    if minimum <= storage.capacity_ && storage.starts_[0] != nil {
         return true
     }
-    guard let doubled = checked_multiply(storage.pointee.capacity_, 2) else { return false }
+    guard let doubled = checked_multiply(storage.capacity_, 2) else { return false }
     let capacity = max(minimum, doubled)
     guard let bytes = local_column_bytes<T>(capacity) else { return false }
-    let base = region_allocate(storage.pointee.state_, UInt(bytes), UInt(max(64, #alignment_of(T))))
+    let base = region_allocate(storage.state_, UInt(bytes), UInt(max(64, #alignment_of(T))))
     if base == nil { return false }
     let starts = local_column_starts<T>(base, capacity)
-    if storage.pointee.count_ != 0 {
+    if storage.count_ != 0 {
         const for k in 0..<#field_count(T) {
-            builtin.raw_move_bytes(starts[k], builtin.raw_as_const<u8>(storage.pointee.starts_[k]),
-                                   storage.pointee.count_ * #stride_of(#field_type(T, k)))
+            builtin.raw_move_bytes(starts[k], builtin.raw_as_const<u8>(storage.starts_[k]),
+                                   storage.count_ * #stride_of(#field_type(T, k)))
         }
     }
-    storage.pointee.starts_ = starts
-    storage.pointee.capacity_ = capacity
+    storage.starts_ = starts
+    storage.capacity_ = capacity
     return true
+}
+
+// Borrow the header itself so its metadata is exclusive during the operation.
+// The public wrapper is inlined; this body uses normal optimization decisions.
+unsafe func local_columns_try_append<T: Columnar>(
+    _ storage: inout LocalColumnsStorage<T>, _ row: T
+) -> Result<(), T> {
+    let count = storage.count_
+    // The fast path has spare capacity, so incrementing count cannot overflow.
+    if count >= storage.capacity_ {
+        guard let minimum = checked_add(count, 1) else { return .err(consume row) }
+        if !local_columns_reserve<T>(&storage, minimum) { return .err(consume row) }
+    }
+    var shell = builtin.raw_manual<T>(consume row)
+    let source = builtin.raw_cast<T, u8>(builtin.raw_manual_pointer<T>(&shell))
+    const for k in 0..<#field_count(T) {
+        let field = builtin.raw_cast<u8, #field_type(T, k)>(
+            builtin.raw_offset<u8>(source, #field_offset(T, k)))
+        builtin.raw_initialize<#field_type(T, k)>(
+            column_cell<#field_type(T, k)>(storage.starts_[k], count),
+            builtin.raw_take<#field_type(T, k)>(field))
+    }
+    storage.count_ = count + 1
+    return .ok(())
 }
 
 // Like LocalVector, this handle owns values but borrows the region's bytes.
@@ -106,25 +130,11 @@ public scoped struct LocalColumns<T: Columnar> {
     public safe mutating func reserve(_ minimum: Int) {
         if !self.try_reserve(minimum) { builtin.trap("local columns allocation failed") }
     }
+    @inline(.always)
     public safe mutating func try_append(_ row: T) -> Result<(), T> {
-        let count = self.storage_.pointee.count_
-        if count == self.storage_.pointee.capacity_ {
-            guard let minimum = checked_add(count, 1) else { return .err(consume row) }
-            if !self.try_reserve(minimum) { return .err(consume row) }
-        }
         unsafe {
-            var shell = builtin.raw_manual<T>(consume row)
-            let source = builtin.raw_cast<T, u8>(builtin.raw_manual_pointer<T>(&shell))
-            const for k in 0..<#field_count(T) {
-                let field = builtin.raw_cast<u8, #field_type(T, k)>(
-                    builtin.raw_offset<u8>(source, #field_offset(T, k)))
-                builtin.raw_initialize<#field_type(T, k)>(
-                    column_cell<#field_type(T, k)>(self.storage_.pointee.starts_[k], count),
-                    builtin.raw_take<#field_type(T, k)>(field))
-            }
+            return local_columns_try_append<T>(&self.storage_.pointee, consume row)
         }
-        self.storage_.pointee.count_ = count + 1
-        return .ok(())
     }
     public safe mutating func append(_ row: T) {
         switch self.try_append(consume row) {
