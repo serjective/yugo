@@ -24,32 +24,26 @@ public struct Crc32 {
             const if target.cpu_has_crc {
                 self.state_ = crc_arm_update(self.state_, bytes, self.polynomial_)
                 return
-            } else {
-                const if target.has_runtime {
-                    // Amortize the runtime feature query over at least two words.
-                    if bytes.count >= 16 && arm64.is_supported(.crc) {
-                        unsafe {
-                            self.state_ = crc_arm_update(self.state_, bytes, self.polynomial_)
-                        }
-                        return
+            } else const if target.has_runtime {
+                // Amortize the runtime feature query over at least two words.
+                if bytes.count >= 16 && arm64.is_supported(.crc) {
+                    unsafe {
+                        self.state_ = crc_arm_update(self.state_, bytes, self.polynomial_)
                     }
+                    return
                 }
             }
-        } else {
-            const if target.is_x86_64 {
-                if self.polynomial_ == .castagnoli {
-                    const if target.cpu_has_sse4_2 {
-                        self.state_ = crc_x86_update(self.state_, bytes)
-                        return
-                    } else {
-                        const if target.has_runtime {
-                            if bytes.count >= 16 && x86_64.is_supported(.sse4_2) {
-                                unsafe {
-                                    self.state_ = crc_x86_update(self.state_, bytes)
-                                }
-                                return
-                            }
+        } else const if target.is_x86_64 {
+            if self.polynomial_ == .castagnoli {
+                const if target.cpu_has_sse4_2 {
+                    self.state_ = crc_x86_update(self.state_, bytes)
+                    return
+                } else const if target.has_runtime {
+                    if bytes.count >= 16 && x86_64.is_supported(.sse4_2) {
+                        unsafe {
+                            self.state_ = crc_x86_update(self.state_, bytes)
                         }
+                        return
                     }
                 }
             }
