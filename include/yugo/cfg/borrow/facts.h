@@ -2,6 +2,7 @@
 #define YUGO_CFG_BORROW_FACTS_H
 #include "yugo/cfg.h"
 #include "yugo/cfg/borrow/bits.h"
+#include "yugo/cfg/borrow/limits.h"
 #include <deque>
 #include <map>
 #include <set>
@@ -20,20 +21,7 @@ template <class Program> FunctionId definition(const Program& program, FunctionI
     }
 }
 
-struct Limits {
-    size_t states = 32768;
-    size_t cells = 4000000;
-    size_t facts = 128;
-    size_t loans = 131072;
-    size_t work = 8000000;
-    // A pass's budgets grow with the program it analyzes: the larger of the minimum and the
-    // allowance per analyzed point (an instruction or block of a function with views), so
-    // a module of many small functions never fails by its size alone while total work stays
-    // linear in the program. Measured use is 70-300 work and about 120 cells per point.
-    size_t total_work = 64000000;
-    size_t total_cells = 32000000;
-    size_t work_per_point = 1024;
-    size_t cells_per_point = 512;
+struct Limits : Budgets {
     const std::atomic<bool>* cancel = nullptr;
     // Indexed by FunctionId: the functions the pass analyzes (null or empty: all). The set
     // must be closed over direct calls, since a callee left out reads as having no summary.
@@ -42,10 +30,6 @@ struct Limits {
     unsigned jobs = 1;
     size_t parallel_functions = 64;
     bool* parallel_proof = nullptr;
-    size_t access_work = 8000000;
-    size_t summary_iterations = 8000000;
-    size_t type_depth = 256;
-    size_t origin_path = 256;
 };
 struct FunctionReport {
     FunctionId function;
@@ -148,27 +132,36 @@ struct Facts {
         auto seen = equals(term);
         return *std::min_element(seen.begin(), seen.end());
     }
-    Linear linear(Term term, size_t depth = 0) const {
-        auto representative_term = relations.empty() ? term : representative(term);
-        if (representative_term.kind == Term::Kind::Constant) {
-            return {Term::constant(0), representative_term.value, 0};
-        }
-        if (!affine.empty() && depth <= affine.size()) {
+    Linear linear(Term term) const {
+        // Compose same-width offsets up to the first width change. The fact budget
+        // can exceed the native stack depth, and equality can introduce cycles.
+        uint64_t offset = 0;
+        uint8_t bits = 0;
+        for (size_t depth = 0;; ++depth) {
+            auto base = relations.empty() ? term : representative(term);
+            if (base.kind == Term::Kind::Constant) {
+                return {Term::constant(0), (base.value + offset) & width_mask(bits), bits};
+            }
+            if (affine.empty() || depth > affine.size()) {
+                return {base, offset, bits};
+            }
+            const Affine* next = nullptr;
             for (auto member : equals(term)) {
-                for (const auto& relation : affine) {
-                    if (relation.result != member) {
-                        continue;
-                    }
-                    auto base = linear(relation.base, depth + 1);
-                    if (base.bits && base.bits != relation.bits) {
-                        return {representative(relation.base), relation.offset, relation.bits};
-                    }
-                    return {base.base, (base.offset + relation.offset) & width_mask(relation.bits),
-                            relation.bits};
+                auto it =
+                    std::lower_bound(affine.begin(), affine.end(), member,
+                                     [](const Affine& edge, Term t) { return edge.result < t; });
+                if (it != affine.end() && it->result == member) {
+                    next = &*it;
+                    break;
                 }
             }
+            if (!next || (bits && bits != next->bits)) {
+                return {base, offset, bits};
+            }
+            bits = next->bits;
+            offset = (offset + next->offset) & width_mask(bits);
+            term = next->base;
         }
-        return {representative_term, 0, 0};
     }
     static std::optional<bool> decide(Linear x, Linear y) {
         if (x.bits && y.bits && x.bits != y.bits) {

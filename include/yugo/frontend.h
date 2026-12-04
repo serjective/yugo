@@ -1,5 +1,6 @@
 #ifndef YUGO_FRONTEND_H
 #define YUGO_FRONTEND_H
+#include "yugo/cfg/borrow/limits.h"
 #include "yugo/device.h"
 #include "yugo/metaprogramming.h"
 #include "yugo/proof.h"
@@ -157,6 +158,7 @@ struct CompileOptions {
     // Threads the compiler may use inside one compilation (today: both borrow passes); 0
     // means the hardware's. Results never depend on it.
     unsigned jobs = 1;
+    cfg::borrow::Budgets borrow_limits = {};
 };
 struct PhaseTiming {
     std::string phase;

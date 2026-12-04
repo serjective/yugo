@@ -225,7 +225,10 @@ template <class Program> class Engine {
     // Whether dropping a value destroys a Local's payload: that cleanup runs in the region's
     // storage, so the drop uses the Local's loan.
     bool destroys_local(TypeId type, unsigned depth = 0) const {
-        if (!module_.types.valid(type) || depth > limits_.type_depth) {
+        if (depth > limits_.type_depth) {
+            exhaust(Resource::TypeDepth, depth, limits_.type_depth);
+        }
+        if (!module_.types.valid(type)) {
             return false;
         }
         if (auto found = local_drops_.find(type.value); found != local_drops_.end()) {

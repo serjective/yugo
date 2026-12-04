@@ -643,3 +643,25 @@ func main() -> Int { let ankara = 0; return skopje(ankara, 7) }
 TEST_CASE("conservative borrow retry preserves native behavior", "[borrowing][borrow-budget]") {
     check_native_parity(balkan_branches(), 67);
 }
+
+TEST_CASE("MIR checking honors the configured function budget", "[borrowing][borrow-budget]") {
+    auto belgrade = borrow_compile(belgrade_borrow, true);
+    REQUIRE(belgrade->ok());
+    cfg::borrow::Budgets limits;
+    limits.states = 1;
+    Diagnostics edirne;
+    REQUIRE_FALSE(mir::check_borrows(belgrade->module, edirne, nullptr, 1, nullptr, limits));
+    REQUIRE(edirne.all().size() == 1);
+    REQUIRE(edirne.all()[0].resource_limit);
+    const auto& budget = *edirne.all()[0].resource_limit;
+    CHECK(budget.phase == "borrow-check");
+    CHECK(budget.resource == "analysis-points");
+    CHECK(budget.limit == 1);
+
+    CompileOptions options;
+    options.borrow_limits.type_depth = 257;
+    auto invalid = compile({{"edirne.yugo", belgrade_borrow}}, options);
+    REQUIRE_FALSE(invalid->ok());
+    REQUIRE(invalid->diagnostics.all().size() == 1);
+    CHECK(invalid->diagnostics.all()[0].code == "E0001");
+}

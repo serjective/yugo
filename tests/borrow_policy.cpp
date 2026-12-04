@@ -83,3 +83,48 @@ TEST_CASE("debugger launch honors the compiler borrow checker policy", "[borrow-
         CHECK(compilation->diagnostics.all().front().code == "E0004");
     }
 }
+
+TEST_CASE("project and file commands apply repeated borrow limits", "[borrow-policy]") {
+    TempDirectory directory;
+    const auto& root = directory.path();
+    project_test::write(root / "yugo.toml", project_test::manifest("edirne"));
+    project_test::write(root / "src/main.yugo", R"(
+func main() -> Int {
+    let ankara = 67
+    let drina = borrow ankara
+    return drina.pointee
+}
+)");
+    for (bool project : {false, true}) {
+        CAPTURE(project);
+        std::vector<std::string> flags{
+            project ? "check" : "--check", "--diagnostics=json",
+            "--incremental=off",           "--borrow-limit",
+            "analysis-points=0",           "--borrow-limit=relation-facts=512"};
+        if (!project) {
+            flags.push_back("src/main.yugo");
+        }
+        auto limited = project_test::yugoc(root, flags);
+        REQUIRE(limited.exit_code == 1);
+        CHECK(limited.err.find("\"resource\":\"analysis-points\"") != std::string::npos);
+        CHECK(limited.err.find("\"phase\":\"borrow-contracts\"") != std::string::npos);
+        CHECK(limited.err.find("\"limit\":0") != std::string::npos);
+        flags.emplace_back("--borrow-limit=analysis-points=65536");
+        REQUIRE(project_test::yugoc(root, flags).ok());
+    }
+}
+
+TEST_CASE("borrow limit option diagnoses invalid names and values", "[borrow-policy]") {
+    TempDirectory edirne;
+    project_test::write(edirne.path() / "drina.yugo", source);
+    for (auto limit :
+         {"", "work", "=67", "workers=67", "work=", "work=-1", "work=+1", "work=1a",
+          "work=18446744073709551616", "analysis-points=4294967296", "type-depth=257"}) {
+        CAPTURE(limit);
+        auto result = project_test::yugoc(edirne.path(),
+                                          {"--check", "--diagnostics=json",
+                                           std::string("--borrow-limit=") + limit, "drina.yugo"});
+        REQUIRE(result.exit_code == 1);
+        CHECK(result.err.find("\"code\":\"E0001\"") != std::string::npos);
+    }
+}

@@ -2,6 +2,7 @@
 #include "driver_internal.h"
 #include "resources_internal.h"
 #include "yugo/backend.h"
+#include "yugo/cfg/borrow/budget.h"
 #include "yugo/dependencies.h"
 #include "yugo/device_backend.h"
 #include "yugo/format.h"
@@ -155,6 +156,11 @@ Options:
   --overflow-checks=on|off Override ordinary arithmetic checking
   --borrow-check=on|off   Validate borrowing contracts (default: on)
                           off requires a build with YUGO_ALLOW_BORROW_CHECK_OFF=ON
+  --borrow-limit NAME=VALUE  Set a borrow budget (repeatable, last value wins).
+                          Function budgets: analysis-points, storage-cells, relation-facts
+                          (also partition-facts), loans, work, type-depth, origin-path-depth.
+                          Pass budgets: access-work, summary-iterations, total-work,
+                          total-storage-cells, work-per-point, storage-cells-per-point.
   --validation-cache=on|off  Skip re-analyzing unreached code of imported modules that
                           checked clean before (default: on; YUGO_VALIDATION_CACHE=off)
   --emit-interface[=MODULE]  Check, then print a module's exported declarations without
@@ -236,6 +242,34 @@ std::string_view driver_help() {
 bool number(std::string_view text, size_t& result) {
     auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+}
+static void parse_borrow_limit(std::string_view text, cfg::borrow::Budgets& limits,
+                               Diagnostics& diagnostics) {
+    auto split = text.find('=');
+    if (split == std::string_view::npos || split == 0) {
+        diagnostics.error("E0001", {},
+                          "--borrow-limit expects NAME=VALUE, e.g. relation-facts=512");
+        return;
+    }
+    auto name = text.substr(0, split);
+    using namespace cfg::borrow;
+    if (name == resource_name(Resource::Partitions)) {
+        name = resource_name(Resource::Facts);
+    }
+    for (const auto& budget : named_budgets) {
+        if (name == budget.name) {
+            size_t count = 0;
+            if (!number(text.substr(split + 1), count) || count > budget.maximum) {
+                budget.report_invalid(diagnostics);
+                return;
+            }
+            limits.*budget.field = count;
+            return;
+        }
+    }
+    diagnostics.error("E0001", {},
+                      "unknown borrow limit '" + std::string(name) +
+                          "' (see yugoc --help for supported names)");
 }
 bool apply_deployment_target(TargetInfo& target, const EnvironmentLookup& lookup,
                              Diagnostics& diagnostics) {
@@ -653,6 +687,10 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
                 options.compile.borrow_check = *v == "on";
             } else {
                 diagnostics.error("E0001", {}, "borrow-check must be on or off");
+            }
+        } else if (auto v = value("--borrow-limit")) {
+            if (!v->empty() || !diagnostics.has_errors()) {
+                parse_borrow_limit(*v, options.compile.borrow_limits, diagnostics);
             }
         } else if (auto v = value("--validation-cache")) {
             if (*v == "on" || *v == "off") {

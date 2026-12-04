@@ -1,4 +1,5 @@
 #include "yugo/frontend.h"
+#include "yugo/cfg/borrow/budget.h"
 #include <chrono>
 #include <stdexcept>
 
@@ -13,6 +14,9 @@ std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOpt
         c.diagnostics.error("E0004", {},
                             "disabling borrow checking requires a compiler built with "
                             "-DYUGO_ALLOW_BORROW_CHECK_OFF=ON");
+        return compilation;
+    }
+    if (!cfg::borrow::valid_budgets(c.options.borrow_limits, c.diagnostics)) {
         return compilation;
     }
     if (auto error = resolve_target(c.options.target); !error.empty()) {
@@ -133,7 +137,7 @@ std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOpt
                     }
                 }
                 mir::check_borrows(c.module, c.diagnostics, c.options.cancel, c.options.jobs,
-                                   &scope);
+                                   &scope, c.options.borrow_limits);
             });
         }
         bool checked = c.ok();

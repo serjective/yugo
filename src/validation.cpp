@@ -1,4 +1,5 @@
 #include "async_policy.h"
+#include "yugo/cfg/borrow/budget.h"
 #include "yugo/frontend.h"
 #include "yugo/sha256.h"
 #include <algorithm>
@@ -158,7 +159,13 @@ void identify_modules(Compilation& c) {
         return;
     }
     compute_module_bases(c);
-    auto options = options_digest(c);
+    Sha256 validation_options;
+    add(validation_options, options_digest(c));
+    for (const auto& budget : cfg::borrow::named_budgets) {
+        add(validation_options, budget.name);
+        add(validation_options, std::to_string(c.options.borrow_limits.*budget.field));
+    }
+    auto options = validation_options.finish();
     auto& statistics = c.scope_statistics;
     for (uint32_t m = 2; m < count; ++m) {
         if (c.source_modules[m].files.empty()) {

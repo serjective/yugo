@@ -5496,7 +5496,7 @@ void analyze_borrows(Compilation& compilation) {
                                   program.scalar_inputs,
                                   program.globals,
                                   std::move(program.borrow_refinements)};
-    cfg::borrow::Limits limits;
+    cfg::borrow::Limits limits{compilation.options.borrow_limits};
     limits.cancel = compilation.options.cancel;
     limits.jobs = worker_count(compilation.options.jobs);
     cfg::check_borrows(borrows, compilation.diagnostics, nullptr, limits);

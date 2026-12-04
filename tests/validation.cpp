@@ -249,11 +249,16 @@ TEST_CASE("trusted modules still analyze coroutines and expansions", "[validatio
     REQUIRE(warm->scope_statistics.trusted >= 3);
     for (uint32_t i = 1; i < warm->semantics.functions.size(); ++i) {
         const auto& function = warm->semantics.functions[i];
-        if (function.coroutine() || function.expansion_origin) {
-            INFO(function.qualified_name);
+        INFO(function.qualified_name);
+        if (i >= warm->analysis_scope.size()) {
+            // Specializations created during lowering postdate the Collect scope.
+            REQUIRE(function.expansion_origin);
+            CHECK(function.body_checked);
+        } else if (function.coroutine() || function.expansion_origin) {
             CHECK(warm->analysis_scope.at(i));
         }
     }
+    check_borrow_scope(*warm);
     auto send = R"(
 import core
 import kervan
@@ -512,6 +517,34 @@ std::vector<std::filesystem::path> markers(const std::filesystem::path& cache) {
     return result;
 }
 }
+TEST_CASE("validation cache rechecks imported bodies when borrow limits change", "[validation]") {
+    TempDirectory edirne;
+    auto root = edirne.path();
+    auto cache = root / "cache";
+    project_test::write(root / "lib/vardar/vardar.yugo", R"(
+public func mostar(_ ankara: Int) -> Int {
+    let drina = borrow ankara
+    return drina.pointee
+}
+)");
+    project_test::write(root / "edirne.yugo", "import vardar\nfunc main() -> Int { return 67 }");
+    auto check = [&](std::string facts, std::string points) {
+        return yugoc_cached(cache, {"--check", "-Ilib", "--borrow-limit=" + facts,
+                                    "--borrow-limit=" + points, "edirne.yugo"});
+    };
+    auto cold = check("relation-facts=512", "analysis-points=65536");
+    REQUIRE(cold.process.ok());
+    REQUIRE(cold.recorded > 0);
+    auto warm = check("analysis-points=65536", "partition-facts=512");
+    REQUIRE(warm.process.ok());
+    CHECK(warm.trusted == cold.modules);
+    auto tight = check("relation-facts=512", "analysis-points=0");
+    REQUIRE(tight.process.exit_code == 1);
+    CHECK(tight.process.err.find("analysis-points") != std::string::npos);
+    CHECK(tight.process.err.find("vardar.mostar") != std::string::npos);
+    CHECK(check("relation-facts=512", "analysis-points=65536").trusted == cold.modules);
+}
+
 TEST_CASE("the command line records validated modules in the user cache", "[validation]") {
     TempDirectory directory;
     auto cache = directory.path() / "cache";

@@ -1467,6 +1467,7 @@ assert(mostar == <span class="num">67</span>) <span class="com">// The view has 
 <li><strong>When borrows end:</strong> Ordinary borrows end right after their last use (non-lexical). Resource guards (like mutex locks) hold their borrow until scope exit or <code>drop()</code>.</li>
 <li><strong>Disjoint borrows:</strong> You can borrow different fields or different constant array indices at the same time; dynamic indices are assumed to potentially overlap unless proven distinct.</li>
 </ul>
+<p>To adjust the borrow checker’s resource limits for a compilation, repeat <code>--borrow-limit NAME=VALUE</code>. For example, <code>yugoc check --borrow-limit analysis-points=65536 --borrow-limit relation-facts=512</code> raises the per-function point budget and the number of facts the checker can keep in a state. Both compiler passes use the settings. The last value for each budget wins. Run <code>yugoc --help</code> for all supported names.</p>
 <section id="return-dependencies" class="level3">
 <h3>Returned views<a class="anchor" href="#return-dependencies" aria-label="Link to Returned views">#</a></h3>
 <p>If a function returns a borrow, tell the caller which input it came from using <code>from</code>:</p>

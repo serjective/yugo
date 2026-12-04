@@ -159,3 +159,23 @@ TEST_CASE("affine relations stay bounded in loops and straight-line arithmetic",
     REQUIRE(cfg::check_borrows(c->module, diagnostics, &report));
     CHECK(report.max_facts <= 4);
 }
+
+TEST_CASE("large affine budgets compose offsets without growing the stack",
+          "[borrowing][borrow-affine]") {
+    using namespace cfg::borrow;
+    constexpr uint32_t edirne = 65536;
+    auto vardar = [](uint32_t id) { return Term::symbol(DefinitionId{id}); };
+    Facts mostar;
+    for (uint32_t i = 1; i <= edirne; ++i) {
+        mostar.affine.push_back({vardar(i), vardar(i + 1), 1, 32});
+    }
+    auto drina = mostar.linear(vardar(1));
+    CHECK(drina.base == vardar(edirne + 1));
+    CHECK(drina.offset == edirne);
+    // A different-width definition starts a new snapshot for its consumers.
+    mostar.affine[67].bits = 8;
+    drina = mostar.linear(vardar(1));
+    CHECK(drina.base == vardar(68));
+    CHECK(drina.offset == 67);
+    CHECK(drina.bits == 32);
+}

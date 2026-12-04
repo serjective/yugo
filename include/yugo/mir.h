@@ -1,6 +1,7 @@
 #ifndef YUGO_MIR_H
 #define YUGO_MIR_H
 #include "yugo/cfg.h"
+#include "yugo/cfg/borrow/limits.h"
 #include "yugo/cfg/capabilities.h"
 #include "yugo/cfg/entry.h"
 #include "yugo/cfg/layout.h"
@@ -546,6 +547,9 @@ bool layout_coroutines(Module& module, Diagnostics& diagnostics);
 bool check_borrows(const Module& module, Diagnostics& diagnostics,
                    const std::atomic<bool>* cancel = nullptr, unsigned jobs = 1,
                    const std::vector<bool>* scope = nullptr);
+bool check_borrows(const Module& module, Diagnostics& diagnostics, const std::atomic<bool>* cancel,
+                   unsigned jobs, const std::vector<bool>* scope,
+                   const cfg::borrow::Budgets& budgets);
 struct CopyForwardingStats {
     size_t limit = 0;
     size_t candidates = 0, forwarded = 0;

@@ -1,6 +1,7 @@
 #ifndef YUGO_CFG_BORROW_BUDGET_H
 #define YUGO_CFG_BORROW_BUDGET_H
 #include "yugo/cfg.h"
+#include "yugo/cfg/borrow/limits.h"
 #include <limits>
 
 namespace yugo::cfg::borrow {
@@ -27,7 +28,7 @@ enum class Stage {
     Contracts,
     Access
 };
-inline std::string_view resource_name(Resource resource) {
+inline constexpr std::string_view resource_name(Resource resource) {
     switch (resource) {
     case Resource::States:
         return "analysis-points";
@@ -49,6 +50,42 @@ inline std::string_view resource_name(Resource resource) {
         return "partition-facts";
     }
     return "unknown";
+}
+struct NamedBudget {
+    std::string_view name;
+    size_t Budgets::* field;
+    size_t maximum = std::numeric_limits<size_t>::max();
+
+    void report_invalid(Diagnostics& diagnostics) const {
+        diagnostics.error("E0001", {},
+                          "borrow limit '" + std::string(name) +
+                              "' expects a decimal integer from 0 to " + std::to_string(maximum));
+    }
+};
+inline constexpr NamedBudget named_budgets[] = {
+    {resource_name(Resource::States), &Budgets::states, UINT32_MAX},
+    {resource_name(Resource::Cells), &Budgets::cells},
+    {resource_name(Resource::Facts), &Budgets::facts, UINT32_MAX / 2},
+    {resource_name(Resource::Loans), &Budgets::loans, UINT32_MAX},
+    {resource_name(Resource::Work), &Budgets::work},
+    {resource_name(Resource::Iterations), &Budgets::summary_iterations},
+    // Type traversal uses the native stack. Its existing ceiling can be tightened.
+    {resource_name(Resource::TypeDepth), &Budgets::type_depth, Budgets{}.type_depth},
+    {resource_name(Resource::OriginDepth), &Budgets::origin_path},
+    {"access-work", &Budgets::access_work},
+    {"total-work", &Budgets::total_work},
+    {"total-storage-cells", &Budgets::total_cells},
+    {"work-per-point", &Budgets::work_per_point},
+    {"storage-cells-per-point", &Budgets::cells_per_point},
+};
+inline bool valid_budgets(const Budgets& limits, Diagnostics& diagnostics) {
+    for (const auto& budget : named_budgets) {
+        if (limits.*budget.field > budget.maximum) {
+            budget.report_invalid(diagnostics);
+            return false;
+        }
+    }
+    return true;
 }
 inline std::string_view stage_name(Stage stage) {
     switch (stage) {
