@@ -8,7 +8,7 @@ using namespace yugo;
 using namespace yugo::test;
 
 namespace {
-std::string balkan_dispatch(unsigned arms, unsigned groups) {
+std::string balkan_dispatch(unsigned arms, unsigned groups, std::string_view final_arm = {}) {
     std::string source = "import core\nenum BalkanKind: u16 {\n";
     for (unsigned i = 0; i < arms; ++i) {
         source += "case edirne" + std::to_string(i) + "\n";
@@ -30,6 +30,9 @@ func skopje(_ sarajevo: inout BalkanParser, _ kind: BalkanKind, _ izmir: u32) ->
 )";
     for (unsigned i = 0; i < arms; ++i) {
         source += "case .edirne" + std::to_string(i) + ":\n";
+        if (i + 1 == arms) {
+            source += final_arm;
+        }
         for (unsigned j = 0; j < groups; ++j) {
             auto local = "bursa" + std::to_string(i) + "_" + std::to_string(j);
             source += "let " + local + " = mostar(&sarajevo, izmir &+ " + std::to_string(i + j) +
@@ -118,7 +121,7 @@ TEST_CASE("borrow flags stay compact across sparse and dense local ranges",
 
 TEST_CASE("large indexed dispatchers fit the existing borrow budgets",
           "[borrowing][borrow-dispatch]") {
-    for (auto [arms, groups] : {std::pair{77u, 4u}, {130u, 1u}, {192u, 4u}}) {
+    for (auto [arms, groups] : {std::pair{77u, 4u}, {84u, 12u}, {130u, 1u}, {192u, 4u}}) {
         CAPTURE(arms, groups);
         auto c = collection_test::compile_source(balkan_dispatch(arms, groups), false);
         INFO(c->diagnostics.render_text(c->sources));
@@ -136,6 +139,42 @@ TEST_CASE("large indexed dispatchers fit the existing borrow budgets",
                     // The old dense tables exceed 4M well before the largest case.
                     CHECK(entry.cells < 1500000);
                 }
+            }
+        });
+    }
+}
+
+TEST_CASE("scalar dispatch points preserve the last indexed write and its borrow witness",
+          "[borrowing][borrow-dispatch]") {
+    for (unsigned izmir : {0u, 1u}) {
+        CAPTURE(izmir);
+        std::string ohrid = "var belgrade = [60, 7, 67]\nlet drina = borrow belgrade[0]\n";
+        ohrid += "belgrade[" + std::to_string(izmir) + "] = 67\n";
+        ohrid += "result = result &+ u32(drina.pointee)\n";
+        auto c = collection_test::compile_source(balkan_dispatch(256, 4, ohrid), false);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        both_programs(*c, [&](const auto& program) {
+            cfg::borrow::Limits limits;
+            Diagnostics bounded;
+            CHECK(cfg::check_borrows(program, bounded, nullptr, limits) == (izmir == 1));
+            if (izmir == 0) {
+                REQUIRE(bounded.all().size() == 1);
+                CHECK(bounded.all()[0].code == "E0900");
+                REQUIRE(bounded.all()[0].resource_limit);
+                CHECK(bounded.all()[0].resource_limit->resource == "relation-facts");
+
+                // Let the precise pass reach the last arm under the same point limit.
+                limits.facts = 512;
+                Diagnostics precise;
+                REQUIRE_FALSE(cfg::check_borrows(program, precise, nullptr, limits));
+                REQUIRE(precise.all().size() == 1);
+                const auto& diagnostic = precise.all()[0];
+                CHECK(diagnostic.code == "E0211");
+                CHECK(c->sources.text(diagnostic.span) == "belgrade[0] = 67");
+                REQUIRE(diagnostic.labels.size() == 2);
+                CHECK(c->sources.text(diagnostic.labels[0].span) == "borrow belgrade[0]");
+                CHECK(c->sources.text(diagnostic.labels[1].span) == "drina.pointee");
             }
         });
     }

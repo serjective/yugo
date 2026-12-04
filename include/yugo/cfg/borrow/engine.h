@@ -2396,26 +2396,7 @@ template <class Program> class Engine {
             id = table_.intern(std::move(copy));
         }
     }
-    PointId point(BlockId block, uint32_t instruction, State state) {
-        const bool entry = instruction == 0;
-        const auto& instructions = function_.blocks[block.value].instructions;
-        while (instruction < instructions.size() && instructions[instruction].op == Op::Constant &&
-               !local_slots_[instructions[instruction].result.value]) {
-            // This result has no scalar demand or Drop and holds no views/tags.
-            // Its transfer is immediately pruned, and it has no access to check.
-            step();
-            ++instruction;
-        }
-        if (entry && loop_head_[block.value] && !state.facts.affine.empty()) {
-            // A relation defined inside this loop is retired when the loop body
-            // redefines it; keeping it across the back edge would only unroll one
-            // more iteration. Relations from before the loop remain valid throughout.
-            std::erase_if(state.facts.affine, [&](const Affine& relation) {
-                return relation.result.kind == Term::Kind::Symbol &&
-                       relation.result.value < defined_in_.size() &&
-                       component_[defined_in_[relation.result.value]] == component_[block.value];
-            });
-        }
+    void normalize_at(BlockId block, uint32_t instruction, State& state) {
         // Retain scalar information only where a later borrow transfer can inspect it.
         // normalize() still closes implications through the old facts, including symbols
         // captured in loan origins after their source local's final scalar use.
@@ -2437,6 +2418,64 @@ template <class Program> class Engine {
             step(state.facts.relations.size());
             state.facts.relations.resize(limits_.facts);
             normalize(state);
+        }
+    }
+    bool scalar_only(const Instruction& in) const {
+        switch (in.op) {
+        case Op::Constant:
+        case Op::Unary:
+        case Op::Binary:
+        case Op::Cast:
+            return in.result && !in.place.base && in.place.projections.empty() &&
+                   in.outputs.empty() && fact_type(function_.locals[in.result.value].type) &&
+                   std::all_of(in.operands.begin(), in.operands.end(), [&](LocalId operand) {
+                       return fact_type(function_.locals[operand.value].type);
+                   });
+        default:
+            return false;
+        }
+    }
+    void check_facts(const State& state) {
+        auto count = state.facts.relations.size();
+        if (count > limits_.facts) {
+            exhaust(Resource::Facts, count, limits_.facts);
+        }
+        report_.max_facts = std::max(report_.max_facts, count);
+    }
+    PointId point(BlockId block, uint32_t instruction, State state) {
+        const bool entry = instruction == 0;
+        if (entry && loop_head_[block.value] && !state.facts.affine.empty()) {
+            // A relation defined inside this loop is retired when the loop body
+            // redefines it; keeping it across the back edge would only unroll one
+            // more iteration. Relations from before the loop remain valid throughout.
+            std::erase_if(state.facts.affine, [&](const Affine& relation) {
+                return relation.result.kind == Term::Kind::Symbol &&
+                       relation.result.value < defined_in_.size() &&
+                       component_[defined_in_[relation.result.value]] == component_[block.value];
+            });
+        }
+        const auto& instructions = function_.blocks[block.value].instructions;
+        for (;;) {
+            if (instruction < instructions.size() && instructions[instruction].op == Op::Constant &&
+                !local_slots_[instructions[instruction].result.value]) {
+                // This constant has no demand, drop, or view. Its transfer would be pruned.
+                step();
+                ++instruction;
+                continue;
+            }
+            normalize_at(block, instruction, state);
+            if (entry || instruction == instructions.size() ||
+                !scalar_only(instructions[instruction])) {
+                break;
+            }
+            // Only the forward state changes here. Reverse loan liveness has no view
+            // to use or kill, and access checking has no storage to inspect.
+            check_facts(state);
+            const auto& in = instructions[instruction];
+            current_span_ = in.span;
+            step();
+            state = transfer(std::move(state), in, sites_[block.value][instruction]);
+            ++instruction;
         }
         auto& known = states_[block.value][instruction];
         auto [position, found] = find_state(known, state);
@@ -2479,11 +2518,8 @@ template <class Program> class Engine {
         if (points_.size() >= limits_.states) {
             exhaust(Resource::States, points_.size(), limits_.states);
         }
-        if (state.facts.relations.size() > limits_.facts) {
-            exhaust(Resource::Facts, state.facts.relations.size(), limits_.facts);
-        }
+        check_facts(state);
         charge_cells(state_cells(state));
-        report_.max_facts = std::max(report_.max_facts, state.facts.relations.size());
         PointId id{static_cast<uint32_t>(points_.size())};
         known.insert(position, id);
         if (report_.detailed) {
