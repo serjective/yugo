@@ -150,7 +150,9 @@ const cfg::Function<sem::TypeId>& Collector::constant_body(sem::FunctionId id) {
     }
     std::unordered_map<uint32_t, sem::FunctionId> calls;
     for (auto call : function.calls) {
-        calls.emplace(call.value, constant_target(call));
+        if (!c_.metaprogramming.map_queries.contains(call.value)) {
+            calls.emplace(call.value, constant_target(call));
+        }
     }
     auto lowering_errors = c_.diagnostics.error_count();
     auto body = lower_constant_body(c_, id, calls);

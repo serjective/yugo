@@ -651,6 +651,10 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
     } else {
         return indirect_call(id, expression(syntax.callee()));
     }
+    if (target && callee.name && name(callee.name) == "static_map" &&
+        sem_.functions[target.value].qualified_name == "core.static_map") {
+        return build_static_map(id, target, expected);
+    }
     if (!target && receiver && adapter &&
         (!lazy_adapter_method(name(callee.name)) || iteration_source_type(owner_type))) {
         return iteration_adapter(id);
@@ -897,6 +901,21 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
             for (size_t i = 0; i < arguments.size(); ++i) {
                 silence(!arguments[i] && !default_argument(target, i + offset));
             }
+        }
+    }
+    bool map_method = receiver && meta::static_map_type(sem_.types, owner_type);
+    if (map_method && arguments.size() == 1 &&
+        (name(callee.name) == "get" || name(callee.name) == "get_copy" ||
+         name(callee.name) == "contains")) {
+        auto operand = node(arguments[0]).operand();
+        auto key = sem_.types[owner_type].arguments[0].type;
+        auto literal = node(operand);
+        if (sem_.types.integer(key) &&
+            (literal.kind == NodeKind::Integer ||
+             (literal.kind == NodeKind::Unary && literal.op == TokenKind::Minus &&
+              node(literal.operand()).kind == NodeKind::Integer))) {
+            expression(operand, key);
+            inferred_inputs_.insert(operand.value);
         }
     }
     auto applied = apply_signature(target, owner_type, syntax.callee(), id);
@@ -1174,6 +1193,35 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
         info(id).resolution = sem::Resolution::DynamicCall;
     }
     info(id).receiver = receiver;
+    if (map_method) {
+        const auto& method = sem_.functions[target.value].qualified_name;
+        auto& queries = c_.metaprogramming.map_queries;
+        if (method == "core.StaticMap.count") {
+            queries[id.value] = meta::MapQuery::Count;
+        } else if (arguments.size() == 1 &&
+                   (method == "core.StaticMap.contains" || method == "core.StaticMap.get_copy" ||
+                    method == "core.StaticMap.get")) {
+            auto operand = node(arguments[0]).operand();
+            auto query = info(operand).type;
+            auto key = sem_.types[owner_type].arguments[0].type;
+            if (query == key) {
+                if (method != "core.StaticMap.get") {
+                    queries[id.value] = method.ends_with(".contains") ? meta::MapQuery::Contains
+                                                                      : meta::MapQuery::GetCopy;
+                }
+            } else if (query && !sem_.types.symbolic(query) && !sem_.types.symbolic(key)) {
+                bool string_key = key == builtin(mir::Builtin::String);
+                bool bytes = sem_.types[query].kind == sem::TypeKind::Span &&
+                             !sem_.types.span(query).writable &&
+                             sem_.types.span(query).element == builtin(mir::Builtin::U8);
+                if (!string_key || !bytes) {
+                    error(operand, "E0364",
+                          "expected a static map key of type " + sem_.types[key].name +
+                              (string_key ? " or ReadSpan<u8>" : ""));
+                }
+            }
+        }
+    }
     info(id).arguments = std::move(signature.arguments);
     if (info(id).resolution == sem::Resolution::DynamicCall &&
         !sem_.functions[target.value].evidence.empty()) {

@@ -107,6 +107,9 @@ struct Builder {
     cfg::LocalId lifetime;
     std::vector<cfg::LocalId> fields;
 };
+enum class MapQuery { Count, Contains, GetCopy };
+bool static_map_type(sem::Types& types, sem::TypeId type);
+
 class State {
     std::deque<Value> values_{Value{}};
     std::unordered_multimap<size_t, ConstantId> values_by_hash_;
@@ -116,6 +119,9 @@ class State {
     uint64_t request_start_ = 0;
 
   public:
+    // The three constant fields are the typed entry array, little-endian buckets and count.
+    std::unordered_map<uint32_t, SourceSpan> static_maps;
+    std::unordered_map<uint32_t, MapQuery> map_queries;
     BlobPool blobs;
     const std::string& text(const Value& value) const {
         return value.blob ? blobs.get(value.blob) : value.text;

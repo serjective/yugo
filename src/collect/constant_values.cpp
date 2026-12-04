@@ -179,6 +179,11 @@ bool compile_only(sem::Types& types, sem::TypeId root) {
     }
     return false;
 }
+bool static_map_type(sem::Types& types, sem::TypeId type) {
+    return type && types[type].kind == sem::TypeKind::Record && types[type].definition &&
+           types[types[type].definition].name == "core.StaticMap" &&
+           types[type].arguments.size() == 2;
+}
 bool constant_capable(sem::Types& types, sem::TypeId type, bool allow_parameters) {
     std::unordered_set<uint32_t> complete, active;
     std::function<bool(sem::TypeId, unsigned)> visit = [&](sem::TypeId id, unsigned depth) {
@@ -212,6 +217,13 @@ bool constant_capable(sem::Types& types, sem::TypeId type, bool allow_parameters
             break;
         case sem::TypeKind::Record:
         case sem::TypeKind::Tuple: {
+            if (static_map_type(types, id)) {
+                auto key = types[id].arguments[0].type;
+                result = (types.integer(key) || key == sem::builtin(mir::Builtin::String) ||
+                          (allow_parameters && types.symbolic(key))) &&
+                         visit(key, depth + 1) && visit(types[id].arguments[1].type, depth + 1);
+                break;
+            }
             const auto& record = types.record(id);
             result = !record.noncopyable && !record.destructor && !record.declared_destructor &&
                      !record.scoped && !record.union_layout && !record.closure;
@@ -300,7 +312,28 @@ void State::validate(ConstantId value, sem::Types& types, SourceSpan origin) {
         if (value.type == sem::builtin(mir::Builtin::Bytes)) {
             aggregate = false;
         }
-        if (!aggregate) {
+        if (static_map_type(types, value.type)) {
+            require(static_maps.contains(id.value) && value.elements.size() == 3,
+                    "invalid static map constant");
+            for (auto field : value.elements) {
+                validate(field, span, depth + 1);
+            }
+            const auto& rows = (*this)[value.elements[0]];
+            const auto& slots = (*this)[value.elements[1]];
+            const auto& count = (*this)[value.elements[2]];
+            require(types[rows.type].kind == sem::TypeKind::Array &&
+                        slots.type == sem::builtin(mir::Builtin::Bytes) &&
+                        count.type == types.named("Int") &&
+                        count.integer == rows.elements.size() && count.integer <= UINT32_MAX / 2,
+                    "invalid static map storage dimensions");
+            const auto& arguments = types[value.type].arguments;
+            require(types.array(rows.type).element ==
+                        types.tuple({arguments[0].type, arguments[1].type}),
+                    "invalid static map entry type");
+            size_t capacity = count.integer ? std::bit_ceil(count.integer * 2) : 0;
+            require(text(slots).size() / 4 == capacity && text(slots).size() % 4 == 0,
+                    "invalid static map bucket count");
+        } else if (!aggregate) {
             require(value.elements.empty(), "scalar constant has aggregate payload");
             require((value.text.empty() && !value.blob) || kind == sem::TypeKind::String ||
                         value.type == sem::builtin(mir::Builtin::Bytes),

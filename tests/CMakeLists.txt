@@ -72,7 +72,7 @@ if(YUGO_ENABLE_LLVM)
 endif()
 target_sources(yugo_tests PRIVATE specification_models.cpp)
 target_sources(yugo_tests PRIVATE cpu_features.cpp arm64.cpp asm.cpp x86_64.cpp)
-target_sources(yugo_tests PRIVATE environment.cpp statics.cpp raw_address.cpp representation.cpp
+target_sources(yugo_tests PRIVATE environment.cpp statics.cpp static_map.cpp raw_address.cpp representation.cpp
     bare.cpp placement.cpp out.cpp immovable.cpp stack.cpp reproducible.cpp mmio.cpp exceptions.cpp lists.cpp context.cpp no_trap.cpp no_alloc.cpp
     kotor_kernel.cpp)
 target_sources(yugo_tests PRIVATE linux_kernel.cpp)

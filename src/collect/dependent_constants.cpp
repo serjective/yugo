@@ -104,7 +104,8 @@ bool Collector::constant_depends(NodeId id, unsigned depth) {
         break;
     case NodeKind::Call:
         if (information.resolution == sem::Resolution::Function) {
-            if (!sem_.functions[information.target].const_function) {
+            if (!sem_.functions[information.target].const_function &&
+                !c_.metaprogramming.map_queries.contains(id.value)) {
                 return fail();
             }
             for (const auto& argument : constant_information(id).arguments) {

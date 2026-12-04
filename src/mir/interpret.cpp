@@ -234,6 +234,7 @@ class Interpreter {
     std::optional<RuntimeFeatures> features_;
     std::vector<GlobalState> static_states_;
     FunctionId static_initializer_;
+    std::vector<Address> static_literals_;
     std::vector<Address> static_locals_, static_owned_;
     std::vector<bool> static_live_;
     // Cooperative threads. Record zero is the entry thread. Only the scheduler's
@@ -5762,7 +5763,7 @@ class Interpreter {
             }
         }
     }
-    Address static_storage(uint32_t g, SourceSpan span) {
+    Address static_storage(uint32_t g, SourceSpan span, unsigned depth = 0) {
         const auto& global = module_.globals[g];
         auto state = static_states_[g];
         if (g != static_->global && state != GlobalState::Folded && !global.external &&
@@ -5773,6 +5774,9 @@ class Interpreter {
                      : "uses '" + global.name + "' before its initializer runs");
         }
         if (!globals_[g].region) {
+            if (depth >= 256) {
+                stop(StaticStop::Limit, span, "static relocation nesting exceeds the depth limit");
+            }
             const auto& data = module_.statics[g];
             auto alignment = global.placement.alignment;
             bool readable = !global.mutable_global && !holds_cell(module_.types, global.type) &&
@@ -5782,7 +5786,11 @@ class Interpreter {
             } else {
                 globals_[g] = memory_.global_storage(global.type, g, alignment);
                 if (data.present) {
-                    memory_.lay_out(globals_[g].region, data, {});
+                    // A prebuilt constant can point to strings and other immutable tables.
+                    static_literals_.resize(module_.static_strings.size());
+                    load_static_data(g, static_literals_, [&](uint32_t target) {
+                        return static_storage(target, span, depth + 1);
+                    });
                     memory_.restrict(globals_[g].region, StaticAccess::ReadOnly);
                 } else {
                     memory_.restrict(globals_[g].region, StaticAccess::Pending);
@@ -5954,6 +5962,36 @@ class Interpreter {
     void static_module() {
         memory_.begin_allowance();
     }
+    template <class AddressOf>
+    void load_static_data(uint32_t g, std::vector<Address>& literals, AddressOf address) {
+        const auto& data = module_.statics[g];
+        std::vector<std::pair<uint64_t, Value>> pointers;
+        for (const auto& relocation : data.relocations) {
+            Value value;
+            if (relocation.kind == Relocation::Kind::Function) {
+                value.integer = relocation.target;
+            } else if (relocation.kind == Relocation::Kind::Global) {
+                const auto& global = module_.globals[relocation.target];
+                auto target = address(relocation.target);
+                value.address =
+                    memory_.region_address(target.region, relocation.addend,
+                                           relocation.addend ? builtin(Builtin::U8) : global.type);
+            } else {
+                const auto& text = module_.static_strings[relocation.target];
+                auto& literal = literals[relocation.target];
+                if (!literal.region) {
+                    literal = memory_.string(text);
+                }
+                value.address =
+                    memory_.region_address(literal.region, relocation.addend, builtin(Builtin::U8));
+                auto rest = std::min<uint64_t>(relocation.addend, text.size());
+                value.text = std::string_view(text).substr(rest);
+                value.integer = text.size() - rest;
+            }
+            pointers.emplace_back(relocation.offset, std::move(value));
+        }
+        memory_.lay_out(globals_[g].region, data, pointers);
+    }
     void lay_out_statics() {
         std::vector<Address> literals(module_.static_strings.size());
         for (uint32_t g = 1; g < module_.globals.size(); ++g) {
@@ -5961,35 +5999,13 @@ class Interpreter {
             if (!data.present) {
                 continue;
             }
-            std::vector<std::pair<uint64_t, Value>> pointers;
-            for (const auto& relocation : data.relocations) {
-                Value value;
-                if (relocation.kind == Relocation::Kind::Function) {
-                    value.integer = relocation.target;
-                } else if (relocation.kind == Relocation::Kind::Global) {
-                    auto& target = globals_[relocation.target];
-                    const auto& global = module_.globals[relocation.target];
-                    if (!target.region) {
-                        target = memory_.address_only_storage(global.type, relocation.target);
-                    }
-                    value.address = memory_.region_address(target.region, relocation.addend,
-                                                           relocation.addend ? builtin(Builtin::U8)
-                                                                             : global.type);
-                } else {
-                    const auto& text = module_.static_strings[relocation.target];
-                    auto& literal = literals[relocation.target];
-                    if (!literal.region) {
-                        literal = memory_.string(text);
-                    }
-                    value.address = memory_.region_address(literal.region, relocation.addend,
-                                                           builtin(Builtin::U8));
-                    auto rest = std::min<uint64_t>(relocation.addend, text.size());
-                    value.text = std::string_view(text).substr(rest);
-                    value.integer = text.size() - rest;
+            load_static_data(g, literals, [&](uint32_t target) {
+                if (!globals_[target].region) {
+                    globals_[target] =
+                        memory_.address_only_storage(module_.globals[target].type, target);
                 }
-                pointers.emplace_back(relocation.offset, std::move(value));
-            }
-            memory_.lay_out(globals_[g].region, data, pointers);
+                return globals_[target];
+            });
             // Read-only data natively (.rodata): a write through a pointer traps here too.
             const auto& global = module_.globals[g];
             if (!global.mutable_global && !holds_cell(module_.types, global.type)) {
@@ -6203,7 +6219,10 @@ struct StaticEvaluator::Engine {
     std::vector<std::string> strings;
     std::unordered_map<std::string, uint32_t> interned;
     uint64_t steps = 0, module_start = 0;
-    explicit Engine(const Module& module) : vm(module, options) {
+    explicit Engine(const Module& module) : vm(module, options), strings(module.static_strings) {
+        for (uint32_t i = 0; i < strings.size(); ++i) {
+            interned.emplace(strings[i], i);
+        }
         vm.static_begin();
     }
 };

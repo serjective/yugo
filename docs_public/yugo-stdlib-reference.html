@@ -607,6 +607,11 @@ footer p { margin: 8px 0; }
 <td><code>insert</code> returns old value (or bool for set); <code>get</code>/<code>get_mut</code> return optional borrows; <code>remove</code> returns owned entry; iteration order is unspecified.</td>
 </tr>
 <tr>
+<td><a href="#api-core-StaticMap"><code>StaticMap&lt;K, V&gt;</code></a></td>
+<td>Immutable table built at compile time</td>
+<td><code>core.static_map</code> takes a constant fixed array of pairs. Keys are built-in integers or <code>StaticString</code>. String maps also accept a runtime <code>ReadSpan&lt;u8&gt;</code> and compare exact bytes.</td>
+</tr>
+<tr>
 <td><code>FixedColumns&lt;T, N&gt;</code>, <code>Columns&lt;T&gt;</code></td>
 <td>Structure-of-arrays (SoA) storage</td>
 <td>Stores one contiguous column per field of a <code>Columnar</code> struct.</td>
@@ -1305,6 +1310,21 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-core-lock_mutex">
 <p class="source"><a href="#api-core-lock_mutex">core.lock_mutex</a> · <code>stdlib/core/guard.yugo:48</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">lock_mutex</span>&lt;<span class="type">T</span>&gt;(_ value: <span class="kw">borrowing</span> <span class="type">Mutex</span>&lt;<span class="type">T</span>&gt;) -&gt; <span class="type">MutexGuard</span>&lt;<span class="type">T</span>&gt; <span class="kw">from</span> value</code></pre></div>
+</details>
+<details class="api"><summary>Public declarations · static map <span>(2)</span></summary>
+<div class="api-entry" id="api-core-StaticMap">
+<p class="source"><a href="#api-core-StaticMap">core.StaticMap</a> · <code>stdlib/core/static_map.yugo:12</code></p>
+<pre tabindex="0" class="signature"><code>public struct StaticMap&lt;K: ConstValue, V: ConstValue&gt; {
+    public func count() -&gt; Int
+    public func contains&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Bool
+    public func get&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Optional&lt;Ref&lt;V&gt;&gt; from self
+    public func get_copy&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Optional&lt;V&gt;
+}</code></pre>
+<p>A <code>const</code> map supports <code>count</code>, <code>contains</code>, and <code>get_copy</code> in constant expressions. At runtime, <code>get</code> borrows the value from the map. Lookup requires no allocation.</p></div>
+<div class="api-entry" id="api-core-static_map">
+<p class="source"><a href="#api-core-static_map">core.static_map</a> · <code>stdlib/core/static_map.yugo:100</code></p>
+<pre tabindex="0" class="signature"><code>public func static_map&lt;K: ConstValue, V: ConstValue, const N: Int&gt;(_ entries: [(K, V); N]) -&gt; StaticMap&lt;K, V&gt;</code></pre>
+<p>For example, <code>const codes = core.static_map([("Niš", 67)])</code> defines a table usable at compile time and at runtime. Duplicate keys produce a compile-time diagnostic. An empty literal needs a key and value type, as in <code>const empty: core.StaticMap&lt;u8, Int&gt; = core.static_map([])</code>.</p></div>
 </details>
 <details class="api"><summary>Public declarations · hash map <span>(6)</span></summary>
 <div class="api-entry" id="api-core-HashMap">

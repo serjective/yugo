@@ -417,6 +417,16 @@ meta::ExpressionId Collector::constant_expression(NodeId id) {
         value.integer = size.value;
         return literal(std::move(value));
     }
+    if (state.map_queries.contains(id.value)) {
+        std::vector<meta::ConstantId> inputs;
+        inputs.push_back(state.evaluate(constant_expression(information.receiver), sem_.types));
+        for (auto argument : c_.ast.children(id)) {
+            inputs.push_back(
+                state.evaluate(constant_expression(node(argument).operand()), sem_.types));
+        }
+        expression.constant = lookup_static_map(id, inputs);
+        return state.add(std::move(expression));
+    }
     if (information.resolution == sem::Resolution::CompileTimeQuery) {
         std::vector<meta::ConstantId> arguments;
         for (auto argument : c_.ast.children(id)) {

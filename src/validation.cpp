@@ -225,6 +225,14 @@ std::vector<std::string> module_source_keys(Compilation& c, std::string_view con
     }
     auto shared = hex_digest(fixed.finish());
     auto options = hex_digest(options_digest(c));
+    // An importer can require runtime storage for an exported constant even when
+    // the defining module used it only during constant evaluation on the last build.
+    std::vector<std::vector<std::string_view>> static_names(count);
+    for (const auto& global : c.module.globals) {
+        if (global.static_storage && global.owner < count) {
+            static_names[global.owner].push_back(global.name);
+        }
+    }
     for (uint32_t m = 1; m < count; ++m) {
         if (c.module_bases[m].empty() || c.source_modules[m].files.empty()) {
             continue;
@@ -236,6 +244,10 @@ std::vector<std::string> module_source_keys(Compilation& c, std::string_view con
         add(hasher, options);
         add(hasher, c.source_modules[m].root_package ? "root-package" : "dependency");
         add(hasher, c.module_bases[m]);
+        std::ranges::sort(static_names[m]);
+        for (auto name : static_names[m]) {
+            add(hasher, name);
+        }
         keys[m] = hex_digest(hasher.finish());
     }
     return keys;

@@ -1614,7 +1614,8 @@ void Collector::run() {
                       "instance receivers must be read-only");
             }
             for (auto call : function.calls) {
-                if (!sem_.functions[info(call).target].const_function) {
+                if (!sem_.functions[info(call).target].const_function &&
+                    !c_.metaprogramming.map_queries.contains(call.value)) {
                     error(call, "E0351", "const functions may call only const-capable functions");
                 }
             }

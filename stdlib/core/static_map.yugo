@@ -1,0 +1,103 @@
+import builtin
+
+// Each bucket holds an entry index plus one. Zero ends a probe.
+func static_map_hash_bytes(_ bytes: ReadSpan<u8>) -> u64 {
+    var hash: u64 = 14695981039346656037
+    for byte in bytes {
+        hash = (hash ^ u64(byte)) &* 1099511628211
+    }
+    return hash
+}
+
+public struct StaticMap<K: ConstValue, V: ConstValue> {
+    private let entries_: *(K, V)
+    private let buckets_: *u32
+    private let capacity_: Int
+    private let count_: Int
+
+    public func count() -> Int {
+        return self.count_
+    }
+
+    private func find<Q: ?Owned>(_ query: borrowing Q) -> Int {
+        let capacity = self.capacity_
+        if capacity == 0 {
+            return -1
+        }
+        var hash: u64 = 14695981039346656037
+        const if K == StaticString && #is_span(Q) {
+            hash = static_map_hash_bytes(query)
+        } else {
+            const if K == StaticString && Q == StaticString {
+                hash = static_map_hash_bytes(string_bytes(query))
+            } else {
+                const if #is_integer(K) && Q == K {
+                    var bits = u64(truncating: query)
+                    for i in 0..<#size_of(K) {
+                        hash = (hash ^ (bits & 255)) &* 1099511628211
+                        bits = bits >> 8
+                    }
+                } else {
+                    #error(
+                        "static map lookup requires its key type, or ReadSpan<u8> for StaticString keys"
+                    )
+                }
+            }
+        }
+        var bucket = Int(hash & u64(capacity - 1))
+        for probe in 0..<capacity {
+            unsafe {
+                let slot = Int(builtin.raw_offset_const<u32>(self.buckets_, bucket).pointee)
+                if slot == 0 {
+                    return -1
+                }
+                let index = slot &- 1
+                let entry = builtin.raw_offset_const<(K, V)>(self.entries_, index)
+                const if K == StaticString && #is_span(Q) {
+                    if bytes_equal(string_bytes(entry.pointee.0), query) {
+                        return index
+                    }
+                } else {
+                    const if K == Q {
+                        if entry.pointee.0 == query {
+                            return index
+                        }
+                    }
+                }
+            }
+            bucket = (bucket &+ 1) & (capacity - 1)
+        }
+        return -1
+    }
+
+    public func contains<Q: ?Owned>(_ key: borrowing Q) -> Bool {
+        return self.find<Q>(key) >= 0
+    }
+    public func get<Q: ?Owned>(_ key: borrowing Q) -> Optional<Ref<V>> from self {
+        let index = self.find<Q>(key)
+        if index < 0 {
+            return .none
+        }
+        unsafe {
+            let entry = builtin.raw_offset_const<(K, V)>(self.entries_, index)
+            return .some(builtin.raw_anchored_ref<V, Self>(&entry.pointee.1, self))
+        }
+    }
+    public func get_copy<Q: ?Owned>(_ key: borrowing Q) -> Optional<V> {
+        if let value = self.get<Q>(key) {
+            return .some(value.pointee)
+        }
+        return .none
+    }
+}
+
+unsafe extension StaticMap: Sync where K: Sync, V: Sync {
+}
+unsafe extension StaticMap: Send where K: Sync, V: Sync {
+}
+
+// Collect replaces each call with an immutable table before runtime specialization.
+public func static_map<K: ConstValue, V: ConstValue, const N: Int>(_ entries: [(K, V); N])
+    -> StaticMap<K, V> {
+    builtin.trap("a static map requires compile-time entries")
+}

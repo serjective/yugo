@@ -119,6 +119,9 @@ sem::TypeId Collector::deferred_query(NodeId id) {
     return info(id).type = result;
 }
 meta::ConstantId Collector::evaluate_query(NodeId id, const std::vector<meta::ConstantId>& values) {
+    if (c_.metaprogramming.map_queries.contains(id.value)) {
+        return lookup_static_map(id, values);
+    }
     if (sem_.constant_projections.contains(id.value)) {
         return projected_constant(id, constant_substitutions_);
     }

@@ -3296,6 +3296,44 @@ template <class Context> class Lowerer {
         const auto& value = c_.metaprogramming[id];
         auto lowered_type = context_.type(value.type);
         auto kind = c_.semantics.types[value.type].kind;
+        if (meta::static_map_type(c_.semantics.types, value.type)) {
+            if constexpr (Context::symbolic) {
+                return constant(lowered_type, id.value, span);
+            } else {
+                auto global = context_.instances.static_map_storage(id);
+                auto pointer = [&](uint32_t field) {
+                    auto storage = program_.globals[global.value].type;
+                    auto array = program_.types.record(storage).fields[field].type;
+                    auto element = program_.types.array(array).element;
+                    mir::Instruction address;
+                    address.op = mir::Op::Address;
+                    address.place = projected({global, {}}, mir::ProjectionKind::Field, field);
+                    address.span = span;
+                    address.result = temporary(program_.types.pointer(array, false), span);
+                    auto base = emit(std::move(address));
+                    mir::Instruction cast;
+                    cast.op = mir::Op::Raw;
+                    cast.raw = cfg::RawOp::CastConst;
+                    cast.element_type = {array.value};
+                    cast.target_type = {element.value};
+                    cast.operands = {base};
+                    cast.span = span;
+                    cast.result = temporary(program_.types.pointer(element, false), span);
+                    return emit(std::move(cast));
+                };
+                mir::Instruction make;
+                make.op = mir::Op::Construct;
+                make.span = span;
+                auto capacity =
+                    c_.metaprogramming.text(c_.metaprogramming[value.elements[1]]).size() / 4;
+                make.operands = {pointer(0), pointer(1),
+                                 constant(context_.type(c_.metaprogramming[value.elements[2]].type),
+                                          capacity, span),
+                                 materialize(value.elements[2], span)};
+                make.result = temporary(lowered_type, span);
+                return emit(std::move(make));
+            }
+        }
         std::vector<mir::LocalId> fields;
         for (auto element : value.elements) {
             fields.push_back(materialize(element, span));
@@ -3438,6 +3476,18 @@ template <class Context> class Lowerer {
         }
         auto syntax = node(id);
         if constexpr (Context::symbolic) {
+            if (semantic_.const_function && c_.metaprogramming.map_queries.contains(id.value)) {
+                mir::Instruction query;
+                query.op = mir::Op::CompileTimeQuery;
+                query.span = syntax.span;
+                query.integer = id.value;
+                query.operands.push_back(expression(info(id).receiver));
+                for (auto argument : c_.ast.children(id)) {
+                    query.operands.push_back(expression(node(argument).operand()));
+                }
+                query.result = temporary(type(id), syntax.span);
+                return emit(std::move(query));
+            }
             if (semantic_.dependent_metadata &&
                 (info(id).resolution == sem::Resolution::CompileTimeQuery ||
                  info(id).resolution == sem::Resolution::DeferredConstant)) {

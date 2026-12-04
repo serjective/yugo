@@ -1073,6 +1073,8 @@ class Collector {
     void ensure_body(sem::FunctionId id);
     const cfg::Function<sem::TypeId>& constant_body(sem::FunctionId id);
     meta::ConstantId constant_call(NodeId id);
+    sem::TypeId build_static_map(NodeId id, sem::FunctionId target, sem::TypeId expected);
+    meta::ConstantId lookup_static_map(NodeId id, const std::vector<meta::ConstantId>& inputs);
 
   public:
     explicit Collector(Compilation& c) : c_(c), sem_(c.semantics) {}

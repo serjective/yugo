@@ -277,6 +277,13 @@ class Evaluator {
                     if (!in.result || !in.operands.empty()) {
                         fail(in.span, "invalid constant instruction");
                     }
+                    if (static_map_type(types_, result_type)) {
+                        direct = ConstantId{static_cast<uint32_t>(in.integer)};
+                        require(state_.valid(direct) && state_[direct].type == result_type &&
+                                    state_.static_maps.contains(direct.value),
+                                "invalid static map identity");
+                        break;
+                    }
                     result.integer = in.integer;
                     result.floating =
                         types_.floating(result.type)

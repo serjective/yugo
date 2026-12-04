@@ -337,7 +337,8 @@ sem::TypeId Collector::function_value(NodeId expression) {
     if (!target) {
         return {};
     }
-    if (sem_.functions[target.value].primitive != sem::Primitive::None) {
+    if (sem_.functions[target.value].primitive != sem::Primitive::None ||
+        sem_.functions[target.value].qualified_name == "core.static_map") {
         error(expression, "E0270",
               "compiler primitives cannot form function values; use a source wrapper");
         return {};

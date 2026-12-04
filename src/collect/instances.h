@@ -23,6 +23,9 @@ class Instances {
     Compilation& c_;
     std::unordered_map<uint32_t, mir::TypeId> types_;
     std::unordered_map<std::string, mir::FunctionId> functions_;
+    std::unordered_map<uint32_t, mir::GlobalId> static_entries_;
+    std::unordered_map<std::string, mir::GlobalId> static_backings_;
+    std::unordered_map<std::string, uint32_t> static_strings_;
     size_t specialized_ = 0;
     TypeIdentities identities_{c_};
     std::unordered_set<std::string> symbols_;
@@ -58,6 +61,7 @@ class Instances {
     explicit Instances(Compilation& compilation) : c_(compilation) {}
     mir::TypeId type(sem::TypeId semantic, const sem::Substitution& substitutions = {},
                      unsigned depth = 0);
+    mir::GlobalId static_map_storage(meta::ConstantId map);
     void prepare();
     void check_layouts(bool frames);
 };
