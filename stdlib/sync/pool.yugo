@@ -1,21 +1,54 @@
 import builtin
 import core
+import raw
+
+typealias PoolJob = Unique<any CallOnce<() -> ()> & Send>
 
 public struct ThreadPool {
-    let jobs: Sender<Unique<any CallOnce<() -> ()> & Send>>
+    let state: AtomicShared<PoolState>
     var workers: core.Buffer<Thread<()>>
     public func execute<F: CallOnce<() -> ()> & Send>(_ job: F) {
-        let boxed = Unique<any CallOnce<() -> ()> & Send>(core.unique(consume job))
-        switch self.jobs.send(consume boxed) {
-        case .ok(_): {}
-        case .err(_): builtin.trap("thread pool no longer accepts jobs")
-        }
+        let boxed = PoolJob(core.unique(consume job))
+        let held = core.lock_mutex(self.state.pointee.queue)
+        held.pointee.jobs.push_back(consume boxed)
+        drop(held)
+        self.state.pointee.ready.fetch_add(1, ordering: .releasing)
+        wake_one(self.state.pointee.ready)
     }
     public func threads() -> Int {
         return self.workers.count()
     }
+    public func parallel_for<F: ?Owned & Call<(Int, Int, Int) -> ()> & Sync>(
+        count: Int, grain: Int, _ body: borrowing F
+    ) {
+        if count <= 0 { return }
+        let size = if grain > 0 { grain } else { 1 }
+        let pool = borrow self.state.pointee
+        if self.threads() == 1 || count <= size || !try_acquire_word(pool.pointee.loop_gate) {
+            var begin = 0
+            while begin < count {
+                let end = begin + core.min(size, count - begin)
+                body(begin, end, 0)
+                begin = end
+            }
+            return
+        }
+        unsafe {
+            let callback: *F = &body
+            let job = PoolLoop(call: run_pool_chunks<F>, context: raw.cast_const<F, Void>(callback),
+                handlers: core.capture_contextual(), count: count, grain: size,
+                chunks: u64((count - 1) / size + 1), next: atomic(u64(0)))
+            let pointer: *PoolLoop = &job
+            pool.pointee.run_loop(pointer)
+        }
+        release_word(pool.pointee.loop_gate)
+    }
     deinit {
-        self.jobs.close()
+        let held = core.lock_mutex(self.state.pointee.queue)
+        held.pointee.closed = true
+        drop(held)
+        self.state.pointee.ready.fetch_add(1, ordering: .releasing)
+        wake_all(self.state.pointee.ready)
         var joining = true
         while joining {
             switch self.workers.pop() {
@@ -25,28 +58,104 @@ public struct ThreadPool {
         }
     }
 }
-func run_jobs(_ jobs: Receiver<Unique<any CallOnce<() -> ()> & Send>>) -> () {
-    var open = true
-    while open {
-        switch jobs.recv() {
-        case .some(let job): (consume job)()
-        case .none: open = false
+
+struct PoolQueue {
+    var jobs: core.Deque<PoolJob>
+    var closed: Bool
+}
+struct PoolLoop {
+    let call: unsafe (*PoolLoop, Int) -> Void
+    let context: *Void
+    let handlers: core.Contextual
+    let count: Int
+    let grain: Int
+    let chunks: u64
+    let next: Atomic<u64>
+}
+unsafe func run_pool_chunks<F: ?Owned & Call<(Int, Int, Int) -> ()> & Sync>(
+    _ job: *PoolLoop, _ worker: Int
+) {
+    let body = raw.cast_const<Void, F>((*job).context)
+    while true {
+        let index = (*job).next.fetch_add(1, ordering: .relaxed)
+        if index >= (*job).chunks { return }
+        let begin = Int(index) * (*job).grain
+        let end = begin + core.min((*job).grain, (*job).count - begin)
+        (*body)(begin, end, worker)
+    }
+}
+
+struct PoolState {
+    let queue: Mutex<PoolQueue>
+    let ready: Atomic<u32>
+    let loop_gate: Atomic<u32>
+    let current: Atomic<*PoolLoop>
+    let helpers: Atomic<u32>
+
+    // A helper registers before reading current. If it reads this job, the total
+    // order of these atomics puts its registration before the publisher clears current.
+    // Waiting for zero then keeps the job and its borrowed closure alive through the callback.
+    unsafe func run_loop(_ job: *PoolLoop) {
+        self.current.store(job, ordering: .sequentially_consistent)
+        self.ready.fetch_add(1, ordering: .releasing)
+        wake_all(self.ready)
+        (*job).call(job, 0)
+        self.current.store(nil, ordering: .sequentially_consistent)
+        var active = self.helpers.load(ordering: .sequentially_consistent)
+        while active != 0 {
+            wait(self.helpers, expected: active, timeout_nanoseconds: -1)
+            active = self.helpers.load(ordering: .sequentially_consistent)
         }
     }
+    func help_loop(_ worker: Int) {
+        if self.current.load(ordering: .relaxed) == nil { return }
+        self.helpers.fetch_add(1, ordering: .sequentially_consistent)
+        let job = self.current.load(ordering: .sequentially_consistent)
+        if job != nil {
+            unsafe {
+                let previous = core.enter_contextual((*job).handlers)
+                (*job).call(job, worker)
+                core.leave_contextual(consume previous)
+            }
+        }
+        if self.helpers.fetch_subtract(1, ordering: .sequentially_consistent) == 1 {
+            wake_one(self.helpers)
+        }
+    }
+    func serve(_ worker: Int) {
+        while true {
+            let observed = self.ready.load(ordering: .acquiring)
+            // Lane zero belongs to the submitting thread during a scoped loop.
+            if worker != 0 { self.help_loop(worker) }
+            let held = core.lock_mutex(self.queue)
+            let job = held.pointee.jobs.pop_front()
+            let closed = held.pointee.closed
+            drop(held)
+            switch consume job {
+            case .some(let owned): (consume owned)()
+            case .none:
+                if closed { return }
+                wait(self.ready, expected: observed, timeout_nanoseconds: -1)
+            }
+        }
+    }
+}
+func run_pool_worker(_ worker: (AtomicShared<PoolState>, Int)) -> () {
+    let (state, index) = consume worker
+    state.pointee.serve(index)
     return ()
 }
 public func thread_pool(threads: Int) -> ThreadPool {
-    var count = threads
-    if count < 1 {
-        count = 1
-    }
-    let (sender, receiver) = unbounded_channel<Unique<any CallOnce<() -> ()> & Send>>()
+    let count = if threads > 0 { threads } else { 1 }
+    let queue = core.mutex(PoolQueue(jobs: core.deque<PoolJob>(capacity: 16), closed: false))
+    let state = shared(PoolState(queue: consume queue, ready: atomic(u32(0)),
+        loop_gate: atomic(u32(0)), current: atomic<*PoolLoop>(nil), helpers: atomic(u32(0))))
     var workers = core.buffer<Thread<()>>(capacity: count)
-    for _ in 0..<count {
-        workers.append(core.spawn<Receiver<Unique<any CallOnce<() -> ()> & Send>>, ()>(
-            run_jobs, receiver.clone()))
+    for index in 0..<count {
+        let worker = core.spawn<(AtomicShared<PoolState>, Int), ()>(run_pool_worker, (state, index))
+        workers.append(consume worker)
     }
-    return ThreadPool(jobs: consume sender, workers: consume workers)
+    return ThreadPool(state: state, workers: consume workers)
 }
 
 public func parallel_for<T: Send, F: ?Owned & Call<(WriteSpan<T>, Int) -> ()> & Sync>(

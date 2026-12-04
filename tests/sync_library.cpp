@@ -406,6 +406,21 @@ func main() -> Int {
 #endif
 
 TEST_CASE("sync misuse is diagnosed or trapped", "[concurrency][sync][diagnostics]") {
+    auto izmir = first_error(R"(
+import core
+import sync
+func main() {
+    let bazen = sync.thread_pool(threads: 2)
+    let saz = core.shared(67)
+    bazen.parallel_for(count: 2, grain: 1, { [nota = borrow saz]
+        (od: Int, kraj: Int, nit: Int) -> () in
+        _ = nota.pointee.pointee
+        return ()
+    })
+}
+)");
+    CHECK(izmir.code == "E0250");
+    CHECK(izmir.message.find("Sync") != std::string::npos);
     auto shared = first_error(R"(
 import core
 import sync

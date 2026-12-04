@@ -1,0 +1,150 @@
+import core
+import sync
+import test
+
+@test func sarajevo_pool_claims_each_grain_once() {
+    let mostar = sync.thread_pool(threads: 4)
+    var posjete = core.buffer<sync.Atomic<Int>>(capacity: 67)
+    for _ in 0..<67 { posjete.append(sync.atomic(0)) }
+    for krug in 0..<7 {
+        let zrno = krug + 1
+        mostar.parallel_for(count: 67, grain: zrno, { [tabela = borrow posjete, zrno = zrno]
+            (pocetak: Int, kraj: Int, radnik: Int) -> () in
+            assert(radnik >= 0 && radnik < 4)
+            assert(pocetak >= 0 && pocetak % zrno == 0)
+            assert(kraj == core.min(pocetak + zrno, 67))
+            for indeks in pocetak..<kraj {
+                tabela.pointee.at(indeks).pointee.fetch_add(1, ordering: .relaxed)
+            }
+            return ()
+        })
+        for indeks in 0..<67 {
+            test.expect_equal(posjete.at(indeks).pointee.load(ordering: .relaxed), krug + 1)
+        }
+    }
+}
+
+@test func kotor_pool_handles_empty_serial_and_large_ranges() {
+    let kotor = sync.thread_pool(threads: 0)
+    let ankara = sync.atomic(0)
+    let pojedinac = { [zbir = borrow ankara] (pocetak: Int, kraj: Int, radnik: Int) -> () in
+        assert(radnik == 0 && kraj == pocetak + 1)
+        zbir.pointee.fetch_add(kraj, ordering: .relaxed)
+        return ()
+    }
+    kotor.parallel_for(count: -1, grain: 1, pojedinac)
+    kotor.parallel_for(count: 0, grain: 1, pojedinac)
+    kotor.parallel_for(count: 3, grain: 0, pojedinac)
+    test.expect_equal(ankara.load(ordering: .relaxed), 6)
+
+    let edirne = sync.thread_pool(threads: 2)
+    let granica = sync.atomic(0)
+    edirne.parallel_for(count: Int.max_value, grain: Int.max_value - 1,
+        { [zbir = borrow granica] (pocetak: Int, kraj: Int, radnik: Int) -> () in
+            if pocetak == 0 {
+                assert(kraj == Int.max_value - 1)
+                zbir.pointee.fetch_add(60, ordering: .relaxed)
+            } else {
+                assert(pocetak == Int.max_value - 1 && kraj == Int.max_value)
+                zbir.pointee.fetch_add(7, ordering: .relaxed)
+            }
+            return ()
+        })
+    test.expect_equal(granica.load(ordering: .relaxed), 67)
+}
+
+struct IzmirConsole: core.ConsoleWriter {
+    let posjete: sync.Shared<sync.Atomic<Int>>
+    func write(_ tok: core.ConsoleStream, _ tekst: ReadSpan<u8>) {
+        self.posjete.pointee.fetch_add(tekst.count, ordering: .relaxed)
+    }
+}
+
+@test func izmir_pool_lends_context_and_allows_nested_calls() {
+    let stari = sync.shared(sync.atomic(0))
+    let novi = sync.shared(sync.atomic(0))
+    let sacuvani = core.Console.swap(core.console(IzmirConsole(posjete: stari)))
+    let izmir = sync.thread_pool(threads: 2)
+    let izvorni = core.Console.swap(core.console(IzmirConsole(posjete: novi)))
+    let most = sync.barrier(count: 2)
+    let radnici = sync.atomic(0)
+    let jezgro = { [bazen = borrow izmir, most = borrow most, radnici = borrow radnici]
+        (pocetak: Int, kraj: Int, radnik: Int) -> () in
+        most.pointee.arrive()
+        radnici.pointee.fetch_or(1 << radnik, ordering: .relaxed)
+        bazen.pointee.parallel_for(count: 2, grain: 1, { []
+            (od: Int, do_kraja: Int, unutra: Int) -> () in
+            assert(unutra == 0 && do_kraja == od + 1)
+            core.console_write(.output, core.string_bytes("I"))
+            return ()
+        })
+        return ()
+    }
+    izmir.parallel_for(count: 2, grain: 1, jezgro)
+    core.Console.restore(consume izvorni)
+    test.expect_equal(radnici.load(ordering: .relaxed), 3)
+    test.expect_equal(novi.pointee.load(ordering: .relaxed), 4)
+    // Both persistent workers must run an owned job after the scoped dispatch.
+    let kapija = sync.shared(sync.barrier(count: 2))
+    for _ in 0..<2 {
+        izmir.execute({ [kapija = kapija] consuming () -> () in
+            kapija.pointee.arrive()
+            core.console_write(.output, core.string_bytes("K"))
+            return ()
+        })
+    }
+    drop(izmir)
+    core.Console.restore(consume sacuvani)
+    test.expect_equal(stari.pointee.load(ordering: .relaxed), 2)
+    test.expect_equal(novi.pointee.load(ordering: .relaxed), 4)
+}
+
+@test func mostar_pool_progresses_while_owned_jobs_hold_every_worker() {
+    let mostar = sync.thread_pool(threads: 2)
+    let kapija = sync.shared(sync.barrier(count: 3))
+    let gotovo = sync.shared(sync.atomic(0))
+    for _ in 0..<2 {
+        mostar.execute({ [ulaz = kapija, kraj = gotovo] consuming () -> () in
+            ulaz.pointee.arrive()
+            ulaz.pointee.arrive()
+            kraj.pointee.fetch_add(1, ordering: .relaxed)
+            return ()
+        })
+    }
+    kapija.pointee.arrive()
+    let zbir = sync.atomic(0)
+    mostar.parallel_for(count: 67, grain: 3, { [zbir = borrow zbir]
+        (pocetak: Int, kraj: Int, radnik: Int) -> () in
+        assert(radnik == 0)
+        zbir.pointee.fetch_add(kraj - pocetak, ordering: .relaxed)
+        return ()
+    })
+    test.expect_equal(zbir.load(ordering: .relaxed), 67)
+    kapija.pointee.arrive()
+    drop(mostar)
+    test.expect_equal(gotovo.pointee.load(ordering: .relaxed), 2)
+}
+
+func podgorica_count(_ bazen: borrowing sync.ThreadPool, _ granica: Int) {
+    for zrno in 1..<8 {
+        let zbir = sync.atomic(0)
+        bazen.parallel_for(count: granica, grain: zrno, { [zbir = borrow zbir]
+            (od: Int, kraj: Int, radnik: Int) -> () in
+            zbir.pointee.fetch_add(kraj - od, ordering: .relaxed)
+            return ()
+        })
+        assert(zbir.load(ordering: .relaxed) == granica)
+    }
+}
+
+@test func podgorica_submitters_borrow_separate_stack_frames() {
+    let bazen = sync.thread_pool(threads: 4)
+    let kapija = sync.barrier(count: 2)
+    let gost = core.scoped_spawn { [bazen = borrow bazen, kapija = borrow kapija] in
+        kapija.pointee.arrive()
+        podgorica_count(bazen.pointee, 131)
+    }
+    kapija.arrive()
+    podgorica_count(bazen, 67)
+    core.join_scoped(consume gost)
+}

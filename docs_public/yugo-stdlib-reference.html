@@ -5239,7 +5239,7 @@ footer p { margin: 8px 0; }
 </tr>
 <tr>
 <td><code>ThreadPool</code>, <code>parallel_for</code></td>
-<td>Fixed worker pool and scoped parallel loop over a mutable span.</td>
+<td>Reuse a <code>ThreadPool</code> for owned jobs and scoped index loops. The free <code>parallel_for</code> splits a mutable span into disjoint chunks.</td>
 </tr>
 </tbody>
 </table></div>
@@ -5470,16 +5470,18 @@ footer p { margin: 8px 0; }
 </details>
 <details class="api"><summary>Public declarations · pool <span>(3)</span></summary>
 <div class="api-entry" id="api-sync-ThreadPool">
-<p class="source"><a href="#api-sync-ThreadPool">sync.ThreadPool</a> · <code>stdlib/sync/pool.yugo:4</code></p>
+<p class="source"><a href="#api-sync-ThreadPool">sync.ThreadPool</a> · <code>stdlib/sync/pool.yugo:7</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">ThreadPool</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">execute</span>&lt;<span class="type">F</span>: <span class="type">CallOnce</span>&lt;() -&gt; ()&gt; &amp; <span class="type">Send</span>&gt;(_ job: <span class="type">F</span>)
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">threads</span>() -&gt; <span class="type">Int</span>
-}</code></pre></div>
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">parallel_for</span>&lt;<span class="type">F</span>: ?<span class="type">Owned</span> &amp; <span class="type">Call</span>&lt;(<span class="type">Int</span>, <span class="type">Int</span>, <span class="type">Int</span>) -&gt; ()&gt; &amp; <span class="type">Sync</span>&gt;(count: <span class="type">Int</span>, grain: <span class="type">Int</span>, _ body: <span class="kw">borrowing</span> <span class="type">F</span>)
+}</code></pre>
+<p>The scoped loop calls <code>body(begin, end, worker)</code> once per half-open grain in <code>0..&lt;count</code> and returns after every callback finishes. Worker indices are unique among simultaneous callbacks within a call and are below <code>threads()</code>. The caller uses index zero and can process the whole loop, including when the same pool is busy with another scoped loop.</p></div>
 <div class="api-entry" id="api-sync-thread_pool">
-<p class="source"><a href="#api-sync-thread_pool">sync.thread_pool</a> · <code>stdlib/sync/pool.yugo:38</code></p>
+<p class="source"><a href="#api-sync-thread_pool">sync.thread_pool</a> · <code>stdlib/sync/pool.yugo:148</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">thread_pool</span>(threads: <span class="type">Int</span>) -&gt; <span class="type">ThreadPool</span></code></pre></div>
 <div class="api-entry" id="api-sync-parallel_for">
-<p class="source"><a href="#api-sync-parallel_for">sync.parallel_for</a> · <code>stdlib/sync/pool.yugo:52</code></p>
+<p class="source"><a href="#api-sync-parallel_for">sync.parallel_for</a> · <code>stdlib/sync/pool.yugo:161</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">parallel_for</span>&lt;<span class="type">T</span>: <span class="type">Send</span>, <span class="type">F</span>: ?<span class="type">Owned</span> &amp; <span class="type">Call</span>&lt;(<span class="type">WriteSpan</span>&lt;<span class="type">T</span>&gt;, <span class="type">Int</span>) -&gt; ()&gt; &amp; <span class="type">Sync</span>&gt;( _ data: <span class="type">WriteSpan</span>&lt;<span class="type">T</span>&gt;, grain: <span class="type">Int</span>, threads: <span class="type">Int</span> = <span class="num">0</span>, _ body: <span class="kw">borrowing</span> <span class="type">F</span> )</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · rwlock <span>(2)</span></summary>
