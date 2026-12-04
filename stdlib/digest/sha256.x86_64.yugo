@@ -1,0 +1,38 @@
+import builtin
+
+@target_features(.sha)
+func sha_hw_blocks(_ state: inout [u32; 8], _ bytes: ReadSpan<u8>) {
+    // SHA256RNDS2 uses FEBA and HGDC in low-to-high lane order.
+    var abef: ShaWords = [state[5], state[4], state[1], state[0]]
+    var cdgh: ShaWords = [state[7], state[6], state[3], state[2]]
+    var offset = 0
+    while offset < bytes.count {
+        let initial_abef = abef
+        let initial_cdgh = cdgh
+        var w0 = sha_message(bytes, offset)
+        var w1 = sha_message(bytes, offset + 16)
+        var w2 = sha_message(bytes, offset + 32)
+        var w3 = sha_message(bytes, offset + 48)
+        const for group in 0..<16 {
+            let wk = sha_round_words(w0, group)
+            cdgh = builtin.raw_x86_sha256rnds2(cdgh, abef, wk)
+            let high: ShaWords = [wk.lanes[2], wk.lanes[3], 0, 0]
+            abef = builtin.raw_x86_sha256rnds2(abef, cdgh, high)
+            const if group < 12 {
+                let middle: ShaWords = [w2.lanes[1], w2.lanes[2], w2.lanes[3], w3.lanes[0]]
+                let partial = builtin.raw_x86_sha256msg1(w0, w1) &+ middle
+                w0 = builtin.raw_x86_sha256msg2(partial, w3)
+            }
+            let next = w0
+            w0 = w1
+            w1 = w2
+            w2 = w3
+            w3 = next
+        }
+        abef = abef &+ initial_abef
+        cdgh = cdgh &+ initial_cdgh
+        offset += 64
+    }
+    state = [abef.lanes[3], abef.lanes[2], cdgh.lanes[3], cdgh.lanes[2],
+             abef.lanes[1], abef.lanes[0], cdgh.lanes[1], cdgh.lanes[0]]
+}

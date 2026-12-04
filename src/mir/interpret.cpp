@@ -1967,6 +1967,67 @@ class Interpreter {
         return {raw.region, raw.offset};
     }
     template <class Operand>
+    Value sha256_instruction(cfg::RawOp op, Operand operand) {
+        using enum cfg::RawOp;
+        using Words = std::array<uint32_t, 4>;
+        auto words = [](const Value& vector) {
+            Words result;
+            for (size_t i = 0; i < result.size(); ++i) {
+                result[i] = static_cast<uint32_t>(vector.elements.at(0).elements.at(i).integer);
+            }
+            return result;
+        };
+        auto result = operand(0);
+        auto first = words(result), second = words(operand(1));
+        Words out;
+        if (op == Arm64Sha256su0 || op == X86Sha256msg1) {
+            for (size_t i = 0; i < 4; ++i) {
+                auto x = i < 3 ? first[i + 1] : second[0];
+                out[i] = first[i] + (std::rotr(x, 7) ^ std::rotr(x, 18) ^ (x >> 3));
+            }
+        } else if (op == Arm64Sha256su1 || op == X86Sha256msg2) {
+            auto last = second;
+            if (op == Arm64Sha256su1) {
+                last = words(operand(2));
+                // Arm includes W[t-7] here. x86's caller adds it before MSG2.
+                for (size_t i = 0; i < 4; ++i) {
+                    first[i] += i < 3 ? second[i + 1] : last[0];
+                }
+            }
+            for (size_t i = 0; i < 4; ++i) {
+                auto x = i < 2 ? last[i + 2] : out[i - 2];
+                out[i] = first[i] + (std::rotr(x, 17) ^ std::rotr(x, 19) ^ (x >> 10));
+            }
+        } else {
+            bool x86 = op == X86Sha256rnds2;
+            // Intel packs its two operands from low lane to high as HGDC and FEBA.
+            auto abcd = first, efgh = second;
+            if (x86) {
+                abcd = {second[3], second[2], first[3], first[2]};
+                efgh = {second[1], second[0], first[1], first[0]};
+            } else if (op == Arm64Sha256h2) {
+                std::swap(abcd, efgh);
+            }
+            auto wk = words(operand(2));
+            for (size_t i = 0; i < (x86 ? 2u : 4u); ++i) {
+                auto [a, b, c, d] = abcd;
+                auto [e, f, g, h] = efgh;
+                auto t1 = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) +
+                          ((e & f) ^ (~e & g)) + wk[i];
+                auto t2 = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) +
+                          ((a & b) ^ (a & c) ^ (b & c));
+                abcd = {t1 + t2, a, b, c};
+                efgh = {d + t1, e, f, g};
+            }
+            out = x86 ? Words{efgh[1], efgh[0], abcd[1], abcd[0]}
+                      : (op == Arm64Sha256h ? abcd : efgh);
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            result.elements.at(0).elements.at(i).integer = out[i];
+        }
+        return result;
+    }
+    template <class Operand>
     Value arm64_instruction(const Instruction& in, TypeId element, Operand operand) {
         using enum cfg::RawOp;
         namespace model = cfg::arm64;
@@ -2508,6 +2569,15 @@ class Interpreter {
             }
             break;
         }
+        case Arm64Sha256h:
+        case Arm64Sha256h2:
+        case Arm64Sha256su0:
+        case Arm64Sha256su1:
+        case X86Sha256rnds2:
+        case X86Sha256msg1:
+        case X86Sha256msg2:
+            result = sha256_instruction(in.raw, operand);
+            break;
         case X86Rdtsc:
             result.integer = static_cast<uint64_t>(scheduler_.now());
             break;

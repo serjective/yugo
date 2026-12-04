@@ -35,6 +35,7 @@ inline uint64_t x86_cpu_features(uint32_t leaf1_ecx, uint32_t leaf1_edx, uint32_
     bool avx = x86_can_read_xcr0(leaf1_ecx) && (leaf1_ecx & (1u << 28)) && (xcr0 & 6u) == 6u;
     add(Avx, avx);
     add(Avx2, avx && (leaf7_ebx & (1u << 5)));
+    add(Sha, leaf7_ebx & (1u << 29));
     return result;
 }
 }

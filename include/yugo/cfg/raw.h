@@ -191,10 +191,12 @@ inline bool raw_bits(RawOp op) {
     return op >= RawOp::CountOnes && op <= RawOp::RotateRight;
 }
 inline bool raw_x86(RawOp op) {
-    return op >= RawOp::X86Crc32c && op <= RawOp::X86Rdtscp;
+    return (op >= RawOp::X86Crc32c && op <= RawOp::X86Rdtscp) ||
+           (op >= RawOp::X86Sha256rnds2 && op <= RawOp::X86Sha256msg2);
 }
 inline bool raw_arm64(RawOp op) {
-    return op >= RawOp::Arm64Crc32 && op <= RawOp::Arm64Dsb;
+    return (op >= RawOp::Arm64Crc32 && op <= RawOp::Arm64Dsb) ||
+           (op >= RawOp::Arm64Sha256h && op <= RawOp::Arm64Sha256su1);
 }
 // Numeric addresses become fixed only at load time and cannot be evaluated as constants.
 inline bool raw_address_value(RawOp op) {
@@ -205,6 +207,15 @@ inline bool raw_container(RawOp op) {
 }
 inline std::optional<CpuFeature> raw_cpu_feature(RawOp op) {
     switch (op) {
+    case RawOp::Arm64Sha256h:
+    case RawOp::Arm64Sha256h2:
+    case RawOp::Arm64Sha256su0:
+    case RawOp::Arm64Sha256su1:
+        return CpuFeature::Sha2;
+    case RawOp::X86Sha256rnds2:
+    case RawOp::X86Sha256msg1:
+    case RawOp::X86Sha256msg2:
+        return CpuFeature::Sha;
     case RawOp::X86Crc32c:
         return CpuFeature::Sse42;
     case RawOp::X86Pdep:

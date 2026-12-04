@@ -1,0 +1,37 @@
+import builtin
+
+@target_features(.sha2)
+func sha_hw_blocks(_ state: inout [u32; 8], _ bytes: ReadSpan<u8>) {
+    var abcd: ShaWords = [state[0], state[1], state[2], state[3]]
+    var efgh: ShaWords = [state[4], state[5], state[6], state[7]]
+    var offset = 0
+    while offset < bytes.count {
+        let initial_abcd = abcd
+        let initial_efgh = efgh
+        var w0 = sha_message(bytes, offset)
+        var w1 = sha_message(bytes, offset + 16)
+        var w2 = sha_message(bytes, offset + 32)
+        var w3 = sha_message(bytes, offset + 48)
+        const for group in 0..<16 {
+            let wk = sha_round_words(w0, group)
+            let previous = abcd
+            abcd = builtin.raw_arm64_sha256h(abcd, efgh, wk)
+            efgh = builtin.raw_arm64_sha256h2(efgh, previous, wk)
+            const if group < 12 {
+                w0 = builtin.raw_arm64_sha256su1(builtin.raw_arm64_sha256su0(w0, w1), w2, w3)
+            }
+            let next = w0
+            w0 = w1
+            w1 = w2
+            w2 = w3
+            w3 = next
+        }
+        abcd = abcd &+ initial_abcd
+        efgh = efgh &+ initial_efgh
+        offset += 64
+    }
+    for i in 0..<4 {
+        state[i] = abcd.lanes[i]
+        state[i + 4] = efgh.lanes[i]
+    }
+}

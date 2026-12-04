@@ -2727,7 +2727,7 @@ footer p { margin: 8px 0; }
 <h2>digest — hashes and checksums<a class="anchor" href="#digest" aria-label="Link to section">#</a></h2>
 <p>Pure-Yugo, zero-allocation hashing and checksums:</p>
 <ul>
-<li><strong>SHA-256:</strong> One-shot <code>digest.sha256(bytes)</code> or incremental <code>Sha256.new()</code> (<code>update</code>, <code>digest</code>, <code>reset</code>) returning 32 bytes.</li>
+<li><strong>SHA-256:</strong> One-shot <code>digest.sha256(bytes)</code> or incremental <code>Sha256.new()</code> (<code>update</code>, <code>digest</code>, <code>reset</code>) returning 32 bytes. Complete blocks use Arm64 SHA2 or x86-64 SHA instructions when supported, with a scalar fallback. Runtime-free builds select the path at compile time.</li>
 <li><strong>CRC-32:</strong> One-shot <code>digest.crc32(bytes, polynomial:)</code> or incremental <code>Crc32</code> with <code>.ieee</code> or <code>.castagnoli</code> (for error detection only, not security).</li>
 </ul>
 <p><strong>Complete program — the standard CRC check vector.</strong></p>
@@ -2763,12 +2763,12 @@ footer p { margin: 8px 0; }
 </details>
 <details class="api"><summary>Public declarations · sha256 <span>(3)</span></summary>
 <div class="api-entry" id="api-digest-Error">
-<p class="source"><a href="#api-digest-Error">digest.Error</a> · <code>stdlib/digest/sha256.yugo:3</code></p>
+<p class="source"><a href="#api-digest-Error">digest.Error</a> · <code>stdlib/digest/sha256.yugo:9</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">Error</span>: core.<span class="type">Equatable</span>, core.<span class="type">Format</span> {
     <span class="kw">case</span> length_overflow
 }</code></pre></div>
 <div class="api-entry" id="api-digest-Sha256">
-<p class="source"><a href="#api-digest-Sha256">digest.Sha256</a> · <code>stdlib/digest/sha256.yugo:83</code></p>
+<p class="source"><a href="#api-digest-Sha256">digest.Sha256</a> · <code>stdlib/digest/sha256.yugo:41</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Sha256</span> {
     <span class="kw">public</span> <span class="kw">static</span> <span class="kw">func</span> <span class="fn">new</span>() -&gt; <span class="type">Sha256</span>
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">reset</span>()
@@ -2776,7 +2776,7 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">digest</span>() -&gt; [<span class="type">u8</span>; <span class="num">32</span>]
 }</code></pre></div>
 <div class="api-entry" id="api-digest-sha256">
-<p class="source"><a href="#api-digest-sha256">digest.sha256</a> · <code>stdlib/digest/sha256.yugo:152</code></p>
+<p class="source"><a href="#api-digest-sha256">digest.sha256</a> · <code>stdlib/digest/sha256.yugo:111</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">sha256</span>(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Result</span>&lt;[<span class="type">u8</span>; <span class="num">32</span>], <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 </div>

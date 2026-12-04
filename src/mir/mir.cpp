@@ -189,7 +189,23 @@ std::string asm_block_text(const cfg::AsmBlock& block, Architecture architecture
     }
     return text;
 }
+static std::string sha256_vector_problem(const Types& types, TypeId t) {
+    if (types.valid(t) && types[t].kind == TypeKind::Record && types.record(t).simd &&
+        types.record(t).fields.size() == 1) {
+        auto field = types.record(t).fields.front().type;
+        if (types.valid(field) && types[field].kind == TypeKind::Array) {
+            const auto& array = types.array(field);
+            if (array.count == 4 && array.element == builtin(Builtin::U32)) {
+                return {};
+            }
+        }
+    }
+    return "a SHA-256 instruction takes a vector of four u32 lanes";
+}
 std::string x86_operation_problem(const Types& types, cfg::RawOp op, TypeId t) {
+    if (op >= cfg::RawOp::X86Sha256rnds2 && op <= cfg::RawOp::X86Sha256msg2) {
+        return sha256_vector_problem(types, t);
+    }
     if (op != cfg::RawOp::X86Crc32c && op != cfg::RawOp::X86Pdep && op != cfg::RawOp::X86Pext) {
         return {};
     }
@@ -278,6 +294,11 @@ std::string arm64_operation_problem(const Types& types, cfg::RawOp op, TypeId t,
         }
         return {};
     }
+    case Arm64Sha256h:
+    case Arm64Sha256h2:
+    case Arm64Sha256su0:
+    case Arm64Sha256su1:
+        return sha256_vector_problem(types, t);
     case Arm64Aese:
     case Arm64Aesd:
     case Arm64Aesmc:

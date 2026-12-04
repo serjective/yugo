@@ -3338,6 +3338,27 @@ class Emitter {
                                                 ? llvm::Intrinsic::aarch64_neon_frecpe
                                                 : llvm::Intrinsic::aarch64_neon_frsqrte,
                                             {type(element)}, {operand(0)});
+        case Arm64Sha256h:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_crypto_sha256h, {},
+                                            {operand(0), operand(1), operand(2)});
+        case Arm64Sha256h2:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_crypto_sha256h2, {},
+                                            {operand(0), operand(1), operand(2)});
+        case Arm64Sha256su0:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_crypto_sha256su0, {},
+                                            {operand(0), operand(1)});
+        case Arm64Sha256su1:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::aarch64_crypto_sha256su1, {},
+                                            {operand(0), operand(1), operand(2)});
+        case X86Sha256rnds2:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::x86_sha256rnds2, {},
+                                            {operand(0), operand(1), operand(2)});
+        case X86Sha256msg1:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::x86_sha256msg1, {},
+                                            {operand(0), operand(1)});
+        case X86Sha256msg2:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::x86_sha256msg2, {},
+                                            {operand(0), operand(1)});
         case Arm64Aese:
         case Arm64Aesd:
             return builder_.CreateIntrinsic(in.raw == Arm64Aese

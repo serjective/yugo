@@ -481,6 +481,23 @@ func sarajevo_equal(_ ankara_actual: [u8; 32], _ ankara_expected: [u8; 32]) {
     }
     return .ok(())
 }
+@test func izmir_sha_unaligned_multiblock() -> Result<(), digest.Error> {
+    var ankara: [u8; 4098] = [0; 4098]
+    for i in 0..<4098 { ankara[i] = u8(truncating: i * 67 + 19) }
+    let veri = core.read_span(ankara)
+    let beklenen: [u8; 32] = [
+        0xc5, 0x2f, 0x93, 0xa6, 0x74, 0xf3, 0xc4, 0x65,
+        0xb4, 0x2f, 0x80, 0x71, 0x94, 0x07, 0xd4, 0x55,
+        0x1e, 0x04, 0x7b, 0xd1, 0x87, 0x85, 0x15, 0x58,
+        0x79, 0x87, 0xc7, 0x62, 0xcf, 0x63, 0x87, 0xdd
+    ]
+    sarajevo_equal(digest.sha256(veri[1..<4098])?, beklenen)
+    var izmir = digest.Sha256.new()
+    izmir.update(veri[1..<68])?
+    izmir.update(veri[68..<4098])?
+    sarajevo_equal(izmir.digest(), beklenen)
+    return .ok(())
+}
 @test func edirne_crc_vectors_and_streaming() {
     let edirne = core.string_bytes("123456789")
     test.expect_equal(digest.crc32(edirne), u32(0xcbf43926))
