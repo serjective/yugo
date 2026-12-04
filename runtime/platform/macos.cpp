@@ -439,6 +439,19 @@ int32_t _yugo_sys_map(uint64_t size, int32_t protection, void** output) {
     *output = result;
     return 0;
 }
+int32_t _yugo_sys_map_advise(void* pointer, uint64_t size, int32_t advice) {
+    if (!pointer || !valid_mapping(pointer, size, 0)) {
+        return EINVAL;
+    }
+    static constexpr int hints[] = {MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED};
+    if (advice >= 0 && advice < 4) {
+        return madvise(pointer, size, hints[advice]) ? errno : 0;
+    }
+    return advice == 14 || advice == 22 || advice == 23 ? ENOTSUP : EINVAL;
+}
+int32_t _yugo_sys_remap(void*, uint64_t, uint64_t, int32_t, void**) {
+    return ENOTSUP;
+}
 int32_t _yugo_sys_protect(void* pointer, uint64_t size, int32_t protection) {
     if (!valid_mapping(pointer, size, protection)) {
         return EINVAL;

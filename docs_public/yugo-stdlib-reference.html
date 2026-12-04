@@ -652,6 +652,8 @@ footer p { margin: 8px 0; }
 <h3>Numbers, bytes and formatting<a class="anchor" href="#core-values" aria-label="Link to section">#</a></h3>
 <ul>
 <li><strong>Math &amp; bits:</strong> Checked/saturating integer ops, bit counts/rotations/byte-swaps, <code>min</code>/<code>max</code>/<code>clamp</code>, and basic float ops (<code>sqrt</code>, <code>fma</code>, rounding, <code>fmod</code>, <code>remainder</code>). For trig/log/exp, see <a href="#math"><code>math</code></a>.</li>
+<li><code>core.multiply_wide(a, b)</code> returns the exact product of two unsigned 64-bit integers as two 64-bit words, low word first. It supports constant evaluation.</li>
+<li><code>core.copy_bytes(destination, from: source, at: offset)</code> copies a whole byte span at a destination offset (default zero). Invalid bounds return <code>false</code> and preserve the destination.</li>
 <li><strong>Raw bytes:</strong> <code>string_bytes</code>, <code>static_bytes</code>, <code>slice_read</code>, <code>bytes_equal</code>, <code>compare_bytes</code>, <code>find_byte</code>.</li>
 <li><strong>Formatting &amp; services:</strong> <code>Format</code> protocol with wrappers <code>hex</code>, <code>upper_hex</code>, <code>octal</code>, <code>binary</code>, <code>padded</code>, <code>fixed</code>, <code>scientific</code>; contextual services <code>Alloc</code>, <code>Console</code>, <code>Log</code>.</li>
 </ul>
@@ -705,30 +707,33 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-reset_arena">core.reset_arena</a> · <code>stdlib/core/arena.yugo:13</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">reset_arena</span>(_ arena: <span class="kw">borrowing</span> <span class="type">Arena</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · arithmetic <span>(8)</span></summary>
+<details class="api"><summary>Public declarations · arithmetic <span>(9)</span></summary>
+<div class="api-entry" id="api-core-multiply_wide">
+<p class="source"><a href="#api-core-multiply_wide">core.multiply_wide</a> · <code>stdlib/core/arithmetic.yugo:5</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">multiply_wide</span>(_ a: <span class="type">u64</span>, _ b: <span class="type">u64</span>) -&gt; (<span class="type">u64</span>, <span class="type">u64</span>)</code></pre></div>
 <div class="api-entry" id="api-core-checked_add">
-<p class="source"><a href="#api-core-checked_add">core.checked_add</a> · <code>stdlib/core/arithmetic.yugo:2</code></p>
+<p class="source"><a href="#api-core-checked_add">core.checked_add</a> · <code>stdlib/core/arithmetic.yugo:9</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">checked_add</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">T</span>&gt;</code></pre></div>
 <div class="api-entry" id="api-core-checked_subtract">
-<p class="source"><a href="#api-core-checked_subtract">core.checked_subtract</a> · <code>stdlib/core/arithmetic.yugo:8</code></p>
+<p class="source"><a href="#api-core-checked_subtract">core.checked_subtract</a> · <code>stdlib/core/arithmetic.yugo:15</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">checked_subtract</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">T</span>&gt;</code></pre></div>
 <div class="api-entry" id="api-core-checked_multiply">
-<p class="source"><a href="#api-core-checked_multiply">core.checked_multiply</a> · <code>stdlib/core/arithmetic.yugo:14</code></p>
+<p class="source"><a href="#api-core-checked_multiply">core.checked_multiply</a> · <code>stdlib/core/arithmetic.yugo:21</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">checked_multiply</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">T</span>&gt;</code></pre></div>
 <div class="api-entry" id="api-core-checked_negate">
-<p class="source"><a href="#api-core-checked_negate">core.checked_negate</a> · <code>stdlib/core/arithmetic.yugo:22</code></p>
+<p class="source"><a href="#api-core-checked_negate">core.checked_negate</a> · <code>stdlib/core/arithmetic.yugo:29</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">checked_negate</span>&lt;<span class="type">T</span>: <span class="type">SignedInteger</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">T</span>&gt;</code></pre></div>
 <div class="api-entry" id="api-core-saturating_add">
-<p class="source"><a href="#api-core-saturating_add">core.saturating_add</a> · <code>stdlib/core/arithmetic.yugo:27</code></p>
+<p class="source"><a href="#api-core-saturating_add">core.saturating_add</a> · <code>stdlib/core/arithmetic.yugo:34</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">saturating_add</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-saturating_subtract">
-<p class="source"><a href="#api-core-saturating_subtract">core.saturating_subtract</a> · <code>stdlib/core/arithmetic.yugo:33</code></p>
+<p class="source"><a href="#api-core-saturating_subtract">core.saturating_subtract</a> · <code>stdlib/core/arithmetic.yugo:40</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">saturating_subtract</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-saturating_multiply">
-<p class="source"><a href="#api-core-saturating_multiply">core.saturating_multiply</a> · <code>stdlib/core/arithmetic.yugo:39</code></p>
+<p class="source"><a href="#api-core-saturating_multiply">core.saturating_multiply</a> · <code>stdlib/core/arithmetic.yugo:46</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">saturating_multiply</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ first: <span class="type">T</span>, _ second: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-saturating_negate">
-<p class="source"><a href="#api-core-saturating_negate">core.saturating_negate</a> · <code>stdlib/core/arithmetic.yugo:45</code></p>
+<p class="source"><a href="#api-core-saturating_negate">core.saturating_negate</a> · <code>stdlib/core/arithmetic.yugo:52</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">saturating_negate</span>&lt;<span class="type">T</span>: <span class="type">SignedInteger</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · bits <span>(7)</span></summary>
@@ -754,36 +759,39 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-is_power_of_two">core.is_power_of_two</a> · <code>stdlib/core/bits.yugo:27</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">is_power_of_two</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · bytes <span>(10)</span></summary>
+<details class="api"><summary>Public declarations · bytes <span>(11)</span></summary>
 <div class="api-entry" id="api-core-string_bytes">
 <p class="source"><a href="#api-core-string_bytes">core.string_bytes</a> · <code>stdlib/core/bytes.yugo:4</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">string_bytes</span>(_ value: <span class="kw">borrowing</span> <span class="type">StaticString</span>) -&gt; <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt; <span class="kw">from</span> value <span class="kw">ensures</span> <span class="fn">snapshot</span>(result) == value</code></pre></div>
 <div class="api-entry" id="api-core-static_bytes">
 <p class="source"><a href="#api-core-static_bytes">core.static_bytes</a> · <code>stdlib/core/bytes.yugo:12</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">static_bytes</span>(_ value: <span class="kw">borrowing</span> <span class="type">StaticBytes</span>) -&gt; <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt; <span class="kw">from</span> value <span class="kw">ensures</span> <span class="fn">snapshot</span>(result) == value</code></pre></div>
+<div class="api-entry" id="api-core-copy_bytes">
+<p class="source"><a href="#api-core-copy_bytes">core.copy_bytes</a> · <code>stdlib/core/bytes.yugo:21</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">copy_bytes</span>(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">u8</span>&gt;, <span class="kw">from</span> source: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, at offset: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 <div class="api-entry" id="api-core-slice_read">
-<p class="source"><a href="#api-core-slice_read">core.slice_read</a> · <code>stdlib/core/bytes.yugo:19</code></p>
+<p class="source"><a href="#api-core-slice_read">core.slice_read</a> · <code>stdlib/core/bytes.yugo:31</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">slice_read</span>&lt;<span class="type">T</span>&gt;(_ view: <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;, start: <span class="type">Int</span>, count: <span class="type">Int</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;&gt; <span class="kw">from</span> view</code></pre></div>
 <div class="api-entry" id="api-core-byte_at">
-<p class="source"><a href="#api-core-byte_at">core.byte_at</a> · <code>stdlib/core/bytes.yugo:24</code></p>
+<p class="source"><a href="#api-core-byte_at">core.byte_at</a> · <code>stdlib/core/bytes.yugo:36</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">spec</span> <span class="kw">func</span> <span class="fn">byte_at</span>(_ s: <span class="type">Seq</span>&lt;<span class="type">u8</span>&gt;, _ i: <span class="type">MathInt</span>) -&gt; <span class="type">MathInt</span></code></pre></div>
 <div class="api-entry" id="api-core-bytes_equal">
-<p class="source"><a href="#api-core-bytes_equal">core.bytes_equal</a> · <code>stdlib/core/bytes.yugo:31</code></p>
+<p class="source"><a href="#api-core-bytes_equal">core.bytes_equal</a> · <code>stdlib/core/bytes.yugo:43</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">bytes_equal</span>(_ a: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ b: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Bool</span> <span class="kw">ensures</span> result == (<span class="fn">snapshot</span>(a) == <span class="fn">snapshot</span>(b))</code></pre></div>
 <div class="api-entry" id="api-core-compare_bytes">
-<p class="source"><a href="#api-core-compare_bytes">core.compare_bytes</a> · <code>stdlib/core/bytes.yugo:35</code></p>
+<p class="source"><a href="#api-core-compare_bytes">core.compare_bytes</a> · <code>stdlib/core/bytes.yugo:47</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">compare_bytes</span>(_ a: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ b: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Int</span> <span class="kw">ensures</span> -<span class="num">1</span> &lt;= result &amp;&amp; result &lt;= <span class="num">1</span> <span class="kw">ensures</span> (result == <span class="num">0</span>) == (<span class="fn">snapshot</span>(a) == <span class="fn">snapshot</span>(b))</code></pre></div>
 <div class="api-entry" id="api-core-find_byte">
-<p class="source"><a href="#api-core-find_byte">core.find_byte</a> · <code>stdlib/core/bytes.yugo:40</code></p>
+<p class="source"><a href="#api-core-find_byte">core.find_byte</a> · <code>stdlib/core/bytes.yugo:52</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">find_byte</span>(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ byte: <span class="type">u8</span>, <span class="kw">from</span> start: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">Int</span>&gt; <span class="kw">requires</span> <span class="num">0</span> &lt;= start &amp;&amp; start &lt;= bytes.count <span class="kw">ensures</span> <span class="type">MathInt</span>(start) &lt;= <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) <span class="kw">ensures</span> <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) &lt;= <span class="type">MathInt</span>(bytes.count) <span class="kw">ensures</span> <span class="kw">forall</span> (i: <span class="type">MathInt</span>) { <span class="type">MathInt</span>(start) &lt;= i &amp;&amp; i &lt; <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) ==&gt; <span class="fn">trigger</span>(<span class="fn">byte_at</span>(<span class="fn">snapshot</span>(bytes), i)) != <span class="type">MathInt</span>(byte) } <span class="kw">ensures</span> <span class="fn">has_value</span>(result) ==&gt; <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) &lt; <span class="type">MathInt</span>(bytes.count) &amp;&amp; <span class="fn">byte_at</span>(<span class="fn">snapshot</span>(bytes), <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count))) == <span class="type">MathInt</span>(byte)</code></pre></div>
 <div class="api-entry" id="api-core-found_at">
-<p class="source"><a href="#api-core-found_at">core.found_at</a> · <code>stdlib/core/bytes.yugo:56</code></p>
+<p class="source"><a href="#api-core-found_at">core.found_at</a> · <code>stdlib/core/bytes.yugo:68</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">spec</span> <span class="kw">func</span> <span class="fn">found_at</span>(_ found: <span class="type">Optional</span>&lt;<span class="type">Int</span>&gt;, _ count: <span class="type">MathInt</span>) -&gt; <span class="type">MathInt</span></code></pre></div>
 <div class="api-entry" id="api-core-try_append_span">
-<p class="source"><a href="#api-core-try_append_span">core.try_append_span</a> · <code>stdlib/core/bytes.yugo:64</code></p>
+<p class="source"><a href="#api-core-try_append_span">core.try_append_span</a> · <code>stdlib/core/bytes.yugo:76</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">try_append_span</span>&lt;<span class="type">T</span>: <span class="type">Copyable</span>&gt;(_ buffer: <span class="kw">inout</span> <span class="type">Buffer</span>&lt;<span class="type">T</span>&gt;, _ view: <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;) -&gt; <span class="type">Bool</span></code></pre></div>
 <div class="api-entry" id="api-core-try_resize_buffer">
-<p class="source"><a href="#api-core-try_resize_buffer">core.try_resize_buffer</a> · <code>stdlib/core/bytes.yugo:83</code></p>
+<p class="source"><a href="#api-core-try_resize_buffer">core.try_resize_buffer</a> · <code>stdlib/core/bytes.yugo:95</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">try_resize_buffer</span>&lt;<span class="type">T</span>: <span class="type">Copyable</span>&gt;(_ buffer: <span class="kw">inout</span> <span class="type">Buffer</span>&lt;<span class="type">T</span>&gt;, count: <span class="type">Int</span>, fill: <span class="type">T</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · char <span>(1)</span></summary>
@@ -1462,7 +1470,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-hasher">core.hasher</a> · <code>stdlib/core/hashing.yugo:197</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">hasher</span>(_ seed: <span class="type">HashSeed</span>) -&gt; <span class="type">Hasher</span></code></pre></div>
 <div class="api-entry" id="api-core-hash_value">
-<p class="source"><a href="#api-core-hash_value">core.hash_value</a> · <code>stdlib/core/hashing.yugo:208</code></p>
+<p class="source"><a href="#api-core-hash_value">core.hash_value</a> · <code>stdlib/core/hashing.yugo:209</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">hash_value</span>&lt;<span class="type">K</span>: <span class="type">Hashable</span>&gt;(_ key: <span class="kw">borrowing</span> <span class="type">K</span>, seed: <span class="type">HashSeed</span>) -&gt; <span class="type">UInt</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · iteration <span>(8)</span></summary>
@@ -3812,6 +3820,8 @@ footer p { margin: 8px 0; }
 <ul>
 <li><strong>Subprocesses:</strong> Configure with <code>Command</code>, run with <code>spawn</code> → <code>Child</code>, wait for <code>ExitStatus</code>.</li>
 <li><strong>Memory mappings &amp; descriptors:</strong> <code>Mapping</code>, <code>FileMapping</code>, <code>SharedMemory</code> (<code>shared_memory(size:)</code>), and scoped <code>BorrowedDescriptor</code> (adopting raw OS fds is <code>unsafe</code>).</li>
+<li>Both mapping owners support <code>advise</code> and <code>advise_range</code>. The range must fit the mapped length, start on a page boundary and have positive length. Linux and macOS support <code>normal</code>, <code>random</code>, <code>sequential</code> and <code>will_need</code>. Linux also exposes <code>huge_page</code>, <code>populate_read</code> and <code>populate_write</code> when the kernel supports them.</li>
+<li>On Linux, <code>unsafe remap(size:may_move:)</code> resizes a mapping. Stop all raw access before the call and reacquire <code>data()</code> on success. A failed resize preserves the old mapping. Passing <code>may_move: false</code> requires in-place growth, as does requesting greater-than-page alignment. File mappings keep the exact byte count and require the file to already cover the new range. macOS reports <code>.unsupported</code> for remapping and the Linux-specific hints. The interpreter reports <code>.unsupported</code> for advice and remapping.</li>
 <li><strong>Signals &amp; terminals:</strong> <code>SignalSet</code>, <code>SignalSubscription</code>, and raw terminal helpers (return <code>.unsupported</code> where not backed by the host).</li>
 </ul>
 <div class="api-catalog">
@@ -4196,11 +4206,14 @@ footer p { margin: 8px 0; }
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">FileMapping</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">count</span>() -&gt; <span class="type">Int</span>
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">data</span>() -&gt; *<span class="kw">mut</span> <span class="type">u8</span>
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise</span>(_ advice: <span class="type">MappingAdvice</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise_range</span>(_ advice: <span class="type">MappingAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">remap</span>(size: <span class="type">Int</span>, may_move: <span class="type">Bool</span> = <span class="kw">true</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">flush</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">unmap</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-map_file">
-<p class="source"><a href="#api-system-map_file">system.map_file</a> · <code>stdlib/system/file_mapping.yugo:37</code></p>
+<p class="source"><a href="#api-system-map_file">system.map_file</a> · <code>stdlib/system/file_mapping.yugo:58</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">map_file</span>(_ descriptor: <span class="type">Int</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>, mode: <span class="type">MappingMode</span>, protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">FileMapping</span>, <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · files <span>(5)</span></summary>
@@ -4280,7 +4293,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-system-adopt_descriptor">system.adopt_descriptor</a> · <code>stdlib/system/files.yugo:153</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">adopt_descriptor</span>(_ descriptor: <span class="type">Int</span>) -&gt; <span class="type">File</span></code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · memory <span>(4)</span></summary>
+<details class="api"><summary>Public declarations · memory <span>(5)</span></summary>
 <div class="api-entry" id="api-system-Protection">
 <p class="source"><a href="#api-system-Protection">system.Protection</a> · <code>stdlib/system/memory.yugo:3</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">Protection</span> {
@@ -4288,22 +4301,36 @@ footer p { margin: 8px 0; }
     <span class="kw">case</span> read
     <span class="kw">case</span> read_write
 }</code></pre></div>
+<div class="api-entry" id="api-system-MappingAdvice">
+<p class="source"><a href="#api-system-MappingAdvice">system.MappingAdvice</a> · <code>stdlib/system/memory.yugo:4</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">MappingAdvice</span>: <span class="type">i32</span> {
+    <span class="kw">case</span> normal = <span class="num">0</span>
+    <span class="kw">case</span> random = <span class="num">1</span>
+    <span class="kw">case</span> sequential = <span class="num">2</span>
+    <span class="kw">case</span> will_need = <span class="num">3</span>
+    <span class="kw">case</span> huge_page = <span class="num">14</span>
+    <span class="kw">case</span> populate_read = <span class="num">22</span>
+    <span class="kw">case</span> populate_write = <span class="num">23</span>
+}</code></pre></div>
 <div class="api-entry" id="api-system-page_size">
-<p class="source"><a href="#api-system-page_size">system.page_size</a> · <code>stdlib/system/memory.yugo:12</code></p>
+<p class="source"><a href="#api-system-page_size">system.page_size</a> · <code>stdlib/system/memory.yugo:24</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">page_size</span>() -&gt; <span class="type">Int</span></code></pre></div>
 <div class="api-entry" id="api-system-Mapping">
-<p class="source"><a href="#api-system-Mapping">system.Mapping</a> · <code>stdlib/system/memory.yugo:15</code></p>
+<p class="source"><a href="#api-system-Mapping">system.Mapping</a> · <code>stdlib/system/memory.yugo:42</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Mapping</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">count</span>() -&gt; <span class="type">Int</span>
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">reserved_count</span>() -&gt; <span class="type">Int</span>
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">data</span>() -&gt; *<span class="kw">mut</span> <span class="type">u8</span>
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise</span>(_ advice: <span class="type">MappingAdvice</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise_range</span>(_ advice: <span class="type">MappingAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">remap</span>(size: <span class="type">Int</span>, may_move: <span class="type">Bool</span> = <span class="kw">true</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">protect</span>(_ protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">protect_range</span>(offset: <span class="type">Int</span>, size: <span class="type">Int</span>, protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">reset_zeroed</span>(offset: <span class="type">Int</span>, size: <span class="type">Int</span>, protection: <span class="type">Protection</span> = .read_write) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">unmap</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-map_anonymous">
-<p class="source"><a href="#api-system-map_anonymous">system.map_anonymous</a> · <code>stdlib/system/memory.yugo:54</code></p>
+<p class="source"><a href="#api-system-map_anonymous">system.map_anonymous</a> · <code>stdlib/system/memory.yugo:106</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">map_anonymous</span>(size: <span class="type">Int</span>, protection: <span class="type">Protection</span>, alignment: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Mapping</span>, <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · metadata <span>(4)</span></summary>

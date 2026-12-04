@@ -94,6 +94,8 @@ enum Number : long {
     WaitChild = 260,
     Map = 222,
     Protect = 226,
+    MapAdvise = 233,
+    Remap = 216,
     MapSync = 227,
     Ioctl = 29,
     EventFd = 19,

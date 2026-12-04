@@ -38,18 +38,6 @@ func table_word(_ table: StaticBytes, _ index: Int) -> UInt {
     return low | (high << 32)
 }
 
-func multiply_wide(_ a: UInt, _ b: UInt) -> (UInt, UInt) {
-    let a_low = a & 0xFFFF_FFFF
-    let a_high = a >> 32
-    let b_low = b & 0xFFFF_FFFF
-    let b_high = b >> 32
-    let low = a_low * b_low
-    let first = a_high * b_low
-    let second = a_low * b_high
-    let cross = (low >> 32) + (first & 0xFFFF_FFFF) + (second & 0xFFFF_FFFF)
-    return ((cross << 32) | (low & 0xFFFF_FFFF), a_high * b_high + (first >> 32) + (second >> 32) + (cross >> 32))
-}
-
 // (m * (high * 2^64 + low)) >> shift, for 64 < shift < 128.
 func multiply_shift64(_ m: UInt, _ low: UInt, _ high: UInt, _ shift: Int) -> UInt {
     let (_, low_product_high) = multiply_wide(m, low)

@@ -156,13 +156,8 @@ public noncopyable scoped struct Writer {
         return .ok(())
     }
     public mutating func write_bytes(_ bytes: ReadSpan<u8>) -> Result<(), Error> {
-        if bytes.count > self.remaining() {
+        if !core.copy_bytes(inout self.bytes_[0...], from: bytes, at: self.position_) {
             return .err(.out_of_bounds)
-        }
-        if bytes.count != 0 {
-            unsafe {
-                raw.copy_bytes(&self.bytes_[self.position_], from: &bytes[0], count: bytes.count)
-            }
         }
         self.position_ += bytes.count
         return .ok(())

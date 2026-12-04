@@ -1,6 +1,7 @@
 import core
 import raw
 import system
+import target
 import test
 
 @test func page_size_is_a_power_of_two() {
@@ -30,6 +31,8 @@ import test
         system.ErrorKind.invalid)
     test.expect_equal(test.expect_err(system.map_anonymous(size: Int.max_value, protection: .read)).kind,
         system.ErrorKind.invalid)
+    let skadar = Int.max_value - (system.page_size() - 1)
+    _ = test.expect_err(system.map_anonymous(size: skadar, protection: .read))
 }
 @test func dropping_a_mapping_unmaps_it() -> Result<(), system.Error> {
     for _ in 0..<67 {
@@ -78,6 +81,102 @@ import test
         test.expect_equal(test.expect_err(nis.protect_range(offset: 1, size: page, protection: .none)).kind, system.ErrorKind.invalid)
         nis.reset_zeroed(offset: 0, size: page * 3)?
         for index in [0, 67, page - 1, page, page + 67, page * 2 - 1, page * 2, page * 3 - 1] { test.expect_equal(bytes[index], u8(0)) }
+    }
+    return .ok(())
+}
+
+@test func mostar_mapping_advice_checks_page_ranges() -> Result<(), system.Error> {
+    let page = system.page_size()
+    var mostar = system.map_anonymous(size: 2 * page, protection: .read_write)?
+    for offset in [-1, 1, 2 * page, Int.max_value] {
+        test.expect_equal(test.expect_err(mostar.advise_range(.normal, offset: offset, size: 1)).kind,
+            system.ErrorKind.invalid)
+    }
+    for size in [0, -1, page + 1, Int.max_value] {
+        test.expect_equal(test.expect_err(mostar.advise_range(.normal, offset: page, size: size)).kind,
+            system.ErrorKind.invalid)
+    }
+    if system.capabilities().file_mapping {
+        mostar.advise(.normal)?
+        mostar.advise(.random)?
+        mostar.advise(.sequential)?
+        mostar.advise_range(.will_need, offset: page, size: 67)?
+        for hint in [system.MappingAdvice.huge_page, .populate_read, .populate_write] {
+            const if target.is_linux {
+                // Availability depends on the kernel version and configuration.
+                if case .err(let error) = mostar.advise(hint) {
+                    test.expect_equal(error.kind, system.ErrorKind.unsupported)
+                }
+            } else {
+                test.expect_equal(test.expect_err(mostar.advise(hint)).kind, system.ErrorKind.unsupported)
+            }
+        }
+    } else {
+        test.expect_equal(test.expect_err(mostar.advise(.normal)).kind, system.ErrorKind.unsupported)
+    }
+    unsafe { mostar.unmap()? }
+    test.expect_equal(test.expect_err(mostar.advise(.will_need)).kind, system.ErrorKind.invalid)
+    return .ok(())
+}
+
+@test func ankara_remap_preserves_data_and_ownership() -> Result<(), system.Error> {
+    let page = system.page_size()
+    var ankara = system.map_anonymous(size: page, protection: .read_write)?
+    unsafe {
+        ankara.data()[0] = 67
+        for size in [-1, 0, Int.max_value] {
+            test.expect_equal(test.expect_err(ankara.remap(size: size)).kind, system.ErrorKind.invalid)
+        }
+        if target.is_linux && system.capabilities().file_mapping {
+            ankara.remap(size: page + 67)?
+            test.expect_equal(ankara.count(), page * 2)
+            test.expect_equal(ankara.data()[0], u8(67))
+            test.expect_equal(ankara.data()[page], u8(0))
+            ankara.data()[page] = 89
+            let address = raw.address(raw.as_const(ankara.data()))
+            _ = test.expect_err(ankara.remap(size: Int.max_value - (page - 1)))
+            test.expect_equal(ankara.count(), page * 2)
+            test.expect_equal(raw.address(raw.as_const(ankara.data())), address)
+            test.expect_equal(ankara.data()[page], u8(89))
+            ankara.remap(size: 1, may_move: false)?
+            test.expect_equal(raw.address(raw.as_const(ankara.data())), address)
+            test.expect_equal(ankara.count(), page)
+            ankara.remap(size: page + 1)?
+            test.expect_equal(ankara.data()[page], u8(0))
+        } else {
+            test.expect_equal(test.expect_err(ankara.remap(size: page * 2)).kind,
+                system.ErrorKind.unsupported)
+            test.expect_equal(ankara.count(), page)
+        }
+        test.expect_equal(ankara.data()[0], u8(67))
+        ankara.unmap()?
+        test.expect_equal(test.expect_err(ankara.remap(size: page)).kind, system.ErrorKind.invalid)
+    }
+    return .ok(())
+}
+
+@test func ohrid_remap_keeps_extended_alignment() -> Result<(), system.Error> {
+    if !target.is_linux || !system.capabilities().file_mapping { return .ok(()) }
+    let page = system.page_size()
+    var ohrid = system.map_anonymous(size: page * 3, protection: .read_write, alignment: page * 4)?
+    unsafe {
+        let address = raw.address(raw.as_const(ohrid.data()))
+        ohrid.data()[67] = 67
+        ohrid.data()[page] = 89
+        ohrid.remap(size: page)?
+        test.expect_equal(ohrid.count(), page)
+        test.expect_equal(raw.address(raw.as_const(ohrid.data())), address)
+        test.expect_equal(address % UInt(page * 4), UInt(0))
+        test.expect_equal(ohrid.data()[67], u8(67))
+        // A concurrent allocator can occupy the freed pages before in-place growth.
+        switch ohrid.remap(size: page * 2) {
+            case .ok(_):
+                test.expect_equal(ohrid.data()[page], u8(0))
+                test.expect_equal(ohrid.count(), page * 2)
+            case .err(_): test.expect_equal(ohrid.count(), page)
+        }
+        test.expect_equal(raw.address(raw.as_const(ohrid.data())), address)
+        test.expect_equal(ohrid.data()[67], u8(67))
     }
     return .ok(())
 }

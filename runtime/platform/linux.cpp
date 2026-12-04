@@ -729,6 +729,44 @@ int32_t _yugo_sys_map(uint64_t size, int32_t protection, void** output) {
     *output = reinterpret_cast<void*>(result);
     return 0;
 }
+int32_t _yugo_sys_map_advise(void* pointer, uint64_t size, int32_t advice) {
+    if (!pointer || !valid_mapping(pointer, size, 0)) {
+        return 22;
+    }
+    switch (advice) {
+    case 0: // MADV_NORMAL
+    case 1: // MADV_RANDOM
+    case 2: // MADV_SEQUENTIAL
+    case 3: // MADV_WILLNEED
+        return static_cast<int32_t>(-call(MapAdvise, address(pointer), size, advice));
+    case 14:   // MADV_HUGEPAGE
+    case 22:   // MADV_POPULATE_READ
+    case 23: { // MADV_POPULATE_WRITE
+        auto result = call(MapAdvise, address(pointer), size, advice);
+        // Linux accepts a zero-length probe for supported advice. Preserve EINVAL
+        // for unsuitable mappings and report ENOTSUP for an unknown kernel hint.
+        if (result == -22 && call(MapAdvise, 0, 0, advice) == -22) {
+            return 95;
+        }
+        return static_cast<int32_t>(-result);
+    }
+    default:
+        return 22;
+    }
+}
+int32_t _yugo_sys_remap(void* pointer, uint64_t old_size, uint64_t new_size, int32_t may_move,
+                        void** output) {
+    if (!pointer || !output || (may_move != 0 && may_move != 1) ||
+        !valid_mapping(pointer, old_size, 0) || !valid_mapping(nullptr, new_size, 0)) {
+        return 22;
+    }
+    auto result = call(Remap, address(pointer), old_size, new_size, may_move);
+    if (error(result)) {
+        return static_cast<int32_t>(-result);
+    }
+    *output = reinterpret_cast<void*>(result);
+    return 0;
+}
 int32_t _yugo_sys_protect(void* pointer, uint64_t size, int32_t protection) {
     if (!valid_mapping(pointer, size, protection)) {
         return 22;

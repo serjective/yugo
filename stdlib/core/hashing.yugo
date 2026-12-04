@@ -202,7 +202,8 @@ public func hasher(_ seed: HashSeed) -> Hasher {
         tail_: 0, used_: 0, length_: 0, first_: 0, held_: false)
 }
 func folded_multiply(_ a: UInt, _ b: UInt) -> UInt {
-    return (a &* b) ^ builtin.raw_multiply_high(a, b)
+    let (low, high) = multiply_wide(a, b)
+    return low ^ high
 }
 
 public func hash_value<K: Hashable>(_ key: borrowing K, seed: HashSeed) -> UInt {

@@ -383,6 +383,39 @@ TEST_CASE("file mappings validate ranges and distinguish shared from private wri
     CHECK(_yugo_sys_unmap(mostar, page) == 0);
 }
 
+TEST_CASE("mapping advice validates hints and remap publishes the new range on success",
+          "[system][mapping][runtime]") {
+    auto page = _yugo_sys_page_size();
+    void* nis = nullptr;
+    REQUIRE(_yugo_sys_map(2 * page, 2, &nis) == 0);
+    auto* bosna = static_cast<uint8_t*>(nis);
+    bosna[0] = 67;
+    bosna[page] = 89;
+    CHECK(_yugo_sys_map_advise(nis, page, 0) == 0);
+    CHECK(_yugo_sys_map_advise(bosna + 1, page, 0) == EINVAL);
+    CHECK(_yugo_sys_map_advise(nis, page, 4) == EINVAL); // MADV_DONTNEED discards data.
+    void* izmir = nullptr;
+#if defined(__linux__)
+    // The second page blocks in-place growth of the first.
+    REQUIRE(_yugo_sys_remap(nis, page, 2 * page, 0, &izmir) == ENOMEM);
+    CHECK(izmir == nullptr);
+    CHECK(bosna[0] == 67);
+    auto* kotor = bosna + page;
+    REQUIRE(_yugo_sys_remap(nis, page, 2 * page, 1, &izmir) == 0);
+    CHECK(izmir != nis);
+    CHECK(static_cast<uint8_t*>(izmir)[0] == 67);
+    CHECK(static_cast<uint8_t*>(izmir)[page] == 0);
+    CHECK(*kotor == 89);
+    CHECK(_yugo_sys_unmap(kotor, page) == 0);
+    CHECK(_yugo_sys_unmap(izmir, 2 * page) == 0);
+#else
+    CHECK(_yugo_sys_remap(nis, page, 2 * page, 1, &izmir) == ENOTSUP);
+    CHECK(izmir == nullptr);
+    CHECK(bosna[0] == 67);
+    CHECK(_yugo_sys_unmap(nis, 2 * page) == 0);
+#endif
+}
+
 TEST_CASE("virtual positional IO records and replays without touching the live host",
           "[system][files][recording]") {
     yugo::mir::VirtualSystemOptions ankara;

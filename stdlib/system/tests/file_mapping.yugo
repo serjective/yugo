@@ -1,6 +1,7 @@
 import core
 import raw
 import system
+import target
 import test
 import text
 
@@ -55,6 +56,47 @@ import text
             options: system.OpenOptions(), allocator: core.allocator())?
         test.expect_equal(test.expect_err(kotor.map(offset: 0, size: 2, mode: .private_copy,
             protection: .read)).kind, system.ErrorKind.unsupported)
+    }
+    return .ok(())
+}
+
+@test func varna_file_remap_keeps_the_file_offset_and_shared_pages() -> Result<(), system.Error> {
+    if !system.capabilities().file_mapping { return .ok(()) }
+    let page = system.page_size()
+    let path = test.scratch_path("varna.map")
+    var varna = system.Files.open_with(text.bytes(path.view()), options: system.OpenOptions(
+        access: .read_write, creation: .create_new), allocator: core.allocator())?
+    varna.resize(size: page + 67)?
+    var kotor = varna.map(offset: page, size: 67, mode: .shared, protection: .read_write)?
+    varna.resize(size: page * 3)?
+    var skadar = varna.map(offset: 0, size: page * 3, mode: .shared, protection: .read_write)?
+    varna.close()?
+    kotor.advise_range(.will_need, offset: 0, size: 67)?
+    test.expect_equal(test.expect_err(kotor.advise_range(.normal, offset: 0, size: 68)).kind,
+        system.ErrorKind.invalid)
+    unsafe {
+        kotor.data()[0] = 67
+        test.expect_equal(test.expect_err(kotor.remap(size: Int.max_value)).kind,
+            system.ErrorKind.invalid)
+        const if target.is_linux {
+            kotor.remap(size: 89, may_move: false)?
+            test.expect_equal(kotor.count(), 89)
+            kotor.remap(size: page + 1)?
+            test.expect_equal(kotor.count(), page + 1)
+            test.expect_equal(kotor.data()[0], u8(67))
+            kotor.data()[page] = 89
+            kotor.flush()?
+            test.expect_equal(skadar.data()[page], u8(67))
+            test.expect_equal(skadar.data()[2 * page], u8(89))
+            kotor.remap(size: 1, may_move: false)?
+            test.expect_equal(kotor.count(), 1)
+        } else {
+            test.expect_equal(test.expect_err(kotor.remap(size: 89)).kind, system.ErrorKind.unsupported)
+            test.expect_equal(kotor.count(), 67)
+        }
+        test.expect_equal(kotor.data()[0], u8(67))
+        kotor.unmap()?
+        test.expect_equal(test.expect_err(kotor.remap(size: 67)).kind, system.ErrorKind.invalid)
     }
     return .ok(())
 }

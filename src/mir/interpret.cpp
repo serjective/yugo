@@ -857,7 +857,8 @@ class Interpreter {
         } else if (call == "shared_memory" || call == "socket_send_descriptor" ||
                    call == "socket_receive_descriptor") {
             result = -system_->unsupported_error();
-        } else if (call == "file_map" || call == "mapping_flush") {
+        } else if (call == "file_map" || call == "mapping_flush" || call == "map_advise" ||
+                   call == "remap") {
             result = system_->unsupported_error();
         } else if (call == "map") {
             auto size = arguments.at(0).integer;

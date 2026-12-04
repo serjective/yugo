@@ -132,3 +132,19 @@ import test
     test.expect_equal(kopija.capacity(), 3)
     test.expect_equal(Int(kopija[0]) + Int(kopija[1]) + Int(kopija[2]), 6)
 }
+
+@test func izmir_copy_checks_the_whole_range_before_writing() {
+    var nis: [u8; 5] = [67; 5]
+    let izmir = core.static_bytes(b"ABC")
+    let bosna = core.static_bytes(b"")
+    for offset in [-1, 3, Int.max_value] {
+        test.expect_false(core.copy_bytes(core.write_span(&nis), from: izmir, at: offset), "invalid")
+    }
+    test.expect_false(core.copy_bytes(core.write_span(&nis), from: bosna, at: 6), "past end")
+    test.expect_true(core.copy_bytes(core.write_span(&nis), from: bosna, at: 5), "empty at end")
+    test.expect_true(core.bytes_equal(core.read_span(nis), core.static_bytes(b"CCCCC")), "intact")
+    test.expect_true(core.copy_bytes(core.write_span(&nis), from: izmir, at: 2), "exact fit")
+    test.expect_true(core.bytes_equal(core.read_span(nis), core.static_bytes(b"CCABC")), "offset")
+    test.expect_true(core.copy_bytes(core.write_span(&nis), from: izmir), "default offset")
+    test.expect_true(core.bytes_equal(core.read_span(nis), core.static_bytes(b"ABCBC")), "suffix")
+}

@@ -49,3 +49,19 @@ import test
     test.expect_equal(core.saturating_negate(Int.min_value), Int.max_value)
     test.expect_equal(core.saturating_negate(i8(67)), i8(-67))
 }
+
+const edirne_product = core.multiply_wide(u64.max_value, u64.max_value)
+
+@test func edirne_wide_product_keeps_both_halves() {
+    let (edirne_low, edirne_high) = edirne_product
+    test.expect_equal(edirne_low, u64(1))
+    test.expect_equal(edirne_high, u64.max_value - 1)
+    for nis in [u64(0), 1, 67, 0x100000000, 0x8000000000000000, u64.max_value] {
+        let (mostar_low, mostar_high) = core.multiply_wide(nis, u64.max_value)
+        test.expect_equal(mostar_low, u64(0) &- nis)
+        test.expect_equal(mostar_high, if nis == 0 { u64(0) } else { nis - 1 })
+    }
+    let (skopje_low, skopje_high) = core.multiply_wide(0x123456789abcdef0, 0xfedcba9876543210)
+    test.expect_equal(skopje_low, u64(0x236d88fe5618cf00))
+    test.expect_equal(skopje_high, u64(0x121fa00ad77d7422))
+}

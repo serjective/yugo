@@ -1,3 +1,10 @@
+import builtin
+
+// The exact unsigned 128-bit product as (low 64 bits, high 64 bits).
+@inline(.always)
+public const func multiply_wide(_ a: u64, _ b: u64) -> (u64, u64) {
+    return (a &* b, builtin.raw_multiply_high(a, b))
+}
 
 public func checked_add<T: Integer>(_ first: T, _ second: T) -> Optional<T> {
     let value = first &+ second

@@ -16,6 +16,18 @@ public func static_bytes(_ value: borrowing StaticBytes) -> ReadSpan<u8> from va
         return builtin.raw_anchored_read_span<u8, StaticBytes>(builtin.raw_bytes_pointer(value), value, builtin.raw_bytes_count(value))
     }
 }
+// Copy into the destination at a byte offset. Invalid bounds leave it untouched.
+@inline(.always)
+public func copy_bytes(_ destination: WriteSpan<u8>, from source: ReadSpan<u8>, at offset: Int = 0)
+    -> Bool {
+    if offset < 0 || offset > destination.count || source.count > destination.count - offset {
+        return false
+    }
+    if source.count > 0 {
+        unsafe { builtin.raw_move_bytes(&destination[offset], &source[0], source.count) }
+    }
+    return true
+}
 public func slice_read<T>(_ view: ReadSpan<T>, start: Int, count: Int) -> Optional<ReadSpan<T>> from view {
     if start < 0 || count < 0 || start > view.count || count > view.count - start { return .none }
     return .some(builtin.slice_read<T>(view, start, count))
