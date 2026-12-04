@@ -92,17 +92,17 @@ inline bool raw_views(RawOp op) {
            op == RawOp::AnchoredRef || op == RawOp::AnchoredMutRef || op == RawOp::AnchoredTake ||
            op == RawOp::AnchoredLocal || op == RawOp::LocalShare;
 }
+inline bool raw_thin(RawOp op) {
+    return op == RawOp::Cast || op == RawOp::CastConst || op == RawOp::Erase ||
+           op == RawOp::FromVoid || op == RawOp::AsConst;
+}
 inline bool raw_any_scoped(RawOp op) {
-    return op == RawOp::Size || op == RawOp::Alignment || op == RawOp::Stride ||
-           op == RawOp::Cast || op == RawOp::CastConst || op == RawOp::AsConst ||
+    // Thin pointer conversions only change the pointer type. They never store its pointee.
+    return raw_thin(op) || op == RawOp::Size || op == RawOp::Alignment || op == RawOp::Stride ||
            op == RawOp::SpanBase || op == RawOp::AnchoredReadSpan || op == RawOp::Initialize ||
            op == RawOp::Destroy || op == RawOp::AnchoredRef || op == RawOp::AnchoredMutRef ||
            op == RawOp::AnchoredTake || op == RawOp::AnchoredLocal || op == RawOp::LocalShare ||
            op == RawOp::Anchor;
-}
-inline bool raw_thin(RawOp op) {
-    return op == RawOp::Cast || op == RawOp::CastConst || op == RawOp::Erase ||
-           op == RawOp::FromVoid || op == RawOp::AsConst;
 }
 inline bool raw_anchored(RawOp op) {
     return (op >= RawOp::AnchoredRef && op <= RawOp::AnchoredWriteSpan) ||

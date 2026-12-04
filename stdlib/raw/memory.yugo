@@ -19,11 +19,11 @@ public safe func system_allocator() -> AllocatorRef {
 public safe func size_of<T: ?Movable>() -> Int { return builtin.raw_size<T>() }
 public safe func alignment_of<T: ?Movable>() -> Int { return builtin.raw_alignment<T>() }
 public safe func stride_of<T: ?Movable>() -> Int { return builtin.raw_stride<T>() }
-public func cast<T: ?Movable & ?Sized & Thin, U: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut U { return builtin.raw_cast<T, U>(pointer) }
-public func cast_const<T: ?Movable & ?Sized & Thin, U: ?Movable & ?Sized & Thin>(_ pointer: *T) -> *U { return builtin.raw_cast_const<T, U>(pointer) }
-public safe func erase<T: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut Void { return builtin.raw_erase<T>(pointer) }
-public func from_void<T: ?Movable & ?Sized & Thin>(_ pointer: *mut Void) -> *mut T { return builtin.raw_from_void<T>(pointer) }
-public safe func as_const<T: ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *T { return builtin.raw_as_const<T>(pointer) }
+public func cast<T: ?Storable & ?Movable & ?Sized & Thin, U: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut U { return builtin.raw_cast<T, U>(pointer) }
+public func cast_const<T: ?Storable & ?Movable & ?Sized & Thin, U: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *T) -> *U { return builtin.raw_cast_const<T, U>(pointer) }
+public safe func erase<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *mut Void { return builtin.raw_erase<T>(pointer) }
+public func from_void<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut Void) -> *mut T { return builtin.raw_from_void<T>(pointer) }
+public safe func as_const<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) -> *T { return builtin.raw_as_const<T>(pointer) }
 public func offset<T: ?Movable>(_ pointer: *mut T, by delta: Int) -> *mut T { return builtin.raw_offset<T>(pointer, delta) }
 public func offset_const<T: ?Movable>(_ pointer: *T, by delta: Int) -> *T { return builtin.raw_offset_const<T>(pointer, delta) }
 public func with_address<T: ?Movable>(_ pointer: *mut T, _ address: UInt) -> *mut T { return builtin.raw_with_address<T>(pointer, address) }

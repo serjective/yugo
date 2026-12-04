@@ -23,6 +23,35 @@ struct Sat {
     let otkucaji: Int
 }
 
+unsafe func pozovi_izmir<F: ?Owned & Call<(Int) -> Int> & Sync>(_ kontekst: *Void) -> Int {
+    let saz = raw.cast_const<Void, F>(kontekst)
+    return (*saz)(7)
+}
+func proslijedi_izmir<F: ?Owned & Call<(Int) -> Int> & Sync>(_ saz: borrowing F) -> Int {
+    unsafe {
+        let lokacija: *F = &saz
+        return pozovi_izmir<F>(raw.cast_const<F, Void>(lokacija))
+    }
+}
+func promijeni_kotor<F: ?Owned & CallMut<() -> Void>>(_ zvono: inout F) {
+    unsafe {
+        let lokacija: *mut F = &zvono
+        let kontekst = raw.erase(lokacija)
+        let povratak = raw.from_void<F>(kontekst)
+        test.expect_true(raw.as_const(povratak) == raw.as_const(lokacija), "same closure address")
+        let poziv = raw.cast<Void, F>(raw.cast<F, Void>(povratak))
+        (*poziv)()
+    }
+}
+@test func sarajevo_erases_and_calls_borrowed_closures() {
+    var sarajevo = 60
+    let izmir = { [nota = borrow sarajevo] (ton: Int) -> Int in return nota.pointee + ton }
+    test.expect_equal(proslijedi_izmir(izmir), 67)
+    var kotor = { [zvono = inout sarajevo] mutating () -> Void in zvono.pointee += 7 }
+    promijeni_kotor(&kotor)
+    test.expect_equal(sarajevo, 67)
+}
+
 @test func borrowed_allocators_serve_raw_requests() {
     let sistem = core.system_allocator()
     unsafe {
