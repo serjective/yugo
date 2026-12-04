@@ -609,7 +609,7 @@ footer p { margin: 8px 0; }
 <tr>
 <td><a href="#api-core-StaticMap"><code>StaticMap&lt;K, V&gt;</code></a></td>
 <td>Immutable table built at compile time</td>
-<td><code>core.static_map</code> takes a constant fixed array of pairs. Keys are built-in integers or <code>StaticString</code>. String maps also accept a runtime <code>ReadSpan&lt;u8&gt;</code> and compare exact bytes.</td>
+<td><code>core.static_map</code> takes a constant fixed array of pairs. Keys can be built-in integers, <code>StaticString</code>, enums, or tuples. Every tuple element and every enum payload must also be a supported key type. String maps also accept a runtime <code>ReadSpan&lt;u8&gt;</code> and compare exact bytes.</td>
 </tr>
 <tr>
 <td><code>FixedColumns&lt;T, N&gt;</code>, <code>Columns&lt;T&gt;</code></td>
@@ -1313,16 +1313,16 @@ footer p { margin: 8px 0; }
 </details>
 <details class="api"><summary>Public declarations · static map <span>(2)</span></summary>
 <div class="api-entry" id="api-core-StaticMap">
-<p class="source"><a href="#api-core-StaticMap">core.StaticMap</a> · <code>stdlib/core/static_map.yugo:12</code></p>
+<p class="source"><a href="#api-core-StaticMap">core.StaticMap</a> · <code>stdlib/core/static_map.yugo:88</code></p>
 <pre tabindex="0" class="signature"><code>public struct StaticMap&lt;K: ConstValue, V: ConstValue&gt; {
     public func count() -&gt; Int
     public func contains&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Bool
     public func get&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Optional&lt;Ref&lt;V&gt;&gt; from self
     public func get_copy&lt;Q: ?Owned&gt;(_ key: borrowing Q) -&gt; Optional&lt;V&gt;
 }</code></pre>
-<p>A <code>const</code> map supports <code>count</code>, <code>contains</code>, and <code>get_copy</code> in constant expressions. At runtime, <code>get</code> borrows the value from the map. Lookup requires no allocation.</p></div>
+<p>Tuple keys compare their elements in order. Enum keys compare their case and its payload. A <code>const</code> map supports <code>count</code>, <code>contains</code>, and <code>get_copy</code> in constant expressions. At runtime, <code>get</code> borrows the value from the map. Lookup requires no allocation.</p></div>
 <div class="api-entry" id="api-core-static_map">
-<p class="source"><a href="#api-core-static_map">core.static_map</a> · <code>stdlib/core/static_map.yugo:100</code></p>
+<p class="source"><a href="#api-core-static_map">core.static_map</a> · <code>stdlib/core/static_map.yugo:172</code></p>
 <pre tabindex="0" class="signature"><code>public func static_map&lt;K: ConstValue, V: ConstValue, const N: Int&gt;(_ entries: [(K, V); N]) -&gt; StaticMap&lt;K, V&gt;</code></pre>
 <p>For example, <code>const codes = core.static_map([("Niš", 67)])</code> defines a table usable at compile time and at runtime. Duplicate keys produce a compile-time diagnostic. An empty literal needs a key and value type, as in <code>const empty: core.StaticMap&lt;u8, Int&gt; = core.static_map([])</code>.</p></div>
 </details>

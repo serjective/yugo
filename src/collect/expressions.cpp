@@ -909,11 +909,11 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
          name(callee.name) == "contains")) {
         auto operand = node(arguments[0]).operand();
         auto key = sem_.types[owner_type].arguments[0].type;
-        auto literal = node(operand);
-        if (sem_.types.integer(key) &&
-            (literal.kind == NodeKind::Integer ||
-             (literal.kind == NodeKind::Unary && literal.op == TokenKind::Minus &&
-              node(literal.operand()).kind == NodeKind::Integer))) {
+        auto kind = sem_.types[key].kind;
+        // The declared key provides context for narrow literals and leading-dot cases,
+        // including inside a partially generic tuple or enum.
+        if (sem_.types.integer(key) || kind == sem::TypeKind::Tuple ||
+            kind == sem::TypeKind::Enum) {
             expression(operand, key);
             inferred_inputs_.insert(operand.value);
         }

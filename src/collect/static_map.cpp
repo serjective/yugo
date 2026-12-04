@@ -4,20 +4,41 @@
 
 namespace yugo::detail {
 namespace {
-uint64_t key_hash(meta::State& state, sem::Types& types, meta::ConstantId key, SourceSpan span) {
+// Match core.static_map_hash_key: tuples concatenate their components, enums
+// prefix the declaration-order case index (u32), nested strings prefix a u64
+// byte count. Top-level string keys retain the same hash as borrowed byte views.
+uint64_t key_hash(meta::State& state, sem::Types& types, meta::ConstantId key, SourceSpan span,
+                  uint64_t hash = 14695981039346656037ULL, unsigned depth = 0) {
+    if (depth >= state.limits.depth) {
+        throw meta::Failure(span, "static map key exceeds the compile-time depth limit");
+    }
+    state.step(span);
     const auto& value = state[key];
-    uint64_t hash = 14695981039346656037ULL;
     auto add = [&](uint8_t byte) {
         state.step(span);
         hash = (hash ^ byte) * 1099511628211ULL;
     };
+    auto integer = [&](uint64_t bits, unsigned width) {
+        for (unsigned shift = 0; shift < width; shift += 8) {
+            add(static_cast<uint8_t>(bits >> shift));
+        }
+    };
     if (value.type == sem::builtin(mir::Builtin::String)) {
-        for (unsigned char byte : state.text(value)) {
+        const auto& text = state.text(value);
+        if (depth) {
+            integer(text.size(), 64);
+        }
+        for (unsigned char byte : text) {
             add(byte);
         }
+    } else if (types.integer(value.type)) {
+        integer(value.integer, types.numeric(value.type).bits);
     } else {
-        for (unsigned shift = 0; shift < types.numeric(value.type).bits; shift += 8) {
-            add(static_cast<uint8_t>(value.integer >> shift));
+        if (types[value.type].kind == sem::TypeKind::Enum) {
+            integer(value.integer, 32);
+        }
+        for (auto field : value.elements) {
+            hash = key_hash(state, types, field, span, hash, depth + 1);
         }
     }
     return hash;
@@ -30,7 +51,11 @@ uint32_t bucket_entry(std::string_view buckets, size_t slot) {
     return value;
 }
 bool keys_equal(meta::State& state, sem::Types& types, meta::ConstantId stored,
-                meta::ConstantId key, SourceSpan span) {
+                meta::ConstantId key, SourceSpan span, unsigned depth = 0) {
+    if (depth >= state.limits.depth) {
+        throw meta::Failure(span, "static map key exceeds the compile-time depth limit");
+    }
+    state.step(span);
     if (stored == key) {
         return true;
     }
@@ -39,6 +64,19 @@ bool keys_equal(meta::State& state, sem::Types& types, meta::ConstantId stored,
     if (types.integer(query.type)) {
         auto mask = cfg::scalar_mask(types.numeric(query.type).bits);
         return (candidate.integer & mask) == (query.integer & mask);
+    }
+    if (query.type != sem::builtin(mir::Builtin::String)) {
+        if (candidate.integer != query.integer ||
+            candidate.elements.size() != query.elements.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < query.elements.size(); ++i) {
+            if (!keys_equal(state, types, candidate.elements[i], query.elements[i], span,
+                            depth + 1)) {
+                return false;
+            }
+        }
+        return true;
     }
     const auto& left = state.text(candidate);
     const auto& right = state.text(query);
@@ -113,13 +151,6 @@ sem::TypeId Collector::build_static_map(NodeId id, sem::FunctionId target, sem::
     }
     const auto& fields = sem_.types.record(pair).fields;
     auto key = fields[0].type, value = fields[1].type;
-    if ((!sem_.types.integer(key) && key != builtin(mir::Builtin::String)) ||
-        !sem_.types.const_value(value)) {
-        error(operand, "E0364",
-              "static_map keys must be StaticString or a built-in integer "
-              "and values must satisfy ConstValue");
-        return {};
-    }
     auto definition = sem_.types.named("core.StaticMap");
     if (!definition || sem_.types[definition].kind != sem::TypeKind::Record ||
         sem_.types[definition].parameters.size() != 2) {
@@ -127,6 +158,12 @@ sem::TypeId Collector::build_static_map(NodeId id, sem::FunctionId target, sem::
         return {};
     }
     auto type = sem_.types.apply(definition, {{key, {}}, {value, {}}});
+    if (!sem_.types.const_value(type)) {
+        error(operand, "E0364",
+              "static_map keys must be integers, StaticString, or enums and tuples composed of "
+              "these types. Values must satisfy ConstValue");
+        return {};
+    }
     auto& layout = sem_.types.record(type);
     if (layout.fields.size() != 4 ||
         layout.fields[0].type != sem_.types.pointer(pair, false, false) ||

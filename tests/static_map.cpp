@@ -198,6 +198,102 @@ func dunav(_ rijeka: core.StaticMap<StaticString, Int>, _ ulaz: ReadSpan<u8>) ->
     collection_test::execute(source);
 }
 
+TEST_CASE("enum and tuple keys agree in constant and runtime lookups", "[static-map]") {
+    collection_test::execute(R"(
+import core
+enum Grad: u16 { case nis = 600; case izmir = 7 }
+enum Most: core.Equatable {
+    case sava; case tara; case ibar; case nis; case drina
+    func equals(_ _drugi: borrowing Self) -> Bool { return true }
+}
+enum Stanica<T> {
+    case kraj
+    case broj(T)
+    case put(Grad, (StaticString, i16))
+}
+const gradovi: core.StaticMap<Grad, Int> = core.static_map([(.nis, 60), (.izmir, 7)])
+const mostovi: core.StaticMap<Most, Int> = core.static_map([(.sava, 7), (.drina, 67)])
+const stanice: core.StaticMap<Stanica<u8>, Int> = core.static_map([
+    (.kraj, 1), (.broj(1), 60), (.broj(17), 7), (.put(.nis, ("Drina", -3)), 67),
+])
+const pravci: core.StaticMap<(Grad, (StaticString, StaticString)), Int> = core.static_map([
+    ((.izmir, ("ab", "c")), 60), ((.izmir, ("a", "bc")), 7), ((.nis, ("", "abc")), 67),
+])
+const prazno: core.StaticMap<(Grad, u8), Int> = core.static_map([])
+const jedinica = core.static_map([((), 67)])
+const znak: core.StaticMap<(Optional<Grad>,), Int> = core.static_map([
+    ((.some(.nis),), 67), ((.none,), 7),
+])
+const nista = znak.contains((.none,))
+const func turska(_ grad: Grad) -> Optional<Int> { return gradovi.get_copy(grad) }
+const jedan = turska(.izmir)
+const dva = stanice.get_copy(.broj(17))
+const tri = pravci.contains((.nis, ("", "abc")))
+const cetiri = !stanice.contains(.put(.izmir, ("Drina", -3)))
+static let morava: core.StaticMap<Stanica<u8>, Int> = stanice
+const func ima_stanicu<T: ConstValue>(_ mapa: core.StaticMap<Stanica<T>, Int>, _ broj: T) -> Bool {
+    return mapa.contains(.broj(broj))
+}
+const func ima_pravac<T: ConstValue>(_ mapa: core.StaticMap<(T, u8), Int>, _ grad: T) -> Bool {
+    return mapa.contains((grad, 7))
+}
+const red = ima_stanicu(stanice, u8(17)) && !ima_pravac(prazno, Grad.izmir)
+func stanica(_ znak: Stanica<u8>) -> Int {
+    if let broj = morava.get(znak) { return broj.pointee }
+    return 0
+}
+func main() -> Int {
+    if let a = jedan, let b = dva { assert(a == 7 && b == 7) } else { return 1 }
+    assert(tri && cetiri && !prazno.contains((.nis, 1)))
+    assert(red && ima_stanicu(stanice, u8(17)) && !ima_pravac(prazno, Grad.nis))
+    assert(nista && jedinica.contains(()) && znak.contains((.some(.nis),)))
+    assert(!znak.contains((.some(.izmir),)))
+    assert(stanica(.kraj) == 1 && stanica(.broj(1)) == 60 && stanica(.broj(17)) == 7)
+    assert(stanica(.broj(33)) == 0 && stanica(.put(.nis, ("Drina", -2))) == 0)
+    if let a = pravci.get_copy((.izmir, ("ab", "c"))), let b = pravci.get((.izmir, ("a", "bc"))) {
+        assert(a == 60 && b.pointee == 7)
+    } else { return 2 }
+    assert(!pravci.contains((.nis, ("a", "bc"))))
+    if let sava = mostovi.get_copy(.sava), let drina = mostovi.get_copy(.drina) {
+        assert(sava == 7 && drina == 67)
+    } else { return 3 }
+    return stanica(.put(.nis, ("Drina", -3)))
+}
+)");
+}
+
+TEST_CASE("compound static map keys diagnose duplicates and unsupported components",
+          "[static-map][diagnostics]") {
+    auto repeated = collection_test::compile_source(R"(
+import core
+enum Rijeka { case sava(u8); case drina }
+const rijeke: core.StaticMap<(Rijeka, StaticString), Int> = core.static_map([
+    ((.sava(60 + 7), "Niš"), 1),
+    ((.sava(67), "Niš"), 2),
+])
+func main() {}
+)");
+    const auto& errors = repeated->diagnostics.all();
+    auto duplicate = std::ranges::find_if(errors, [](const auto& d) { return d.code == "E0365"; });
+    INFO(repeated->diagnostics.render_text(repeated->sources));
+    REQUIRE(duplicate != errors.end());
+    REQUIRE_FALSE(duplicate->labels.empty());
+    CHECK(repeated->sources.text(duplicate->span) == "(.sava(67), \"Niš\")");
+    CHECK(repeated->sources.text(duplicate->labels[0].span) == "(.sava(60 + 7), \"Niš\")");
+
+    for (const char* source : {
+             "enum Zaliv { case kotor; case drugi(f64) }\n"
+             "const mapa: core.StaticMap<Zaliv, Int> = core.static_map([(.kotor, 67)])",
+             "const mapa: core.StaticMap<(StaticString, (u8, f64)), Int> = core.static_map([])",
+         }) {
+        auto invalid = collection_test::compile_source(std::string("import core\n") + source +
+                                                       "\nfunc main() {}");
+        INFO(invalid->diagnostics.render_text(invalid->sources));
+        CHECK(std::ranges::any_of(invalid->diagnostics.all(),
+                                  [](const auto& d) { return d.code == "E0364"; }));
+    }
+}
+
 TEST_CASE("static maps store nested maps and constant byte payloads", "[static-map]") {
     collection_test::execute(R"(
 import core
@@ -222,6 +318,10 @@ TEST_CASE("an imported static map gains runtime storage in an incremental build"
     project_test::write(modules / "balkan" / "gradovi.yugo", R"(
 import core
 public const mesta = core.static_map([("Niš", 67)])
+public enum Linija { case brza(u8); case spora }
+public const linije: core.StaticMap<(Linija, StaticString), Int> = core.static_map([
+    ((.brza(7), "Niš"), 67), ((.spora, "Niš"), 1),
+])
 public func zbir() -> Int { return 67 }
 )");
     auto source = root / "morava.yugo";
@@ -241,13 +341,14 @@ public func zbir() -> Int { return 67 }
         REQUIRE(run_process({binary.string()}, 15).exit_code == 67);
     };
     std::string folded = R"(
-const postoji = balkan.mesta.contains("Niš")
+const postoji = balkan.mesta.contains("Niš") && balkan.linije.contains((.brza(7), "Niš"))
 func main() -> Int { if postoji { return balkan.zbir() }; return 0 }
 )";
     std::string runtime = R"(
 func main() -> Int {
-    if let broj = balkan.mesta.get_copy(core.string_bytes("Niš")) {
-        return broj + balkan.zbir() - 67
+    if let broj = balkan.mesta.get_copy(core.string_bytes("Niš")),
+       let isti = balkan.linije.get_copy((.brza(7), "Niš")) {
+        if isti == broj { return broj + balkan.zbir() - 67 }
     }
     return 0
 }

@@ -1,10 +1,49 @@
 #include "yugo/cfg/scalar_evaluation.h"
 #include "yugo/metaprogramming.h"
+#include <algorithm>
 #include <functional>
 #include <unordered_set>
 
 namespace yugo::meta {
 namespace {
+// Check all variants, including ones absent from the initializer. Memoization keeps
+// repeated tuple/enum component types from multiplying the traversal work.
+bool static_map_key(sem::Types& types, sem::TypeId type, bool allow_parameters) {
+    std::unordered_set<uint32_t> complete, active;
+    std::function<bool(sem::TypeId, unsigned)> visit = [&](sem::TypeId id, unsigned depth) {
+        if (!types.valid(id) || depth > 256) {
+            return false;
+        }
+        if (types.integer(id) || id == sem::builtin(mir::Builtin::String) ||
+            (allow_parameters && types[id].kind == sem::TypeKind::Parameter)) {
+            return true;
+        }
+        if (complete.contains(id.value)) {
+            return true;
+        }
+        if (!active.insert(id.value).second) {
+            return false;
+        }
+        bool supported = false;
+        if (types[id].kind == sem::TypeKind::Tuple) {
+            supported = std::ranges::all_of(types.record(id).fields, [&](const auto& field) {
+                return visit(field.type, depth + 1);
+            });
+        } else if (types[id].kind == sem::TypeKind::Enum) {
+            const auto& enumeration = types.enumeration(id);
+            supported = !enumeration.noncopyable &&
+                        std::ranges::all_of(enumeration.variants, [&](const auto& variant) {
+                            return visit(variant.payload, depth + 1);
+                        });
+        }
+        active.erase(id.value);
+        if (supported) {
+            complete.insert(id.value);
+        }
+        return supported;
+    };
+    return visit(type, 0);
+}
 size_t value_hash(const State& state, const Value& value) {
     size_t result = value.type.value;
     auto mix = [&](size_t part) {
@@ -219,9 +258,8 @@ bool constant_capable(sem::Types& types, sem::TypeId type, bool allow_parameters
         case sem::TypeKind::Tuple: {
             if (static_map_type(types, id)) {
                 auto key = types[id].arguments[0].type;
-                result = (types.integer(key) || key == sem::builtin(mir::Builtin::String) ||
-                          (allow_parameters && types.symbolic(key))) &&
-                         visit(key, depth + 1) && visit(types[id].arguments[1].type, depth + 1);
+                result = static_map_key(types, key, allow_parameters) && visit(key, depth + 1) &&
+                         visit(types[id].arguments[1].type, depth + 1);
                 break;
             }
             const auto& record = types.record(id);

@@ -1,14 +1,90 @@
 import builtin
 
-// Each bucket holds an entry index plus one. Zero ends a probe.
-func static_map_hash_bytes(_ bytes: ReadSpan<u8>) -> u64 {
-    var hash: u64 = 14695981039346656037
+// Match the byte encoding in Collect. Compound keys never hash padding.
+func static_map_hash_bytes(_ seed: u64, _ bytes: ReadSpan<u8>) -> u64 {
+    var hash = seed
     for byte in bytes {
         hash = (hash ^ u64(byte)) &* 1099511628211
     }
     return hash
 }
 
+func static_map_hash_integer(_ seed: u64, _ value: u64, _ width: Int) -> u64 {
+    var hash = seed
+    var bits = value
+    for _ in 0..<width {
+        hash = (hash ^ (bits & 255)) &* 1099511628211
+        bits = bits >> 8
+    }
+    return hash
+}
+
+func static_map_hash_key<T>(_ seed: u64, _ key: borrowing T) -> u64 {
+    const if #is_tuple(T) {
+        var hash = seed
+        const for i in 0..<#field_count(T) {
+            hash = static_map_hash_key(hash, #field(key, i))
+        }
+        return hash
+    } else {
+        const if #is_enum(T) {
+            let hash = static_map_hash_integer(seed, u64(#case_index(of: key)), 4)
+            const for c in 0..<#case_count(T) {
+                const if #case_payload_count(T, c) > 0 {
+                    if let payload = #case_payload(of: key, c) {
+                        return static_map_hash_key(hash, payload.pointee)
+                    }
+                }
+            }
+            return hash
+        } else {
+            const if T == StaticString {
+                let bytes = string_bytes(key)
+                return static_map_hash_bytes(
+                    static_map_hash_integer(seed, u64(bytes.count), 8),
+                    bytes
+                )
+            } else {
+                const if #is_integer(T) {
+                    return static_map_hash_integer(seed, u64(truncating: key), #size_of(T))
+                } else {
+                    #error(
+                        "static map key components must be integers, StaticString, enums, or tuples"
+                    )
+                }
+            }
+        }
+    }
+}
+
+func static_map_keys_equal<T>(_ a: borrowing T, _ b: borrowing T) -> Bool {
+    const if #is_tuple(T) {
+        const for i in 0..<#field_count(T) {
+            if !static_map_keys_equal(#field(a, i), #field(b, i)) {
+                return false
+            }
+        }
+        return true
+    } else {
+        const if #is_enum(T) {
+            if #case_index(of: a) != #case_index(of: b) {
+                return false
+            }
+            const for c in 0..<#case_count(T) {
+                const if #case_payload_count(T, c) > 0 {
+                    if let left = #case_payload(of: a, c), let right = #case_payload(of: b, c) {
+                        return static_map_keys_equal(left.pointee, right.pointee)
+                    }
+                }
+            }
+            return true
+        } else {
+            return a == b
+        }
+    }
+}
+
+// Each bucket holds an entry index plus one. Zero ends a probe.
 public struct StaticMap<K: ConstValue, V: ConstValue> {
     private let entries_: *(K, V)
     private let buckets_: *u32
@@ -26,17 +102,13 @@ public struct StaticMap<K: ConstValue, V: ConstValue> {
         }
         var hash: u64 = 14695981039346656037
         const if K == StaticString && #is_span(Q) {
-            hash = static_map_hash_bytes(query)
+            hash = static_map_hash_bytes(hash, query)
         } else {
             const if K == StaticString && Q == StaticString {
-                hash = static_map_hash_bytes(string_bytes(query))
+                hash = static_map_hash_bytes(hash, string_bytes(query))
             } else {
-                const if #is_integer(K) && Q == K {
-                    var bits = u64(truncating: query)
-                    for i in 0..<#size_of(K) {
-                        hash = (hash ^ (bits & 255)) &* 1099511628211
-                        bits = bits >> 8
-                    }
+                const if Q == K {
+                    hash = static_map_hash_key(hash, query)
                 } else {
                     #error(
                         "static map lookup requires its key type, or ReadSpan<u8> for StaticString keys"
@@ -59,7 +131,7 @@ public struct StaticMap<K: ConstValue, V: ConstValue> {
                     }
                 } else {
                     const if K == Q {
-                        if entry.pointee.0 == query {
+                        if static_map_keys_equal(entry.pointee.0, query) {
                             return index
                         }
                     }
