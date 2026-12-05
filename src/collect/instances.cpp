@@ -769,6 +769,17 @@ mir::WitnessId Instances::witness(sem::TypeId concrete, sem::TypeId erased, Sour
     }
     return result;
 }
+mir::FunctionId Instances::request_column_span(sem::FunctionId accessor, sem::TypeId row,
+                                               sem::TypeId element, uint32_t field,
+                                               SourceSpan origin, uint32_t parent) {
+    std::vector<sem::Argument> arguments{{row, {}}, {element, {}}};
+    // Older core modules take the field as a value argument.
+    if (c_.semantics.functions[accessor.value].generics.size() == 3) {
+        arguments.push_back({{}, {field, {}}});
+    }
+    return request(accessor, std::move(arguments), origin, parent);
+}
+
 void Instances::prepare() {
     auto& semantics = c_.semantics;
     auto& module = c_.module;
@@ -968,24 +979,20 @@ void Instances::prepare() {
                         if (accessor != semantics.names.end() &&
                             types[element].kind == sem::TypeKind::Record) {
                             auto fields = types.record(element).fields;
-                            for (const auto& field : fields) {
-                                spans.push_back(request(
-                                    accessor->second,
-                                    {sem::Argument{element, {}}, sem::Argument{field.type, {}}},
-                                    c_.ast[call].span, index + 1));
+                            for (uint32_t k = 0; k < fields.size(); ++k) {
+                                spans.push_back(request_column_span(accessor->second, element,
+                                                                    fields[k].type, k,
+                                                                    c_.ast[call].span, index + 1));
                             }
                         }
                         instances[index].view_calls[call.value] = std::move(spans);
                     }
                 }
-                if (auto access = column_accessor(semantics.functions[target.value].qualified_name);
-                    access && arguments.size() == 2) {
-                    auto accessor =
-                        semantics.names.find(column_span_name(access->storage, access->writes));
-                    if (accessor != semantics.names.end()) {
-                        instances[index].column_span_calls[call.value] =
-                            request(accessor->second, arguments, c_.ast[call].span, index + 1);
-                    }
+                if (auto span = semantics.column_spans.find(call.value);
+                    span != semantics.column_spans.end()) {
+                    instances[index].column_span_calls[call.value] = request_column_span(
+                        span->second.accessor, arguments[0].type, arguments[1].type,
+                        span->second.field, c_.ast[call].span, index + 1);
                 }
                 instances[index].calls[call.value] =
                     request(target, std::move(arguments), c_.ast[call].span, index + 1);

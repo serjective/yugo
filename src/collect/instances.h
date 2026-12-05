@@ -49,6 +49,9 @@ class Instances {
                            uint32_t parent, unsigned depth = 0);
     mir::FunctionId request(sem::FunctionId function, std::vector<sem::Argument> arguments,
                             SourceSpan origin, uint32_t parent = 0);
+    mir::FunctionId request_column_span(sem::FunctionId accessor, sem::TypeId row,
+                                        sem::TypeId element, uint32_t field, SourceSpan origin,
+                                        uint32_t parent);
     mir::TypeId coroutine_type(sem::TypeId semantic, unsigned depth);
     cfg::BorrowContract concrete_contract(mir::TypeId result, const cfg::BorrowContract& contract);
     void poll_entry(mir::Function& function);

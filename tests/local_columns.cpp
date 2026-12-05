@@ -349,17 +349,14 @@ func main() -> Int { return kotor_build() }
     REQUIRE(c->ok());
     for (auto optimization : {0u, 2u}) {
         auto ir = concurrency_test::llvm_ir(*c, optimization);
-        auto begin = ir.find("Main_mostar_sum_");
-        REQUIRE(begin != std::string::npos);
-        auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
+        auto body = concurrency_test::llvm_function_body(ir, "@yugo_Main_mostar_sum_");
         INFO(body);
         CHECK(body.find("core_local_column_ref") == std::string::npos);
         CHECK(body.find("core_local_column_read_span") == std::string::npos);
         CHECK(body.find("core_column_cell") == std::string::npos);
-        auto indexed = ir.find("Main_mostar_index_");
-        REQUIRE(indexed != std::string::npos);
-        auto indexed_body = ir.substr(indexed, ir.find("\n}\n", indexed) - indexed);
+        auto indexed_body = concurrency_test::llvm_function_body(ir, "@yugo_Main_mostar_index_");
         CHECK(indexed_body.find("core_LocalColumns_count") == std::string::npos);
+        CHECK(indexed_body.find("i64 0, i64 %") == std::string::npos);
         CHECK(ir.find("LocalColumnsStorage_deinit") == std::string::npos);
         CHECK(ir.find("core_local_columns_truncate") == std::string::npos);
         auto run = concurrency_test::native(*c, optimization);

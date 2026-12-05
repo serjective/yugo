@@ -56,6 +56,17 @@ inline std::string llvm_ir(Compilation& compilation, unsigned optimization) {
     REQUIRE(emitted.success);
     return emitted.bytes;
 }
+inline std::string llvm_function_body(const std::string& ir, std::string_view symbol_prefix) {
+    for (auto at = ir.find(symbol_prefix); at != std::string::npos;
+         at = ir.find(symbol_prefix, at + 1)) {
+        auto line = ir.rfind('\n', at) + 1;
+        if (ir.compare(line, 7, "define ") == 0) {
+            return ir.substr(line, ir.find("\n}", at) - line);
+        }
+    }
+    FAIL("missing LLVM definition for " << symbol_prefix);
+    return {};
+}
 #endif
 inline void execute(const std::string& source, const Expectation& expected = {}) {
     for (bool checking : {true, false}) {

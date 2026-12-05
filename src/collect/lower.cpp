@@ -1111,6 +1111,20 @@ template <class Context> class Lowerer {
             std::move(base),  index_operand(row), c_.semantics.in_range_indexes.contains(row.value),
             type(collection), growable,           view};
     }
+    mir::LocalId column_span(mir::FunctionId callee, mir::LocalId collection, uint32_t field,
+                             SourceSpan span) {
+        const auto& helper = program_.functions[callee.value];
+        mir::Instruction descriptor;
+        descriptor.op = mir::Op::Call;
+        descriptor.span = span;
+        descriptor.callee = callee;
+        descriptor.operands = {collection};
+        if (helper.parameters.size() == 2) {
+            descriptor.operands.push_back(constant(builtin(mir::Builtin::I64), field, span));
+        }
+        descriptor.result = temporary(helper.result, span);
+        return emit(std::move(descriptor));
+    }
     mir::Place growable_field(const LocatedRow& row, NodeId call, bool writes, uint32_t field,
                               SourceSpan span) {
         if (row.view) {
@@ -1131,14 +1145,7 @@ template <class Context> class Lowerer {
                 address.result =
                     temporary(program_.types.pointer(row.collection, writes, !writes), span);
                 auto collection = emit(std::move(address));
-                mir::Instruction descriptor;
-                descriptor.op = mir::Op::Call;
-                descriptor.span = span;
-                descriptor.callee = found->second;
-                descriptor.operands = {collection,
-                                       constant(builtin(mir::Builtin::I64), field, span)};
-                descriptor.result = temporary(program_.functions[found->second.value].result, span);
-                return {emit(std::move(descriptor)),
+                return {column_span(found->second, collection, field, span),
                         {{mir::ProjectionKind::SpanIndex, 0, row.index, row.in_range}}};
             }
         }
@@ -1349,14 +1356,8 @@ template <class Context> class Lowerer {
                 return {};
             }
             for (uint32_t k = 0; k < spans.size() && open(); ++k) {
-                mir::Instruction column;
-                column.op = mir::Op::Call;
-                column.span = span;
-                column.callee = spans[k];
-                column.operands = {writes ? pointer : address_of(false, true),
-                                   constant(builtin(mir::Builtin::I64), k, span)};
-                column.result = temporary(program_.functions[spans[k].value].result, span);
-                auto value = emit(std::move(column));
+                auto value =
+                    column_span(spans[k], writes ? pointer : address_of(false, true), k, span);
                 // A let field's column in a write view is read-only.
                 if (open() && function_.locals[value.value].type != fields[k].type) {
                     mir::Instruction narrow;

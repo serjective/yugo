@@ -255,10 +255,18 @@ func sarajevo(_ rows: )yugo") +
         auto c = compile(source);
         INFO(c->diagnostics.render_text(c->sources));
         REQUIRE(c->ok());
-        auto ir = concurrency_test::llvm_ir(*c, 2);
-        auto begin = ir.find("Main_sarajevo_");
-        REQUIRE(begin != std::string::npos);
-        auto body = ir.substr(begin, ir.find("\n}\n", begin) - begin);
+        if (!view) {
+            auto body = concurrency_test::llvm_function_body(concurrency_test::llvm_ir(*c, 0),
+                                                             "@yugo_Main_sarajevo_");
+            // Each starts_ lookup uses the field ordinal, even when several fields have
+            // the same type. Row indices still need their own dynamic bounds checks.
+            INFO(body);
+            CHECK(body.find("i64 0, i64 2") != std::string::npos);
+            CHECK(body.find("i64 0, i64 %") == std::string::npos);
+            CHECK(body.find("icmp uge i64") != std::string::npos);
+        }
+        auto body = concurrency_test::llvm_function_body(concurrency_test::llvm_ir(*c, 2),
+                                                         "@yugo_Main_sarajevo_");
         INFO(body);
         CHECK(body.find("icmp eq ptr") == std::string::npos);
         auto loop = body.find(" = phi ");

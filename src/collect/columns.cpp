@@ -339,6 +339,11 @@ NodeId Collector::column_accessor(NodeId use, sem::TypeId collection, uint32_t f
     sem_.info.resize(c_.ast.size());
     info(id).target = accessor->second.value;
     info(id).arguments = {sem::Argument{element, {}}, sem::Argument{field_type, {}}};
+    auto span =
+        sem_.names.find(column_span_name(sem_.types.record(collection).column_storage, writes));
+    if (span != sem_.names.end()) {
+        sem_.column_spans.emplace(id.value, sem::Module::ColumnSpan{span->second, field});
+    }
     sem_.functions[function_.value].calls.push_back(id);
     return id;
 }

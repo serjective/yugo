@@ -219,17 +219,18 @@ package func local_column_mut_in_range<T: Columnar, F>(
     }
 }
 @inline(.always)
-package unsafe func local_column_read_span<T: Columnar, F>(
-    _ c: borrowing LocalColumns<T>, _ field: Int
+package unsafe func local_column_read_span<T: Columnar, F, const K: Int>(
+    _ c: borrowing LocalColumns<T>
 ) -> ReadSpan<F> from c {
     return builtin.raw_anchored_read_span<F, LocalColumns<T>>(
-        builtin.raw_as_const<F>(local_column_element<T, F>(c, field, 0)), c, c.storage_.pointee.count_)
+        builtin.raw_as_const<F>(builtin.raw_cast<u8, F>(c.storage_.pointee.starts_[K])),
+        c, c.storage_.pointee.count_)
 }
 @inline(.always)
-package unsafe func local_column_write_span<T: Columnar, F>(
-    _ c: *mut LocalColumns<T>, _ field: Int
+package unsafe func local_column_write_span<T: Columnar, F, const K: Int>(
+    _ c: *mut LocalColumns<T>
 ) -> WriteSpan<F> from c {
-    return builtin.raw_write_span<F>(local_column_element<T, F>(c.pointee, field, 0),
+    return builtin.raw_write_span<F>(builtin.raw_cast<u8, F>(c.pointee.storage_.pointee.starts_[K]),
                                      c.pointee.storage_.pointee.count_)
 }
 

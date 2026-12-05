@@ -1176,6 +1176,12 @@ struct Module {
     std::unordered_set<uint32_t> branded_indexes;
     std::unordered_map<uint32_t, std::pair<NodeId, NodeId>> column_calls;
     std::unordered_map<uint32_t, std::vector<NodeId>> column_row_reads, column_row_writes;
+    struct ColumnSpan {
+        FunctionId accessor;
+        uint32_t field;
+    };
+    // Concrete span access for a synthesized reference call. Its field is known in Collect.
+    std::unordered_map<uint32_t, ColumnSpan> column_spans;
     struct ColumnView {
         bool writes = false;
         ColumnStorage storage = ColumnStorage::None;
