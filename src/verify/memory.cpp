@@ -199,6 +199,68 @@ void Generator::havoc_span(const Value& span, State& state, SourceSpan source, b
         state.path = logic_.both(state.path, inside_valid);
     }
 }
+TermId Generator::valid_utf8(const Value& bytes, State& state, SourceSpan span) {
+    // Define UTF-8 independently of the vector implementation, using scalar
+    // values and complete sequences. Reads outside the sequence have the same
+    // -1 sentinel as core.byte_at; they are logical reads, not runtime accesses.
+    auto size = count(bytes);
+    auto raw_byte = [&](TermId at) {
+        State reading = state;
+        reading.path = logic_.both(
+            reading.path, logic_.both(compare("<=", number(0), at), compare("<", at, size)));
+        return index(bytes, at, reading, span).term;
+    };
+    auto byte = [&](TermId at) {
+        return logic_.choose(logic_.both(compare("<=", number(0), at), compare("<", at, size)),
+                             raw_byte(at), op("-", number(0), number(1)));
+    };
+    auto range = [&](TermId value, uint64_t low, uint64_t high) {
+        return logic_.both(compare("<=", number(low), value), compare("<=", value, number(high)));
+    };
+    auto continuation = [&](TermId value) { return range(value, 0x80, 0xbf); };
+    auto at = fresh(math_type, "utf8_at", true);
+    auto first = byte(at);
+    auto length = logic_.choose(range(first, 0, 0x7f), number(1),
+                                logic_.choose(range(first, 0xc2, 0xdf), number(2),
+                                              logic_.choose(range(first, 0xe0, 0xef), number(3),
+                                                            logic_.choose(range(first, 0xf0, 0xf4),
+                                                                          number(4), number(0)))));
+    auto lead = logic_.choose(
+        compare("<", first, number(0x80)), first,
+        logic_.choose(compare("<", first, number(0xe0)), op("-", first, number(0xc0)),
+                      logic_.choose(compare("<", first, number(0xf0)), op("-", first, number(0xe0)),
+                                    op("-", first, number(0xf0)))));
+    auto decoded = lead;
+    auto complete =
+        logic_.both(compare("<", number(0), length), compare("<=", op("+", at, length), size));
+    for (uint64_t i = 1; i < 4; ++i) {
+        auto next = byte(op("+", at, number(i)));
+        auto used = compare("<", number(i), length);
+        complete = logic_.both(complete, logic_.implies(used, continuation(next)));
+        decoded = logic_.choose(
+            used, op("+", op("*", decoded, number(64)), op("-", next, number(0x80))), decoded);
+    }
+    auto minimum = logic_.choose(
+        logic_.equal(length, number(2)), number(0x80),
+        logic_.choose(logic_.equal(length, number(3)), number(0x800),
+                      logic_.choose(logic_.equal(length, number(4)), number(0x10000), number(0))));
+    complete = logic_.both(complete,
+                           logic_.both(compare("<=", minimum, decoded),
+                                       logic_.both(range(decoded, 0, 0x10ffff),
+                                                   logic_.negate(range(decoded, 0xd800, 0xdfff)))));
+    auto next = op("+", at, length);
+    complete = logic_.both(
+        complete, logic_.either(logic_.equal(next, size), logic_.negate(continuation(byte(next)))));
+    auto domain = logic_.both(compare("<=", number(0), at), compare("<", at, size));
+    domain = logic_.both(domain, logic_.negate(continuation(first)));
+    auto pattern = raw_byte(at);
+    auto every = logic_.quantify(true, {at}, logic_.implies(domain, complete), {{pattern}},
+                                 "utf8" + std::to_string(at.value));
+    return logic_.both(compare("<=", number(0), size),
+                       logic_.both(logic_.either(logic_.equal(size, number(0)),
+                                                 logic_.negate(continuation(byte(number(0))))),
+                                   every));
+}
 void Generator::raw(const cfg::Instruction& in, State& state,
                     const cfg::Function<sem::TypeId>& body, Value& result) {
     auto operand = [&](size_t index) { return state.values.at(in.operands.at(index).value); };
@@ -254,6 +316,12 @@ void Generator::raw(const cfg::Instruction& in, State& state,
     case cfg::RawOp::BytesEqual:
         result.term = equality(snapshot(operand(0), state, in.span),
                                snapshot(operand(1), state, in.span), state, in.span);
+        return;
+    case cfg::RawOp::IsUtf8:
+        if (bits()) {
+            decline("UTF-8 validation");
+        }
+        result.term = valid_utf8(snapshot(operand(0), state, in.span), state, in.span);
         return;
     case cfg::RawOp::CompareBytes: {
         if (bits()) {
@@ -386,4 +454,4 @@ std::vector<Target> Generator::place(const cfg::Place& source, State& state, Sou
     }
     return targets;
 }
-}
+} // namespace yugo::proof

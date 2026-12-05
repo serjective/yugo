@@ -360,6 +360,7 @@ class Emitter {
     std::vector<llvm::GlobalVariable*> globals_, global_ready_;
     std::unordered_map<uint32_t, llvm::Function*> thread_invokers_;
     std::array<llvm::Function*, 4> byte_helpers_{};
+    llvm::Function* utf8_helper_ = nullptr;
     std::unordered_map<std::string, llvm::Constant*> trap_strings_;
     std::unordered_map<uint32_t, llvm::Constant*> blob_strings_;
     std::unordered_map<std::string, llvm::Constant*> trap_sites_;
@@ -2345,6 +2346,186 @@ class Emitter {
         }
         return function;
     }
+    llvm::Function* utf8_helper() {
+        if (utf8_helper_) {
+            return utf8_helper_;
+        }
+        llvm::IRBuilderBase::InsertPointGuard insertion(builder_);
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        auto i8 = builder_.getInt8Ty();
+        auto i64 = builder_.getInt64Ty();
+        auto function = llvm::Function::Create(
+            llvm::FunctionType::get(builder_.getInt1Ty(), {builder_.getPtrTy(), i64}, false),
+            llvm::Function::InternalLinkage, "yugo_is_utf8", module_);
+        utf8_helper_ = function;
+        function->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+        for (auto attribute :
+             {llvm::Attribute::NoUnwind, llvm::Attribute::WillReturn, llvm::Attribute::NoSync,
+              llvm::Attribute::NoFree, llvm::Attribute::NoInline}) {
+            function->addFnAttr(attribute);
+        }
+        glue_location(function);
+        auto block = [&](const char* name) {
+            return llvm::BasicBlock::Create(context_, name, function);
+        };
+        auto base = function->getArg(0), count = function->getArg(1);
+        auto entry = block("entry"), scalar = block("scalar"), byte = block("byte"),
+             ascii = block("ascii"), non_ascii = block("non.ascii"), valid = block("valid"),
+             invalid = block("invalid");
+        auto at = llvm::PHINode::Create(i64, 5, "at", scalar);
+        auto load = [&](llvm::Type* type, llvm::Value* index) {
+            return builder_.CreateAlignedLoad(type, builder_.CreateGEP(i8, base, index),
+                                              llvm::MaybeAlign(1));
+        };
+        auto advance = [&](llvm::Value* index, unsigned length) {
+            auto next = builder_.CreateAdd(index, builder_.getInt64(length));
+            at->addIncoming(next, builder_.GetInsertBlock());
+            builder_.CreateBr(scalar);
+        };
+        builder_.SetInsertPoint(entry);
+        // Reuse the wider ASCII scan and begin UTF-8 checks at the first high byte.
+        // Its result is a scalar boundary (or count), so no prefix state is needed.
+        auto start = builder_.CreateCall(byte_helper(cfg::RawOp::FindNonAscii),
+                                         {base, count, builder_.getInt64(0)});
+        if (source_.target.simd) {
+            auto wide = block("wide"), chunk = block("chunk"), ascii_chunk = block("ascii.chunk"),
+                 check = block("check.chunk"), next = block("next.chunk");
+            builder_.CreateBr(wide);
+            builder_.SetInsertPoint(wide);
+            auto position = builder_.CreatePHI(i64, 3, "position");
+            position->addIncoming(start, entry);
+            builder_.CreateCondBr(
+                builder_.CreateICmpUGE(builder_.CreateSub(count, position), builder_.getInt64(16)),
+                chunk, scalar);
+            at->addIncoming(position, wide);
+            builder_.SetInsertPoint(chunk);
+            auto bytes = llvm::FixedVectorType::get(i8, 16);
+            auto value = load(bytes, position);
+            auto splat = [&](unsigned value) {
+                return llvm::ConstantVector::getSplat(llvm::ElementCount::getFixed(16),
+                                                      builder_.getInt8(value));
+            };
+            auto high = builder_.CreateICmpUGE(value, splat(0x80));
+            builder_.CreateCondBr(builder_.CreateOrReduce(high), check, ascii_chunk);
+            builder_.SetInsertPoint(ascii_chunk);
+            position->addIncoming(builder_.CreateAdd(position, builder_.getInt64(16)), ascii_chunk);
+            builder_.CreateBr(wide);
+            builder_.SetInsertPoint(check);
+            // Each chunk begins at a scalar boundary. Missing predecessors are ASCII.
+            auto previous = [&](unsigned distance) {
+                std::array<int, 16> mask;
+                for (unsigned i = 0; i < 16; ++i) {
+                    mask[i] = i < distance ? 16 : static_cast<int>(i - distance);
+                }
+                return builder_.CreateShuffleVector(value, llvm::Constant::getNullValue(bytes),
+                                                    mask);
+            };
+            auto p1 = previous(1), p2 = previous(2), p3 = previous(3);
+            auto continuation =
+                builder_.CreateAnd(high, builder_.CreateICmpULT(value, splat(0xc0)));
+            auto expected =
+                builder_.CreateOr(builder_.CreateICmpUGE(p1, splat(0xc0)),
+                                  builder_.CreateOr(builder_.CreateICmpUGE(p2, splat(0xe0)),
+                                                    builder_.CreateICmpUGE(p3, splat(0xf0))));
+            auto bad = builder_.CreateOr(
+                builder_.CreateXor(continuation, expected),
+                builder_.CreateOr(
+                    builder_.CreateICmpUGT(value, splat(0xf4)),
+                    builder_.CreateICmpEQ(builder_.CreateAnd(value, splat(0xfe)), splat(0xc0))));
+            // Unicode Table 3-7: exclude overlong forms, surrogates, and > U+10FFFF.
+            auto restricted = [&](unsigned lead, unsigned bound, bool below) {
+                auto wrong = below ? builder_.CreateICmpULT(value, splat(bound))
+                                   : builder_.CreateICmpUGE(value, splat(bound));
+                return builder_.CreateAnd(builder_.CreateICmpEQ(p1, splat(lead)), wrong);
+            };
+            bad = builder_.CreateOr(
+                bad, builder_.CreateOr(builder_.CreateOr(restricted(0xe0, 0xa0, true),
+                                                         restricted(0xed, 0xa0, false)),
+                                       builder_.CreateOr(restricted(0xf0, 0x90, true),
+                                                         restricted(0xf4, 0x90, false))));
+            builder_.CreateCondBr(builder_.CreateOrReduce(bad), invalid, next);
+            builder_.SetInsertPoint(next);
+            // Leave any incomplete final scalar for the next chunk (or scalar tail).
+            // The chunk checks guarantee these three alternatives cannot overlap.
+            auto length = builder_.CreateSelect(
+                builder_.CreateICmpUGE(builder_.CreateExtractElement(value, uint64_t(15)),
+                                       builder_.getInt8(0xc0)),
+                builder_.getInt64(15),
+                builder_.CreateSelect(
+                    builder_.CreateICmpUGE(builder_.CreateExtractElement(value, uint64_t(14)),
+                                           builder_.getInt8(0xe0)),
+                    builder_.getInt64(14),
+                    builder_.CreateSelect(
+                        builder_.CreateICmpUGE(builder_.CreateExtractElement(value, uint64_t(13)),
+                                               builder_.getInt8(0xf0)),
+                        builder_.getInt64(13), builder_.getInt64(16))));
+            position->addIncoming(builder_.CreateAdd(position, length), next);
+            builder_.CreateBr(wide);
+        } else {
+            // Kernel and other no-SIMD profiles retain a scalar implementation.
+            at->addIncoming(start, entry);
+            builder_.CreateBr(scalar);
+        }
+        builder_.SetInsertPoint(scalar);
+        builder_.CreateCondBr(builder_.CreateICmpULT(at, count), byte, valid);
+        builder_.SetInsertPoint(byte);
+        auto first = load(i8, at);
+        builder_.CreateCondBr(builder_.CreateICmpULT(first, builder_.getInt8(0x80)), ascii,
+                              non_ascii);
+        builder_.SetInsertPoint(ascii);
+        advance(at, 1);
+        builder_.SetInsertPoint(non_ascii);
+        auto lead = block("lead"), longer = block("longer");
+        auto two = block("two"), three = block("three"), four = block("four");
+        auto bad_lead = builder_.CreateOr(builder_.CreateICmpULT(first, builder_.getInt8(0xc2)),
+                                          builder_.CreateICmpUGT(first, builder_.getInt8(0xf4)));
+        builder_.CreateCondBr(bad_lead, invalid, lead);
+        builder_.SetInsertPoint(lead);
+        builder_.CreateCondBr(builder_.CreateICmpULT(first, builder_.getInt8(0xe0)), two, longer);
+        builder_.SetInsertPoint(longer);
+        builder_.CreateCondBr(builder_.CreateICmpULT(first, builder_.getInt8(0xf0)), three, four);
+        for (auto [start, length] : {std::pair{two, 2u}, {three, 3u}, {four, 4u}}) {
+            builder_.SetInsertPoint(start);
+            auto check = block("sequence"), next = block("next.scalar");
+            builder_.CreateCondBr(
+                builder_.CreateICmpUGE(builder_.CreateSub(count, at), builder_.getInt64(length)),
+                check, invalid);
+            builder_.SetInsertPoint(check);
+            auto lower =
+                length == 3
+                    ? builder_.CreateSelect(builder_.CreateICmpEQ(first, builder_.getInt8(0xe0)),
+                                            builder_.getInt8(0xa0), builder_.getInt8(0x80))
+                : length == 4
+                    ? builder_.CreateSelect(builder_.CreateICmpEQ(first, builder_.getInt8(0xf0)),
+                                            builder_.getInt8(0x90), builder_.getInt8(0x80))
+                    : static_cast<llvm::Value*>(builder_.getInt8(0x80));
+            auto upper =
+                length == 3
+                    ? builder_.CreateSelect(builder_.CreateICmpEQ(first, builder_.getInt8(0xed)),
+                                            builder_.getInt8(0x9f), builder_.getInt8(0xbf))
+                : length == 4
+                    ? builder_.CreateSelect(builder_.CreateICmpEQ(first, builder_.getInt8(0xf4)),
+                                            builder_.getInt8(0x8f), builder_.getInt8(0xbf))
+                    : static_cast<llvm::Value*>(builder_.getInt8(0xbf));
+            llvm::Value* good = builder_.getTrue();
+            for (unsigned i = 1; i < length; ++i) {
+                auto value = load(i8, builder_.CreateAdd(at, builder_.getInt64(i)));
+                good = builder_.CreateAnd(
+                    good,
+                    builder_.CreateAnd(
+                        builder_.CreateICmpUGE(value, i == 1 ? lower : builder_.getInt8(0x80)),
+                        builder_.CreateICmpULE(value, i == 1 ? upper : builder_.getInt8(0xbf))));
+            }
+            builder_.CreateCondBr(good, next, invalid);
+            builder_.SetInsertPoint(next);
+            advance(at, length);
+        }
+        builder_.SetInsertPoint(valid);
+        builder_.CreateRet(builder_.getTrue());
+        builder_.SetInsertPoint(invalid);
+        builder_.CreateRet(builder_.getFalse());
+        return function;
+    }
     llvm::Value* owner_operation(const mir::Instruction& in, mir::TypeId result_type) {
         using mir::Op;
         auto family = source_.types.enumeration(result_type).family;
@@ -3094,6 +3275,11 @@ class Emitter {
                                                              builder_.CreateExtractValue(a, 1),
                                                              builder_.CreateExtractValue(b, 0),
                                                              builder_.CreateExtractValue(b, 1)});
+        }
+        case IsUtf8: {
+            auto view = operand(0);
+            return builder_.CreateCall(utf8_helper(), {builder_.CreateExtractValue(view, 0),
+                                                       builder_.CreateExtractValue(view, 1)});
         }
         case FindByte:
         case FindNonAscii: {

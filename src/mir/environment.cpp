@@ -16,7 +16,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::X86Sha256msg2) == 194,
+static_assert(static_cast<unsigned>(RawOp::X86Sha256msg2) == 195,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {
@@ -45,6 +45,8 @@ std::optional<RuntimeFeature> raw_feature(RawOp op) {
         return RuntimeFeature::Clock;
     case RawOp::CpuSupports:
         return RuntimeFeature::CpuQuery;
+    case RawOp::IsUtf8:
+        return std::nullopt; // Read-only validation uses no runtime service.
     default:
         return std::nullopt;
     }

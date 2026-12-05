@@ -501,6 +501,47 @@ func ruse(_ balkan_a: ReadSpan<u8>) -> Bool
     CHECK(function_named(balkan_report, "Main.ruse").status == yugo::VerificationStatus::Unproven);
 }
 
+TEST_CASE("UTF-8 fast validation agrees with the scalar specification",
+          "[verification][text][utf8]") {
+    const std::string nis_source = R"(
+import core
+import builtin
+import text
+@verify
+func nis_valid(_ nis_bytes: ReadSpan<u8>) -> Bool
+    ensures result == text.utf8(snapshot(nis_bytes))
+{
+    proof {
+        reveal(text.utf8_range)
+        // Match the intrinsic's byte-select trigger when using validity in reverse.
+        if text.utf8(snapshot(nis_bytes)) {
+            assert(forall (nis_i: MathInt) {
+                0 <= nis_i && nis_i < snapshot(nis_bytes).count &&
+                    !text.is_continuation(MathInt(trigger(snapshot(nis_bytes)[nis_i]))) ==>
+                    text.encoded_at(snapshot(nis_bytes), nis_i, snapshot(nis_bytes).count)
+            })
+        }
+    }
+    return builtin.is_utf8(nis_bytes)
+}
+@verify
+func nis_false(_ nis_bytes: ReadSpan<u8>) -> Bool
+    ensures result
+{ return builtin.is_utf8(nis_bytes) }
+)";
+    auto nis = ankara_compile(nis_source);
+    INFO(nis->diagnostics.render_text(nis->sources));
+    REQUIRE(nis->ok());
+    auto nis_options = izmir_options(nis_source, 16);
+    nis_options.only = {"Main.nis_valid", "Main.nis_false", "text.validate"};
+    const auto& nis_report = yugo::verify(*nis, nis_options);
+    INFO(yugo::verification_json(nis_report, nis->sources));
+    CHECK(function_named(nis_report, "Main.nis_valid").status == yugo::VerificationStatus::Proved);
+    CHECK(function_named(nis_report, "text.validate").status == yugo::VerificationStatus::Proved);
+    CHECK(function_named(nis_report, "Main.nis_false").status ==
+          yugo::VerificationStatus::Unproven);
+}
+
 TEST_CASE("iteration over other collections stays unsupported in verified functions",
           "[verification][text]") {
     auto balkan_compilation = ankara_compile(R"(import core

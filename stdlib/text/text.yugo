@@ -74,6 +74,10 @@ public func validate(_ data: ReadSpan<u8>) -> Result<View, Error> from data
     ensures core.succeeded(result) ==> ok_content(result) == snapshot(data)
     ensures fails_within(result, MathInt(data.count))
 {
+    if data.count >= 64 && builtin.is_utf8(data) {
+        proof { reveal(utf8_range) }
+        return .ok(View(data_: data))
+    }
     var offset = 0
     proof {
         utf8_empty(snapshot(data), 0)

@@ -6,6 +6,7 @@
 #include "yugo/cfg/matrix.h"
 #include "yugo/cfg/raw.h"
 #include "yugo/cfg/scalar_evaluation.h"
+#include "yugo/detail/utf8.h"
 #include "yugo/entropy.h"
 #include "yugo/float_text.h"
 #include "yugo/gpu_runtime.h"
@@ -2393,6 +2394,12 @@ class Interpreter {
             result.integer = span_search(operand(0), operand(1).integer, in.span,
                                          [](uint8_t value) { return value >= 0x80; });
             break;
+        case IsUtf8: {
+            const auto view = operand(0);
+            result.integer = yugo::detail::is_utf8(
+                view.integer, [&](uint64_t at) { return span_byte(view, at); });
+            break;
+        }
         case MultiplyHigh:
             result.integer = static_cast<uint64_t>(
                 (static_cast<unsigned __int128>(operand(0).integer) * operand(1).integer) >> 64);

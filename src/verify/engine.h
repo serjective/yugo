@@ -395,11 +395,12 @@ class Generator {
                            TermId count);
     void raw(const cfg::Instruction& instruction, State& state,
              const cfg::Function<sem::TypeId>& body, Value& result);
+    TermId valid_utf8(const Value& bytes, State& state, SourceSpan span);
     static bool read_only_raw(cfg::RawOp operation) {
         return operation == cfg::RawOp::StringBytes || operation == cfg::RawOp::StringCount ||
                operation == cfg::RawOp::BytesPointer || operation == cfg::RawOp::BytesCount ||
                operation == cfg::RawOp::AnchoredReadSpan || operation == cfg::RawOp::SliceRead ||
-               (operation >= cfg::RawOp::BytesEqual && operation <= cfg::RawOp::FindNonAscii) ||
+               (operation >= cfg::RawOp::BytesEqual && operation <= cfg::RawOp::IsUtf8) ||
                operation == cfg::RawOp::ByteGroup || operation == cfg::RawOp::ByteGroupHigh;
     }
     std::set<std::string> callable_symbols_, function_addresses_;
