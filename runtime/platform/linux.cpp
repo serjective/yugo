@@ -738,7 +738,9 @@ int32_t _yugo_sys_map_advise(void* pointer, uint64_t size, int32_t advice) {
     case 1: // MADV_RANDOM
     case 2: // MADV_SEQUENTIAL
     case 3: // MADV_WILLNEED
+    case 4: // MADV_DONTNEED
         return static_cast<int32_t>(-call(MapAdvise, address(pointer), size, advice));
+    case 8:    // MADV_FREE
     case 14:   // MADV_HUGEPAGE
     case 22:   // MADV_POPULATE_READ
     case 23: { // MADV_POPULATE_WRITE

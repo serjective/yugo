@@ -393,7 +393,7 @@ TEST_CASE("mapping advice validates hints and remap publishes the new range on s
     bosna[page] = 89;
     CHECK(_yugo_sys_map_advise(nis, page, 0) == 0);
     CHECK(_yugo_sys_map_advise(bosna + 1, page, 0) == EINVAL);
-    CHECK(_yugo_sys_map_advise(nis, page, 4) == EINVAL); // MADV_DONTNEED discards data.
+    CHECK(_yugo_sys_map_advise(nis, page, 67) == EINVAL);
     void* izmir = nullptr;
 #if defined(__linux__)
     // The second page blocks in-place growth of the first.

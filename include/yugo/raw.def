@@ -254,3 +254,5 @@ YUGO_RAW(X86Sha256msg2, "raw_x86_sha256msg2", "public func raw_x86_sha256msg2<T:
 // Read-only fragment textures. Sampling uses normalized coordinates and mip level zero.
 YUGO_RAW(GpuTextureRead, "raw_gpu_texture_read", "public unsafe func raw_gpu_texture_read<T: BitwiseCopyable>(_ texture: T, _ x: u32, _ y: u32) -> (f32, f32, f32, f32)", 1, Bitwise, false, F32x4, T, U32, U32)
 YUGO_RAW(GpuTextureSample, "raw_gpu_texture_sample", "public unsafe func raw_gpu_texture_sample<T: BitwiseCopyable>(_ texture: T, _ u: f32, _ v: f32) -> (f32, f32, f32, f32)", 1, Bitwise, false, F32x4, T, F32, F32)
+YUGO_RAW(Prefetch, "raw_prefetch", "public func raw_prefetch<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *T)", 1, None, true, Void, ConstPointerT)
+YUGO_RAW(PrefetchWrite, "raw_prefetch_write", "public func raw_prefetch_write<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T)", 1, None, true, Void, PointerT)

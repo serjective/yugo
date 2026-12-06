@@ -3821,6 +3821,7 @@ footer p { margin: 8px 0; }
 <li><strong>Subprocesses:</strong> Configure with <code>Command</code>, run with <code>spawn</code> → <code>Child</code>, wait for <code>ExitStatus</code>.</li>
 <li><strong>Memory mappings &amp; descriptors:</strong> <code>Mapping</code>, <code>FileMapping</code>, <code>SharedMemory</code> (<code>shared_memory(size:)</code>), and scoped <code>BorrowedDescriptor</code> (adopting raw OS fds is <code>unsafe</code>).</li>
 <li>Both mapping owners support <code>advise</code> and <code>advise_range</code>. The range must fit the mapped length, start on a page boundary and have positive length. Linux and macOS support <code>normal</code>, <code>random</code>, <code>sequential</code> and <code>will_need</code>. Linux also exposes <code>huge_page</code>, <code>populate_read</code> and <code>populate_write</code> when the kernel supports them.</li>
+<li>Both owners also expose <code>unsafe mutating discard_range(_:offset:size:)</code> with <code>.dont_need</code> and <code>.free</code>. Give up live contents on every touched page before discarding. The hints retain their native Linux and macOS meanings. The interpreter returns <code>.unsupported</code>.</li>
 <li>On Linux, <code>unsafe remap(size:may_move:)</code> resizes a mapping. Stop all raw access before the call and reacquire <code>data()</code> on success. A failed resize preserves the old mapping. Passing <code>may_move: false</code> requires in-place growth, as does requesting greater-than-page alignment. File mappings keep the exact byte count and require the file to already cover the new range. macOS reports <code>.unsupported</code> for remapping and the Linux-specific hints. The interpreter reports <code>.unsupported</code> for advice and remapping.</li>
 <li><strong>Signals &amp; terminals:</strong> <code>SignalSet</code>, <code>SignalSubscription</code>, and raw terminal helpers (return <code>.unsupported</code> where not backed by the host).</li>
 </ul>
@@ -4208,12 +4209,13 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">data</span>() -&gt; *<span class="kw">mut</span> <span class="type">u8</span>
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise</span>(_ advice: <span class="type">MappingAdvice</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise_range</span>(_ advice: <span class="type">MappingAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">discard_range</span>(_ advice: <span class="type">DiscardAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">remap</span>(size: <span class="type">Int</span>, may_move: <span class="type">Bool</span> = <span class="kw">true</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">flush</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">unmap</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-map_file">
-<p class="source"><a href="#api-system-map_file">system.map_file</a> · <code>stdlib/system/file_mapping.yugo:58</code></p>
+<p class="source"><a href="#api-system-map_file">system.map_file</a> · <code>stdlib/system/file_mapping.yugo:66</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">map_file</span>(_ descriptor: <span class="type">Int</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>, mode: <span class="type">MappingMode</span>, protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">FileMapping</span>, <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · files <span>(5)</span></summary>
@@ -4293,7 +4295,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-system-adopt_descriptor">system.adopt_descriptor</a> · <code>stdlib/system/files.yugo:153</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">adopt_descriptor</span>(_ descriptor: <span class="type">Int</span>) -&gt; <span class="type">File</span></code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · memory <span>(5)</span></summary>
+<details class="api"><summary>Public declarations · memory <span>(6)</span></summary>
 <div class="api-entry" id="api-system-Protection">
 <p class="source"><a href="#api-system-Protection">system.Protection</a> · <code>stdlib/system/memory.yugo:3</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">Protection</span> {
@@ -4312,17 +4314,24 @@ footer p { margin: 8px 0; }
     <span class="kw">case</span> populate_read = <span class="num">22</span>
     <span class="kw">case</span> populate_write = <span class="num">23</span>
 }</code></pre></div>
+<div class="api-entry" id="api-system-DiscardAdvice">
+<p class="source"><a href="#api-system-DiscardAdvice">system.DiscardAdvice</a> · <code>stdlib/system/memory.yugo:14</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">DiscardAdvice</span>: <span class="type">i32</span> {
+    <span class="kw">case</span> dont_need = <span class="num">4</span>
+    <span class="kw">case</span> free = <span class="num">8</span>
+}</code></pre></div>
 <div class="api-entry" id="api-system-page_size">
-<p class="source"><a href="#api-system-page_size">system.page_size</a> · <code>stdlib/system/memory.yugo:24</code></p>
+<p class="source"><a href="#api-system-page_size">system.page_size</a> · <code>stdlib/system/memory.yugo:29</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">page_size</span>() -&gt; <span class="type">Int</span></code></pre></div>
 <div class="api-entry" id="api-system-Mapping">
-<p class="source"><a href="#api-system-Mapping">system.Mapping</a> · <code>stdlib/system/memory.yugo:42</code></p>
+<p class="source"><a href="#api-system-Mapping">system.Mapping</a> · <code>stdlib/system/memory.yugo:45</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Mapping</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">count</span>() -&gt; <span class="type">Int</span>
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">reserved_count</span>() -&gt; <span class="type">Int</span>
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">data</span>() -&gt; *<span class="kw">mut</span> <span class="type">u8</span>
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise</span>(_ advice: <span class="type">MappingAdvice</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">advise_range</span>(_ advice: <span class="type">MappingAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
+    <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">discard_range</span>(_ advice: <span class="type">DiscardAdvice</span>, offset: <span class="type">Int</span>, size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">remap</span>(size: <span class="type">Int</span>, may_move: <span class="type">Bool</span> = <span class="kw">true</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">protect</span>(_ protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">protect_range</span>(offset: <span class="type">Int</span>, size: <span class="type">Int</span>, protection: <span class="type">Protection</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
@@ -4330,7 +4339,7 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">unmap</span>() -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-map_anonymous">
-<p class="source"><a href="#api-system-map_anonymous">system.map_anonymous</a> · <code>stdlib/system/memory.yugo:106</code></p>
+<p class="source"><a href="#api-system-map_anonymous">system.map_anonymous</a> · <code>stdlib/system/memory.yugo:117</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">map_anonymous</span>(size: <span class="type">Int</span>, protection: <span class="type">Protection</span>, alignment: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Mapping</span>, <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · metadata <span>(4)</span></summary>
@@ -5878,6 +5887,10 @@ footer p { margin: 8px 0; }
 <td>Turn raw pointers into borrowed refs/spans.</td>
 </tr>
 <tr>
+<td><code>prefetch</code>, <code>prefetch_write</code></td>
+<td>Hint a future data-cache read or write using a thin raw pointer. The hint accepts invalid addresses and creates no pointee access.</td>
+</tr>
+<tr>
 <td><code>volatile_load</code>, <code>volatile_store</code></td>
 <td>Volatile memory reads/writes (separate from hardware barriers).</td>
 </tr>
@@ -6068,7 +6081,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-raw-anchored_write_span">raw.anchored_write_span</a> · <code>stdlib/raw/interop.yugo:40</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">anchored_write_span</span>&lt;<span class="type">T</span>, <span class="type">A</span>&gt;(_ pointer: *<span class="kw">mut</span> <span class="type">T</span>, anchor: <span class="kw">inout</span> <span class="type">A</span>, count: <span class="type">Int</span>) -&gt; <span class="type">WriteSpan</span>&lt;<span class="type">T</span>&gt; <span class="kw">from</span> anchor</code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · memory <span>(50)</span></summary>
+<details class="api"><summary>Public declarations · memory <span>(52)</span></summary>
 <p class="source">Module rule: <code>unsafe module</code>; only explicitly <code>safe</code> functions override it.</p>
 <div class="api-entry" id="api-raw-AllocatorRef">
 <p class="source"><a href="#api-raw-AllocatorRef">raw.AllocatorRef</a> · <code>stdlib/raw/memory.yugo:5</code></p>
@@ -6224,6 +6237,12 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-raw-move_initialize">
 <p class="source"><a href="#api-raw-move_initialize">raw.move_initialize</a> · <code>stdlib/raw/memory.yugo:112</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">move_initialize</span>&lt;<span class="type">T</span>&gt;(_ destination: *<span class="kw">mut</span> <span class="type">T</span>, <span class="kw">from</span> source: *<span class="kw">mut</span> <span class="type">T</span>, count: <span class="type">Int</span>)</code></pre></div>
+<div class="api-entry" id="api-raw-prefetch">
+<p class="source"><a href="#api-raw-prefetch">raw.prefetch</a> · <code>stdlib/raw/memory.yugo:116</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">prefetch</span>&lt;<span class="type">T</span>: ?<span class="type">Storable</span> &amp; ?<span class="type">Movable</span> &amp; ?<span class="type">Sized</span> &amp; <span class="type">Thin</span>&gt;(_ pointer: *<span class="type">T</span>)</code></pre></div>
+<div class="api-entry" id="api-raw-prefetch_write">
+<p class="source"><a href="#api-raw-prefetch_write">raw.prefetch_write</a> · <code>stdlib/raw/memory.yugo:120</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">prefetch_write</span>&lt;<span class="type">T</span>: ?<span class="type">Storable</span> &amp; ?<span class="type">Movable</span> &amp; ?<span class="type">Sized</span> &amp; <span class="type">Thin</span>&gt;(_ pointer: *<span class="kw">mut</span> <span class="type">T</span>)</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · span <span>(2)</span></summary>
 <p class="source">Module rule: <code>unsafe module</code>; only explicitly <code>safe</code> functions override it.</p>

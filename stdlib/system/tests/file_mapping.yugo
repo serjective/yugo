@@ -19,6 +19,19 @@ import text
     var shared = file.map(offset: system.page_size(), size: 67, mode: .shared, protection: .read_write)?
     var copied = file.map(offset: system.page_size(), size: 67, mode: .private_copy, protection: .read_write)?
     test.expect_equal(shared.count(), 67)
+    if case .err(let error) = shared.advise(.populate_write) {
+        test.expect_equal(error.kind, system.ErrorKind.unsupported)
+    }
+    let bursa = file.map(offset: system.page_size(), size: 67, mode: .private_copy, protection: .read)?
+    bursa.advise(.sequential)?
+    const if target.is_linux {
+        // Preserve the kernel's result, including EINVAL for incompatible protection.
+        if case .err(let error) = bursa.advise(.populate_write) {
+            test.expect_true(error.kind == .invalid || error.kind == .unsupported, "read-only mapping")
+        }
+    } else {
+        test.expect_equal(test.expect_err(bursa.advise(.populate_write)).kind, system.ErrorKind.unsupported)
+    }
     unsafe {
         shared.data().pointee = 67
         shared.flush()?
@@ -40,6 +53,10 @@ import text
     unsafe {
         test.expect_equal(shared.data().pointee, u8(67))
         test.expect_equal(copied.data().pointee, u8(89))
+        test.expect_equal(test.expect_err(copied.discard_range(.dont_need, offset: 0,
+            size: 68)).kind, system.ErrorKind.invalid)
+        copied.discard_range(.dont_need, offset: 0, size: 67)?
+        const if target.is_linux { test.expect_equal(copied.data().pointee, u8(67)) }
         shared.unmap()?
         copied.unmap()?
         test.expect_equal(test.expect_err(shared.unmap()).kind, system.ErrorKind.invalid)

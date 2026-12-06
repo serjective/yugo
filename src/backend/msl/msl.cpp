@@ -1522,6 +1522,9 @@ class Emitter {
         case GpuMatrixCoordinate:
             matrix(in);
             break;
+        case Prefetch:
+        case PrefetchWrite:
+            break; // The Metal backend ignores CPU data-cache hints.
         case GpuTextureRead:
         case GpuTextureSample: {
             auto texture = operand(0) + ".f0";

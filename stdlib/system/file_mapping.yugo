@@ -21,10 +21,18 @@ public struct FileMapping {
     public func count() -> Int { return self.count_ }
     public unsafe func data() -> *mut u8 { return raw.from_void<u8>(self.pointer_) }
     public func advise(_ advice: MappingAdvice) -> Result<(), Error> {
-        return advise_mapping(self.pointer_, self.count_, advice, 0, self.count_)
+        unsafe {
+            return advise_mapping(self.pointer_, self.count_, advice.raw_value(), 0, self.count_)
+        }
     }
     public func advise_range(_ advice: MappingAdvice, offset: Int, size: Int) -> Result<(), Error> {
-        return advise_mapping(self.pointer_, self.count_, advice, offset, size)
+        unsafe {
+            return advise_mapping(self.pointer_, self.count_, advice.raw_value(), offset, size)
+        }
+    }
+    // End access to live contents on every affected page before giving them up.
+    public unsafe mutating func discard_range(_ advice: DiscardAdvice, offset: Int, size: Int) -> Result<(), Error> {
+        return advise_mapping(self.pointer_, self.count_, advice.raw_value(), offset, size)
     }
     // The file must already cover the new range. Stop all aliases before resizing.
     public unsafe mutating func remap(size: Int, may_move: Bool = true) -> Result<(), Error> {

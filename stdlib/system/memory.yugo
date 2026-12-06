@@ -10,6 +10,11 @@ public enum MappingAdvice: i32 {
     case populate_read = 22
     case populate_write = 23
 }
+// Discarding can invalidate live contents on every page touched by the range.
+public enum DiscardAdvice: i32 {
+    case dont_need = 4
+    case free = 8
+}
 func protection_code(_ protection: Protection) -> i32 {
     switch protection { case .none: return 0; case .read: return 1; case .read_write: return 2 }
 }
@@ -26,16 +31,14 @@ func mapping_extent(_ size: Int, _ page: Int) -> Int {
     if page <= 0 || size <= 0 || size > Int.max_value - (page - 1) { return 0 }
     return ((size + (page - 1)) / page) * page
 }
-func advise_mapping(_ pointer: *mut Void, _ count: Int, _ advice: MappingAdvice, _ offset: Int,
+unsafe func advise_mapping(_ pointer: *mut Void, _ count: Int, _ advice: i32, _ offset: Int,
     _ size: Int) -> Result<(), Error> {
     let page = page_size()
     let extent = mapping_extent(size, page)
     if pointer == nil || extent == 0 || offset < 0 || offset > count ||
         size > count - offset || offset % page != 0 { return .err(invalid()) }
-    unsafe {
-        let start = raw.erase(raw.offset(raw.from_void<u8>(pointer), by: offset))
-        return status(_yugo_sys_map_advise(start, UInt(extent), advice.raw_value()))
-    }
+    let start = raw.erase(raw.offset(raw.from_void<u8>(pointer), by: offset))
+    return status(_yugo_sys_map_advise(start, UInt(extent), advice))
 }
 // The mapping owns only bytes, never initialized Yugo values. Raw aliases must
 // cease use before protection changes, unmap or destruction.
@@ -50,10 +53,18 @@ public struct Mapping {
     public func reserved_count() -> Int { return self.reserved_ }
     public unsafe func data() -> *mut u8 { return raw.from_void<u8>(self.pointer_) }
     public func advise(_ advice: MappingAdvice) -> Result<(), Error> {
-        return advise_mapping(self.pointer_, self.size_, advice, 0, self.size_)
+        unsafe {
+            return advise_mapping(self.pointer_, self.size_, advice.raw_value(), 0, self.size_)
+        }
     }
     public func advise_range(_ advice: MappingAdvice, offset: Int, size: Int) -> Result<(), Error> {
-        return advise_mapping(self.pointer_, self.size_, advice, offset, size)
+        unsafe {
+            return advise_mapping(self.pointer_, self.size_, advice.raw_value(), offset, size)
+        }
+    }
+    // End access to live contents on every affected page before giving them up.
+    public unsafe mutating func discard_range(_ advice: DiscardAdvice, offset: Int, size: Int) -> Result<(), Error> {
+        return advise_mapping(self.pointer_, self.size_, advice.raw_value(), offset, size)
     }
     // Stop all raw aliases before resizing. Reacquire data() after success.
     public unsafe mutating func remap(size: Int, may_move: Bool = true) -> Result<(), Error> {

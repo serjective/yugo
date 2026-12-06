@@ -112,9 +112,10 @@ int32_t _yugo_sys_file_map(int64_t descriptor, int64_t offset, uint64_t size, in
 int32_t _yugo_sys_mapping_flush(void* pointer, uint64_t size);
 // Sizes/addresses must be page aligned; protection: none=0, read=1, read-write=2.
 int32_t _yugo_sys_map(uint64_t size, int32_t protection, void**);
-// Advice codes follow system.MappingAdvice. Both lengths for remap are page multiples.
-// may_move is 0 or 1. On success output owns the resized range.
+// Advice codes follow system.MappingAdvice and system.DiscardAdvice. The caller must
+// relinquish the contents of all affected pages before passing a discard code.
 int32_t _yugo_sys_map_advise(void*, uint64_t size, int32_t advice);
+// Both lengths are page multiples. may_move is 0 or 1. On success output owns the resized range.
 int32_t _yugo_sys_remap(void*, uint64_t old_size, uint64_t new_size, int32_t may_move,
                         void** output);
 int32_t _yugo_sys_protect(void*, uint64_t size, int32_t protection);

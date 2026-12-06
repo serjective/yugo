@@ -16,7 +16,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::GpuTextureSample) == 198,
+static_assert(static_cast<unsigned>(RawOp::PrefetchWrite) == 200,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {

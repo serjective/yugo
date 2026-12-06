@@ -180,3 +180,43 @@ import test
     }
     return .ok(())
 }
+
+@test func edirne_discard_affects_only_the_requested_pages() -> Result<(), system.Error> {
+    let page = system.page_size()
+    var edirne = system.map_anonymous(size: page * 3, protection: .read_write)?
+    unsafe {
+        for offset in [-1, 1, page * 3] {
+            test.expect_equal(test.expect_err(edirne.discard_range(.dont_need, offset: offset,
+                size: 1)).kind, system.ErrorKind.invalid)
+        }
+        test.expect_equal(test.expect_err(edirne.discard_range(.free, offset: page,
+            size: Int.max_value)).kind, system.ErrorKind.invalid)
+        if !system.capabilities().file_mapping {
+            for advice in [system.DiscardAdvice.dont_need, .free] {
+                test.expect_equal(test.expect_err(edirne.discard_range(advice, offset: page,
+                    size: 67)).kind, system.ErrorKind.unsupported)
+            }
+            return .ok(())
+        }
+        let izmir = edirne.data()
+        izmir[0] = 67
+        izmir[page] = 89
+        izmir[2 * page] = 67
+        edirne.discard_range(.dont_need, offset: page, size: 1)?
+        const if target.is_linux { test.expect_equal(izmir[page], u8(0)) }
+        if case .err(let error) = edirne.discard_range(.free, offset: page, size: 67) {
+            const if target.is_linux { test.expect_equal(error.kind, system.ErrorKind.unsupported) }
+            else { return .err(error) }
+        }
+        test.expect_equal(izmir[0], u8(67))
+        test.expect_equal(izmir[2 * page], u8(67))
+        edirne.protect_range(offset: page, size: page, protection: .none)?
+        let ankara = raw.offset(izmir, by: page)
+        raw.prefetch(raw.as_const(ankara))
+        raw.prefetch_write(ankara)
+        edirne.unmap()?
+        test.expect_equal(test.expect_err(edirne.discard_range(.dont_need, offset: 0,
+            size: page)).kind, system.ErrorKind.invalid)
+    }
+    return .ok(())
+}

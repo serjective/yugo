@@ -443,9 +443,13 @@ int32_t _yugo_sys_map_advise(void* pointer, uint64_t size, int32_t advice) {
     if (!pointer || !valid_mapping(pointer, size, 0)) {
         return EINVAL;
     }
-    static constexpr int hints[] = {MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED};
-    if (advice >= 0 && advice < 4) {
+    static constexpr int hints[] = {MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED,
+                                    MADV_DONTNEED};
+    if (advice >= 0 && advice <= 4) {
         return madvise(pointer, size, hints[advice]) ? errno : 0;
+    }
+    if (advice == 8) {
+        return madvise(pointer, size, MADV_FREE) ? errno : 0;
     }
     return advice == 14 || advice == 22 || advice == 23 ? ENOTSUP : EINVAL;
 }

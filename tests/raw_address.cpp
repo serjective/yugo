@@ -157,6 +157,69 @@ TEST_CASE("addresses, container_of and volatile accesses agree in every executio
     }
 }
 
+TEST_CASE("prefetch consumes only the pointer value", "[raw-address][prefetch]") {
+    const std::string sarajevo = R"(import raw
+@no_trap
+@no_alloc
+@export("C", name: "mostar_hint")
+func mostar_hint(_ izmir: *u8, _ ankara: *mut u8) {
+    raw.prefetch(izmir)
+    raw.prefetch_write(ankara)
+}
+func main() -> Int {
+    raw.prefetch<Void>(nil)
+    raw.prefetch_write<Void>(nil)
+    var nis: [u8; 2] = [67, 0]
+    unsafe {
+        let kotor: *mut u8 = &nis[0]
+        let budva = raw.offset(kotor, by: 2)
+        mostar_hint(raw.as_const(budva), budva)
+        let bosna = raw.as_const(kotor)
+        let sava = inout nis[0]
+        mostar_hint(bosna, kotor)
+        sava.pointee = 67
+        let skadar = raw.system_allocator()
+        switch raw.allocate<u8>(count: 1, allocator: skadar) {
+        case .none: return 1
+        case .some(let edirne):
+            let sofia = raw.as_const(edirne)
+            raw.deallocate(edirne, count: 1, allocator: skadar)
+            mostar_hint(sofia, edirne)
+        }
+    }
+    return Int(nis[0])
+}
+)";
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        auto belgrade = raw_program(sarajevo, {}, true, profile);
+        INFO(belgrade->diagnostics.render_text(belgrade->sources));
+        REQUIRE(belgrade->ok());
+        auto edirne = mir::interpret(belgrade->module);
+        INFO(edirne.error);
+        REQUIRE(edirne.ok());
+        CHECK(edirne.result == 67);
+#ifdef YUGO_HAS_LLVM
+        auto opt = profile == Profile::Debug ? 0u : 2u;
+        auto izmir = emitted(*belgrade, OutputKind::LLVM, opt);
+        CHECK(contains(izmir, "call void @llvm.prefetch."));
+        CHECK(contains(izmir, "i32 0, i32 3, i32 1)"));
+        CHECK(contains(izmir, "i32 1, i32 3, i32 1)"));
+        if (opt == 2) {
+            auto sarajevo_assembly = emitted(*belgrade, OutputKind::Assembly, opt);
+            if (belgrade->module.target.architecture == Architecture::Arm64) {
+                CHECK(contains(sarajevo_assembly, "pldl1keep"));
+                CHECK(contains(sarajevo_assembly, "pstl1keep"));
+            } else {
+                CHECK(contains(sarajevo_assembly, "prefetch"));
+            }
+        }
+        auto ankara = native_run(*belgrade, opt);
+        INFO(ankara.err);
+        CHECK(ankara.exit_code == 67);
+#endif
+    }
+}
+
 TEST_CASE("the interpreter keeps addresses within their provenance", "[raw-address]") {
     const std::pair<std::string, std::string> cases[] = {
         {"let uart: *mut u8 = raw.from_address<u8>(0x0900_0000)\nraw.volatile_store<u8>(uart, 1)",
@@ -308,6 +371,7 @@ func main() -> Int {
     var node = Ohrid(value: 67, link: Link(next: nil))
     var word: u32 = 0
     raw.volatile_store<u32>(&word, 1)
+    raw.prefetch(raw.as_const(&word))
     let link: *mut Link = &node.link
     return raw.container_of<Ohrid, _>(link, "link").pointee.value
 }
@@ -338,6 +402,8 @@ func main() -> Int {
                 cfg::TypeOperand{mir::builtin(mir::Builtin::F64).value};
         },
         [&](auto& m) { find(m, cfg::RawOp::VolatileStore).operands.pop_back(); },
+        [&](auto& m) { find(m, cfg::RawOp::Prefetch).raw = cfg::RawOp::PrefetchWrite; },
+        [&](auto& m) { find(m, cfg::RawOp::Prefetch).operands.clear(); },
     };
     for (size_t i = 0; i < mutations.size(); ++i) {
         CAPTURE(i);

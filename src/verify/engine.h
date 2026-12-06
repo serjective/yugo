@@ -397,7 +397,8 @@ class Generator {
              const cfg::Function<sem::TypeId>& body, Value& result);
     TermId valid_utf8(const Value& bytes, State& state, SourceSpan span);
     static bool read_only_raw(cfg::RawOp operation) {
-        return operation == cfg::RawOp::StringBytes || operation == cfg::RawOp::StringCount ||
+        return operation == cfg::RawOp::Prefetch || operation == cfg::RawOp::PrefetchWrite ||
+               operation == cfg::RawOp::StringBytes || operation == cfg::RawOp::StringCount ||
                operation == cfg::RawOp::BytesPointer || operation == cfg::RawOp::BytesCount ||
                operation == cfg::RawOp::AnchoredReadSpan || operation == cfg::RawOp::SliceRead ||
                (operation >= cfg::RawOp::BytesEqual && operation <= cfg::RawOp::CountUtf8Leads) ||

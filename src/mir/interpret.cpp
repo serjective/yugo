@@ -2706,6 +2706,9 @@ class Interpreter {
                 "raw.container_of");
             break;
         }
+        case Prefetch:
+        case PrefetchWrite:
+            break; // A cache hint never inspects the pointed-to storage.
         case VolatileLoad: {
             auto target = memory_.raw(address(0));
             target.type = element;

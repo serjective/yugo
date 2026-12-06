@@ -112,3 +112,11 @@ public func copy_initialize<T: Copyable>(_ destination: *mut T, from source: *T,
 public func move_initialize<T>(_ destination: *mut T, from source: *mut T, count: Int) {
     for i in 0..<count { initialize<T>(offset<T>(destination, by: i), to: take<T>(offset<T>(source, by: i))) }
 }
+
+public safe func prefetch<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *T) {
+    builtin.raw_prefetch<T>(pointer)
+}
+
+public safe func prefetch_write<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T) {
+    builtin.raw_prefetch_write<T>(pointer)
+}

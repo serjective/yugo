@@ -358,6 +358,8 @@ class Layer {
         case GpuMatrixLoad:
         case GpuMatrixStore:
         case GpuMatrixCoordinate:
+        case Prefetch:
+        case PrefetchWrite:
         case GpuTextureRead:
         case GpuTextureSample:
         case GpuAligned:

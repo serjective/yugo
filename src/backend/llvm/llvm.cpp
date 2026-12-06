@@ -3757,6 +3757,15 @@ class Emitter {
             return builder_.CreateGEP(builder_.getInt8Ty(), operand(0),
                                       builder_.getInt64(static_cast<uint64_t>(-offset)));
         }
+        case Prefetch:
+        case PrefetchWrite: {
+            auto pointer = operand(0);
+            // Keep the line in the data cache for imminent reuse.
+            builder_.CreateIntrinsic(llvm::Intrinsic::prefetch, {pointer->getType()},
+                                     {pointer, builder_.getInt32(in.raw == PrefetchWrite),
+                                      builder_.getInt32(3), builder_.getInt32(1)});
+            return nullptr;
+        }
         case VolatileLoad:
         case VolatileStore:
             return volatile_access(in, element, operand);

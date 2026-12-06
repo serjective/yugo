@@ -265,6 +265,9 @@ void Generator::raw(const cfg::Instruction& in, State& state,
                     const cfg::Function<sem::TypeId>& body, Value& result) {
     auto operand = [&](size_t index) { return state.values.at(in.operands.at(index).value); };
     switch (in.raw) {
+    case cfg::RawOp::Prefetch:
+    case cfg::RawOp::PrefetchWrite:
+        return;
     case cfg::RawOp::StringBytes:
     case cfg::RawOp::BytesPointer: {
         auto source = operand(0);

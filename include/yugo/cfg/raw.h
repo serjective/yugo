@@ -96,10 +96,11 @@ inline bool raw_views(RawOp op) {
 }
 inline bool raw_thin(RawOp op) {
     return op == RawOp::Cast || op == RawOp::CastConst || op == RawOp::Erase ||
-           op == RawOp::FromVoid || op == RawOp::AsConst;
+           op == RawOp::FromVoid || op == RawOp::AsConst || op == RawOp::Prefetch ||
+           op == RawOp::PrefetchWrite;
 }
 inline bool raw_any_scoped(RawOp op) {
-    // Thin pointer conversions only change the pointer type. They never store its pointee.
+    // Operations on thin pointer values never store their pointees.
     return raw_thin(op) || op == RawOp::Size || op == RawOp::Alignment || op == RawOp::Stride ||
            op == RawOp::SpanBase || op == RawOp::AnchoredReadSpan || op == RawOp::Initialize ||
            op == RawOp::Destroy || op == RawOp::AnchoredRef || op == RawOp::AnchoredMutRef ||
