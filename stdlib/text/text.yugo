@@ -164,26 +164,10 @@ public func slice(_ value: View, range: ByteRange) -> Result<View, Error> from v
 }
 public func scalar_at(_ value: View, at offset: Int) -> Result<ScalarStep, Error> { return decode_scalar(value.data_, at: offset) }
 public func scalar_count(_ value: View) -> Int {
-    var count = 0
-    var offset = 0
-    let data = value.data_
-    while offset < data.count {
-        if data[offset] < 0x80 {
-            var run = offset + 1
-            if data.count - run >= 16 {
-                run = builtin.find_non_ascii(data, run)
-            }
-            count += run - offset
-            offset = run
-        } else {
-            // The private View constructor guarantees that this cannot fail.
-            switch decode_scalar(data, at: offset) {
-            case .ok(let scalar): offset = scalar.next; count += 1
-            case .err(_): builtin.trap("invalid text.View")
-            }
-        }
-    }
-    return count
+    // Empty and one-byte valid views need no scan.
+    if value.data_.count <= 1 { return value.data_.count }
+    // View guarantees valid UTF-8: every byte outside 0x80..0xBF starts one scalar.
+    return builtin.count_utf8_leads(value.data_)
 }
 @verify
 public func equal(_ a: View, _ b: View) -> Bool

@@ -216,6 +216,8 @@ YUGO_RAW(FindByte, "find_byte", "public func find_byte(_ bytes: ReadSpan<u8>, _ 
 YUGO_RAW(FindNonAscii, "find_non_ascii", "public func find_non_ascii(_ bytes: ReadSpan<u8>, _ from: Int) -> Int", 0, None, true, Int, ByteSpan, Int)
 // Read-only UTF-8 validation; false does not identify an error offset.
 YUGO_RAW(IsUtf8, "is_utf8", "public func is_utf8(_ bytes: ReadSpan<u8>) -> Bool", 0, None, true, Bool, ByteSpan)
+// Counts bytes outside 0x80..0xbf; this is a scalar count only for valid UTF-8.
+YUGO_RAW(CountUtf8Leads, "count_utf8_leads", "public func count_utf8_leads(_ bytes: ReadSpan<u8>) -> Int", 0, None, true, Int, ByteSpan)
 YUGO_RAW(LaneBits, "raw_lane_bits", "public func raw_lane_bits<T>(_ mask: T) -> UInt", 1, None, true, UInt, T)
 // Group masks use bit 4*i for byte i, leaving other bits clear; arm64 forms this nibble
 // layout directly. Both operations require 16 readable bytes.

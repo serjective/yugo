@@ -2400,6 +2400,14 @@ class Interpreter {
                 view.integer, [&](uint64_t at) { return span_byte(view, at); });
             break;
         }
+        case CountUtf8Leads: {
+            const auto view = operand(0);
+            for (uint64_t at = 0; at < view.integer; ++at) {
+                auto byte = span_byte(view, at);
+                result.integer += byte < 0x80 || byte >= 0xc0;
+            }
+            break;
+        }
         case MultiplyHigh:
             result.integer = static_cast<uint64_t>(
                 (static_cast<unsigned __int128>(operand(0).integer) * operand(1).integer) >> 64);

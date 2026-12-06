@@ -361,6 +361,7 @@ class Emitter {
     std::unordered_map<uint32_t, llvm::Function*> thread_invokers_;
     std::array<llvm::Function*, 4> byte_helpers_{};
     llvm::Function* utf8_helper_ = nullptr;
+    llvm::Function* utf8_count_helper_ = nullptr;
     std::unordered_map<std::string, llvm::Constant*> trap_strings_;
     std::unordered_map<uint32_t, llvm::Constant*> blob_strings_;
     std::unordered_map<std::string, llvm::Constant*> trap_sites_;
@@ -2526,6 +2527,104 @@ class Emitter {
         builder_.CreateRet(builder_.getFalse());
         return function;
     }
+    llvm::Function* utf8_count_helper() {
+        if (utf8_count_helper_) {
+            return utf8_count_helper_;
+        }
+        llvm::IRBuilderBase::InsertPointGuard insertion(builder_);
+        builder_.SetCurrentDebugLocation(llvm::DebugLoc());
+        auto i8 = builder_.getInt8Ty();
+        auto i64 = builder_.getInt64Ty();
+        auto function = llvm::Function::Create(
+            llvm::FunctionType::get(i64, {builder_.getPtrTy(), i64}, false),
+            llvm::Function::InternalLinkage, "yugo_count_utf8_leads", module_);
+        utf8_count_helper_ = function;
+        function->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+        for (auto attribute :
+             {llvm::Attribute::NoUnwind, llvm::Attribute::WillReturn, llvm::Attribute::NoSync,
+              llvm::Attribute::NoFree, llvm::Attribute::NoInline}) {
+            function->addFnAttr(attribute);
+        }
+        glue_location(function);
+        auto block = [&](const char* name) {
+            return llvm::BasicBlock::Create(context_, name, function);
+        };
+        auto base = function->getArg(0), count = function->getArg(1);
+        auto entry = block("entry"), scalar = block("scalar"), byte = block("byte"),
+             done = block("done");
+        auto at = llvm::PHINode::Create(i64, 2, "at", scalar);
+        auto total = llvm::PHINode::Create(i64, 2, "total", scalar);
+        auto load = [&](llvm::Type* type, llvm::Value* index) {
+            return builder_.CreateAlignedLoad(type, builder_.CreateGEP(i8, base, index),
+                                              llvm::MaybeAlign(1));
+        };
+        builder_.SetInsertPoint(entry);
+        // Preserve the existing wide ASCII scan: each skipped byte is one scalar.
+        auto first = builder_.CreateCall(byte_helper(cfg::RawOp::FindNonAscii),
+                                         {base, count, builder_.getInt64(0)});
+        if (source_.target.simd) {
+            auto wide = block("wide"), chunk = block("chunk");
+            builder_.CreateBr(wide);
+            builder_.SetInsertPoint(wide);
+            auto position = builder_.CreatePHI(i64, 2, "position");
+            auto accumulated = builder_.CreatePHI(i64, 2, "accumulated");
+            position->addIncoming(first, entry);
+            accumulated->addIncoming(first, entry);
+            builder_.CreateCondBr(
+                builder_.CreateICmpUGE(builder_.CreateSub(count, position), builder_.getInt64(32)),
+                chunk, scalar);
+            at->addIncoming(position, wide);
+            total->addIncoming(accumulated, wide);
+            builder_.SetInsertPoint(chunk);
+            auto bytes = llvm::FixedVectorType::get(i8, 32);
+            auto value = load(bytes, position);
+            // Signed bytes > -65 are exactly the bytes outside 0x80..0xbf.
+            auto bound = llvm::ConstantVector::getSplat(llvm::ElementCount::getFixed(32),
+                                                        builder_.getInt8(0xbf));
+            auto leads = builder_.CreateZExt(builder_.CreateICmpSGT(value, bound), bytes);
+            // Pair the halves before reducing. This keeps LLVM from replacing a
+            // boolean reduction with an expensive movemask/popcount on Arm64.
+            std::array<int, 16> low_lanes, high_lanes;
+            for (int lane = 0; lane < 16; ++lane) {
+                low_lanes[lane] = lane;
+                high_lanes[lane] = lane + 16;
+            }
+            auto low =
+                builder_.CreateShuffleVector(leads, llvm::PoisonValue::get(bytes), low_lanes);
+            auto high =
+                builder_.CreateShuffleVector(leads, llvm::PoisonValue::get(bytes), high_lanes);
+            // Each paired lane is <= 2, so the i8 reduction cannot overflow (sum <= 32).
+            auto sum =
+                builder_.CreateZExt(builder_.CreateAddReduce(builder_.CreateAdd(low, high)), i64);
+            position->addIncoming(builder_.CreateAdd(position, builder_.getInt64(32)), chunk);
+            accumulated->addIncoming(builder_.CreateAdd(accumulated, sum), chunk);
+            builder_.CreateBr(wide);
+        } else {
+            at->addIncoming(first, entry);
+            total->addIncoming(first, entry);
+            builder_.CreateBr(scalar);
+        }
+        builder_.SetInsertPoint(scalar);
+        builder_.CreateCondBr(builder_.CreateICmpULT(at, count), byte, done);
+        builder_.SetInsertPoint(byte);
+        auto lead = builder_.CreateICmpSGT(load(i8, at), builder_.getInt8(0xbf));
+        at->addIncoming(builder_.CreateAdd(at, builder_.getInt64(1)), byte);
+        total->addIncoming(builder_.CreateAdd(total, builder_.CreateZExt(lead, i64)), byte);
+        auto repeat = builder_.CreateBr(scalar);
+        // The SIMD tail is at most 31 bytes. Avoid a second vector loop and its
+        // register saves/setup; no-SIMD targets also retain a plain scalar loop.
+        auto vectorize = llvm::MDNode::get(
+            context_, {llvm::MDString::get(context_, "llvm.loop.vectorize.enable"),
+                       llvm::ConstantAsMetadata::get(builder_.getFalse())});
+        auto unroll = llvm::MDNode::get(
+            context_, {llvm::MDString::get(context_, "llvm.loop.unroll.disable")});
+        auto loop = llvm::MDNode::getDistinct(context_, {nullptr, vectorize, unroll});
+        loop->replaceOperandWith(0, loop);
+        repeat->setMetadata(llvm::LLVMContext::MD_loop, loop);
+        builder_.SetInsertPoint(done);
+        builder_.CreateRet(total);
+        return function;
+    }
     llvm::Value* owner_operation(const mir::Instruction& in, mir::TypeId result_type) {
         using mir::Op;
         auto family = source_.types.enumeration(result_type).family;
@@ -3280,6 +3379,11 @@ class Emitter {
             auto view = operand(0);
             return builder_.CreateCall(utf8_helper(), {builder_.CreateExtractValue(view, 0),
                                                        builder_.CreateExtractValue(view, 1)});
+        }
+        case CountUtf8Leads: {
+            auto view = operand(0);
+            return builder_.CreateCall(utf8_count_helper(), {builder_.CreateExtractValue(view, 0),
+                                                             builder_.CreateExtractValue(view, 1)});
         }
         case FindByte:
         case FindNonAscii: {

@@ -400,7 +400,7 @@ class Generator {
         return operation == cfg::RawOp::StringBytes || operation == cfg::RawOp::StringCount ||
                operation == cfg::RawOp::BytesPointer || operation == cfg::RawOp::BytesCount ||
                operation == cfg::RawOp::AnchoredReadSpan || operation == cfg::RawOp::SliceRead ||
-               (operation >= cfg::RawOp::BytesEqual && operation <= cfg::RawOp::IsUtf8) ||
+               (operation >= cfg::RawOp::BytesEqual && operation <= cfg::RawOp::CountUtf8Leads) ||
                operation == cfg::RawOp::ByteGroup || operation == cfg::RawOp::ByteGroupHigh;
     }
     std::set<std::string> callable_symbols_, function_addresses_;

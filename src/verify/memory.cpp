@@ -323,6 +323,38 @@ void Generator::raw(const cfg::Instruction& in, State& state,
         }
         result.term = valid_utf8(snapshot(operand(0), state, in.span), state, in.span);
         return;
+    case cfg::RawOp::CountUtf8Leads: {
+        if (bits()) {
+            decline("UTF-8 lead-byte counting");
+        }
+        auto bytes = snapshot(operand(0), state, in.span);
+        auto size = count(bytes);
+        auto at = fresh(math_type, "utf8_count_at", true);
+        // A logical prefix-count array specifies the exact sum, independent of SIMD.
+        auto prefixes =
+            logic_.symbol("utf8_counts" + std::to_string(at.value), logic_.sort("(Array Int Int)"));
+        auto sum = [&](TermId end) {
+            return logic_.app("select", logic::Context::integer, {prefixes, end});
+        };
+        auto domain = logic_.both(compare("<", number(0), at), compare("<=", at, size));
+        State reading = state;
+        reading.path = logic_.both(reading.path, domain);
+        auto byte = index(bytes, op("-", at, number(1)), reading, in.span).term;
+        auto lead =
+            logic_.either(compare("<", byte, number(0x80)), compare("<=", number(0xc0), byte));
+        auto here = sum(at);
+        auto step = logic_.equal(
+            here, op("+", sum(op("-", at, number(1))), logic_.choose(lead, number(1), number(0))));
+        state.path = logic_.both(state.path, logic_.equal(sum(number(0)), number(0)));
+        state.path = logic_.both(state.path,
+                                 logic_.quantify(true, {at}, logic_.implies(domain, step), {{here}},
+                                                 "utf8_count" + std::to_string(at.value)));
+        result.term = sum(size);
+        // This bound follows by induction and avoids unfolding an arbitrary span.
+        state.path = logic_.both(state.path, logic_.both(compare("<=", number(0), result.term),
+                                                         compare("<=", result.term, size)));
+        return;
+    }
     case cfg::RawOp::CompareBytes: {
         if (bits()) {
             decline("byte comparison");

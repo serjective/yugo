@@ -542,6 +542,47 @@ func nis_false(_ nis_bytes: ReadSpan<u8>) -> Bool
           yugo::VerificationStatus::Unproven);
 }
 
+TEST_CASE("UTF-8 lead counting has bounded exact prefix sums", "[verification][text][utf8-count]") {
+    const std::string nis_source = R"(
+import core
+import builtin
+@verify
+func nis_bounds(_ nis_bytes: ReadSpan<u8>) -> Int
+    ensures 0 <= result && result <= nis_bytes.count
+{ return builtin.count_utf8_leads(nis_bytes) }
+@verify
+func nis_empty() -> Int
+    ensures result == 0
+{ return builtin.count_utf8_leads(core.static_bytes(b"")) }
+@verify
+func nis_mixed() -> Int
+    ensures result == 4
+{ return builtin.count_utf8_leads(core.string_bytes("Aİ東😀")) }
+@verify
+func nis_invalid() -> Int
+    ensures result == 2
+{ return builtin.count_utf8_leads(core.read_span([u8(0x80), 0xbf, 0xc0, 0xff])) }
+@verify
+func nis_false() -> Int
+    ensures result == 67
+{ return builtin.count_utf8_leads(core.string_bytes("Niš")) }
+)";
+    auto nis = ankara_compile(nis_source);
+    INFO(nis->diagnostics.render_text(nis->sources));
+    REQUIRE(nis->ok());
+    auto nis_options = izmir_options(nis_source, 16);
+    nis_options.only = {"Main.nis_bounds", "Main.nis_empty", "Main.nis_mixed", "Main.nis_invalid",
+                        "Main.nis_false"};
+    const auto& nis_report = yugo::verify(*nis, nis_options);
+    INFO(yugo::verification_json(nis_report, nis->sources));
+    for (auto nis_name :
+         {"Main.nis_bounds", "Main.nis_empty", "Main.nis_mixed", "Main.nis_invalid"}) {
+        CHECK(function_named(nis_report, nis_name).status == yugo::VerificationStatus::Proved);
+    }
+    CHECK(function_named(nis_report, "Main.nis_false").status ==
+          yugo::VerificationStatus::Unproven);
+}
+
 TEST_CASE("iteration over other collections stays unsupported in verified functions",
           "[verification][text]") {
     auto balkan_compilation = ankara_compile(R"(import core
