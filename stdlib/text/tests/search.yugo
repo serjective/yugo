@@ -39,7 +39,13 @@ func trazi(_ stog: StaticString, _ igla: StaticString, _ od: Int) -> Result<text
     test.expect_equal(test.expect_some(test.expect_ok(malo)), text.ByteRange(start: 2, end: 5))
     let ponavljanje = text.find(text.literal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"),
         text.literal("aab"), from: 0, allocator: core.arena_allocator(arena))
-    test.expect_equal(test.expect_err(ponavljanje).kind, text.ErrorKind.allocation)
+    test.expect_equal(test.expect_some(test.expect_ok(ponavljanje)), text.ByteRange(start: 37, end: 40))
+    // Both filter bytes match throughout; failed middle bytes exhaust the budget.
+    let sarajevo = text.find(text.literal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaba"),
+        text.literal("aba"), from: 0, allocator: core.arena_allocator(arena))
+    test.expect_equal(test.expect_err(sarajevo).kind, text.ErrorKind.allocation)
+    test.expect_equal(test.expect_some(test.expect_ok(trazi("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaba", "aba", 0))),
+        text.ByteRange(start: 37, end: 40))
     test.expect_equal(test.expect_some(test.expect_ok(trazi("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "aab", 0))),
         text.ByteRange(start: 37, end: 40))
 }
@@ -83,4 +89,31 @@ func trazi(_ stog: StaticString, _ igla: StaticString, _ od: Int) -> Result<text
             }
         }
     }
+}
+
+@test func balkan_filter_checks_every_group_and_sparse_matches() {
+    for balkan_word in ["b67", "a67", "a6a", "İx"] {
+        let balkan_needle = text.literal(balkan_word)
+        let balkan_pattern = text.bytes(balkan_needle)
+        for balkan_position in 0...67 {
+            var balkan_data: [u8; 96] = [97; 96]
+            for balkan_at in 0..<balkan_pattern.count {
+                balkan_data[balkan_position + balkan_at] = balkan_pattern[balkan_at]
+            }
+            let balkan_haystack = test.expect_ok(text.validate(core.read_span(balkan_data)))
+            let balkan_match = test.expect_some(test.expect_ok(text.find(balkan_haystack,
+                balkan_needle, from: 0, allocator: core.system_allocator())))
+            test.expect_equal(balkan_match, text.ByteRange(start: balkan_position,
+                end: balkan_position + balkan_pattern.count))
+            test.expect_none(test.expect_ok(text.find(balkan_haystack, balkan_needle,
+                from: balkan_position + balkan_pattern.count, allocator: core.system_allocator())))
+        }
+    }
+}
+
+@test func ankara_budget_keeps_the_last_nonallocating_comparison() {
+    let ankara_arena = core.arena(capacity: 16)
+    let ankara_found = text.find(text.literal("aabaaa"), text.literal("abaaa"),
+        from: 0, allocator: core.arena_allocator(ankara_arena))
+    test.expect_equal(test.expect_some(test.expect_ok(ankara_found)), text.ByteRange(start: 1, end: 6))
 }
