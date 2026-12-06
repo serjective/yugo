@@ -1,0 +1,109 @@
+import core
+import system
+import target
+import test
+
+@test func skopje_pipe_reports_data_eof_and_a_closed_reader() -> Result<(), system.Error> {
+    if !system.native_descriptors_supported() {
+        test.expect_equal(test.expect_err(system.pipe()).kind, system.ErrorKind.unsupported)
+        return .ok(())
+    }
+    var skopje = system.pipe()?
+    var vardar: [u8; 1] = [0]
+    test.expect_equal(skopje.writer.write(core.string_bytes("C"))?, 1)
+    skopje.writer.close()?
+    test.expect_equal(skopje.reader.read(core.write_span(&vardar))?, 1)
+    test.expect_equal(vardar[0], u8(67))
+    test.expect_equal(skopje.reader.read(core.write_span(&vardar))?, 0)
+    var edirne = system.pipe()?
+    edirne.reader.close()?
+    test.expect_equal(test.expect_err(edirne.writer.write(core.string_bytes("C"))).kind,
+        system.ErrorKind.broken_pipe)
+    return .ok(())
+}
+
+func mostar_startup_fork() -> Result<system.Fork, system.Error> uses system.Process {
+    unsafe { return system.fork_single_threaded() }
+}
+
+func izmir_worker(_ ankara: Int) -> Int {
+    var izmir = core.buffer<Int>(capacity: 1)
+    izmir.append(ankara)
+    return izmir[0]
+}
+
+@test func belgrade_fork_waits_for_worker_status_after_pipe_eof() -> Result<(), system.Error> {
+    if !target.is_linux || !system.native_descriptors_supported() {
+        unsafe {
+            test.expect_equal(test.expect_err(system.fork_single_threaded()).kind,
+                system.ErrorKind.unsupported)
+        }
+        return .ok(())
+    }
+    var sarajevo = system.pipe()?
+    let belgrade = system.Process.id()
+    let mostar = mostar_startup_fork()?
+    switch consume mostar {
+        case .child:
+            sarajevo.reader.close()?
+            assert(system.Process.id() != belgrade)
+            let izmir = core.spawn(izmir_worker, 67)
+            system.Process.exit(i32(core.join(consume izmir)))
+        case .parent(let nis, var kotor):
+            assert(nis > 0 && nis != belgrade)
+            sarajevo.writer.close()?
+            var vardar: [u8; 1] = [0]
+            test.expect_equal(sarajevo.reader.read(core.write_span(&vardar))?, 0)
+            let skopje = kotor.wait()?
+            test.expect_equal(skopje.kind, system.ExitKind.exited)
+            test.expect_equal(skopje.code, 67)
+    }
+    return .ok(())
+}
+
+@test func ankara_detach_releases_a_child_blocked_on_its_parent() -> Result<(), system.Error> {
+    if !target.is_linux || !system.native_descriptors_supported() { return .ok(()) }
+    var ready = system.pipe()?
+    var gate = system.pipe()?
+    var izmir: [u8; 1] = [0]
+    let ankara = mostar_startup_fork()?
+    switch consume ankara {
+        case .child:
+            ready.reader.close()?
+            gate.writer.close()?
+            assert(ready.writer.write(core.string_bytes("C"))? == 1)
+            assert(gate.reader.read(core.write_span(&izmir))? == 0)
+            assert(ready.writer.write(core.string_bytes("C"))? == 1)
+            system.Process.exit(0)
+        case .parent(_, let mostar):
+            ready.writer.close()?
+            gate.reader.close()?
+            test.expect_equal(ready.reader.read(core.write_span(&izmir))?, 1)
+            (consume mostar).detach()
+            gate.writer.close()?
+            test.expect_equal(ready.reader.read(core.write_span(&izmir))?, 1)
+            test.expect_equal(izmir[0], u8(67))
+    }
+    return .ok(())
+}
+
+@test func edirne_fork_reports_the_signal_after_an_empty_pipe() -> Result<(), system.Error> {
+    if !target.is_linux || !system.native_descriptors_supported() { return .ok(()) }
+    var gate = system.pipe()?
+    var done = system.pipe()?
+    var bursa: [u8; 1] = [0]
+    switch mostar_startup_fork()? {
+        case .child:
+            gate.writer.close()?
+            _ = gate.reader.read(core.write_span(&bursa))?
+            system.Process.exit(67)
+        case .parent(_, var edirne):
+            done.writer.close()?
+            edirne.terminate(force: true)?
+            test.expect_equal(done.reader.read(core.write_span(&bursa))?, 0)
+            let skopje = edirne.wait()?
+            test.expect_equal(skopje.kind, system.ExitKind.signaled)
+            test.expect_equal(skopje.code, 9)
+    }
+    return .ok(())
+}

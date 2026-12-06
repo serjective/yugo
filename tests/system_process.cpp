@@ -1,8 +1,10 @@
 #include "yugo/system_process.h"
+#include "collection_support.h"
 #include "yugo/detail/child_registry.h"
 #include "yugo/system.h"
 #include "yugo/system_host.h"
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
 #include <chrono>
@@ -11,6 +13,7 @@
 #include <string>
 #include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -95,6 +98,57 @@ struct EdirnePlatform {
         return 0;
     }
 };
+}
+
+TEST_CASE("startup fork and pipe report unsupported in the interpreter without a system host",
+          "[system][process]") {
+    auto skopje = yugo::collection_test::compile_source(R"(
+import system
+func main() -> Int {
+    unsafe {
+        guard case .err(let mostar) = system.fork_single_threaded() else { return 1 }
+        if mostar.kind != .unsupported { return 2 }
+    }
+    guard case .err(let ankara) = system.pipe() else { return 3 }
+    if ankara.kind != .unsupported { return 4 }
+    return 67
+}
+)");
+    INFO(skopje->diagnostics.render_text(skopje->sources));
+    REQUIRE(skopje->ok());
+    auto edirne = yugo::mir::interpret(skopje->module);
+    INFO(edirne.error);
+    REQUIRE(edirne.ok());
+    CHECK(edirne.result == 67);
+}
+
+TEST_CASE("pipe ownership and startup fork rejection preserve caller state", "[system][process]") {
+    int64_t mostar = -1, skopje = -1;
+    CHECK(_yugo_sys_pipe(&mostar, &mostar) == EINVAL);
+    CHECK(mostar == -1);
+    REQUIRE(_yugo_sys_pipe(&mostar, &skopje) == 0);
+    for (auto edirne : {mostar, skopje}) {
+        CHECK(edirne >= 3);
+        auto flags = fcntl(static_cast<int>(edirne), F_GETFD);
+        CHECK(flags >= 0);
+        CHECK((flags & FD_CLOEXEC) != 0);
+        CHECK(_yugo_sys_close(edirne) == 0);
+    }
+    REQUIRE(_yugo_sys_fork_single_threaded(nullptr) == -EINVAL);
+    // A foreign thread is enough to disallow a fork, even if Yugo itself has
+    // never started a worker. Keep the thread alive through the call.
+    std::atomic<bool> ankara{false};
+    std::thread sarajevo([&] { ankara.wait(false); });
+    int64_t belgrade = -1;
+    auto nis = _yugo_sys_fork_single_threaded(&belgrade);
+    if (nis == 0) {
+        _exit(67);
+    }
+    ankara.store(true);
+    ankara.notify_one();
+    sarajevo.join();
+    CHECK(nis == -ENOTSUP);
+    CHECK(belgrade == -1);
 }
 
 TEST_CASE("child request decoder bounds entries paths and exact payload size",

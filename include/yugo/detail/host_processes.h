@@ -160,6 +160,20 @@ inline int normalize(int descriptor) {
     }
     return descriptor;
 }
+// Caller holds spawn_mutex across setup on macOS (pipe lacks atomic CLOEXEC).
+inline int make_pipe(int (&descriptors)[2]) {
+#if defined(__APPLE__)
+    auto result = pipe(descriptors);
+#else
+    auto result = pipe2(descriptors, O_CLOEXEC);
+#endif
+    if (result) {
+        return errno;
+    }
+    descriptors[0] = normalize(descriptors[0]);
+    descriptors[1] = normalize(descriptors[1]);
+    return descriptors[0] < 0 ? -descriptors[0] : descriptors[1] < 0 ? -descriptors[1] : 0;
+}
 inline int32_t spawn(const void* bytes, int64_t size, YugoChildSpawn& output) {
     auto request = static_cast<system_detail::ChildRequest*>(
         std::calloc(1, sizeof(system_detail::ChildRequest)));
@@ -213,24 +227,10 @@ inline int32_t spawn(const void* bytes, int64_t size, YugoChildSpawn& output) {
                 failure = -children[i];
             }
         } else if (request->modes[i] == 2) {
-            int descriptors[2];
-#if defined(__APPLE__)
-            auto result = pipe(descriptors);
-#else
-            auto result = pipe2(descriptors, O_CLOEXEC);
-#endif
-            if (result) {
-                failure = errno;
-            } else {
-                // Normalize both ends even if the first fails, to close them all.
-                auto first = normalize(descriptors[0]);
-                auto second = normalize(descriptors[1]);
-                children[i] = i == 0 ? first : second;
-                parents[i] = i == 0 ? second : first;
-                if (first < 0 || second < 0) {
-                    failure = first < 0 ? -first : -second;
-                }
-            }
+            int descriptors[2] = {-1, -1};
+            failure = make_pipe(descriptors);
+            children[i] = descriptors[i == 0 ? 0 : 1];
+            parents[i] = descriptors[i == 0 ? 1 : 0];
         }
         if (!failure && children[i] >= 0) {
             failure = posix_spawn_file_actions_adddup2(&actions, children[i], static_cast<int>(i));

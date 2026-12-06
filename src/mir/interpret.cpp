@@ -561,8 +561,6 @@ class Interpreter {
             throw Scheduler::Abort{};
         } else if (call == "page_size") {
             result = target_page_size(module_.target);
-        } else if (call == "capabilities") {
-            result = 0;
         } else if (call == "jit_supported" || call == "jit_arena_close" || call == "jit_release" ||
                    call == "jit_synchronize") {
             result = 0;
@@ -855,11 +853,11 @@ class Interpreter {
             result = system_->pipe_nonblocking(integer(0));
         } else if (call == "child_poll") {
             result = system_->child_poll(integer(0), integer(1), integer(2), integer(3));
-        } else if (call == "shared_memory" || call == "socket_send_descriptor" ||
-                   call == "socket_receive_descriptor") {
+        } else if (call == "fork_single_threaded" || call == "shared_memory" ||
+                   call == "socket_send_descriptor" || call == "socket_receive_descriptor") {
             result = -system_->unsupported_error();
-        } else if (call == "file_map" || call == "mapping_flush" || call == "map_advise" ||
-                   call == "remap") {
+        } else if (call == "pipe" || call == "file_map" || call == "mapping_flush" ||
+                   call == "map_advise" || call == "remap") {
             result = system_->unsupported_error();
         } else if (call == "map") {
             auto size = arguments.at(0).integer;
@@ -4285,6 +4283,11 @@ class Interpreter {
                 return {};
             }
             if (fn.symbol.starts_with("_yugo_sys_")) {
+                // No interpreter exposes native descriptors or mappings. The
+                // capability query needs no host, including in deny mode.
+                if (fn.symbol == "_yugo_sys_capabilities" && fn.parameters.empty()) {
+                    return {};
+                }
                 if (system_) {
                     return {TermKind::Return, system_call(fn, arguments), 0};
                 }

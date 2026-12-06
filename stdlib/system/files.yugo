@@ -155,8 +155,8 @@ public unsafe func adopt_descriptor(_ descriptor: Int) -> File {
 }
 // A File's owner, allocated before its descriptor is opened (owner.pointee.descriptor = ...)
 // so that a failed allocation precedes any file the open would create or truncate.
-func file_owner(entry: Bool = false) -> Result<Unique<Descriptor>, Error> {
-    switch core.try_unique(Descriptor(descriptor: -1, entry: entry), allocator: core.allocator()) {
+func file_owner(entry: Bool = false, pipe: Bool = false) -> Result<Unique<Descriptor>, Error> {
+    switch core.try_unique(Descriptor(descriptor: -1, pipe: pipe, entry: entry), allocator: core.allocator()) {
         case .err(let original): drop(original); return .err(allocation())
         case .ok(let owner): return .ok(consume owner)
     }
@@ -167,13 +167,9 @@ func owned_file(_ owner: Unique<Descriptor>) -> File {
 // Prepare the owner before transferring an extracted child pipe. On allocation
 // failure the child still owns the descriptor and can retry or close it.
 func try_adopt_child_pipe(_ descriptor: Int) -> Result<File, Error> {
-    let allocator = core.allocator()
-    switch core.try_unique(Descriptor(descriptor: -1, pipe: true), allocator: allocator) {
-        case .err(_): return .err(allocation())
-        case .ok(var owner):
-            owner.pointee.descriptor = descriptor
-            return .ok(File(backend_: Unique<any FileBackend & Send>(consume owner)))
-    }
+    var owner = file_owner(pipe: true)?
+    owner.pointee.descriptor = descriptor
+    return .ok(owned_file(consume owner))
 }
 
 func file_from_owner(_ owner: Unique<any FileBackend & Send>) -> File { return File(backend_: consume owner) }

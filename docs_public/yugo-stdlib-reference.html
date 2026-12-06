@@ -3782,7 +3782,7 @@ footer p { margin: 8px 0; }
 <tbody>
 <tr>
 <td><code>Files</code></td>
-<td>Files, directories, temp files, metadata</td>
+<td>Files, pipes, directories, temp files, metadata</td>
 </tr>
 <tr>
 <td><code>Clock</code></td>
@@ -3794,7 +3794,7 @@ footer p { margin: 8px 0; }
 </tr>
 <tr>
 <td><code>Process</code></td>
-<td>Subprocesses (<code>Command</code>/<code>Child</code>) and resource limits</td>
+<td>Subprocesses, single-threaded startup fork on Linux, and resource limits</td>
 </tr>
 <tr>
 <td><code>Environment</code></td>
@@ -3825,6 +3825,8 @@ footer p { margin: 8px 0; }
 <li>On Linux, <code>unsafe remap(size:may_move:)</code> resizes a mapping. Stop all raw access before the call and reacquire <code>data()</code> on success. A failed resize preserves the old mapping. Passing <code>may_move: false</code> requires in-place growth, as does requesting greater-than-page alignment. File mappings keep the exact byte count and require the file to already cover the new range. macOS reports <code>.unsupported</code> for remapping and the Linux-specific hints. The interpreter reports <code>.unsupported</code> for advice and remapping.</li>
 <li><strong>Signals &amp; terminals:</strong> <code>SignalSet</code>, <code>SignalSubscription</code>, and raw terminal helpers (return <code>.unsupported</code> where not backed by the host).</li>
 </ul>
+<p><code>system.pipe()</code> returns two blocking, close-on-exec <code>File</code> owners, <code>reader</code> and <code>writer</code>, on Linux and macOS. The interpreter returns <code>.unsupported</code>.</p>
+<p>Native Linux supports <code>system.fork_single_threaded()</code> in an <code>unsafe</code> block during single-threaded startup. Release held locks first and call before starting workers or a process reaper. Keep <code>SIGCHLD</code> waitable and exclude callbacks that start threads or reap the child. Linux checks <code>/proc/self/task</code>. Multiple threads, a missing task directory, macOS and the interpreter return <code>.unsupported</code>. The child receives <code>.child</code>, inherits standard streams and can immediately allocate or start workers. The parent receives <code>.parent(pid, child)</code>. Close the parent's copy of the pipe writer before reading. After a success byte, <code>(consume child).detach()</code> releases the handle and the child continues. On EOF, <code>child.wait()</code> reports the exit code or signal.</p>
 <div class="api-catalog">
 <details class="api"><summary>Public declarations · command <span>(10)</span></summary>
 <div class="api-entry" id="api-system-Stdio">
@@ -3875,6 +3877,7 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-system-Child">
 <p class="source"><a href="#api-system-Child">system.Child</a> · <code>stdlib/system/command.yugo:33</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Child</span> {
+    <span class="kw">public</span> <span class="kw">consuming</span> <span class="kw">func</span> <span class="fn">detach</span>()
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">terminate_group</span>(force: <span class="type">Bool</span> = <span class="constant">false</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">wait</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">ExitStatus</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">try_wait</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Optional</span>&lt;<span class="type">ExitStatus</span>&gt;, <span class="type">Error</span>&gt;
@@ -3891,10 +3894,10 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">wait_io</span>(timeout_nanoseconds: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-child">
-<p class="source"><a href="#api-system-child">system.child</a> · <code>stdlib/system/command.yugo:76</code></p>
+<p class="source"><a href="#api-system-child">system.child</a> · <code>stdlib/system/command.yugo:78</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">child</span>&lt;<span class="type">B</span>: <span class="type">ChildBackend</span> &amp; <span class="type">Send</span>&gt;(_ backend: <span class="type">B</span>) -&gt; <span class="type">Child</span></code></pre></div>
 <div class="api-entry" id="api-system-Command">
-<p class="source"><a href="#api-system-Command">system.Command</a> · <code>stdlib/system/command.yugo:85</code></p>
+<p class="source"><a href="#api-system-Command">system.Command</a> · <code>stdlib/system/command.yugo:87</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Command</span> {
     <span class="kw">public</span> <span class="kw">let</span> program: sync.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;
     <span class="kw">public</span> <span class="kw">let</span> arguments: sync.<span class="type">Array</span>&lt;sync.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;
@@ -3910,10 +3913,10 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">output</span>(input: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, max_bytes: <span class="type">Int</span> = <span class="num">1048576</span>, timeout_nanoseconds: <span class="type">Int</span> = <span class="num">30000000000</span>, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">CommandOutput</span>, <span class="type">Error</span>&gt; <span class="kw">uses</span> <span class="type">Process</span>, <span class="type">Clock</span>
 }</code></pre></div>
 <div class="api-entry" id="api-system-command_bytes">
-<p class="source"><a href="#api-system-command_bytes">system.command_bytes</a> · <code>stdlib/system/command.yugo:288</code></p>
+<p class="source"><a href="#api-system-command_bytes">system.command_bytes</a> · <code>stdlib/system/command.yugo:290</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">command_bytes</span>(_ program: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, arguments: <span class="type">ReadSpan</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, environment: <span class="type">ReadSpan</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Command</span>, <span class="type">Error</span>&gt;</code></pre></div>
 <div class="api-entry" id="api-system-command">
-<p class="source"><a href="#api-system-command">system.command</a> · <code>stdlib/system/command.yugo:311</code></p>
+<p class="source"><a href="#api-system-command">system.command</a> · <code>stdlib/system/command.yugo:313</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">command</span>&lt;<span class="kw">const</span> <span class="type">N</span>: <span class="type">Int</span>&gt;(_ program: <span class="type">StaticString</span>, arguments: [<span class="type">StaticString</span>; <span class="type">N</span>], allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Command</span>, <span class="type">Error</span>&gt;</code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · descriptors <span>(5)</span></summary>
@@ -4053,6 +4056,7 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-system-Files">
 <p class="source"><a href="#api-system-Files">system.Files</a> · <code>stdlib/system/effects.yugo:15</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">effect</span> <span class="type">Files</span>: <span class="type">Sync</span> {
+    <span class="kw">func</span> <span class="fn">pipe</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Pipe</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">shared_memory</span>(size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">SharedMemory</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">standard</span>(_ stream: <span class="type">StandardStream</span>, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">File</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">directory</span>(_ path: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Directory</span>, <span class="type">Error</span>&gt;
@@ -4063,8 +4067,9 @@ footer p { margin: 8px 0; }
     <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Files</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-Process">
-<p class="source"><a href="#api-system-Process">system.Process</a> · <code>stdlib/system/effects.yugo:51</code></p>
+<p class="source"><a href="#api-system-Process">system.Process</a> · <code>stdlib/system/effects.yugo:52</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">effect</span> <span class="type">Process</span>: <span class="type">Sync</span> {
+    <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">fork_single_threaded</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Fork</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">resource_limit</span>(_ resource: <span class="type">Resource</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">ResourceLimits</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">set_resource_limit</span>(_ resource: <span class="type">Resource</span>, _ limits: <span class="type">ResourceLimits</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">signals</span>(_ selection: <span class="type">SignalSet</span>, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">SignalSubscription</span>, <span class="type">Error</span>&gt;
@@ -4074,20 +4079,20 @@ footer p { margin: 8px 0; }
     <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Process</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-Environment">
-<p class="source"><a href="#api-system-Environment">system.Environment</a> · <code>stdlib/system/effects.yugo:62</code></p>
+<p class="source"><a href="#api-system-Environment">system.Environment</a> · <code>stdlib/system/effects.yugo:64</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">effect</span> <span class="type">Environment</span>: <span class="type">Sync</span> {
     <span class="kw">func</span> <span class="fn">arguments</span>(allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;core.<span class="type">Array</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">variables</span>(allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;core.<span class="type">Array</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Environment</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-Input">
-<p class="source"><a href="#api-system-Input">system.Input</a> · <code>stdlib/system/effects.yugo:67</code></p>
+<p class="source"><a href="#api-system-Input">system.Input</a> · <code>stdlib/system/effects.yugo:69</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">effect</span> <span class="type">Input</span>: <span class="type">Sync</span> {
     <span class="kw">func</span> <span class="fn">read</span>(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Result</span>&lt;<span class="type">Int</span>, <span class="type">Error</span>&gt;
     <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Input</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsClock">
-<p class="source"><a href="#api-system-OsClock">system.OsClock</a> · <code>stdlib/system/effects.yugo:72</code></p>
+<p class="source"><a href="#api-system-OsClock">system.OsClock</a> · <code>stdlib/system/effects.yugo:74</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsClock</span>: <span class="type">Clock</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">monotonic</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Time</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">wall</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Time</span>, <span class="type">Error</span>&gt;
@@ -4095,14 +4100,15 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Clock</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsEntropy">
-<p class="source"><a href="#api-system-OsEntropy">system.OsEntropy</a> · <code>stdlib/system/effects.yugo:83</code></p>
+<p class="source"><a href="#api-system-OsEntropy">system.OsEntropy</a> · <code>stdlib/system/effects.yugo:85</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsEntropy</span>: <span class="type">Entropy</span> {
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">fill</span>(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">split</span>() -&gt; <span class="type">Unique</span>&lt;<span class="kw">any</span> <span class="type">Entropy</span> &amp; <span class="type">Send</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsFiles">
-<p class="source"><a href="#api-system-OsFiles">system.OsFiles</a> · <code>stdlib/system/effects.yugo:95</code></p>
+<p class="source"><a href="#api-system-OsFiles">system.OsFiles</a> · <code>stdlib/system/effects.yugo:97</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsFiles</span>: <span class="type">Files</span> {
+    <span class="kw">public</span> <span class="kw">func</span> <span class="fn">pipe</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Pipe</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">shared_memory</span>(size: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">SharedMemory</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">standard</span>(_ stream: <span class="type">StandardStream</span>, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">File</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">directory</span>(_ path: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Directory</span>, <span class="type">Error</span>&gt;
@@ -4113,8 +4119,9 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Files</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsProcess">
-<p class="source"><a href="#api-system-OsProcess">system.OsProcess</a> · <code>stdlib/system/effects.yugo:129</code></p>
+<p class="source"><a href="#api-system-OsProcess">system.OsProcess</a> · <code>stdlib/system/effects.yugo:132</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsProcess</span>: <span class="type">Process</span> {
+    <span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">fork_single_threaded</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Fork</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">resource_limit</span>(_ resource: <span class="type">Resource</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">ResourceLimits</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">set_resource_limit</span>(_ resource: <span class="type">Resource</span>, _ limits: <span class="type">ResourceLimits</span>) -&gt; <span class="type">Result</span>&lt;(), <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">signals</span>(_ selection: <span class="type">SignalSet</span>, allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">SignalSubscription</span>, <span class="type">Error</span>&gt;
@@ -4124,35 +4131,35 @@ footer p { margin: 8px 0; }
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Process</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsEnvironment">
-<p class="source"><a href="#api-system-OsEnvironment">system.OsEnvironment</a> · <code>stdlib/system/effects.yugo:143</code></p>
+<p class="source"><a href="#api-system-OsEnvironment">system.OsEnvironment</a> · <code>stdlib/system/effects.yugo:147</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsEnvironment</span>: <span class="type">Environment</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">arguments</span>(allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;core.<span class="type">Array</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">variables</span>(allocator: <span class="kw">borrowing</span> <span class="type">Allocator</span>) -&gt; <span class="type">Result</span>&lt;core.<span class="type">Array</span>&lt;core.<span class="type">Array</span>&lt;<span class="type">u8</span>&gt;&gt;, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Environment</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-OsInput">
-<p class="source"><a href="#api-system-OsInput">system.OsInput</a> · <code>stdlib/system/effects.yugo:157</code></p>
+<p class="source"><a href="#api-system-OsInput">system.OsInput</a> · <code>stdlib/system/effects.yugo:161</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">OsInput</span>: <span class="type">Input</span> {
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">read</span>(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Result</span>&lt;<span class="type">Int</span>, <span class="type">Error</span>&gt;
     <span class="kw">public</span> <span class="kw">func</span> <span class="fn">share</span>() -&gt; sync.<span class="type">Shared</span>&lt;<span class="kw">any</span> <span class="type">Input</span> &amp; <span class="type">Send</span> &amp; <span class="type">Sync</span>&gt;
 }</code></pre></div>
 <div class="api-entry" id="api-system-os_clock">
-<p class="source"><a href="#api-system-os_clock">system.os_clock</a> · <code>stdlib/system/effects.yugo:178</code></p>
+<p class="source"><a href="#api-system-os_clock">system.os_clock</a> · <code>stdlib/system/effects.yugo:182</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_clock</span>() -&gt; <span class="type">OsClock</span></code></pre></div>
 <div class="api-entry" id="api-system-os_entropy">
-<p class="source"><a href="#api-system-os_entropy">system.os_entropy</a> · <code>stdlib/system/effects.yugo:179</code></p>
+<p class="source"><a href="#api-system-os_entropy">system.os_entropy</a> · <code>stdlib/system/effects.yugo:183</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_entropy</span>() -&gt; <span class="type">OsEntropy</span></code></pre></div>
 <div class="api-entry" id="api-system-os_files">
-<p class="source"><a href="#api-system-os_files">system.os_files</a> · <code>stdlib/system/effects.yugo:180</code></p>
+<p class="source"><a href="#api-system-os_files">system.os_files</a> · <code>stdlib/system/effects.yugo:184</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_files</span>() -&gt; <span class="type">OsFiles</span></code></pre></div>
 <div class="api-entry" id="api-system-os_process">
-<p class="source"><a href="#api-system-os_process">system.os_process</a> · <code>stdlib/system/effects.yugo:181</code></p>
+<p class="source"><a href="#api-system-os_process">system.os_process</a> · <code>stdlib/system/effects.yugo:185</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_process</span>() -&gt; <span class="type">OsProcess</span></code></pre></div>
 <div class="api-entry" id="api-system-os_environment">
-<p class="source"><a href="#api-system-os_environment">system.os_environment</a> · <code>stdlib/system/effects.yugo:182</code></p>
+<p class="source"><a href="#api-system-os_environment">system.os_environment</a> · <code>stdlib/system/effects.yugo:186</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_environment</span>() -&gt; <span class="type">OsEnvironment</span></code></pre></div>
 <div class="api-entry" id="api-system-os_input">
-<p class="source"><a href="#api-system-os_input">system.os_input</a> · <code>stdlib/system/effects.yugo:183</code></p>
+<p class="source"><a href="#api-system-os_input">system.os_input</a> · <code>stdlib/system/effects.yugo:187</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">os_input</span>() -&gt; <span class="type">OsInput</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · entries <span>(5)</span></summary>
@@ -4294,6 +4301,26 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-system-adopt_descriptor">
 <p class="source"><a href="#api-system-adopt_descriptor">system.adopt_descriptor</a> · <code>stdlib/system/files.yugo:153</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">adopt_descriptor</span>(_ descriptor: <span class="type">Int</span>) -&gt; <span class="type">File</span></code></pre></div>
+</details>
+<details class="api"><summary>Public declarations · fork <span>(4)</span></summary>
+<div class="api-entry" id="api-system-Pipe">
+<p class="source"><a href="#api-system-Pipe">system.Pipe</a> · <code>stdlib/system/fork.yugo:4</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">struct</span> <span class="type">Pipe</span> {
+    <span class="kw">public</span> <span class="kw">var</span> reader: <span class="type">File</span>
+    <span class="kw">public</span> <span class="kw">var</span> writer: <span class="type">File</span>
+}</code></pre></div>
+<div class="api-entry" id="api-system-pipe">
+<p class="source"><a href="#api-system-pipe">system.pipe</a> · <code>stdlib/system/fork.yugo:9</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">pipe</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Pipe</span>, <span class="type">Error</span>&gt; <span class="kw">uses</span> <span class="type">Files</span></code></pre></div>
+<div class="api-entry" id="api-system-Fork">
+<p class="source"><a href="#api-system-Fork">system.Fork</a> · <code>stdlib/system/fork.yugo:27</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">enum</span> <span class="type">Fork</span> {
+    <span class="kw">case</span> child
+    <span class="kw">case</span> parent(<span class="type">Int</span>, <span class="type">Child</span>)
+}</code></pre></div>
+<div class="api-entry" id="api-system-fork_single_threaded">
+<p class="source"><a href="#api-system-fork_single_threaded">system.fork_single_threaded</a> · <code>stdlib/system/fork.yugo:34</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">unsafe</span> <span class="kw">func</span> <span class="fn">fork_single_threaded</span>() -&gt; <span class="type">Result</span>&lt;<span class="type">Fork</span>, <span class="type">Error</span>&gt; <span class="kw">uses</span> <span class="type">Process</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · memory <span>(6)</span></summary>
 <div class="api-entry" id="api-system-Protection">
@@ -6179,7 +6206,7 @@ footer p { margin: 8px 0; }
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">zero_value</span>&lt;<span class="type">T</span>: <span class="type">ZeroValid</span>&gt;() -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-raw-read_value">
 <p class="source"><a href="#api-raw-read_value">raw.read_value</a> · <code>stdlib/raw/memory.yugo:53</code></p>
-<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">read_value</span>&lt;<span class="type">T</span>: <span class="type">AnyBitsValid</span>&gt;(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, at offset: <span class="type">Int</span>) -&gt; <span class="type">T</span></code></pre></div>
+<pre tabindex="0" class="signature"><code>@inline(.always) <span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">read_value</span>&lt;<span class="type">T</span>: <span class="type">AnyBitsValid</span>&gt;(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, at offset: <span class="type">Int</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-raw-manual">
 <p class="source"><a href="#api-raw-manual">raw.manual</a> · <code>stdlib/raw/memory.yugo:63</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">safe</span> <span class="kw">func</span> <span class="fn">manual</span>&lt;<span class="type">T</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Manual</span>&lt;<span class="type">T</span>&gt;</code></pre></div>

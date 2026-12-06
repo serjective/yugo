@@ -35,6 +35,8 @@ public struct Child {
         return self.backend_.pointee.terminate_group(force: force)
     }
     private var backend_: Unique<any ChildBackend & Send>
+    // Release this owner and its pipes. The native backend reaps asynchronously.
+    public consuming func detach() { drop(self) }
     public mutating func wait() -> Result<ExitStatus, Error> { return self.backend_.pointee.wait() }
     public mutating func try_wait() -> Result<Optional<ExitStatus>, Error> { return self.backend_.pointee.try_wait() }
     public mutating func terminate(force: Bool = false) -> Result<(), Error> { return self.backend_.pointee.terminate(force: force) }

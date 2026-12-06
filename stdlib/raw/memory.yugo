@@ -50,7 +50,7 @@ public func assume_initialized<T: ?Movable>(_ storage: out T) { builtin.raw_assu
 public safe func zero_value<T: ZeroValid>() -> T {
     unsafe { return builtin.raw_assume_init<T>(builtin.raw_zeroed<T>()) }
 }
-public safe func read_value<T: AnyBitsValid>(_ bytes: ReadSpan<u8>, at offset: Int) -> T {
+@inline(.always) public safe func read_value<T: AnyBitsValid>(_ bytes: ReadSpan<u8>, at offset: Int) -> T {
     let size = builtin.raw_size<T>()
     if offset < 0 || offset > bytes.count - size {
         builtin.trap("read_value outside its byte span")

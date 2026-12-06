@@ -2,6 +2,12 @@
 #include "yugo/detail/child_registry.h"
 #if defined(__linux__)
 #include "platform/linux_abi.h"
+#if defined(YUGO_FREESTANDING)
+#include "platform/linux_runtime.h"
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
 namespace {
 using namespace yugo::rt::linux_abi;
 struct LinuxChildren {
@@ -70,7 +76,7 @@ int normalize(long descriptor) {
     }
     return static_cast<int>(descriptor);
 }
-int pipe(int (&descriptors)[2]) {
+int make_pipe(int (&descriptors)[2]) {
     auto result = call(Pipe, address(descriptors), 02000000);
     if (result < 0) {
         return static_cast<int>(-result);
@@ -78,6 +84,109 @@ int pipe(int (&descriptors)[2]) {
     descriptors[0] = normalize(descriptors[0]);
     descriptors[1] = normalize(descriptors[1]);
     return descriptors[0] < 0 ? -descriptors[0] : descriptors[1] < 0 ? -descriptors[1] : 0;
+}
+int32_t check_child_disposition() {
+    SignalActionData action{};
+    auto result = call(SignalAction, 17, 0, address(&action), 8);
+    if (result < 0) {
+        return static_cast<int32_t>(-result);
+    }
+    return action.handler == 1 || (action.flags & 2) ? 22 : 0; // SIG_IGN or SA_NOCLDWAIT
+}
+
+// Include runtime and foreign threads. The caller must exclude concurrent
+// thread creation (including from signal handlers) throughout the fork.
+int32_t check_single_threaded() {
+    auto directory = _yugo_sys_directory_open(-1, "/proc/self/task");
+    if (directory < 0) {
+        return directory == -2 || directory == -13 ? 95 : static_cast<int32_t>(-directory);
+    }
+    auto iterator = _yugo_sys_directory_entries(directory);
+    call(Close, directory);
+    if (iterator < 0) {
+        return static_cast<int32_t>(-iterator);
+    }
+    YugoDirectoryEntry entry{};
+    auto first = _yugo_sys_directory_next(iterator, &entry);
+    auto second = first == 1 ? _yugo_sys_directory_next(iterator, &entry) : first;
+    _yugo_sys_directory_close(iterator);
+    if (second < 0) {
+        return -second;
+    }
+    return first == 1 && second == 0 ? 0 : 95;
+}
+
+int64_t register_fork_child(int64_t pid, int gate_writer, int64_t* handle) {
+    auto slot = children.reserve();
+    if (slot < 0) {
+        return slot;
+    }
+    // The parent retains its read end through the write so an early death
+    // cannot raise SIGPIPE. Its status stays available through wait().
+    const char ready = 1;
+    long count;
+    do {
+        count = call(Write, gate_writer, address(&ready), 1);
+    } while (count == -4);
+    if (count != 1) {
+        children.cancel(slot);
+        return count < 0 ? count : -5;
+    }
+    children.publish(slot, pid);
+    *handle = slot;
+    return 0;
+}
+
+int64_t fork_single_threaded(int64_t* handle) {
+    if (auto error = check_single_threaded()) {
+        return -error;
+    }
+    if (auto error = check_child_disposition()) {
+        return -error;
+    }
+    // reserve() starts the reaper. Do that in the parent after the split.
+    // The private pipe keeps the child out of user code until setup succeeds.
+    int gate[2];
+    auto error = call(Pipe, address(gate), 02000000);
+    if (error < 0) {
+        return error;
+    }
+#if defined(YUGO_FREESTANDING)
+    // CLONE_CHILD_SETTID updates the inherited main thread's cached identity
+    // before it runs. Linux takes child_tid in argument 4 on x86-64 and 5 on
+    // arm64. The other argument (TLS) is ignored without CLONE_SETTLS.
+    auto tid = address(yugo::rt::thread_identity());
+    auto pid = call(Clone, 0x01000000 | 17, 0, 0, tid, tid);
+#else
+    // The hosted runtime also needs libc's fork bookkeeping and atfork hooks.
+    int64_t pid = ::fork();
+    if (pid < 0) {
+        pid = -errno;
+    }
+#endif
+    if (pid == 0) {
+        call(Close, gate[1]);
+        char ready;
+        auto count = _yugo_sys_read(gate[0], &ready, 1);
+        call(Close, gate[0]);
+        if (count != 1) {
+            call(ExitGroup, 127);
+            __builtin_unreachable();
+        }
+        return 0;
+    }
+    if (pid > 0) {
+        error = register_fork_child(pid, gate[1], handle);
+    }
+    call(Close, gate[0]);
+    call(Close, gate[1]);
+    if (pid > 0 && error < 0) {
+        call(Kill, pid, 9);
+        while (call(WaitChild, pid, 0, 0) == -4) {
+        }
+        return error;
+    }
+    return pid;
 }
 // Only raw syscalls after clone: no locks, allocators, libc, or Yugo callbacks.
 [[noreturn]] void execute(const yugo::system_detail::ChildRequest& request,
@@ -133,11 +242,7 @@ int32_t spawn(const void* bytes, int64_t size, YugoChildSpawn& output) {
         yugo::rt::deallocate(memory);
         return 22;
     }
-    SignalActionData action{};
-    auto failure = static_cast<int32_t>(-call(SignalAction, 17, 0, address(&action), 8));
-    if (!failure && (action.handler == 1 || (action.flags & 2))) {
-        failure = 22;
-    }
+    auto failure = check_child_disposition();
     int64_t handle = -1;
     if (!failure) {
         handle = children.reserve();
@@ -156,13 +261,13 @@ int32_t spawn(const void* bytes, int64_t size, YugoChildSpawn& output) {
             }
         } else if (request->modes[i] == 2) {
             int descriptors[2] = {-1, -1};
-            failure = pipe(descriptors);
+            failure = make_pipe(descriptors);
             child_ends[i] = descriptors[i == 0 ? 0 : 1];
             parents[i] = descriptors[i == 0 ? 1 : 0];
         }
     }
     if (!failure) {
-        failure = pipe(report);
+        failure = make_pipe(report);
     }
     int64_t pid = -1;
     if (!failure) {
@@ -308,6 +413,43 @@ int32_t _yugo_sys_resource_limit(int32_t resource, int32_t setting, YugoResource
 
 int32_t _yugo_sys_child_spawn(const void* request, int64_t size, YugoChildSpawn* output) {
     return output ? spawn(request, size, *output) : 22;
+}
+int64_t _yugo_sys_fork_single_threaded(int64_t* handle) {
+    if (!handle) {
+        return -22;
+    }
+#if defined(__linux__)
+    return fork_single_threaded(handle);
+#else
+    return -ENOTSUP;
+#endif
+}
+int32_t _yugo_sys_pipe(int64_t* read_end, int64_t* write_end) {
+    if (!read_end || !write_end || read_end == write_end) {
+        return 22;
+    }
+    int descriptors[2] = {-1, -1};
+#if defined(__linux__)
+    auto error = make_pipe(descriptors);
+#else
+    pthread_mutex_lock(&yugo::host_processes::spawn_mutex);
+    auto error = yugo::host_processes::make_pipe(descriptors);
+    if (!error && fcntl(descriptors[1], F_SETNOSIGPIPE, 1)) {
+        error = errno;
+    }
+    pthread_mutex_unlock(&yugo::host_processes::spawn_mutex);
+#endif
+    if (error) {
+        for (int fd : descriptors) {
+            if (fd >= 0) {
+                _yugo_sys_close(fd);
+            }
+        }
+        return error;
+    }
+    *read_end = descriptors[0];
+    *write_end = descriptors[1];
+    return 0;
 }
 int32_t _yugo_sys_child_wait(int64_t handle, int32_t blocking, YugoChildStatus* output) {
     if (!output || (blocking != 0 && blocking != 1)) {

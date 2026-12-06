@@ -1,0 +1,53 @@
+import core
+import target
+
+public struct Pipe {
+    public var reader: File
+    public var writer: File
+}
+
+public func pipe() -> Result<Pipe, Error> uses Files {
+    return Files.pipe()
+}
+
+@extern("C") unsafe func _yugo_sys_pipe(_ reader: *mut Int, _ writer: *mut Int) -> i32
+
+func native_pipe() -> Result<Pipe, Error> {
+    if !native_descriptors_supported() { return .err(unsupported()) }
+    var reader = file_owner(pipe: true)?
+    var writer = file_owner(pipe: true)?
+    var read_end = -1
+    var write_end = -1
+    unsafe { status(_yugo_sys_pipe(&read_end, &write_end))? }
+    reader.pointee.descriptor = read_end
+    writer.pointee.descriptor = write_end
+    return .ok(Pipe(reader: owned_file(consume reader), writer: owned_file(consume writer)))
+}
+
+public enum Fork {
+    case child
+    case parent(Int, Child)
+}
+
+// Call during single-threaded startup, with no locks held or callbacks that
+// start threads or reap children. Both processes continue at the call site.
+public unsafe func fork_single_threaded() -> Result<Fork, Error> uses Process {
+    return Process.fork_single_threaded()
+}
+
+@extern("C") unsafe func _yugo_sys_fork_single_threaded(_ handle: *mut Int) -> Int
+
+unsafe func native_fork() -> Result<Fork, Error> {
+    if !target.is_linux || !native_descriptors_supported() { return .err(unsupported()) }
+    switch core.try_unique(NativeChild(handle: -1, input: -1, output: -1, error: -1,
+        capturing: false), allocator: core.allocator()) {
+        case .err(_): return .err(allocation())
+        case .ok(var owner):
+            var handle = -1
+            let pid = amount(_yugo_sys_fork_single_threaded(&handle))?
+            if pid == 0 { return .ok(.child) }
+            owner.pointee.handle = handle
+            let child = child_from_owner(Unique<any ChildBackend & Send>(consume owner))
+            return .ok(.parent(pid, consume child))
+    }
+}

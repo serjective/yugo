@@ -13,6 +13,7 @@ public effect Entropy: Send {
     mutating func split() -> Unique<any Entropy & Send>
 }
 public effect Files: Sync {
+    func pipe() -> Result<Pipe, Error> { return .err(unsupported()) }
     func shared_memory(size: Int) -> Result<SharedMemory, Error> { return .err(unsupported()) }
     func standard(_ stream: StandardStream, allocator: borrowing Allocator) -> Result<File, Error> { return .err(unsupported()) }
     func directory(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Directory, Error> {
@@ -49,6 +50,7 @@ public effect Files: Sync {
     func share() -> sync.Shared<any Files & Send & Sync>
 }
 public effect Process: Sync {
+    unsafe func fork_single_threaded() -> Result<Fork, Error> { return .err(unsupported()) }
     func resource_limit(_ resource: Resource) -> Result<ResourceLimits, Error> { return .err(unsupported()) }
     func set_resource_limit(_ resource: Resource, _ limits: ResourceLimits) -> Result<(), Error> { return .err(unsupported()) }
     func signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> { return .err(unsupported()) }
@@ -93,6 +95,7 @@ public struct OsEntropy: Entropy {
     }
 }
 public struct OsFiles: Files {
+    public func pipe() -> Result<Pipe, Error> { return native_pipe() }
     public func shared_memory(size: Int) -> Result<SharedMemory, Error> { return native_shared_memory(size) }
     public func standard(_ stream: StandardStream, allocator: borrowing Allocator) -> Result<File, Error> { return native_standard(stream, allocator: allocator) }
     private let seal_: Int
@@ -127,6 +130,7 @@ public struct OsFiles: Files {
     }
 }
 public struct OsProcess: Process {
+    public unsafe func fork_single_threaded() -> Result<Fork, Error> { return native_fork() }
     public func resource_limit(_ resource: Resource) -> Result<ResourceLimits, Error> { return native_resource_limit(resource) }
     public func set_resource_limit(_ resource: Resource, _ limits: ResourceLimits) -> Result<(), Error> { return native_set_resource_limit(resource, limits) }
     public func signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> { return native_signals(selection, allocator: allocator) }

@@ -32,6 +32,11 @@ typedef struct YugoChildStatus {
 // Spawn writes output only on success. Handles own process identity independently
 // of pipe descriptors. Release detaches/reaps; it does not terminate the child.
 int32_t _yugo_sys_child_spawn(const void* request, int64_t size, YugoChildSpawn* output);
+// Blocking close-on-exec pipe. Writes owned read/write descriptors only on success.
+int32_t _yugo_sys_pipe(int64_t* read_end, int64_t* write_end);
+// Startup-only fork. Returns the child PID to its parent, zero to its child,
+// or negative errno. Only the parent receives a registered child handle.
+int64_t _yugo_sys_fork_single_threaded(int64_t* handle);
 // wait: 1 ready, 0 pending (only when blocking=0), or negative native errno.
 int32_t _yugo_sys_child_wait(int64_t handle, int32_t blocking, YugoChildStatus* output);
 int32_t _yugo_sys_child_terminate(int64_t handle, int32_t force);

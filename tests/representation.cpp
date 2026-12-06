@@ -197,6 +197,14 @@ TEST_CASE("representation contracts agree in the interpreter and native code", "
             auto c = represented(executions, {}, checking, profile);
             INFO(c->diagnostics.render_text(c->sources));
             REQUIRE(c->ok());
+            size_t mostar_reads = 0;
+            for (const auto& function : c->module.functions) {
+                if (function.symbol.starts_with("yugo_raw_read_value_")) {
+                    CHECK(function.inline_policy == cfg::InlinePolicy::Always);
+                    ++mostar_reads;
+                }
+            }
+            CHECK(mostar_reads >= 3);
             auto result = mir::interpret(c->module);
             INFO(result.error);
             REQUIRE(result.ok());
