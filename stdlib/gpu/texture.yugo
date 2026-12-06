@@ -1,0 +1,51 @@
+import builtin
+import simd
+
+public protocol TextureFormat {
+    associatedtype Value
+    static func value(_ r: f32, _ g: f32, _ b: f32, _ a: f32) -> Self.Value
+}
+public struct R32Float: TextureFormat {
+    public typealias Value = f32
+    public static func value(_ r: f32, _ g: f32, _ b: f32, _ a: f32) -> f32 { return r }
+}
+public struct Rgba16Float: TextureFormat {
+    public typealias Value = simd.Vector<f32, 4>
+    public static func value(_ r: f32, _ g: f32, _ b: f32, _ a: f32) -> simd.Vector<f32, 4> {
+        return [r, g, b, a]
+    }
+}
+public struct Rgba32Float: TextureFormat {
+    public typealias Value = simd.Vector<f32, 4>
+    public static func value(_ r: f32, _ g: f32, _ b: f32, _ a: f32) -> simd.Vector<f32, 4> {
+        return [r, g, b, a]
+    }
+}
+public struct LinearClampToEdge {}
+
+// The fragment argument block carries a YugoTexture (u64 Metal resource ID, u32 width,
+// u32 height). Reflection spells the type gpu.TextureRead<gpu.Rgba16Float> for RGBA16F,
+// with kind "texture", access "read" and format "gpu.Rgba16Float".
+@repr(ordered)
+public struct TextureRead<F: TextureFormat> {
+    let resource: u64
+    let columns: u32
+    let rows: u32
+    public func width() -> Int { return Int(self.columns) }
+    public func height() -> Int { return Int(self.rows) }
+    public func read(_ x: Int, _ y: Int) -> F.Value {
+        if x < 0 || y < 0 || x >= self.width() || y >= self.height() {
+            builtin.trap("texture read outside the texture")
+        }
+        unsafe {
+            let (r, g, b, a) = builtin.raw_gpu_texture_read<TextureRead<F>>(self, u32(x), u32(y))
+            return F.value(r, g, b, a)
+        }
+    }
+    public func sample(_ sampler: LinearClampToEdge, at uv: simd.Vector<f32, 2>) -> F.Value {
+        unsafe {
+            let (r, g, b, a) = builtin.raw_gpu_texture_sample<TextureRead<F>>(self, uv[0], uv[1])
+            return F.value(r, g, b, a)
+        }
+    }
+}

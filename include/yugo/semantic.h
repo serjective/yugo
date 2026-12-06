@@ -899,7 +899,8 @@ struct EntryParameter {
         UnsafeGroupMemory,
         GroupTile,
         BlockWrite,
-        Matrix
+        Matrix,
+        TextureRead
     } kind = Kind::Value;
     TypeId host, device;
     uint32_t argument = UINT32_MAX;

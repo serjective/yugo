@@ -19,6 +19,8 @@ struct DeviceResource {
     uint32_t offset = 0;
     uint32_t element_size = 0;
     bool writable = false;
+    // A texture uses a resource ID and dimensions. Only buffer views have an element stride.
+    cfg::TextureFormat texture_format = cfg::TextureFormat::None;
 };
 struct DeviceEntry {
     std::string symbol;

@@ -2908,6 +2908,12 @@ template <class Context> class Lowerer {
                 }
                 if constexpr (std::is_same_v<Program, mir::Module>) {
                     // Unsafe user code may name any types; the verifier must never see them.
+                    if (cfg::raw_texture(instruction.raw) &&
+                        program_.types.texture_format(mir::TypeId{
+                            instruction.element_type.value}) == cfg::TextureFormat::None) {
+                        c_.diagnostics.error("E0250", syntax.span,
+                                             "a texture operation requires gpu.TextureRead");
+                    }
                     if (cfg::raw_matrix(instruction.raw)) {
                         auto problem = mir::matrix_operation_problem(
                             program_.types, instruction.raw,

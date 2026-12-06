@@ -2801,6 +2801,9 @@ class Interpreter {
         case GpuMatrixCoordinate:
             result.integer = gpu_matrix_coordinate(in, element, operand(0).integer);
             break;
+        case GpuTextureRead:
+        case GpuTextureSample:
+            trap(in.span, "texture operations require a fragment shader");
         case GpuAligned: {
             auto bytes = std::bit_cast<int64_t>(operand(1).integer);
             result.integer = bytes > 0 && memory_.aligned(address(0), uint64_t(bytes));

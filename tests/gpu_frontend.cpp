@@ -1,4 +1,5 @@
 #include "gpu_support.h"
+#include "yugo/device.h"
 #include "yugo/mir.h"
 
 using namespace yugo;
@@ -45,12 +46,29 @@ TEST_CASE("shader declarations and their reachable helpers diagnose invalid uses
          "fragment function returns"},
         {"@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Kotor, _ d: gpu.GridWrite<f32>) "
          "-> f32 { return 1.0 }",
-         "E0611", "plain values and ReadSpans"},
+         "E0611", "unsupported parameter"},
         {"func ankara(_ x: f32) -> f32 { return gpu.subgroup_sum(x) }\n"
          "@kernel func varna(_ t: gpu.ThreadInfo) { _ = ankara(1.0) }\n"
          "@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Kotor) -> f32 { return "
          "ankara(v.clip[0]) }",
          "E0603", "subgroup operations are not available in fragment functions"},
+        {"@vertex func nis(_ t: gpu.VertexInfo, _ slika: gpu.TextureRead<gpu.R32Float>) "
+         "-> Kotor { return Kotor(clip: [0.0, 0.0, 0.0, 1.0]) }",
+         "E0611", "fragment shader parameter"},
+        {"@kernel func nis(_ t: gpu.ThreadInfo, _ slika: gpu.TextureRead<gpu.R32Float>) {}",
+         "E0600", "cannot take a value"},
+        {"struct Lim { var slika: gpu.TextureRead<gpu.R32Float> }\n"
+         "@fragment func nis(_ t: gpu.FragmentInfo, _ v: Kotor, _ lim: Lim) -> f32 { return 1.0 }",
+         "E0600", "cannot take a value"},
+        {"func mostar(_ t: gpu.TextureRead<gpu.R32Float>?) -> f32 { "
+         "if let slika = t { return slika.read(0, 0) }\nreturn 0.0 }\n"
+         "@fragment func nis(_ t: gpu.FragmentInfo, _ v: Kotor, _ slika: "
+         "gpu.TextureRead<gpu.R32Float>) "
+         "-> f32 { return mostar(.some(slika)) }\n"
+         "@kernel func timok(_ t: gpu.ThreadInfo) { _ = mostar(.none) }",
+         "E0603", "texture operations require a fragment shader"},
+        {"import builtin\nfunc main() { unsafe { _ = builtin.raw_gpu_texture_read<u64>(0,0,0) } }",
+         "E0250", "requires gpu.TextureRead"},
         {vertex, "E0604", "vertex functions are not available", "sm_90"},
     };
     for (const auto& test : cases) {
@@ -76,7 +94,7 @@ struct Kotor {
 }
 struct Skadar { var red: f32
     var green: simd.Vector<f32, 2> }
-@fragment func cetinje(_ t: gpu.FragmentInfo, _ v: Kotor) -> Skadar? {
+@fragment func cetinje(_ t: gpu.FragmentInfo, _ v: Kotor, _ slika: gpu.TextureRead<gpu.R32Float>) -> Skadar? {
     if t.front_facing { return .none }
     return .some(Skadar(red: f32(v.level), green: [0.0, 1.0]))
 }
@@ -94,6 +112,24 @@ struct Skadar { var red: f32
         REQUIRE_FALSE(diagnostics.all().empty());
         CHECK(diagnostics.all().front().message.find(message) != std::string::npos);
     };
+    SECTION("the embedded compiler reflects the texture resource") {
+        REQUIRE(c->device);
+        auto entries = device::reflect(c->module, *c->device);
+        REQUIRE(entries.at(0).resources.size() == 1);
+        const auto& texture = entries[0].resources[0];
+        CHECK(texture.offset == 0);
+        CHECK_FALSE(texture.writable);
+        CHECK(texture.texture_format == cfg::TextureFormat::R32Float);
+    }
+    SECTION("texture presented as a plain value") {
+        entry.parameters.at(0).kind = mir::EntryParameter::Kind::Value;
+        reject("breaks its kind's contract");
+    }
+    SECTION("texture has a malformed resource ID") {
+        auto& record = c->module.types.record(entry.parameters.at(0).device);
+        record.fields.at(0).type = mir::builtin(mir::Builtin::U32);
+        reject("invalid read-only texture layout");
+    }
     SECTION("position and varying overlap") {
         entry.position = entry.varyings.front().field;
         reject("stage struct or color output");

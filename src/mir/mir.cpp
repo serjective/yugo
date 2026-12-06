@@ -611,8 +611,9 @@ class Verifier {
                 const auto& mapped = kernel.parameters[i];
                 const auto& parameter = function.parameters[i + fixed];
                 if (graphics && mapped.kind != EntryParameter::Kind::Value &&
-                    mapped.kind != EntryParameter::Kind::ReadSpan) {
-                    return fail("graphics stages take values and ReadSpans");
+                    mapped.kind != EntryParameter::Kind::ReadSpan &&
+                    mapped.kind != EntryParameter::Kind::TextureRead) {
+                    return fail("invalid graphics stage parameter");
                 }
                 if (parameter.type != mapped.device || parameter.convention != Convention::Owned ||
                     (!mapped.group() && !module_.types.valid(mapped.host)) ||
@@ -623,9 +624,17 @@ class Verifier {
                 bool valid = false;
                 switch (mapped.kind) {
                 case EntryParameter::Kind::Value:
-                    valid = mapped.host == mapped.device && !module_.types.scoped(mapped.device) &&
-                            module_.types.copyable(mapped.device) &&
-                            !module_.types.needs_drop(mapped.device);
+                    valid =
+                        mapped.host == mapped.device &&
+                        module_.types.texture_format(mapped.device) == cfg::TextureFormat::None &&
+                        !module_.types.scoped(mapped.device) &&
+                        module_.types.copyable(mapped.device) &&
+                        !module_.types.needs_drop(mapped.device);
+                    break;
+                case EntryParameter::Kind::TextureRead:
+                    valid = kernel.stage == cfg::EntryStage::Fragment &&
+                            mapped.host == mapped.device &&
+                            module_.types.texture_format(mapped.device) != cfg::TextureFormat::None;
                     break;
                 case EntryParameter::Kind::ReadSpan:
                     valid = mapped.host == mapped.device &&
@@ -1197,6 +1206,9 @@ class Verifier {
             for (size_t i = 0; valid && i < in.operands.size(); ++i) {
                 valid = cfg::raw_matches(module_.types, type(in.operands[i]),
                                          contract.parameters[i], t, u, true);
+            }
+            if (valid && cfg::raw_texture(in.raw)) {
+                valid = module_.types.texture_format(t) != cfg::TextureFormat::None;
             }
             if (valid && cfg::raw_matrix(in.raw)) {
                 valid = matrix_operation_problem(module_.types, in.raw, t, u).empty();
@@ -3480,6 +3492,21 @@ class Verifier {
                 }
                 if (!valid) {
                     reject({}, "invalid columns view contract");
+                }
+            }
+            if (module_.types.texture_format(id) != cfg::TextureFormat::None) {
+                const auto& texture = module_.types.record(id);
+                const auto& fields = texture.fields;
+                if (cfg::texture_format_name(texture.texture).empty() || texture.simd ||
+                    texture.matrix != cfg::MatrixRole::None || texture.union_layout ||
+                    texture.scoped || texture.noncopyable || texture.destructor || texture.repr_c ||
+                    !texture.declaration_order || texture.alignment || texture.transparent ||
+                    texture.closure || fields.size() != 3 ||
+                    fields[0].type != builtin(Builtin::U64) ||
+                    fields[1].type != builtin(Builtin::U32) ||
+                    fields[2].type != builtin(Builtin::U32) || fields[0].mutable_field ||
+                    fields[1].mutable_field || fields[2].mutable_field) {
+                    reject({}, "invalid read-only texture layout");
                 }
             }
             if (kind == TypeKind::Record && module_.types.record(id).simd) {

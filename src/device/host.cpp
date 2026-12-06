@@ -92,15 +92,18 @@ void check_host(const mir::Module& module, Diagnostics& diagnostics) {
             if (!reach[at].parent) {
                 labels.push_back({functions[at].span, reach[at].entry});
             }
-            diagnostics.emit({Severity::Error,
-                              "E0607",
-                              "'" + std::string(cfg::raw_contract(found->raw).name) +
-                                  "' runs only on the GPU, but host code reaches it",
-                              found->span,
-                              std::move(labels),
-                              {"GPU operations run inside @kernel functions; dispatch a kernel "
-                               "with gpu.Device.run"},
-                              {}});
+            diagnostics.emit(
+                {Severity::Error,
+                 "E0607",
+                 "'" + std::string(cfg::raw_contract(found->raw).name) +
+                     "' runs only on the GPU, but host code reaches it",
+                 found->span,
+                 std::move(labels),
+                 {cfg::raw_texture(found->raw)
+                      ? "call texture helpers from a @fragment function"
+                      : "GPU operations run inside @kernel functions; dispatch a kernel "
+                        "with gpu.Device.run"},
+                 {}});
             ++reported;
             break;
         }

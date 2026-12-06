@@ -45,6 +45,8 @@ enum class RawShape {
     InoutCellT,
     ExchangeT,
     U,
+    F32,
+    F32x4,
     UIntU32,
     OutT
 };
@@ -160,8 +162,11 @@ inline bool raw_collective(RawOp op) {
 inline bool raw_full_subgroup(RawOp op) {
     return raw_matrix(op);
 }
+inline bool raw_texture(RawOp op) {
+    return op == RawOp::GpuTextureRead || op == RawOp::GpuTextureSample;
+}
 inline bool raw_device_only(RawOp op) {
-    return op >= RawOp::GpuAtomic && op <= RawOp::GpuAligned;
+    return (op >= RawOp::GpuAtomic && op <= RawOp::GpuAligned) || raw_texture(op);
 }
 enum class GpuMatrixReduceKind : uint32_t { Sum, Minimum, Maximum };
 enum class GpuSubgroupKind : uint32_t {
@@ -313,6 +318,16 @@ bool raw_matches(Types& types, TypeId actual, RawShape shape, TypeId t, TypeId u
         return actual.value == 14;
     case U32:
         return actual.value == 9;
+    case F32:
+        return actual.value == 11;
+    case F32x4: {
+        if (types[actual].kind != Kind::Tuple) {
+            return false;
+        }
+        const auto& fields = types.record(actual).fields;
+        return fields.size() == 4 && fields[0].type.value == 11 && fields[1].type.value == 11 &&
+               fields[2].type.value == 11 && fields[3].type.value == 11;
+    }
     case UIntU32: {
         if (types[actual].kind != Kind::Tuple) {
             return false;

@@ -5,6 +5,19 @@
 #include <string_view>
 
 namespace yugo::cfg {
+enum class TextureFormat : uint8_t { None, R32Float, Rgba16Float, Rgba32Float };
+constexpr std::string_view texture_format_name(TextureFormat format) {
+    switch (format) {
+    case TextureFormat::R32Float:
+        return "gpu.R32Float";
+    case TextureFormat::Rgba16Float:
+        return "gpu.Rgba16Float";
+    case TextureFormat::Rgba32Float:
+        return "gpu.Rgba32Float";
+    default:
+        return {};
+    }
+}
 enum class EntryStage : uint8_t { Compute, Vertex, Fragment };
 constexpr std::string_view entry_stage_name(EntryStage stage) {
     switch (stage) {

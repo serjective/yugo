@@ -43,6 +43,10 @@ func main() -> Int {
 std::filesystem::path edirne_shader() {
     return std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/shaders/triangle.yugo";
 }
+std::filesystem::path edirne_textures() {
+    return std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
+           "tests/fixtures/shaders/edirne_textures.yugo";
+}
 struct Driven {
     int code = 0;
     std::string out, err;
@@ -185,6 +189,94 @@ static bool edirne_draw(bool short_view) {
     }
     return true;
 }
+static id<MTLTexture> edirne_texture(MTLPixelFormat format, NSUInteger width, NSUInteger height,
+                                     MTLTextureUsage usage) {
+    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                    width:width
+                                                                                   height:height
+                                                                                mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = usage;
+    return [device newTextureWithDescriptor:desc];
+}
+static YugoTexture edirne_binding(id<MTLTexture> texture) {
+    return {texture.gpuResourceID._impl, uint32_t(texture.width), uint32_t(texture.height)};
+}
+static bool edirne_sample() {
+    auto image = edirne_texture(MTLPixelFormatRGBA16Float, 2, 2, MTLTextureUsageShaderRead);
+    auto luma = edirne_texture(MTLPixelFormatR32Float, 1, 1, MTLTextureUsageShaderRead);
+    auto history = edirne_texture(MTLPixelFormatRGBA32Float, 2, 1, MTLTextureUsageShaderRead);
+    auto target = edirne_texture(MTLPixelFormatRGBA32Float, 4, 1, MTLTextureUsageRenderTarget);
+    const _Float16 colors[2][2][4] = {{{1, 0, 0, 1}, {0, 1, 0, 1}}, {{0, 0, 1, 1}, {1, 1, 0, 1}}};
+    const float luma_pixel = 0.125f;
+    const float history_pixels[2][4] = {{0, 0, 0, 0}, {1, 0.5f, 0, 1}};
+    [image replaceRegion:MTLRegionMake2D(0, 0, 2, 2)
+             mipmapLevel:0
+               withBytes:colors
+             bytesPerRow:sizeof colors[0]];
+    [luma replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+            mipmapLevel:0
+              withBytes:&luma_pixel
+            bytesPerRow:sizeof luma_pixel];
+    [history replaceRegion:MTLRegionMake2D(0, 0, 2, 1)
+               mipmapLevel:0
+                 withBytes:history_pixels
+               bytesPerRow:sizeof history_pixels];
+    MTLRenderPipelineDescriptor* pipeline = [MTLRenderPipelineDescriptor new];
+    pipeline.vertexFunction = entry(nis_Main_hook_corner, false);
+    pipeline.fragmentFunction = entry(nis_Main_edirne_texels, false);
+    pipeline.colorAttachments[0].pixelFormat = target.pixelFormat;
+    NSError* error = nil;
+    auto state = [device newRenderPipelineStateWithDescriptor:pipeline error:&error];
+    if (!state) {
+        fprintf(stderr, "%s\n", error.localizedDescription.UTF8String);
+        return false;
+    }
+    auto taps = buffer(sizeof(int32_t));
+    *static_cast<int32_t*>(taps.contents) = 1;
+    nis_Main_edirne_texels_arguments args = {};
+    args.image = edirne_binding(image);
+    args.luma = edirne_binding(luma);
+    args.history = edirne_binding(history);
+    args.taps = view(taps, 1);
+    args.p.p0 = 67;
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    auto cmd = [queue commandBuffer];
+    auto encoder = [cmd renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:state];
+    [encoder setFragmentBytes:&args length:sizeof args atIndex:YUGO_ARGUMENTS_BUFFER];
+    for (id<MTLResource> resource in @[ image, luma, history, taps ]) {
+        [encoder useResource:resource usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+    }
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [encoder endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "%s\n", cmd.error.localizedDescription.UTF8String);
+        return false;
+    }
+    float pixels[4][4];
+    [target getBytes:pixels
+         bytesPerRow:sizeof pixels
+          fromRegion:MTLRegionMake2D(0, 0, 4, 1)
+         mipmapLevel:0];
+    const float expected[4][4] = {
+        {1, 1, 0, 1}, {0.5f, 0.5f, 0.25f, 1}, {0, 0, 1, 1}, {0.125f, 0.5f, 67, 1}};
+    for (unsigned x = 0; x < 4; ++x) {
+        for (unsigned c = 0; c < 4; ++c) {
+            if (pixels[x][c] != expected[x][c]) {
+                fprintf(stderr, "pixel %u channel %u: expected %g, got %g\n", x, c, expected[x][c],
+                        pixels[x][c]);
+                return false;
+            }
+        }
+    }
+    return true;
+}
 int main(int, char** argv) {
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
@@ -198,7 +290,7 @@ int main(int, char** argv) {
             fprintf(stderr, "%s\n", error.localizedDescription.UTF8String);
             return 2;
         }
-        if (!edirne_draw(false) || !edirne_draw(true)) { return 3; }
+        if (!edirne_sample() || !edirne_draw(false) || !edirne_draw(true)) { return 3; }
         // The kernel.
         id<MTLBuffer> input = buffer(400), output = buffer(400);
         for (int i = 0; i < 100; ++i) {
@@ -273,6 +365,47 @@ TEST_CASE("standalone Metal shaders export stage interfaces and their binding la
                            "center_no_perspective", "discard_fragment()"}) {
         CHECK(msl.out.find(attribute) != std::string::npos);
     }
+}
+
+TEST_CASE("fragment textures preserve the native hook ABI", "[gpu-export][shaders][textures]") {
+    auto path = edirne_textures().string();
+    auto reflected = drive({"--emit-gpu-reflection", path});
+    INFO(reflected.err);
+    REQUIRE(reflected.code == 0);
+    auto json = json::parse(reflected.out);
+    REQUIRE(json.value);
+    const auto& entries = json.value->find("entries")->items();
+    REQUIRE(entries.size() == 3);
+    const auto& hook = *entries[1].find("arguments");
+    CHECK(hook.integer_field("size") == 48);
+    CHECK(hook.integer_field("alignment") == 8);
+    const auto& fields = hook.find("fields")->items();
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0].string_field("name") == "image");
+    CHECK(fields[0].integer_field("offset") == 0);
+    CHECK(fields[0].integer_field("size") == 16);
+    CHECK(fields[0].string_field("type") == "gpu.TextureRead<gpu.Rgba16Float>");
+    CHECK(fields[1].integer_field("offset") == 16);
+    CHECK(fields[1].string_field("type") == "Main.HookParameters");
+    const auto& mixed = entries[2].find("arguments")->find("fields")->items();
+    REQUIRE(mixed.size() == 5);
+    const char* formats[] = {"gpu.Rgba16Float", "gpu.R32Float", "gpu.Rgba32Float"};
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(mixed[i].string_field("kind") == "texture");
+        CHECK(mixed[i].string_field("access") == "read");
+        CHECK(mixed[i].string_field("format") == formats[i]);
+    }
+    CHECK(mixed[3].string_field("kind") == "view");
+    CHECK(mixed[4].string_field("kind") == "value");
+    auto header = drive({"--emit-gpu-header", path});
+    REQUIRE(header.code == 0);
+    CHECK(header.out.find("YugoTexture image;") != std::string::npos);
+    auto msl = drive({"--emit-msl", path});
+    INFO(msl.err);
+    REQUIRE(msl.code == 0);
+    CHECK(msl.out.find(".read(uint2(") != std::string::npos);
+    CHECK(msl.out.find(".sample(") != std::string::npos);
+    CHECK(msl.out.find("level(0)") != std::string::npos);
 }
 
 TEST_CASE("specialized kernels keep their dispatch index beside exported shaders",
@@ -482,8 +615,8 @@ TEST_CASE("an ObjC++ app draws and dispatches from one exported Metal library",
     auto library = directory.path() / "nis.metallib";
     std::string error;
     REQUIRE(write_file(file, source, error));
-    auto driven =
-        drive({"--emit-metallib", edirne_shader().string(), file.string(), "-o", library.string()});
+    auto driven = drive({"--emit-metallib", edirne_shader().string(), edirne_textures().string(),
+                         file.string(), "-o", library.string()});
     INFO(driven.err);
     REQUIRE(driven.code == 0);
     REQUIRE(std::filesystem::exists(directory.path() / "nis.h"));

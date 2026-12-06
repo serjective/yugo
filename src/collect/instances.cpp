@@ -154,6 +154,26 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
             destination.record(result).column_view = record.column_view;
             destination.record(result).c_layout = record.c_layout;
             destination.record(result).union_layout = record.union_layout;
+            if (metadata.definition && source[metadata.definition].name == "gpu.TextureRead") {
+                auto format = cfg::TextureFormat::None;
+                if (metadata.arguments.size() == 1 && metadata.arguments[0].type) {
+                    const auto& name = source[metadata.arguments[0].type].name;
+                    for (auto supported :
+                         {cfg::TextureFormat::R32Float, cfg::TextureFormat::Rgba16Float,
+                          cfg::TextureFormat::Rgba32Float}) {
+                        if (cfg::texture_format_name(supported) == name) {
+                            format = supported;
+                        }
+                    }
+                }
+                if (format == cfg::TextureFormat::None) {
+                    c_.diagnostics.error(
+                        "E0250", local_origin_.file ? local_origin_ : metadata.origin,
+                        "unsupported texture format in '" + metadata.name +
+                            "'; use gpu.R32Float, gpu.Rgba16Float or gpu.Rgba32Float");
+                }
+                destination.record(result).texture = format;
+            }
             destination.record(result).simd = record.simd;
             destination.record(result).transparent = record.transparent;
             destination.record(result).alignment = record.alignment;
@@ -1368,7 +1388,7 @@ bool device_plain(const mir::Types& types, mir::TypeId type, unsigned depth = 0)
         const auto& record = types.record(type);
         if (types[type].name.starts_with("gpu.") || record.noncopyable || record.destructor ||
             record.scoped || record.closure || record.union_layout ||
-            record.matrix != cfg::MatrixRole::None) {
+            record.matrix != cfg::MatrixRole::None || record.texture != cfg::TextureFormat::None) {
             return false;
         }
         for (const auto& field : record.fields) {

@@ -3,7 +3,7 @@
 namespace yugo::mir {
 using cfg::RawOp;
 namespace {
-static_assert(static_cast<unsigned>(RawOp::X86Sha256msg2) == 196,
+static_assert(static_cast<unsigned>(RawOp::GpuTextureSample) == 198,
               "classify new raw operations in raw_allocates");
 bool raw_allocates(RawOp op) {
     if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {

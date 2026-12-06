@@ -124,6 +124,7 @@ struct RecordType {
     uint32_t alignment = 0;
     AssertedAnswer send_answer = AssertedAnswer::Structural;
     AssertedAnswer sync_answer = AssertedAnswer::Structural;
+    cfg::TextureFormat texture = cfg::TextureFormat::None;
     cfg::MatrixRole matrix = cfg::MatrixRole::None;
 };
 struct Variant {
@@ -284,6 +285,10 @@ class Types {
     RecordType& record(TypeId id) {
         return std::get<RecordType>((*this)[id].data);
     }
+    cfg::TextureFormat texture_format(TypeId id) const {
+        return valid(id) && (*this)[id].kind == TypeKind::Record ? record(id).texture
+                                                                 : cfg::TextureFormat::None;
+    }
     const EnumType& enumeration(TypeId id) const {
         return std::get<EnumType>((*this)[id].data);
     }
@@ -427,7 +432,8 @@ struct EntryParameter {
         UnsafeGroupMemory,
         GroupTile,
         BlockWrite, // tile.BlockWrite: host tile.MatrixWrite<T>, device {*mut T, Int, Int}.
-        Matrix
+        Matrix,
+        TextureRead
     } kind = Kind::Value;
     TypeId host, device;
     static constexpr uint32_t none = UINT32_MAX;

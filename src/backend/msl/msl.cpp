@@ -500,6 +500,10 @@ class Emitter {
         if (auto name = scalar(type); !name.empty()) {
             return name;
         }
+        if (types.texture_format(type) != cfg::TextureFormat::None) {
+            return define("    texture2d<float, access::sample> f0;\n    uint f1;\n    uint f2;\n",
+                          types[type].name, *layouts_.layout(type));
+        }
         if (kind == TypeKind::Pointer || kind == TypeKind::Reference) {
             return pointer(types.pointer(type).element, types.pointer(type).writable, cursor, hops);
         }
@@ -1518,6 +1522,22 @@ class Emitter {
         case GpuMatrixCoordinate:
             matrix(in);
             break;
+        case GpuTextureRead:
+        case GpuTextureSample: {
+            auto texture = operand(0) + ".f0";
+            auto coords = operand(1) + ", " + operand(2);
+            auto value = in.raw == GpuTextureRead
+                             ? texture + ".read(uint2(" + coords + "), 0)"
+                             : texture +
+                                   ".sample(sampler(coord::normalized, address::clamp_to_edge, "
+                                   "filter::linear), float2(" +
+                                   coords + "), level(0))";
+            auto texel = "yugo_texel" + std::to_string(next_temporary_++);
+            line("float4 " + texel + " = " + value + ";");
+            assign(in.result,
+                   "{" + texel + ".x, " + texel + ".y, " + texel + ".z, " + texel + ".w}");
+            break;
+        }
         case GpuAligned:
             assign(in.result, "(" + operand(1) + " > 0 && ((ulong)" + operand(0) + ") % (ulong)" +
                                   operand(1) + " == 0ul)");

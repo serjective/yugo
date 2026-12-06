@@ -3859,6 +3859,8 @@ class Emitter {
         case GpuMatrixLoad:
         case GpuMatrixStore:
         case GpuMatrixCoordinate:
+        case GpuTextureRead:
+        case GpuTextureSample:
         case GpuAligned: {
             auto signature = llvm::FunctionType::get(builder_.getVoidTy(),
                                                      {builder_.getPtrTy(), builder_.getInt32Ty(),

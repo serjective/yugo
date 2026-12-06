@@ -24,6 +24,11 @@ std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& progr
             }
             uint64_t offset =
                 hosts == 1 ? 0 : layouts.field_offsets(source.arguments).at(parameter.argument);
+            if (parameter.kind == mir::EntryParameter::Kind::TextureRead) {
+                entry.resources.push_back({static_cast<uint32_t>(offset), 0, false,
+                                           module.types.texture_format(parameter.device)});
+                continue;
+            }
             auto element =
                 layouts.layout(module.types.span(mir::kernel_span(module.types, parameter)).element)
                     .value();

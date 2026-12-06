@@ -48,6 +48,7 @@ class Layer {
         uint32_t parent = 0;
         SourceSpan call;
         uint32_t kernel = 0;
+        bool needs_texture = false; // This function or a callee reads or samples a texture.
     };
     std::vector<Reach> reach_;
     std::vector<uint32_t> order_;
@@ -172,8 +173,12 @@ class Layer {
                 auto& frame = stack.back();
                 const auto& blocks = module_.functions[frame.function].blocks;
                 if (frame.block >= blocks.size()) {
+                    const bool needs_texture = reach_[frame.function].needs_texture;
                     color[frame.function] = 2;
                     stack.pop_back();
+                    if (!stack.empty()) {
+                        reach_[stack.back().function].needs_texture |= needs_texture;
+                    }
                     continue;
                 }
                 const auto& instructions = blocks[frame.block].instructions;
@@ -183,6 +188,9 @@ class Layer {
                     continue;
                 }
                 const auto& in = instructions[frame.instruction++];
+                if (in.op == mir::Op::Raw && cfg::raw_texture(in.raw)) {
+                    reach_[frame.function].needs_texture = true;
+                }
                 if (in.op != mir::Op::Call || !in.callee || leaf_call(in)) {
                     continue;
                 }
@@ -198,6 +206,8 @@ class Layer {
                 } else if (!color[callee]) {
                     color[callee] = 1;
                     stack.push_back({callee});
+                } else {
+                    reach_[frame.function].needs_texture |= reach_[callee].needs_texture;
                 }
             }
         }
@@ -348,6 +358,8 @@ class Layer {
         case GpuMatrixLoad:
         case GpuMatrixStore:
         case GpuMatrixCoordinate:
+        case GpuTextureRead:
+        case GpuTextureSample:
         case GpuAligned:
             return true;
         default:
@@ -1400,7 +1412,8 @@ class Layer {
                     break;
                 case mir::Op::Raw:
                     if (!cfg::raw_float(in.raw) && !cfg::raw_bits(in.raw) &&
-                        !cfg::raw_matrix(in.raw) && in.raw != cfg::RawOp::GpuAligned) {
+                        !cfg::raw_matrix(in.raw) && !cfg::raw_texture(in.raw) &&
+                        in.raw != cfg::RawOp::GpuAligned) {
                         return true;
                     }
                     break;
@@ -1465,6 +1478,11 @@ class Layer {
             profile(function);
         }
         for (const auto& entry : module_.entries) {
+            if (entry.stage != cfg::EntryStage::Fragment &&
+                reach_[entry.function.value].needs_texture) {
+                report("E0603", "texture operations require a fragment shader", entry.span,
+                       entry.function.value);
+            }
             if (entry.stage != cfg::EntryStage::Compute) {
                 check_graphics_limits(entry);
             }

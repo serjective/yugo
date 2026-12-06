@@ -293,16 +293,24 @@ void Collector::shader_declaration(NodeId id) {
             continue;
         }
         sem::EntryParameter mapped;
-        if (!kernel_parameter(parameter.type, where, marked, false, mapped)) {
+        const auto& type = sem_.types[parameter.type];
+        if (type.definition && sem_.types[type.definition].name == "gpu.TextureRead") {
+            if (stage != cfg::EntryStage::Fragment) {
+                invalid(where, "gpu.TextureRead is a fragment shader parameter");
+                continue;
+            }
+            mapped.kind = sem::EntryParameter::Kind::TextureRead;
+            mapped.host = mapped.device = parameter.type;
+        } else if (!kernel_parameter(parameter.type, where, marked, false, mapped)) {
             valid = false;
             continue;
-        }
-        if (mapped.kind != sem::EntryParameter::Kind::Value &&
-            mapped.kind != sem::EntryParameter::Kind::ReadSpan) {
-            invalid(where,
-                    "a " + what + " takes plain values and ReadSpans, not '" +
-                        sem_.types[parameter.type].name + "'",
-                    {"vertex and fragment functions write only their results"});
+        } else if (mapped.kind != sem::EntryParameter::Kind::Value &&
+                   mapped.kind != sem::EntryParameter::Kind::ReadSpan) {
+            auto allowed = stage == cfg::EntryStage::Fragment
+                               ? "plain values, ReadSpans and gpu.TextureRead"
+                               : "plain values and ReadSpans";
+            invalid(where, "unsupported parameter '" + type.name + "' in a " + what,
+                    {std::string("use ") + allowed});
             continue;
         }
         mapped.argument = static_cast<uint32_t>(hosts.size());

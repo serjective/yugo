@@ -57,7 +57,7 @@ bool Collector::gpu_handle(sem::TypeId type) const {
          {"gpu.ThreadInfo", "gpu.ThreadIndex", "gpu.LocalIndex", "gpu.GridWrite", "gpu.AtomicSpan",
           "gpu.UnsafeGridWrite", "gpu.GridChunks", "gpu.GroupWrite", "gpu.GroupRead",
           "gpu.GroupAtomics", "gpu.UnsafeGroupMemory", "gpu.Kernel", "gpu.GroupInfo",
-          "gpu.GroupKernel", "gpu.DeviceBuffer", "gpu.Device"}) {
+          "gpu.GroupKernel", "gpu.DeviceBuffer", "gpu.Device", "gpu.TextureRead"}) {
         if (definition == sem_.types.named(spelling)) {
             return true;
         }

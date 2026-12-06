@@ -50,6 +50,9 @@ std::vector<Argument> arguments(const mir::Module& module, const mir::Entry& ent
 }
 const char* kind_name(const mir::EntryParameter& parameter) {
     using Kind = mir::EntryParameter::Kind;
+    if (parameter.kind == Kind::TextureRead) {
+        return "texture";
+    }
     if (parameter.kind == Kind::BlockWrite || parameter.kind == Kind::Matrix) {
         return "matrixView";
     }
@@ -247,7 +250,11 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
             field.set("size", argument.size);
             field.set("kind", kind_name(*argument.parameter));
             field.set("type", module.types[argument.type].name);
-            if (argument.parameter->kind != mir::EntryParameter::Kind::Value) {
+            if (argument.parameter->kind == mir::EntryParameter::Kind::TextureRead) {
+                field.set("access", "read");
+                field.set("format", std::string(cfg::texture_format_name(
+                                        module.types.texture_format(argument.type))));
+            } else if (argument.parameter->kind != mir::EntryParameter::Kind::Value) {
                 field.set("access", writes(*argument.parameter) ? "write" : "read");
                 auto span = module.types.span(mir::kernel_span(module.types, *argument.parameter));
                 auto element = *layouts.layout(span.element);
@@ -384,13 +391,16 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
             if (parameter.kind == mir::EntryParameter::Kind::BlockWrite ||
                 parameter.kind == mir::EntryParameter::Kind::Matrix) {
                 type = "YugoMatrixView";
+            } else if (parameter.kind == mir::EntryParameter::Kind::TextureRead) {
+                type = "YugoTexture";
             } else if (parameter.kind != mir::EntryParameter::Kind::Value) {
                 type = "YugoView";
             } else {
                 type = types.type(argument.type);
             }
             std::string element;
-            if (parameter.kind != mir::EntryParameter::Kind::Value) {
+            if (parameter.kind != mir::EntryParameter::Kind::Value &&
+                parameter.kind != mir::EntryParameter::Kind::TextureRead) {
                 auto span = module.types.span(mir::kernel_span(module.types, parameter));
                 auto layout = *layouts.layout(span.element);
                 element = types.type(span.element);
@@ -473,6 +483,13 @@ typedef struct YugoMatrixView {
     YugoView view;
     int64_t columns;
 } YugoMatrixView;
+// MTLTexture.gpuResourceID followed by the level-zero dimensions. Declare the texture
+// for fragment read access with useResource when binding this argument block.
+typedef struct YugoTexture {
+    uint64_t resource;
+    uint32_t width;
+    uint32_t height;
+} YugoTexture;
 typedef struct YugoTrapSlot {
     uint64_t record;
 } YugoTrapSlot;
@@ -506,6 +523,9 @@ typedef struct YugoTrapSiteInfo {
     uint32_t assertion;
 } YugoTrapSiteInfo;
 YUGO_STATIC_ASSERT(sizeof(YugoView) == 16 && sizeof(YugoMatrixView) == 24, "views");
+YUGO_STATIC_ASSERT(sizeof(YugoTexture) == 16 && YUGO_ALIGNOF(YugoTexture) == 8 &&
+                   offsetof(YugoTexture, width) == 8 && offsetof(YugoTexture, height) == 12,
+                   "texture layout");
 YUGO_STATIC_ASSERT(sizeof(YugoTrapSlot) == 8, "trap slot");
 YUGO_STATIC_ASSERT(sizeof(YugoTrapRecord) == 40 && sizeof(YugoDispatch) == 24, "records");
 #endif
