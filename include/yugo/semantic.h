@@ -918,6 +918,11 @@ struct Entry {
     std::vector<EntryParameter> parameters;
     uint32_t group_threads = 0;
     bool generic = false;
+    cfg::EntryStage stage = cfg::EntryStage::Compute;
+    TypeId stage_struct, output;
+    uint32_t position = 0;
+    std::vector<cfg::EntryVarying> varyings;
+    bool discards = false;
 };
 struct Protocol {
     NodeId syntax;

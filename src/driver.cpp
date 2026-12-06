@@ -105,13 +105,13 @@ Options:
   --verify-theorems FILE  Check a Lean or HOL4 (THEORYScript.sml) theorem file (repeatable;
                           --verify-lean-theorems is the same option)
   --emit-mir[=debug]      Write typed MIR (-o file or stdout); debug adds scopes/statements
-  --emit-msl              Write the kernels as Metal Shading Language (-o file or stdout)
+  --emit-msl              Write GPU entries as Metal Shading Language (-o file or stdout)
   --emit-gpu-reflection   Write the GPU entries' binding model as JSON (-o file or stdout)
   --emit-gpu-header       Write it as a C11/C++ header (-o file or stdout; names start with the
                           output's or the input's file name)
   --emit-metallib         Write the GPU entries as a .metallib for host apps (-o x.metallib),
                           with their binding model beside it as JSON (x.json) and a C header (x.h)
-  --gpu-library=auto|source|metallib  Kernels' device code: precompiled with the Metal
+  --gpu-library=auto|source|metallib  GPU entry code: precompiled with the Metal
                           toolchain when installed (auto), embedded source compiled when first
                           dispatched, or precompiled (an error without the toolchain)
   --emit-llvm             Write LLVM IR (-o file or stdout)
@@ -137,7 +137,7 @@ Options:
                           x86_64-macos and riscv64-linux are checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86-64
-  --gpu-target GPU       GPU target for kernels: metal3.1 (alias metal; the default for
+  --gpu-target GPU       GPU target: metal3.1 (alias metal; the default for
                           arm64 macOS), metal3.2, metal4.0, or none; sm_80, sm_86, sm_90
                           and vulkan1.3 are recognized for checking
   --link-libc=on|off       Default: on for macOS, off for Linux

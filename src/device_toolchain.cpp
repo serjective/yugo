@@ -113,7 +113,7 @@ std::optional<std::string> metallib(Compilation& c, const std::string& source,
         if (!result.ok()) {
             c.diagnostics.emit({Severity::Error,
                                 "E0307",
-                                "the Metal toolchain could not compile the kernels",
+                                "the Metal toolchain could not compile the GPU entries",
                                 {},
                                 {},
                                 {result.error, result.err.substr(0, 4000),

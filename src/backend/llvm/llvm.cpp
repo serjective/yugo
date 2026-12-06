@@ -5896,6 +5896,9 @@ class Emitter {
         auto word = [&](uint64_t value) { return builder_.getInt32(static_cast<uint32_t>(value)); };
         std::vector<llvm::Constant*> entries;
         for (const auto& entry : device_->entries) {
+            if (entry.stage != cfg::EntryStage::Compute) {
+                break; // Only the compute prefix is dispatchable through the runtime.
+            }
             std::vector<llvm::Constant*> resources;
             for (const auto& resource : entry.resources) {
                 resources.push_back(llvm::ConstantStruct::get(

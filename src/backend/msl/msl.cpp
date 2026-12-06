@@ -92,11 +92,13 @@ struct YugoState {
     uint3 position;
     bool trapped;
     uint lane, present; // Subgroup lane, and the subgroup's thread count.
+    uint stage;         // The trap record's state: 1 kernel, 2 vertex, 3 fragment.
 };
-// The first trapping thread records its site and position; every trapping thread stops.
-static bool yugo_claim(device YugoTrapRecord* record) {
+// The first trapping thread records its site and position; every trapping thread stops. Only
+// an empty record takes a state, so a later trap of another stage cannot relabel it.
+static bool yugo_claim(device YugoTrapRecord* record, uint stage) {
     uint expected = 0u;
-    while (!atomic_compare_exchange_weak_explicit(&record->state, &expected, 1u,
+    while (!atomic_compare_exchange_weak_explicit(&record->state, &expected, stage,
                                                   memory_order_relaxed, memory_order_relaxed)) {
         if (expected != 0u) {
             return false;
@@ -107,7 +109,7 @@ static bool yugo_claim(device YugoTrapRecord* record) {
 // Unused in a library without trap sites.
 __attribute__((unused)) static void yugo_trap(thread YugoState& state, uint site, uint kind,
                                               ulong left, ulong right) {
-    if (!state.trapped && state.record && yugo_claim(state.record)) {
+    if (!state.trapped && state.record && yugo_claim(state.record, state.stage)) {
         state.record->site = site;
         state.record->x = state.position.x;
         state.record->y = state.position.y;
@@ -382,6 +384,7 @@ class Emitter {
     bool subgroups_ = false;
     bool brain_ = false;
     bool matrices_ = false;
+    std::set<std::string> io_;
 
     struct Cursor {
         const std::vector<Space>* spaces = nullptr;
@@ -2044,9 +2047,9 @@ class Emitter {
         out << "    device YugoTrapRecord* yugo_record = nullptr;\n"
                "    if (yugo_traps) { yugo_record = yugo_slot.record; }\n";
         out << "    YugoState ys{yugo_record, yugo_position, false, yugo_lane, min(yugo_width, "
-               "yugo_threads - yugo_subgroup * yugo_width)};\n";
+               "yugo_threads - yugo_subgroup * yugo_width), 1u};\n";
         out << "    " << thread << " t = {};\n";
-        auto spec = std::span(cfg::thread_info);
+        auto spec = cfg::info_fields(kernel.stage);
         for (size_t f = 0; f < spec.size(); ++f) {
             auto field = "    t.f" + std::to_string(f);
             auto index3 = [&](const char* first, const char* second, bool array) {
@@ -2120,6 +2123,192 @@ class Emitter {
         auto arguments = type(kernel.arguments, cursor, 0);
         return "constant " + arguments + "& args [[buffer(0)]], ";
     }
+    std::pair<std::string, uint64_t> native(mir::TypeId type) {
+        const auto& types = module_.types;
+        if (types[type].kind == TypeKind::Record && types.record(type).simd) {
+            auto lanes = types.array(types.record(type).fields[0].type);
+            return {scalar(lanes.element) + std::to_string(lanes.count), lanes.count};
+        }
+        return {scalar(type), 0};
+    }
+    std::string copy_native(mir::TypeId type, const std::string& yugo, const std::string& metal,
+                            bool to_native) {
+        auto [name, lanes] = native(type);
+        if (!lanes) {
+            return "    " + (to_native ? metal + " = " + yugo : yugo + " = " + metal) + ";\n";
+        }
+        std::string text;
+        for (uint64_t lane = 0; lane < lanes; ++lane) {
+            auto element = yugo + ".f0.e[" + std::to_string(lane) + "]";
+            auto component = metal + "[" + std::to_string(lane) + "]";
+            text += "    " +
+                    (to_native ? component + " = " + element : element + " = " + component) + ";\n";
+        }
+        return text;
+    }
+    std::string stage_io(const mir::Entry& entry) {
+        auto name = "YugoStage" + std::to_string(entry.stage_struct.value);
+        if (!io_.insert(name).second) {
+            return name;
+        }
+        const auto& record = module_.types.record(entry.stage_struct);
+        std::string body = "    float4 position [[position]];\n";
+        for (size_t v = 0; v < entry.varyings.size(); ++v) {
+            const auto& varying = entry.varyings[v];
+            body += "    " + native(record.fields[varying.field].type).first + " l" +
+                    std::to_string(v) + " [[user(yugo" + std::to_string(v) + ")";
+            body += varying.interpolation == cfg::Interpolation::Flat ? ", flat"
+                    : varying.interpolation == cfg::Interpolation::NoPerspective
+                        ? ", center_no_perspective"
+                        : "";
+            body += "]];\n";
+        }
+        types_ += "// " + module_.types[entry.stage_struct].name + " (stage I/O)\nstruct " + name +
+                  " {\n" + body + "};\n";
+        return name;
+    }
+    bool single_color(mir::TypeId output) {
+        const auto& types = module_.types;
+        return types[output].kind != TypeKind::Record || types.record(output).simd;
+    }
+    std::string color_io(const mir::Entry& entry) {
+        auto name = "YugoColor" + std::to_string(entry.output.value);
+        if (!io_.insert(name).second) {
+            return name;
+        }
+        std::string body;
+        if (single_color(entry.output)) {
+            body = "    " + native(entry.output).first + " c0 [[color(0)]];\n";
+        } else {
+            const auto& fields = module_.types.record(entry.output).fields;
+            for (size_t i = 0; i < fields.size(); ++i) {
+                body += "    " + native(fields[i].type).first + " c" + std::to_string(i) +
+                        " [[color(" + std::to_string(i) + ")]];\n";
+            }
+        }
+        types_ += "// " + module_.types[entry.output].name + " (color outputs)\nstruct " + name +
+                  " {\n" + body + "};\n";
+        return name;
+    }
+    std::string emit_graphics_entry(size_t k) {
+        const auto& entry = module_.entries[k];
+        auto index = program_.entries[k];
+        const auto& instance = program_.instances[index];
+        const auto& function = module_.functions[entry.function.value];
+        bool vertex = entry.stage == cfg::EntryStage::Vertex;
+        Cursor none;
+        auto info = type(entry.info, none, 0);
+        auto io = stage_io(entry);
+        auto result = vertex ? io : color_io(entry);
+        std::ostringstream out;
+        out << "// " << entry.name << "\n"
+            << (vertex ? "vertex " : "fragment ") << result << " " << program_.symbols[k] << "(";
+        if (!vertex) {
+            out << io << " yugo_in [[stage_in]], bool yugo_front [[front_facing]], ";
+        }
+        out << arguments(entry)
+            << "constant YugoTrapSlot& yugo_slot [[buffer(1), function_constant(yugo_traps)]]";
+        if (vertex) {
+            out << ", uint yugo_vertex [[vertex_id]], uint yugo_instance [[instance_id]]";
+        }
+        out << ") {\n";
+        out << "    device YugoTrapRecord* yugo_record = nullptr;\n"
+               "    if (yugo_traps) { yugo_record = yugo_slot.record; }\n";
+        if (vertex) {
+            out << "    YugoState ys{yugo_record, uint3(yugo_vertex, yugo_instance, 0), false, 0, "
+                   "1, "
+                   "2u};\n";
+        } else {
+            out << "    uint2 yugo_pixel = uint2(yugo_in.position.xy);\n"
+                   "    YugoState ys{yugo_record, uint3(yugo_pixel, 0), false, 0, 1, 3u};\n";
+        }
+        out << "    " << info << " t = {};\n";
+        auto spec = cfg::info_fields(entry.stage);
+        for (size_t f = 0; f < spec.size(); ++f) {
+            out << "    t.f" << f << " = ";
+            switch (spec[f].value) {
+            case cfg::InfoValue::VertexIndex:
+                out << "yugo_vertex";
+                break;
+            case cfg::InfoValue::InstanceIndex:
+                out << "yugo_instance";
+                break;
+            case cfg::InfoValue::PixelX:
+                out << "yugo_pixel.x";
+                break;
+            case cfg::InfoValue::PixelY:
+                out << "yugo_pixel.y";
+                break;
+            case cfg::InfoValue::FrontFacing:
+                out << "yugo_front";
+                break;
+            default:
+                out << "{}";
+                break;
+            }
+            out << ";\n";
+        }
+        const auto& record = module_.types.record(entry.stage_struct);
+        std::string call = "    auto r = f" + std::to_string(index) + "(ys, t";
+        if (!vertex) {
+            out << "    " << local_type(instance, function, 2) << " v = {};\n";
+            out << copy_native(record.fields[entry.position].type,
+                               "v.f" + std::to_string(entry.position), "yugo_in.position", false);
+            for (size_t v = 0; v < entry.varyings.size(); ++v) {
+                auto field = entry.varyings[v].field;
+                out << copy_native(record.fields[field].type, "v.f" + std::to_string(field),
+                                   "yugo_in.l" + std::to_string(v), false);
+            }
+            call += ", v";
+        }
+        auto rest = resources(entry, instance, function, vertex ? 2 : 3, out);
+        out << call << rest << ");\n";
+        out << "    " << result << " o = {};\n";
+        if (vertex) {
+            out << "    if (ys.trapped) {\n"
+                   "        o.position = float4(as_type<float>(0x7fc00000u));\n"
+                   "        return o;\n"
+                   "    }\n";
+            out << copy_native(record.fields[entry.position].type,
+                               "r.f" + std::to_string(entry.position), "o.position", true);
+            for (size_t v = 0; v < entry.varyings.size(); ++v) {
+                auto field = entry.varyings[v].field;
+                out << copy_native(record.fields[field].type, "r.f" + std::to_string(field),
+                                   "o.l" + std::to_string(v), true);
+            }
+            out << "    return o;\n}\n";
+            return out.str();
+        }
+        out << "    if (ys.trapped) {\n"
+               "        discard_fragment();\n"
+               "        return o;\n"
+               "    }\n";
+        std::string color = "r";
+        if (entry.discards) {
+            // O?: .some's payload is the tuple (O,).
+            const auto& variants = module_.types.enumeration(function.result).variants;
+            size_t some = 0;
+            while (some + 1 < variants.size() && variants[some].name != "some") {
+                ++some;
+            }
+            out << "    if (" << case_text(function.result, "r") << " != " << some << "u) {\n"
+                << "        discard_fragment();\n"
+                << "        return o;\n"
+                << "    }\n";
+            color = "r.payload.v" + std::to_string(some) + ".f0";
+        }
+        if (single_color(entry.output)) {
+            out << copy_native(entry.output, color, "o.c0", true);
+        } else {
+            const auto& fields = module_.types.record(entry.output).fields;
+            for (size_t i = 0; i < fields.size(); ++i) {
+                out << copy_native(fields[i].type, color + ".f" + std::to_string(i),
+                                   "o.c" + std::to_string(i), true);
+            }
+        }
+        out << "    return o;\n}\n";
+        return out.str();
+    }
     std::string resources(const mir::Entry& kernel, const device::Instance& instance,
                           const mir::Function& function, size_t first, std::ostringstream& out) {
         // Views receive the host's WriteSpan: the same {pointer, count}.
@@ -2168,7 +2357,10 @@ class Emitter {
             functions_ += emit_function(i) + "\n";
         }
         for (size_t k = 0; k < module_.entries.size(); ++k) {
-            functions_ += emit_entry(k) + "\n";
+            functions_ +=
+                (module_.entries[k].stage == cfg::EntryStage::Compute ? emit_entry(k)
+                                                                      : emit_graphics_entry(k)) +
+                "\n";
         }
         Output output;
         output.source = std::string(prelude) + (brain_ || matrices_ ? brain_prelude : "") +

@@ -40,6 +40,9 @@ func main() -> Int {
     switch mostar() { case .ok(let value): return value case .err(_): return 1 }
 }
 )";
+std::filesystem::path edirne_shader() {
+    return std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/shaders/triangle.yugo";
+}
 struct Driven {
     int code = 0;
     std::string out, err;
@@ -117,6 +120,71 @@ static YugoTrapRecord scale(float factor, bool traps, id<MTLBuffer> input, id<MT
     memcpy(&trap, record.contents, sizeof trap);
     return trap;
 }
+// The Yugo library supplies both functions. All pipeline and draw state belongs to this app.
+static bool edirne_draw(bool short_view) {
+    MTLTextureDescriptor* d = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO];
+    d.storageMode = MTLStorageModeShared;
+    d.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> target = [device newTextureWithDescriptor:d];
+    MTLRenderPipelineDescriptor* p = [MTLRenderPipelineDescriptor new];
+    p.vertexFunction = entry(nis_Main_edirne_vertex, short_view);
+    p.fragmentFunction = entry(nis_Main_edirne_color, false);
+    p.colorAttachments[0].pixelFormat = d.pixelFormat;
+    NSError* error = nil;
+    id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:p error:&error];
+    if (!pipeline) {
+        fprintf(stderr, "%s\n", error.localizedDescription.UTF8String);
+        return false;
+    }
+    float points[] = {-1, -1, 3, -1, -1, 3};
+    id<MTLBuffer> corners = buffer(sizeof points);
+    memcpy(corners.contents, points, sizeof points);
+    nis_Main_edirne_vertex_arguments v = {view(corners, short_view ? 1 : 3)};
+    nis_Main_edirne_color_arguments f = {2};
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [cmd renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setVertexBytes:&v length:sizeof v atIndex:YUGO_ARGUMENTS_BUFFER];
+    [encoder setFragmentBytes:&f length:sizeof f atIndex:YUGO_ARGUMENTS_BUFFER];
+    [encoder useResource:corners usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+    id<MTLBuffer> record = nil;
+    if (short_view) {
+        record = buffer(sizeof(YugoTrapRecord));
+        YugoTrapSlot slot = {record.gpuAddress};
+        [encoder setVertexBytes:&slot length:sizeof slot atIndex:YUGO_TRAP_BUFFER];
+        [encoder useResource:record usage:MTLResourceUsageRead | MTLResourceUsageWrite
+                      stages:MTLRenderStageVertex];
+    }
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        return false;
+    }
+    if (short_view) {
+        const auto& trap = *static_cast<const YugoTrapRecord*>(record.contents);
+        if (trap.state != 2 || trap.x < 1 || trap.x > 2 || trap.y != 0) {
+            return false;
+        }
+    }
+    uint8_t pixels[4][4][4];
+    [target getBytes:pixels bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0];
+    for (auto& row : pixels) {
+        for (int x = 0; x < 4; ++x) {
+            if (row[x][0] != (!short_view && x < 2 ? 255 : 0) || row[x][1] || row[x][2] || row[x][3] != 255) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 int main(int, char** argv) {
     @autoreleasepool {
         device = MTLCreateSystemDefaultDevice();
@@ -130,6 +198,7 @@ int main(int, char** argv) {
             fprintf(stderr, "%s\n", error.localizedDescription.UTF8String);
             return 2;
         }
+        if (!edirne_draw(false) || !edirne_draw(true)) { return 3; }
         // The kernel.
         id<MTLBuffer> input = buffer(400), output = buffer(400);
         for (int i = 0; i < 100; ++i) {
@@ -161,6 +230,113 @@ int main(int, char** argv) {
 }
 )";
 #endif
+}
+
+TEST_CASE("standalone Metal shaders export stage interfaces and their binding layouts",
+          "[gpu-export][shaders]") {
+    auto path = edirne_shader().string();
+    auto reflected = drive({"--emit-gpu-reflection", path});
+    INFO(reflected.err);
+    REQUIRE(reflected.code == 0);
+    auto parsed = json::parse(reflected.out);
+    REQUIRE(parsed.value);
+    const auto& entries = parsed.value->find("entries")->items();
+    REQUIRE(entries.size() == 2);
+    const auto& vertex = entries[0];
+    const auto& fragment = entries[1];
+    CHECK(vertex.string_field("stage") == "vertex");
+    CHECK(fragment.string_field("stage") == "fragment");
+    CHECK(vertex.find("symbols")->string_field("metal") == "yugo_vertex_Main_edirne_vertex");
+    const auto& io = *vertex.find("stageStruct");
+    CHECK(io.string_field("position") == "clip");
+    CHECK(io.dump() == fragment.find("stageStruct")->dump());
+    const auto& varyings = io.find("varyings")->items();
+    REQUIRE(varyings.size() == 2);
+    CHECK(varyings[0].string_field("interpolation") == "noPerspective");
+    CHECK(varyings[1].string_field("interpolation") == "flat");
+    CHECK(varyings[1].integer_field("location") == 1);
+    const auto& corners = vertex.find("arguments")->find("fields")->items().at(0);
+    CHECK(corners.string_field("name") == "corners");
+    CHECK(corners.string_field("access") == "read");
+    CHECK(corners.integer_field("elementSize") == 8);
+    const auto& width = fragment.find("arguments")->find("fields")->items().at(0);
+    CHECK(width.string_field("name") == "width");
+    CHECK(width.integer_field("size") == 4);
+    CHECK(fragment.bool_field("discards") == true);
+    CHECK(fragment.find("outputs")->items().at(0).integer_field("components") == 4);
+    CHECK_FALSE(fragment.find("groupCapacity"));
+
+    auto msl = drive({"--emit-msl", path});
+    INFO(msl.err);
+    REQUIRE(msl.code == 0);
+    for (auto attribute : {"[[vertex_id]]", "[[stage_in]]", "[[position]]", "[[color(0)]]",
+                           "center_no_perspective", "discard_fragment()"}) {
+        CHECK(msl.out.find(attribute) != std::string::npos);
+    }
+}
+
+TEST_CASE("specialized kernels keep their dispatch index beside exported shaders",
+          "[gpu-export][shaders]") {
+    TempDirectory directory;
+    auto file = directory.path() / "varna.yugo";
+    std::string error;
+    REQUIRE(write_file(file, R"(import gpu
+@kernel
+func varna<T: BitwiseCopyable>(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<T>, _ value: T) {
+    out.write(t.global_index, value)
+}
+func sarajevo() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var out = device.buffer<u32>(count: 1)?
+    device.run(varna<u32>, grid: (1, 1, 1), group: (1, 1, 1), (out.write(), u32(67)))?
+    return .ok(Int(out.read()[0]))
+}
+func main() -> Int {
+    switch sarajevo() { case .ok(let n): return n case .err(_): return 1 }
+}
+)",
+                       error));
+    auto program = drive({"--interpret", edirne_shader().string(), file.string()});
+    INFO(program.err);
+    REQUIRE(program.code == 67);
+    auto reflected = drive({"--emit-gpu-reflection", edirne_shader().string(), file.string()});
+    INFO(reflected.err);
+    REQUIRE(reflected.code == 0);
+    auto parsed = json::parse(reflected.out);
+    REQUIRE(parsed.value);
+    const auto& entries = parsed.value->find("entries")->items();
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[0].string_field("stage") == "kernel");
+    CHECK(entries[1].string_field("stage") == "vertex");
+    CHECK(entries[2].string_field("stage") == "fragment");
+}
+
+TEST_CASE("fragment color outputs follow the selected GPU profile", "[gpu-export][shaders]") {
+    TempDirectory directory;
+    auto file = directory.path() / "drina.yugo";
+    std::string error;
+    REQUIRE(write_file(file, R"(import gpu
+import simd
+struct Vardar { @position var clip: simd.Vector<f32, 4> }
+struct Drina { var a: f32
+    var b: f32
+    var c: f32
+    var d: f32
+    var e: f32 }
+@fragment func prizren(_ t: gpu.FragmentInfo, _ v: Vardar) -> Drina {
+    return Drina(a: v.clip[0], b: v.clip[1], c: v.clip[2], d: v.clip[3], e: f32(t.x))
+}
+)",
+                       error));
+    auto metal = drive({"--emit-msl", file.string()});
+    INFO(metal.err);
+    REQUIRE(metal.code == 0);
+    CHECK(metal.out.find("[[color(4)]]") != std::string::npos);
+    std::ostringstream out, err;
+    const std::vector<std::string> arguments{"--check", "--gpu-target=vulkan1.3", file.string()};
+    CHECK(run_driver(arguments, out, err) != 0);
+    CHECK(err.str().find("E0604") != std::string::npos);
+    CHECK(err.str().find("limit is 4") != std::string::npos);
 }
 
 TEST_CASE("exported reflection describes the compute kernel binding model",
@@ -289,7 +465,7 @@ func main() {}
 }
 
 #if defined(YUGO_HAS_LLVM) && defined(__APPLE__)
-TEST_CASE("an ObjC++ app binds an exported library and computes the simulator's bits",
+TEST_CASE("an ObjC++ app draws and dispatches from one exported Metal library",
           "[gpu][metal][export][gpu-export]") {
     auto probe = run_process({"/usr/bin/xcrun", "-sdk", "macosx", "metal", "--version"}, 60);
     if (!probe.ok()) {
@@ -306,7 +482,8 @@ TEST_CASE("an ObjC++ app binds an exported library and computes the simulator's 
     auto library = directory.path() / "nis.metallib";
     std::string error;
     REQUIRE(write_file(file, source, error));
-    auto driven = drive({"--emit-metallib", file.string(), "-o", library.string()});
+    auto driven =
+        drive({"--emit-metallib", edirne_shader().string(), file.string(), "-o", library.string()});
     INFO(driven.err);
     REQUIRE(driven.code == 0);
     REQUIRE(std::filesystem::exists(directory.path() / "nis.h"));

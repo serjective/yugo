@@ -188,6 +188,8 @@ struct DeviceCapabilities {
     uint32_t max_group_memory = 32768;
     uint32_t pointer_bits = 64;
     MatrixCapabilities matrix;
+    uint32_t max_color_attachments = 0;
+    uint32_t max_varying_components = 0; // Zero for compute-only profiles.
     bool operator==(const DeviceCapabilities&) const = default;
 };
 struct DeviceTarget {

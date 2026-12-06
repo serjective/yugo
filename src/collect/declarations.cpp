@@ -304,16 +304,27 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
             continue;
         }
         if (naked_conflict.empty() &&
-            (spelling == "kernel" || spelling == "test" || spelling == "trace" ||
-             spelling == "default_handler" || spelling == "extern")) {
+            (spelling == "kernel" || spelling == "vertex" || spelling == "fragment" ||
+             spelling == "test" || spelling == "trace" || spelling == "default_handler" ||
+             spelling == "extern")) {
             naked_conflict = "@" + spelling;
         }
         if (features_conflict.empty() &&
-            (spelling == "kernel" || spelling == "test" || spelling == "default_handler" ||
-             spelling == "extern" || spelling == "export")) {
+            (spelling == "kernel" || spelling == "vertex" || spelling == "fragment" ||
+             spelling == "test" || spelling == "default_handler" || spelling == "extern" ||
+             spelling == "export")) {
             features_conflict = "@" + spelling;
         }
-        if (spelling == "kernel") {
+        if (spelling == "kernel" || spelling == "vertex" || spelling == "fragment") {
+            if (owner && spelling != "kernel") {
+                c_.diagnostics.emit({Severity::Error,
+                                     "E0611",
+                                     "a " + spelling + " function must be a free function",
+                                     node(attribute).span,
+                                     {},
+                                     {"move the shader to module scope"},
+                                     {}});
+            }
             function.gpu_entry = true;
             continue;
         }

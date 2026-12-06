@@ -19,6 +19,7 @@ struct Argument {
 std::vector<Argument> arguments(const mir::Module& module, const mir::Entry& entry,
                                 mir::LayoutTable& layouts) {
     const auto& function = module.functions[entry.function.value];
+    size_t fixed = entry.stage == cfg::EntryStage::Fragment ? 2 : 1;
     size_t hosts = 0;
     for (const auto& parameter : entry.parameters) {
         hosts += parameter.argument != mir::EntryParameter::none;
@@ -35,7 +36,7 @@ std::vector<Argument> arguments(const mir::Module& module, const mir::Entry& ent
         argument.offset =
             hosts == 1 ? 0 : layouts.field_offsets(entry.arguments).at(parameter.argument);
         argument.size = layouts.layout(parameter.host)->size;
-        auto local = i + 2;
+        auto local = fixed + i + 1;
         argument.name = local < function.locals.size() ? function.locals[local].name : "";
         if (argument.name.empty() || argument.name == "_") {
             argument.name = "argument" + std::to_string(parameter.argument);
@@ -56,6 +57,16 @@ const char* kind_name(const mir::EntryParameter& parameter) {
 }
 bool writes(const mir::EntryParameter& parameter) {
     return parameter.view();
+}
+const char* interpolation_name(cfg::Interpolation interpolation) {
+    switch (interpolation) {
+    case cfg::Interpolation::Flat:
+        return "flat";
+    case cfg::Interpolation::NoPerspective:
+        return "noPerspective";
+    default:
+        return "perspective";
+    }
 }
 std::string identifier(std::string_view name) {
     std::string out;
@@ -224,7 +235,7 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         const auto& reflected = artifacts.entries.at(k);
         auto entry = json::Value::object();
         entry.set("name", source.name);
-        entry.set("stage", "kernel");
+        entry.set("stage", std::string(cfg::entry_stage_name(source.stage)));
         auto symbols = json::Value::object();
         symbols.set("metal", reflected.symbol);
         entry.set("symbols", std::move(symbols));
@@ -252,10 +263,39 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         args.set("alignment", reflected.argument_alignment);
         args.set("fields", std::move(fields));
         entry.set("arguments", std::move(args));
-        entry.set("groupCapacity", reflected.group_capacity);
-        entry.set("fullSubgroups", reflected.full_subgroups);
-        if (source.group_threads) {
-            entry.set("groupThreads", source.group_threads);
+        if (source.stage == cfg::EntryStage::Compute) {
+            entry.set("groupCapacity", reflected.group_capacity);
+            entry.set("fullSubgroups", reflected.full_subgroups);
+            if (source.group_threads) {
+                entry.set("groupThreads", source.group_threads);
+            }
+        } else {
+            const auto& record = module.types.record(source.stage_struct);
+            auto stage = json::Value::object();
+            stage.set("type", module.types[source.stage_struct].name);
+            stage.set("position", record.fields[source.position].name);
+            auto varyings = json::Value::array();
+            for (size_t v = 0; v < source.varyings.size(); ++v) {
+                const auto& field = record.fields[source.varyings[v].field];
+                auto varying = json::Value::object();
+                varying.set("location", v);
+                varying.set("name", field.name);
+                varying.set("type", module.types[field.type].name);
+                varying.set("interpolation", interpolation_name(source.varyings[v].interpolation));
+                varyings.push(std::move(varying));
+            }
+            stage.set("varyings", std::move(varyings));
+            entry.set("stageStruct", std::move(stage));
+            if (source.stage == cfg::EntryStage::Fragment) {
+                auto outputs = json::Value::array();
+                for (auto components : reflected.outputs) {
+                    auto output = json::Value::object();
+                    output.set("components", components);
+                    outputs.push(std::move(output));
+                }
+                entry.set("outputs", std::move(outputs));
+                entry.set("discards", source.discards);
+            }
         }
         entries.push(std::move(entry));
     }
@@ -305,12 +345,16 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
         const auto& reflected = artifacts.entries.at(k);
         auto base = p + "_" + identifier(source.name);
         names << "    " << base << " = " << k << ",\n";
-        table << "    {" << c_string(reflected.symbol) << ", YUGO_STAGE_COMPUTE, "
-              << reflected.argument_size << ", " << reflected.argument_alignment << ", 0, "
-              << reflected.group_capacity << ", " << (reflected.full_subgroups ? 1 : 0) << "},\n";
+        table << "    {" << c_string(reflected.symbol) << ", " << int(source.stage) << ", "
+              << reflected.argument_size << ", " << reflected.argument_alignment << ", "
+              << reflected.outputs.size() << ", " << reflected.group_capacity << ", "
+              << (reflected.full_subgroups ? 1 : 0) << "},\n";
         auto fields = arguments(module, source, layouts);
-        entries << "// " << source.name << ": kernel, Metal function " << c_string(reflected.symbol)
-                << ".\n";
+        entries << "// " << source.name << ": a "
+                << (source.stage == cfg::EntryStage::Compute
+                        ? std::string("kernel")
+                        : std::string(cfg::entry_stage_name(source.stage)) + " function")
+                << ", Metal function " << c_string(reflected.symbol) << ".\n";
         if (source.group_threads) {
             entries << "// A group program: dispatch groups of exactly " << source.group_threads
                     << " threads.\n#define " << base << "_GROUP_THREADS " << source.group_threads
@@ -417,7 +461,7 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
 // its thread. Kernels read their grid from a YugoDispatch at buffer 2.
 enum { YUGO_ARGUMENTS_BUFFER = 0, YUGO_TRAP_BUFFER = 1, YUGO_DISPATCH_BUFFER = 2 };
 enum { YUGO_TRAPS_CONSTANT = 0 };
-enum { YUGO_STAGE_COMPUTE = 0 };
+enum { YUGO_STAGE_COMPUTE = 0, YUGO_STAGE_VERTEX = 1, YUGO_STAGE_FRAGMENT = 2 };
 // A buffer view: the GPU address of its first element (MTLBuffer.gpuAddress plus the offset)
 // and its element count. Views' buffers need useResource.
 typedef struct YugoView {
@@ -432,9 +476,9 @@ typedef struct YugoMatrixView {
 typedef struct YugoTrapSlot {
     uint64_t record;
 } YugoTrapSlot;
-// The first trapping thread writes the record. State is 0 for no trap or 1 for a trap at
-// (x, y, z). Site indexes the library's trap sites. Kind is 0xffffffff for a plain trap or
-// the assertion's operand kind:
+// The first trapping invocation writes the record. state: 0 none, 1 a kernel thread at
+// (x, y, z), 2 a vertex (x vertex, y instance), 3 a fragment at pixel (x, y). site indexes
+// the library's trap sites; kind is 0xffffffff for a trap, else an assertion's operand kind
 // (0 signed, 1 unsigned, 2 Bool, 3 Char, 4 binary64, 5 binary32, 6 binary16, 7 bfloat16) with
 // its operands' bits in left and right.
 typedef struct YugoTrapRecord {
@@ -446,9 +490,9 @@ typedef struct YugoDispatch {
     uint32_t grid[3];
     uint32_t group[3];
 } YugoDispatch;
-// A kernel's Metal function, argument size and alignment, largest group (0: the device's),
-// and whether groups must contain whole 32-lane subgroups and divide the grid.
-// Stage is YUGO_STAGE_COMPUTE. Outputs is zero and kept for the v1 layout.
+// An entry: its Metal function, stage, argument struct size and alignment, color outputs
+// (fragment functions), and for kernels the largest group (0: the device's) and whether
+// groups must be whole 32-lane subgroups dividing the grid.
 typedef struct YugoEntryInfo {
     const char* symbol;
     uint32_t stage, argument_size, argument_alignment, outputs, group_capacity, full_subgroups;

@@ -66,7 +66,10 @@ class Layer {
                 {reach_[at].call, "called from " + module_.functions[reach_[at].parent].name});
         }
         const auto& kernel = module_.entries[reach_[function].kernel];
-        labels.push_back({kernel.span, "reached from kernel " + kernel.name});
+        auto from = kernel.stage == cfg::EntryStage::Compute
+                        ? std::string("kernel ")
+                        : std::string(cfg::entry_stage_name(kernel.stage)) + " function ";
+        labels.push_back({kernel.span, "reached from " + from + kernel.name});
         diagnostics_.emit({Severity::Error,
                            std::move(code),
                            std::move(message),
@@ -134,6 +137,9 @@ class Layer {
                 order_.push_back(function);
             }
         }
+        // The MIR table puts compute entries first. This LIFO traversal therefore
+        // reaches every shader helper from a graphics root before processing kernels.
+        // A helper shared with compute must obey the graphics-stage restrictions.
         while (!work.empty()) {
             auto function = work.back();
             work.pop_back();
@@ -590,6 +596,7 @@ class Layer {
     void profile(uint32_t index) {
         const auto& function = module_.functions[index];
         auto target_name = target_ ? target_->name : std::string("the GPU");
+        const auto stage = module_.entries[reach_[index].kernel].stage;
         if (function.coroutine) {
             report("E0603", "async functions and generators cannot run on the GPU", function.span,
                    index);
@@ -659,6 +666,20 @@ class Layer {
                     report("E0603", "guaranteed tail calls ('become') cannot run on the GPU",
                            in.span, index);
                     continue;
+                }
+                if (stage != cfg::EntryStage::Compute && in.op == mir::Op::Raw) {
+                    const char* operation = in.raw == cfg::RawOp::GpuBarrier ? "barriers"
+                                            : cfg::raw_matrix(in.raw)        ? "subgroup matrices"
+                                            : cfg::raw_subgroup(in.raw)      ? "subgroup operations"
+                                            : cfg::raw_gpu_atomic(in.raw)    ? "atomics"
+                                                                             : nullptr;
+                    if (operation) {
+                        report("E0603",
+                               std::string(operation) + " are not available in " +
+                                   std::string(cfg::entry_stage_name(stage)) + " functions",
+                               in.span, index);
+                        continue;
+                    }
                 }
                 if (in.op == mir::Op::Raw && !raw_allowed(in.raw)) {
                     report("E0603",
@@ -1398,10 +1419,55 @@ class Layer {
         : module_(module), diagnostics_(diagnostics),
           target_(module.devices.empty() ? nullptr : &module.devices.front()),
           backend_(target_ ? device_backend(*target_) : nullptr), leaves_(module.types, false) {}
+    void check_graphics_limits(const mir::Entry& entry) {
+        const auto& caps = target_ ? target_->capabilities : reference_device_capabilities();
+        auto target_name = target_ ? target_->name : std::string("the GPU");
+        auto stage = std::string(cfg::entry_stage_name(entry.stage));
+        auto fail = [&](std::string message, std::vector<std::string> notes = {}) {
+            report("E0604", std::move(message), entry.span, entry.function.value, std::move(notes));
+        };
+        if (!caps.max_varying_components) {
+            fail(stage + " functions are not available on " + target_name,
+                 {"use metal3.1 to compile the shader, or vulkan1.3 for checking"});
+            return;
+        }
+        const auto& types = module_.types;
+        auto lanes = [&](mir::TypeId type) -> uint64_t {
+            if (types[type].kind == mir::TypeKind::Record && types.record(type).simd) {
+                return types.array(types.record(type).fields[0].type).count;
+            }
+            return 1;
+        };
+        uint64_t components = 0;
+        for (const auto& varying : entry.varyings) {
+            components += lanes(types.record(entry.stage_struct).fields[varying.field].type);
+        }
+        if (components > caps.max_varying_components) {
+            fail(types[entry.stage_struct].name + " has " + std::to_string(components) +
+                 " varying components; " + target_name + " interpolates at most " +
+                 std::to_string(caps.max_varying_components));
+        }
+        if (entry.stage == cfg::EntryStage::Fragment) {
+            bool single = types[entry.output].kind != mir::TypeKind::Record ||
+                          types.record(entry.output).simd;
+            uint64_t targets = single ? 1 : types.record(entry.output).fields.size();
+            auto limit = caps.max_color_attachments;
+            if (targets > limit) {
+                fail(types[entry.output].name + " writes " + std::to_string(targets) +
+                     " color attachments (the " + target_name + " limit is " +
+                     std::to_string(limit) + ")");
+            }
+        }
+    }
     std::unique_ptr<Program> run() {
         partition();
         for (auto function : order_) {
             profile(function);
+        }
+        for (const auto& entry : module_.entries) {
+            if (entry.stage != cfg::EntryStage::Compute) {
+                check_graphics_limits(entry);
+            }
         }
         if (failed_) {
             return nullptr;
@@ -1411,19 +1477,20 @@ class Layer {
             std::vector<Space> spaces;
             const auto& function = module_.functions[kernel.function.value];
             uint64_t group_bytes = 0;
+            size_t fixed = kernel.stage == cfg::EntryStage::Fragment ? 2 : 1;
             for (size_t p = 1; p <= function.parameters.size(); ++p) {
                 auto count = leaves_.count(function.locals[p].type, 0);
-                bool group = p > 1 && kernel.parameters[p - 2].group();
+                bool group = p > fixed && kernel.parameters[p - fixed - 1].group();
                 spaces.insert(spaces.end(), count, group ? Space::Group : Space::Device);
                 if (group) {
                     auto field = module_.types.record(function.locals[p].type).fields[0].type;
                     auto layout = layouts.layout(module_.types.pointer(field).element).value();
                     auto stride = (layout.size + layout.alignment - 1) / layout.alignment *
                                   layout.alignment;
-                    auto bytes =
-                        kernel.parameters[p - 2].count > UINT64_MAX / std::max<uint64_t>(stride, 1)
-                            ? UINT64_MAX
-                            : stride * kernel.parameters[p - 2].count;
+                    auto bytes = kernel.parameters[p - fixed - 1].count >
+                                         UINT64_MAX / std::max<uint64_t>(stride, 1)
+                                     ? UINT64_MAX
+                                     : stride * kernel.parameters[p - fixed - 1].count;
                     group_bytes = (group_bytes + 15) / 16 * 16;
                     group_bytes = bytes > UINT64_MAX - group_bytes ? UINT64_MAX : group_bytes + bytes;
                 }
@@ -1462,7 +1529,7 @@ std::vector<std::string> entry_symbols(const mir::Module& module) {
     std::unordered_set<std::string> taken;
     for (size_t k = 0; k < module.entries.size(); ++k) {
         const auto& entry = module.entries[k];
-        std::string symbol = "yugo_kernel_";
+        auto symbol = "yugo_" + std::string(cfg::entry_stage_name(entry.stage)) + "_";
         for (char c : entry.name) {
             bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
             symbol += plain ? c : '_';

@@ -2,8 +2,20 @@
 #define YUGO_CFG_ENTRY_H
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace yugo::cfg {
+enum class EntryStage : uint8_t { Compute, Vertex, Fragment };
+constexpr std::string_view entry_stage_name(EntryStage stage) {
+    switch (stage) {
+    case EntryStage::Vertex:
+        return "vertex";
+    case EntryStage::Fragment:
+        return "fragment";
+    default:
+        return "kernel";
+    }
+}
 enum class InfoValue : uint8_t {
     Position,
     LocalPosition,
@@ -16,8 +28,13 @@ enum class InfoValue : uint8_t {
     SubgroupIndex,
     SubgroupSize,
     GroupIndex,
+    VertexIndex, // The vertex: first vertex of the draw + i.
+    InstanceIndex,
+    PixelX, // The fragment's pixel column and row (window coordinates, row 0 at the top).
+    PixelY,
+    FrontFacing, // Whether its triangle faces the viewer (counter-clockwise in NDC).
 };
-enum class InfoShape : uint8_t { Index3, Sealed, SealedCount, U32 };
+enum class InfoShape : uint8_t { Index3, Sealed, SealedCount, U32, Bool };
 struct InfoField {
     InfoValue value;
     InfoShape shape;
@@ -30,9 +47,35 @@ inline constexpr InfoField thread_info[] = {
     {InfoValue::SubgroupIndex, InfoShape::U32},      {InfoValue::SubgroupSize, InfoShape::U32},
     {InfoValue::GroupIndex, InfoShape::Sealed},
 };
+inline constexpr InfoField vertex_info[] = {
+    {InfoValue::VertexIndex, InfoShape::U32},
+    {InfoValue::InstanceIndex, InfoShape::U32},
+};
+inline constexpr InfoField fragment_info[] = {
+    {InfoValue::PixelX, InfoShape::U32},
+    {InfoValue::PixelY, InfoShape::U32},
+    {InfoValue::FrontFacing, InfoShape::Bool},
+};
+constexpr std::span<const InfoField> info_fields(EntryStage stage) {
+    switch (stage) {
+    case EntryStage::Compute:
+        return thread_info;
+    case EntryStage::Vertex:
+        return vertex_info;
+    case EntryStage::Fragment:
+        return fragment_info;
+    }
+    return {};
+}
+enum class Interpolation : uint8_t { Perspective, NoPerspective, Flat };
+struct EntryVarying {
+    uint32_t field = 0;
+    Interpolation interpolation = Interpolation::Perspective;
+    bool operator==(const EntryVarying&) const = default;
+};
 template <class TypeId, class FieldsOf>
-bool thread_info_contract(TypeId type, TypeId u32, FieldsOf fields_of) {
-    auto spec = std::span(thread_info);
+bool info_contract(EntryStage stage, TypeId type, TypeId u32, TypeId boolean, FieldsOf fields_of) {
+    auto spec = info_fields(stage);
     auto fields = fields_of(type);
     if (!fields || fields->size() != spec.size()) {
         return false;
@@ -65,9 +108,18 @@ bool thread_info_contract(TypeId type, TypeId u32, FieldsOf fields_of) {
                 return false;
             }
             break;
+        case InfoShape::Bool:
+            if (field != boolean) {
+                return false;
+            }
+            break;
         }
     }
     return true;
+}
+template <class TypeId, class FieldsOf>
+bool thread_info_contract(TypeId type, TypeId u32, FieldsOf fields_of) {
+    return info_contract(EntryStage::Compute, type, u32, TypeId{}, fields_of);
 }
 }
 #endif

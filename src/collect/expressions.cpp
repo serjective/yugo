@@ -1165,6 +1165,15 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
                              {}});
     }
     if (sem_.functions[target.value].gpu_entry) {
+        std::string stage;
+        if (auto syntax = sem_.functions[target.value].syntax) {
+            for (auto attribute : c_.ast.children(node(syntax).attributes)) {
+                auto spelling = name(node(attribute).name);
+                if (spelling == "vertex" || spelling == "fragment") {
+                    stage = std::string(spelling);
+                }
+            }
+        }
         auto callee = name(sem_.functions[target.value].name);
         bool group = std::any_of(sem_.entries.begin(), sem_.entries.end(), [&](const auto& entry) {
             return entry.function == target && entry.group_threads;
@@ -1172,11 +1181,15 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
         c_.diagnostics.emit(
             {Severity::Error,
              "E0602",
-             "a kernel runs only through a GPU dispatch",
+             stage.empty() ? "a kernel runs only through a GPU dispatch"
+                           : "a " + stage + " function runs only in a draw",
              node(id).span,
-             {{sem_.functions[target.value].span, "kernel declared here"}},
-             {group ? "dispatch it: device.run_groups(" + callee + ", groups: ..., arguments)"
-                    : "dispatch it: device.run(" + callee + ", grid: ..., group: ..., arguments)"},
+             {{sem_.functions[target.value].span,
+               (stage.empty() ? "kernel" : stage + " function") + " declared here"}},
+             {!stage.empty() ? "select its exported Metal symbol in the host application"
+              : group
+                  ? "dispatch it: device.run_groups(" + callee + ", groups: ..., arguments)"
+                  : "dispatch it: device.run(" + callee + ", grid: ..., group: ..., arguments)"},
              {}});
     }
     if (sem_.functions[target.value].type_function && !constant_context_ &&

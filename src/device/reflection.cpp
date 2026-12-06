@@ -9,6 +9,7 @@ std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& progr
         const auto& source = module.entries[k];
         DeviceEntry entry;
         entry.symbol = program.symbols.at(k);
+        entry.stage = source.stage;
         auto layout = layouts.layout(source.arguments).value();
         entry.argument_size = static_cast<uint32_t>(layout.size);
         entry.argument_alignment = static_cast<uint32_t>(layout.alignment);
@@ -31,8 +32,26 @@ std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& progr
             entry.resources.push_back(
                 {static_cast<uint32_t>(offset), static_cast<uint32_t>(stride), parameter.view()});
         }
-        entry.group_capacity = mir::group_capacity(source);
-        entry.full_subgroups = mir::requires_full_subgroups(module, k);
+        if (source.stage == cfg::EntryStage::Compute) {
+            entry.group_capacity = mir::group_capacity(source);
+            entry.full_subgroups = mir::requires_full_subgroups(module, k);
+        } else if (source.stage == cfg::EntryStage::Fragment) {
+            const auto& types = module.types;
+            auto components = [&](mir::TypeId type) -> uint32_t {
+                return types[type].kind == mir::TypeKind::Record
+                           ? static_cast<uint32_t>(
+                                 types.array(types.record(type).fields[0].type).count)
+                           : 1;
+            };
+            if (types[source.output].kind != mir::TypeKind::Record ||
+                types.record(source.output).simd) {
+                entry.outputs.push_back(components(source.output));
+            } else {
+                for (const auto& field : types.record(source.output).fields) {
+                    entry.outputs.push_back(components(field.type));
+                }
+            }
+        }
         entries.push_back(std::move(entry));
     }
     return entries;

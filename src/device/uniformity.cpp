@@ -1240,7 +1240,9 @@ class Uniformity {
         }
         for (uint32_t k = 0; k < module_.entries.size(); ++k) {
             auto instance = program_.entries[k];
-            if (!reaches_[instance].barrier && !reaches_[instance].subgroup) {
+            // Graphics stages reach no collectives (E0603), so they need no uniformity.
+            if (module_.entries[k].stage != cfg::EntryStage::Compute ||
+                (!reaches_[instance].barrier && !reaches_[instance].subgroup)) {
                 continue;
             }
             kernel_ = k;

@@ -26,6 +26,8 @@ struct DeviceEntry {
     std::vector<DeviceResource> resources;
     uint64_t group_capacity = 0;
     bool full_subgroups = false;
+    cfg::EntryStage stage = cfg::EntryStage::Compute;
+    std::vector<uint32_t> outputs; // Component count of each fragment color.
 };
 struct DeviceArtifacts {
     DeviceApi api = DeviceApi::Metal;

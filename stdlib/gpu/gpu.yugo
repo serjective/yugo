@@ -57,6 +57,17 @@ public struct ThreadInfo {
     public let subgroup_size: u32
     public let group_index: GroupIndex
 }
+
+// Vertices may be shaded more than once, so vertex functions must only return values.
+public struct VertexInfo {
+    public let vertex_index: u32
+    public let instance_index: u32
+}
+public struct FragmentInfo {
+    public let x: u32
+    public let y: u32
+    public let front_facing: Bool
+}
 public struct GroupInfo {
     let position: Index3
     let local_position: Index3

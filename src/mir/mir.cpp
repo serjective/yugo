@@ -449,6 +449,80 @@ class Verifier {
             }
         }
     }
+    uint64_t stage_components(TypeId type, TypeId element) const {
+        const auto& types = module_.types;
+        if (type == element) {
+            return 1;
+        }
+        if (!types.valid(type) || types[type].kind != TypeKind::Record) {
+            return 0;
+        }
+        const auto& record = types.record(type);
+        if (!record.simd || record.fields.size() != 1) {
+            return 0;
+        }
+        auto storage = record.fields.front().type;
+        if (!types.valid(storage) || types[storage].kind != TypeKind::Array) {
+            return 0;
+        }
+        const auto& array = types.array(storage);
+        return array.element == element && array.count >= 2 && array.count <= 4 ? array.count : 0;
+    }
+    bool stage_contract(const Entry& entry) {
+        const auto& types = module_.types;
+        if (!types.valid(entry.stage_struct) ||
+            types[entry.stage_struct].kind != TypeKind::Record) {
+            return false;
+        }
+        const auto& record = types.record(entry.stage_struct);
+        if (record.simd || record.scoped || record.noncopyable || record.union_layout ||
+            record.destructor || entry.position >= record.fields.size() ||
+            stage_components(record.fields[entry.position].type, builtin(Builtin::F32)) != 4 ||
+            entry.varyings.size() + 1 != record.fields.size()) {
+            return false;
+        }
+        int64_t previous = -1;
+        for (const auto& varying : entry.varyings) {
+            if (varying.field >= record.fields.size() || varying.field == entry.position ||
+                int64_t(varying.field) <= previous ||
+                varying.interpolation > cfg::Interpolation::Flat) {
+                return false;
+            }
+            previous = varying.field;
+            auto type = record.fields[varying.field].type;
+            bool floating = stage_components(type, builtin(Builtin::F32)) != 0;
+            bool integer = stage_components(type, builtin(Builtin::I32)) ||
+                           stage_components(type, builtin(Builtin::U32));
+            if (!(floating || integer) ||
+                (integer && varying.interpolation != cfg::Interpolation::Flat)) {
+                return false;
+            }
+        }
+        if (entry.stage == cfg::EntryStage::Vertex) {
+            return !entry.output && !entry.discards;
+        }
+        auto color = [&](TypeId type) {
+            return stage_components(type, builtin(Builtin::F32)) != 0;
+        };
+        if (color(entry.output)) {
+            return true;
+        }
+        if (!types.valid(entry.output) || types[entry.output].kind != TypeKind::Record ||
+            types.record(entry.output).fields.empty()) {
+            return false;
+        }
+        const auto& output = types.record(entry.output);
+        if (output.simd || output.scoped || output.noncopyable || output.union_layout ||
+            output.destructor) {
+            return false;
+        }
+        for (const auto& field : output.fields) {
+            if (!color(field.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
     bool kernels() {
         auto u32 = builtin(Builtin::U32);
         auto record_fields = [&](TypeId type) -> const std::vector<Field>* {
@@ -466,6 +540,7 @@ class Verifier {
             reject({}, "kernel-flagged functions differ from the kernel table");
             return false;
         }
+        bool saw_shader = false;
         for (const auto& kernel : module_.entries) {
             auto fail = [&](std::string message) {
                 reject(kernel.span, "kernel " + kernel.name + ": " + message);
@@ -480,18 +555,53 @@ class Verifier {
                 initialization_function(kernel.function)) {
                 return fail("a GPU entry point is a defined function that is not a host entry");
             }
-            if (function.result != builtin(Builtin::Void)) {
-                return fail("a kernel must return Void");
+            bool graphics = kernel.stage != cfg::EntryStage::Compute;
+            if (!graphics && (kernel.stage_struct || kernel.output || kernel.position ||
+                              kernel.discards || !kernel.varyings.empty())) {
+                return fail("a compute kernel cannot carry a shader interface");
             }
-            if (function.parameters.size() != kernel.parameters.size() + 1) {
+            if (kernel.stage > cfg::EntryStage::Fragment || (!graphics && saw_shader)) {
+                return fail("invalid stage or compute entry outside the kernel prefix");
+            }
+            saw_shader |= graphics;
+            size_t fixed = kernel.stage == cfg::EntryStage::Fragment ? 2 : 1;
+            auto discarded = [&](TypeId type) -> TypeId {
+                if (!module_.types.valid(type) || module_.types[type].kind != TypeKind::Enum ||
+                    module_.types.enumeration(type).family != EnumFamily::Optional ||
+                    module_.types.enumeration(type).variants.size() != 2) {
+                    return {};
+                }
+                auto payload = record_fields(module_.types.enumeration(type).variants[1].payload);
+                return payload && payload->size() == 1 ? (*payload)[0].type : TypeId{};
+            };
+            bool result_valid = kernel.stage == cfg::EntryStage::Compute
+                                    ? function.result == builtin(Builtin::Void)
+                                : kernel.stage == cfg::EntryStage::Vertex
+                                    ? function.result == kernel.stage_struct
+                                    : (kernel.discards ? discarded(function.result) == kernel.output
+                                                       : function.result == kernel.output);
+            if (!result_valid) {
+                return fail("its result differs from its stage's contract");
+            }
+            if (graphics && !stage_contract(kernel)) {
+                return fail("its stage struct or color output breaks the contract");
+            }
+            if (kernel.stage == cfg::EntryStage::Fragment &&
+                (function.parameters.size() < 2 ||
+                 function.parameters[1].type != kernel.stage_struct ||
+                 function.parameters[1].convention != Convention::Owned)) {
+                return fail("its second parameter is not the stage struct");
+            }
+            if (function.parameters.size() != kernel.parameters.size() + fixed) {
                 return fail("parameters differ from the dispatch contract");
             }
             auto capacity = group_capacity(kernel);
-            if (kernel.group_threads &&
-                (kernel.group_threads > 1024 || (capacity && capacity < kernel.group_threads))) {
+            if (kernel.group_threads && (graphics || kernel.group_threads > 1024 ||
+                                         (capacity && capacity < kernel.group_threads))) {
                 return fail("its threads per group break the group program contract");
             }
-            bool thread_valid = cfg::thread_info_contract(kernel.info, u32, record_fields);
+            bool thread_valid = cfg::info_contract(kernel.stage, kernel.info, u32,
+                                                   builtin(Builtin::Bool), record_fields);
             if (!thread_valid || function.parameters[0].type != kernel.info ||
                 function.parameters[0].convention != Convention::Owned) {
                 return fail("the first parameter is not the compiler-filled thread");
@@ -499,7 +609,11 @@ class Verifier {
             std::vector<TypeId> hosts;
             for (size_t i = 0; i < kernel.parameters.size(); ++i) {
                 const auto& mapped = kernel.parameters[i];
-                const auto& parameter = function.parameters[i + 1];
+                const auto& parameter = function.parameters[i + fixed];
+                if (graphics && mapped.kind != EntryParameter::Kind::Value &&
+                    mapped.kind != EntryParameter::Kind::ReadSpan) {
+                    return fail("graphics stages take values and ReadSpans");
+                }
                 if (parameter.type != mapped.device || parameter.convention != Convention::Owned ||
                     (!mapped.group() && !module_.types.valid(mapped.host)) ||
                     !module_.types.valid(mapped.device)) {
@@ -599,8 +713,10 @@ class Verifier {
                 }
             }
             auto reference = record_fields(kernel.reference);
-            if (!arguments_valid || !reference || reference->size() != 1 ||
-                reference->front().type != u32) {
+            bool reference_valid =
+                graphics ? !kernel.reference
+                         : reference && reference->size() == 1 && reference->front().type == u32;
+            if (!arguments_valid || !reference_valid) {
                 return fail("arguments or reference type differs from its parameters");
             }
         }
@@ -1337,6 +1453,7 @@ class Verifier {
             break;
         case Op::KernelReference:
             if (!count(0) || in.integer >= module_.entries.size() ||
+                module_.entries[in.integer].stage != cfg::EntryStage::Compute ||
                 result != module_.entries[in.integer].reference) {
                 reject(in.span, "kernel reference requires a kernel index and its gpu.Kernel type");
             }
@@ -3901,10 +4018,27 @@ std::string dump(const Module& module, const DumpOptions& options) {
         << (module.target.simd ? "" : " simd=off") << '\n';
     for (size_t k = 0; k < module.entries.size(); ++k) {
         const auto& kernel = module.entries[k];
-        out << "kernel " << k << ' ' << kernel.name << " @" << kernel.function.value << " ("
-            << module.types[kernel.arguments].name << ")";
+        out << cfg::entry_stage_name(kernel.stage) << ' ' << k << ' ' << kernel.name << " @"
+            << kernel.function.value << " (" << module.types[kernel.arguments].name << ")";
+        if (kernel.stage == cfg::EntryStage::Fragment) {
+            out << " (" << module.types[kernel.stage_struct].name << ")";
+        }
         if (kernel.group_threads) {
             out << " group=" << kernel.group_threads;
+        }
+        if (kernel.stage != cfg::EntryStage::Compute) {
+            auto result =
+                kernel.stage == cfg::EntryStage::Vertex ? kernel.stage_struct : kernel.output;
+            out << " -> " << module.types[result].name << (kernel.discards ? "?" : "")
+                << " position=" << kernel.position << " varyings=";
+            for (size_t v = 0; v < kernel.varyings.size(); ++v) {
+                const auto& varying = kernel.varyings[v];
+                out << (v ? "," : "") << varying.field
+                    << (varying.interpolation == cfg::Interpolation::Flat ? ":flat"
+                        : varying.interpolation == cfg::Interpolation::NoPerspective
+                            ? ":noperspective"
+                            : "");
+            }
         }
         out << '\n';
     }

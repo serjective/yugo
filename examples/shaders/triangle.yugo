@@ -1,0 +1,22 @@
+import gpu
+import simd
+
+struct Varyings {
+    @position var clip: simd.Vector<f32, 4>
+    @no_perspective var intensity: f32
+    @flat var layer: u32
+}
+
+@vertex
+func edirne_vertex(_ info: gpu.VertexInfo, _ corners: ReadSpan<simd.Vector<f32, 2>>) -> Varyings {
+    let point = corners[Int(info.vertex_index)]
+    return Varyings(clip: [point[0], point[1], 0.0, 1.0], intensity: 1.0,
+                    layer: info.instance_index)
+}
+
+@fragment
+func edirne_color(_ info: gpu.FragmentInfo, _ input: Varyings, _ width: u32)
+    -> simd.Vector<f32, 4>? {
+    if info.x >= width { return .none }
+    return .some([input.intensity, f32(input.layer), 0.0, 1.0])
+}

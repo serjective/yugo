@@ -4,11 +4,12 @@ namespace yugo::detail {
 bool Collector::builtin_attribute(std::string_view name) {
     return name == "repr" || name == "extern" || name == "export" || name == "verify" ||
            name == "trace" || name == "must_use" || name == "test" || name == "kernel" ||
-           name == "device_builtin" || name == "simd" || name == "subgroup_matrix" ||
-           name == "group_block" || name == "default_handler" || name == "contextual" ||
-           name == "lean" || name == "proof" || name == "fuel" || name == "opaque" ||
-           name == "c_opaque" || name == "c_layout" || name == "c_field" || name == "c_bitfield" ||
-           name == "c_tail" || name == "c_volatile" || name == "c_target" ||
+           name == "vertex" || name == "fragment" || name == "position" || name == "flat" ||
+           name == "no_perspective" || name == "device_builtin" || name == "simd" ||
+           name == "subgroup_matrix" || name == "group_block" || name == "default_handler" ||
+           name == "contextual" || name == "lean" || name == "proof" || name == "fuel" ||
+           name == "opaque" || name == "c_opaque" || name == "c_layout" || name == "c_field" ||
+           name == "c_bitfield" || name == "c_tail" || name == "c_volatile" || name == "c_target" ||
            name == "target_features" || name == "naked" || name == "section" || name == "align" ||
            name == "weak" || name == "used" || name == "retain" || name == "inline" ||
            name == "cold" || name == "no_trap" || name == "no_alloc" || name == "allocates" ||
@@ -86,8 +87,13 @@ const std::vector<meta::Attribute>& Collector::attributes_for(NodeId declaration
                 }
                 continue;
             }
-            bool field_attribute =
-                spelling == "c_field" || spelling == "c_bitfield" || spelling == "c_tail";
+            bool stage_field =
+                spelling == "position" || spelling == "flat" || spelling == "no_perspective";
+            if (stage_field && syntax.children.count) {
+                error(application, "E0102", "@" + spelling + " takes no arguments");
+            }
+            bool field_attribute = stage_field || spelling == "c_field" ||
+                                   spelling == "c_bitfield" || spelling == "c_tail";
             bool placement = spelling == "section" || spelling == "align" || spelling == "weak" ||
                              spelling == "used" || spelling == "retain" || spelling == "export";
             bool valid =

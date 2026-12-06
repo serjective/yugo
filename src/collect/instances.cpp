@@ -847,9 +847,19 @@ void Instances::prepare() {
         module.functions[entry.function.value].gpu_entry = true;
         entry.span = kernel.span;
         entry.arguments = type(kernel.arguments);
-        entry.reference = type(kernel.reference);
+        if (kernel.reference) {
+            entry.reference = type(kernel.reference);
+        }
+        entry.stage = kernel.stage;
         entry.group_threads = kernel.group_threads;
         entry.info = type(kernel.info);
+        if (kernel.stage != cfg::EntryStage::Compute) {
+            entry.stage_struct = type(kernel.stage_struct);
+            entry.output = kernel.output ? type(kernel.output) : mir::TypeId{};
+            entry.position = kernel.position;
+            entry.varyings = kernel.varyings;
+            entry.discards = kernel.discards;
+        }
         for (const auto& parameter : kernel.parameters) {
             entry.parameters.push_back({static_cast<mir::EntryParameter::Kind>(parameter.kind),
                                         type(parameter.host), type(parameter.device),
@@ -1015,6 +1025,15 @@ void Instances::prepare() {
             }
         }
     }
+    // Kernel references index the compute-only runtime descriptor. Finish specialization
+    // before assigning the compute prefix, and lower references only after this point.
+    auto first_shader =
+        std::find_if(module.entries.begin(), module.entries.end(), [](const mir::Entry& entry) {
+            return entry.stage != cfg::EntryStage::Compute;
+        });
+    std::stable_partition(first_shader, module.entries.end(), [](const mir::Entry& entry) {
+        return entry.stage == cfg::EntryStage::Compute;
+    });
     for (uint32_t g = 1; g < semantics.globals.size() && c_.ok(); ++g) {
         const auto& global = semantics.globals[g];
         c_.module.globals.push_back({global.name, type(global.type), global.span,

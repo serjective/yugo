@@ -523,7 +523,9 @@ constexpr DeviceCapabilities apple_gpu{.f16 = true,
                                        .max_group_threads = 1024,
                                        .max_group_memory = 32768,
                                        .pointer_bits = 64,
-                                       .matrix = apple_matrix};
+                                       .matrix = apple_matrix,
+                                       .max_color_attachments = 8,
+                                       .max_varying_components = 124};
 // Nvidia matrix shapes are not hardware-validated, so promise only an error bound.
 // f32 inputs require lossy tf32 and are excluded.
 constexpr MatrixCapabilities nvidia_matrix{
@@ -574,7 +576,9 @@ constexpr DeviceCapabilities vulkan_baseline{.f16 = false,
                                              .max_group_threads = 128,
                                              .max_group_memory = 16384,
                                              .pointer_bits = 64,
-                                             .matrix = {}};
+                                             .matrix = {},
+                                             .max_color_attachments = 4,
+                                             .max_varying_components = 64};
 constexpr std::array<KnownDevice, 7> devices{{
     {"metal3.1", DeviceApi::Metal, apple_gpu, true},
     {"metal3.2", DeviceApi::Metal, apple_gpu, true},

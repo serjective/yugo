@@ -5,13 +5,23 @@ namespace {
 bool kernel_attribute(const Compilation& c, NodeId attribute) {
     return c.atoms.get(c.ast[attribute].name) == "kernel";
 }
+bool graphics_attribute(const Compilation& c, NodeId attribute) {
+    auto spelling = c.atoms.get(c.ast[attribute].name);
+    return spelling == "vertex" || spelling == "fragment";
+}
 }
 void Collector::collect_kernels() {
     for (auto id : declarations_) {
         const auto syntax = node(id);
         if (syntax.kind == NodeKind::Function) {
             if (syntax.attributes.count) {
-                kernel_declaration(id);
+                auto attributes = c_.ast.children(syntax.attributes);
+                if (std::any_of(attributes.begin(), attributes.end(),
+                                [&](NodeId a) { return graphics_attribute(c_, a); })) {
+                    shader_declaration(id);
+                } else {
+                    kernel_declaration(id);
+                }
             }
             continue;
         }
@@ -636,7 +646,8 @@ bool Collector::kernel_arguments(const sem::GenericParameter& parameter, sem::Ty
         return false;
     }
     for (const auto& kernel : sem_.entries) {
-        if (!kernel.generic && kernel.arguments == type) {
+        if (kernel.stage == cfg::EntryStage::Compute && !kernel.generic &&
+            kernel.arguments == type) {
             return true;
         }
     }
@@ -646,6 +657,16 @@ sem::TypeId Collector::kernel_reference(NodeId expression, sem::FunctionId targe
     for (const auto& kernel : sem_.entries) {
         if (kernel.function != target) {
             continue;
+        }
+        if (kernel.stage != cfg::EntryStage::Compute) {
+            c_.diagnostics.emit({Severity::Error,
+                                 "E0602",
+                                 "a shader entry has no host function value",
+                                 node(expression).span,
+                                 {{kernel.span, "shader declared here"}},
+                                 {"select its exported Metal symbol in the host application"},
+                                 {}});
+            return {};
         }
         info(expression).resolution = sem::Resolution::KernelReference;
         info(expression).target = target.value;

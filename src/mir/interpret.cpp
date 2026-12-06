@@ -3620,7 +3620,8 @@ class Interpreter {
                                 fn.locals[in.operands[first + i].value].type);
         };
         auto index = operand(0).integer;
-        if (index >= module_.entries.size()) {
+        if (index >= module_.entries.size() ||
+            module_.entries[index].stage != cfg::EntryStage::Compute) {
             trap(in.span, "dispatch of an invalid kernel");
         }
         const auto& kernel = module_.entries[index];

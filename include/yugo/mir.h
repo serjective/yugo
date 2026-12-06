@@ -453,6 +453,11 @@ struct Entry {
     TypeId info;
     uint32_t group_threads = 0;
     std::vector<EntryParameter> parameters;
+    cfg::EntryStage stage = cfg::EntryStage::Compute;
+    TypeId stage_struct, output;
+    uint32_t position = 0;
+    std::vector<cfg::EntryVarying> varyings;
+    bool discards = false;
 };
 // The most threads a group of `kernel` may have: the smallest count of its GroupWrite
 // parameters, where every thread owns the element at its local index (0: no limit).
@@ -509,6 +514,7 @@ struct Module {
     FunctionId initializer;
     FunctionId main;
     std::vector<TestCase> tests;
+    // Compute entries precede graphics entries; kernel references use this prefix.
     std::vector<Entry> entries;
     TypeId coroutine_context;
     bool borrow_checked = true;

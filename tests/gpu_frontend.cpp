@@ -11,20 +11,104 @@ std::string covered(const Compilation& compilation, const Diagnostic& diagnostic
 }
 }
 
-TEST_CASE("retired GPU graphics declarations report source errors", "[gpu][diagnostics]") {
+TEST_CASE("the bundled host render module stays retired", "[gpu][shaders][diagnostics]") {
     auto missing = compile_source("import render\nfunc main() {}");
-    INFO(missing->diagnostics.render_text(missing->sources));
     auto module = find(*missing, "E0240");
     REQUIRE(module);
     CHECK(module->message.find("cannot import 'render'") != std::string::npos);
+}
 
-    for (std::string mark : {"vertex", "fragment"}) {
-        auto compilation = compile_source("@" + mark + " func izmir() {}\nfunc main() {}");
-        INFO(compilation->diagnostics.render_text(compilation->sources));
-        auto diagnostic = find(*compilation, "E0356");
+TEST_CASE("shader declarations and their reachable helpers diagnose invalid uses",
+          "[gpu][shaders][diagnostics]") {
+    std::string imports = "import gpu\nimport simd\n";
+    std::string varying = "struct Kotor { @position var clip: simd.Vector<f32, 4> }\n";
+    std::string vertex = "@vertex func vrbas(_ t: gpu.VertexInfo) -> Kotor { "
+                         "return Kotor(clip: [0.0, 0.0, 0.0, 1.0]) }\n";
+    struct Case {
+        std::string source, code, message;
+        std::string target = "metal3.1";
+    };
+    const std::vector<Case> cases{
+        {"@vertex " + vertex, "E0611", "marked once"},
+        {"@fragment func tuzla(_ t: gpu.FragmentInfo) -> f32 { return 1.0 }", "E0611",
+         "second parameter"},
+        {"struct Ohrid {}\nextension Ohrid { @vertex func sivas() {} }", "E0611", "free function"},
+        {vertex + "func nis(_ t: gpu.VertexInfo) { _ = vrbas(t) }", "E0602", "only in a draw"},
+        {vertex + "func nis() { let zeta = vrbas }", "E0602", "no host function value"},
+        {"struct Sava { @position var clip: f32 }\n"
+         "@vertex func izmir(_ t: gpu.VertexInfo) -> Sava { return Sava(clip: 1.0) }",
+         "E0612", "@position marks"},
+        {"struct Sava { @position var clip: simd.Vector<f32, 4>\nvar level: u32 }\n"
+         "@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Sava) -> f32 { return 1.0 }",
+         "E0612", "integer varying"},
+        {"@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Kotor) -> i32 { return 67 }", "E0613",
+         "fragment function returns"},
+        {"@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Kotor, _ d: gpu.GridWrite<f32>) "
+         "-> f32 { return 1.0 }",
+         "E0611", "plain values and ReadSpans"},
+        {"func ankara(_ x: f32) -> f32 { return gpu.subgroup_sum(x) }\n"
+         "@kernel func varna(_ t: gpu.ThreadInfo) { _ = ankara(1.0) }\n"
+         "@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Kotor) -> f32 { return "
+         "ankara(v.clip[0]) }",
+         "E0603", "subgroup operations are not available in fragment functions"},
+        {vertex, "E0604", "vertex functions are not available", "sm_90"},
+    };
+    for (const auto& test : cases) {
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        options.devices.emplace_back(test.target);
+        auto c = compile_source(imports + varying + test.source, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        auto diagnostic = find(*c, test.code);
         REQUIRE(diagnostic);
-        CHECK(diagnostic->message == "unknown attribute '" + mark + "'");
-        CHECK(covered(*compilation, *diagnostic).find(mark) != std::string::npos);
+        CHECK(diagnostic->message.find(test.message) != std::string::npos);
+        CHECK_FALSE(covered(*c, *diagnostic).empty());
+    }
+}
+
+TEST_CASE("MIR verifies shader stages, varying tables and optional color outputs",
+          "[gpu][shaders][mir]") {
+    auto c = compile_source(R"(import gpu
+import simd
+struct Kotor {
+    @flat var level: u32
+    @position var clip: simd.Vector<f32, 4>
+}
+struct Skadar { var red: f32
+    var green: simd.Vector<f32, 2> }
+@fragment func cetinje(_ t: gpu.FragmentInfo, _ v: Kotor) -> Skadar? {
+    if t.front_facing { return .none }
+    return .some(Skadar(red: f32(v.level), green: [0.0, 1.0]))
+}
+)");
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    REQUIRE(c->module.entries.size() == 1);
+    auto& entry = c->module.entries.front();
+    REQUIRE(entry.stage == cfg::EntryStage::Fragment);
+    REQUIRE(entry.discards);
+    REQUIRE(entry.varyings.size() == 1);
+    auto reject = [&](std::string_view message) {
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(c->module, diagnostics));
+        REQUIRE_FALSE(diagnostics.all().empty());
+        CHECK(diagnostics.all().front().message.find(message) != std::string::npos);
+    };
+    SECTION("position and varying overlap") {
+        entry.position = entry.varyings.front().field;
+        reject("stage struct or color output");
+    }
+    SECTION("interpolated integer") {
+        entry.varyings.front().interpolation = cfg::Interpolation::Perspective;
+        reject("stage struct or color output");
+    }
+    SECTION("missing optional wrapper") {
+        entry.discards = false;
+        reject("result differs");
+    }
+    SECTION("shader presented as a kernel handle") {
+        entry.reference = entry.info;
+        reject("reference type");
     }
 }
 

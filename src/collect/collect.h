@@ -801,6 +801,11 @@ class Collector {
     std::unordered_set<uint32_t> group_programs_;
     bool group_blocks_ = false;
     std::unordered_map<uint32_t, sem::TypeId> group_type_nodes_;
+    void shader_declaration(NodeId id);
+    bool stage_interface(sem::TypeId type, SourceSpan where, const Label& marked,
+                         sem::Entry& entry);
+    bool color_output(sem::TypeId type, SourceSpan where, const Label& marked);
+    uint64_t small_vector(sem::TypeId type, sem::TypeId element);
     void kernel_declaration(NodeId id);
     bool kernel_thread_contract(sem::TypeId thread, SourceSpan where, bool group = false);
     uint32_t group_subgroups(std::span<const NodeId> arguments, const Label& marked);
