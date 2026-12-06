@@ -71,3 +71,115 @@ unsafe func tekirdag_drop(_ context: *mut Void) {}
     }
     test.expect_true(belgrade && ankara > 0, "transcode succeeds after all allocation boundaries")
 }
+
+// Scalar reference for ASCII-only allocation/limit cases. No pending lookahead is
+// possible here, so Decoder.offset() is the next input scalar's byte offset.
+func tekirdag_scalar_ascii(_ belgrade_input: ReadSpan<u8>, _ belgrade_source: encoding.Encoding,
+    _ belgrade_destination: encoding.Encoding, _ belgrade_limit: Int,
+    _ belgrade_allocator: borrowing Allocator) -> Result<core.Array<u8>, encoding.Error> {
+    var belgrade_capacity = core.min(belgrade_input.count, belgrade_limit)
+    belgrade_capacity = core.min(belgrade_capacity, 4096)
+    guard case .some(var belgrade_output) = core.try_buffer<u8>(capacity: belgrade_capacity, allocator: belgrade_allocator)
+    else { return .err(encoding.Error(kind: .allocation, offset: 0)) }
+    var belgrade_decoder = encoding.decoder(belgrade_source)
+    var belgrade_encoder = encoding.encoder(belgrade_destination)
+    var belgrade_read = 0
+    while true {
+        let belgrade_start = belgrade_decoder.offset()
+        var belgrade_scalar: [u32; 1] = [0]
+        let belgrade_decoded = belgrade_decoder.decode(belgrade_input[belgrade_read..<belgrade_input.count],
+            into: core.write_span(&belgrade_scalar), final: true)
+        belgrade_read += belgrade_decoded.read
+        if let belgrade_error = belgrade_decoded.error { return .err(belgrade_error) }
+        if belgrade_decoded.written != 0 {
+            var belgrade_bytes: [u8; 4] = [0; 4]
+            let belgrade_encoded = belgrade_encoder.encode(core.read_span(belgrade_scalar), into: core.write_span(&belgrade_bytes))
+            if belgrade_encoded.written > belgrade_limit - belgrade_output.count() {
+                return .err(encoding.Error(kind: .limit, offset: belgrade_start))
+            }
+            let belgrade_needed = belgrade_output.count() + belgrade_encoded.written
+            if belgrade_needed > belgrade_output.capacity() {
+                var belgrade_grown = belgrade_limit
+                if belgrade_output.capacity() <= belgrade_limit / 2 { belgrade_grown = belgrade_output.capacity() * 2 }
+                belgrade_grown = core.max(belgrade_grown, belgrade_needed)
+                if !belgrade_output.try_reserve(capacity: belgrade_grown) {
+                    return .err(encoding.Error(kind: .allocation, offset: belgrade_start))
+                }
+            }
+            for belgrade_index in 0..<belgrade_encoded.written { belgrade_output.append(belgrade_bytes[belgrade_index]) }
+        }
+        if belgrade_decoded.status == .finished { break }
+    }
+    switch core.try_freeze(consume belgrade_output) {
+    case .ok(let belgrade_result): return .ok(consume belgrade_result)
+    case .err(_): return .err(encoding.Error(kind: .allocation, offset: belgrade_read))
+    }
+}
+func tekirdag_outcome(_ belgrade_input: ReadSpan<u8>, _ belgrade_source: encoding.Encoding,
+    _ belgrade_destination: encoding.Encoding, _ belgrade_limit: Int, _ belgrade_budget: Int,
+    _ belgrade_fast: Bool) -> (encoding.ErrorKind, Int, Int) {
+    var belgrade_state = TekirdagBudget(remaining: belgrade_budget, live: 0)
+    var belgrade_kind: encoding.ErrorKind = .finished
+    var belgrade_offset = 0
+    unsafe {
+        let belgrade_allocator = test.expect_some(core.make_allocator(raw.erase(&belgrade_state),
+            allocate: tekirdag_allocate, deallocate: tekirdag_free, destroy: tekirdag_drop))
+        let belgrade_result = if belgrade_fast {
+            encoding.transcode(belgrade_input, from: belgrade_source, to: belgrade_destination,
+                max_bytes: belgrade_limit, allocator: belgrade_allocator)
+        } else {
+            tekirdag_scalar_ascii(belgrade_input, belgrade_source, belgrade_destination,
+                belgrade_limit, belgrade_allocator)
+        }
+        switch belgrade_result {
+        case .err(let belgrade_error):
+            belgrade_kind = belgrade_error.kind
+            belgrade_offset = belgrade_error.offset
+        case .ok(let belgrade_output):
+            belgrade_offset = belgrade_output.count()
+            for belgrade_index in 0..<belgrade_output.count() {
+                let belgrade_zero = (belgrade_destination == .utf16_le && belgrade_index % 2 == 1) ||
+                    (belgrade_destination == .utf16_be && belgrade_index % 2 == 0)
+                test.expect_equal(belgrade_output[belgrade_index], if belgrade_zero { u8(0) } else { u8(67) })
+            }
+        }
+    }
+    test.expect_equal(belgrade_state.live, 0)
+    return (belgrade_kind, belgrade_offset, belgrade_state.remaining)
+}
+@test func tekirdag_ascii_blocks_keep_allocation_boundaries_and_limits() {
+    let belgrade_ascii: [u8; 67] = [67; 67]
+    var belgrade_words: [u8; 134] = [0; 134]
+    for belgrade_little in [false, true] {
+        let belgrade_format: encoding.Encoding = if belgrade_little { .utf16_le } else { .utf16_be }
+        for belgrade_index in 0..<67 { belgrade_words[belgrade_index * 2 + (if belgrade_little { 0 } else { 1 })] = 67 }
+        for belgrade_limit in [0, 1, 15, 16, 17, 31, 32, 33, 67, 133, 134, 256] {
+            for belgrade_budget in 0..<8 {
+                for belgrade_widen in [false, true] {
+                    let belgrade_input = if belgrade_widen { core.read_span(belgrade_ascii) } else { core.read_span(belgrade_words) }
+                    let belgrade_source: encoding.Encoding = if belgrade_widen { .utf8 } else { belgrade_format }
+                    let belgrade_destination: encoding.Encoding = if belgrade_widen { belgrade_format } else { .utf8 }
+                    let belgrade_fast = tekirdag_outcome(belgrade_input, belgrade_source, belgrade_destination,
+                        belgrade_limit, belgrade_budget, true)
+                    let belgrade_slow = tekirdag_outcome(belgrade_input, belgrade_source, belgrade_destination,
+                        belgrade_limit, belgrade_budget, false)
+                    test.expect_equal(belgrade_fast, belgrade_slow)
+                }
+            }
+        }
+        for belgrade_index in 0..<134 { belgrade_words[belgrade_index] = 0 }
+    }
+}
+
+@test func tekirdag_ascii_runs_stop_at_each_growth_boundary() {
+    let belgrade_ascii: [u8; 4097] = [67; 4097]
+    for belgrade_format in [encoding.Encoding.utf16_le, encoding.Encoding.utf16_be] {
+        for belgrade_budget in 0..<10 {
+            let belgrade_fast = tekirdag_outcome(core.read_span(belgrade_ascii), .utf8,
+                belgrade_format, 16384, belgrade_budget, true)
+            let belgrade_slow = tekirdag_outcome(core.read_span(belgrade_ascii), .utf8,
+                belgrade_format, 16384, belgrade_budget, false)
+            test.expect_equal(belgrade_fast, belgrade_slow)
+        }
+    }
+}

@@ -1,0 +1,61 @@
+import core
+import simd
+
+// Callers provide complete input blocks and enough reserved output space. A
+// rejected block leaves output untouched and goes through the scalar converter.
+@inline(.always)
+func ascii_widen<const Low: Int>(_ input: ReadSpan<u8>, _ start: Int,
+    _ output: inout [u8; 32]) -> Bool {
+    let bytes = simd.load<u8, 16>(input, at: start)
+    if simd.any_lane(simd.lanes_greater_equal(bytes, [0x80; 16])) { return false }
+    var first: simd.Vector<u8, 16> = [0; 16]
+    var second: simd.Vector<u8, 16> = [0; 16]
+    const for index in 0..<8 {
+        first.lanes[index * 2 + Low] = bytes.lanes[index]
+        second.lanes[index * 2 + Low] = bytes.lanes[index + 8]
+    }
+    simd.store(first, into: core.write_span(&output), at: 0)
+    simd.store(second, into: core.write_span(&output), at: 16)
+    return true
+}
+
+@inline(.always)
+func ascii_narrow<const Low: Int>(_ input: ReadSpan<u8>, _ start: Int,
+    _ output: inout [u8; 32]) -> Bool {
+    let first = simd.load<u8, 16>(input, at: start)
+    let second = simd.load<u8, 16>(input, at: start + 16)
+    var low: simd.Vector<u8, 16> = [0; 16]
+    var high: simd.Vector<u8, 16> = [0; 16]
+    const for index in 0..<8 {
+        low.lanes[index] = first.lanes[index * 2 + Low]
+        low.lanes[index + 8] = second.lanes[index * 2 + Low]
+        high.lanes[index] = first.lanes[index * 2 + 1 - Low]
+        high.lanes[index + 8] = second.lanes[index * 2 + 1 - Low]
+    }
+    if simd.any_lane(simd.lanes_not_equal(high, [0; 16])) ||
+        simd.any_lane(simd.lanes_greater_equal(low, [0x80; 16])) { return false }
+    simd.store(low, into: core.write_span(&output), at: 0)
+    return true
+}
+
+// Keep packed conversion outside the scalar loop and amortize the call over the
+// run. Every append fits existing capacity; only the scalar path grows storage.
+@inline(.never)
+func append_ascii<const Low: Int, const Widen: Int>(_ input: ReadSpan<u8>, _ start: Int,
+    _ output: inout core.Buffer<u8>) -> Int {
+    let input_step = if Widen == 1 { 16 } else { 32 }
+    let output_step = if Widen == 1 { 32 } else { 16 }
+    var position = start
+    while input.count - position >= input_step && output.capacity() - output.count() >= output_step {
+        var block: [u8; 32] = [0; 32]
+        var converted = false
+        const if Widen == 1 { converted = ascii_widen<Low>(input, position, &block) }
+        else { converted = ascii_narrow<Low>(input, position, &block) }
+        if !converted { break }
+        let bytes = core.read_span(block)
+        let appended = core.try_append_bytes(&output, bytes[0..<output_step])
+        assert(appended)
+        position += input_step
+    }
+    return position - start
+}

@@ -301,7 +301,32 @@ public func transcode(_ input: ReadSpan<u8>, from source: Encoding, to destinati
     var decoding = decoder(source, policy: policy)
     var encoding = encoder(destination, policy: policy)
     var read = 0
+    let widen = source == .utf8 && (destination == .utf16_le || destination == .utf16_be)
+    let narrow = destination == .utf8 && (source == .utf16_le || source == .utf16_be)
+    let input_step = if widen { 16 } else { 32 }
+    let output_step = if widen { 32 } else { 16 }
+    let low = if source == .utf16_be { 1 } else { 0 }
     while true {
+        // Stay within existing capacity so growth and allocation-error offsets
+        // are still determined by the same next scalar as the slow path.
+        if (widen || narrow) && decoding.count_ == 0 && input.count - read >= input_step &&
+            (if widen { input[read] < 0x80 }
+             else { input[read + low] < 0x80 && input[read + 1 - low] == 0 }) &&
+            output.capacity() - output.count() >= output_step {
+            let converted = if widen {
+                if destination == .utf16_le { append_ascii<0, 1>(input, read, &output) }
+                else { append_ascii<1, 1>(input, read, &output) }
+            } else {
+                if source == .utf16_le { append_ascii<0, 0>(input, read, &output) }
+                else { append_ascii<1, 0>(input, read, &output) }
+            }
+            if converted != 0 {
+                read += converted
+                decoding.offset_ += converted
+                encoding.offset_ += if widen { converted } else { converted / 2 }
+                continue
+            }
+        }
         let start = decoding.offset_ - decoding.count_
         var scalar: [u32; 1] = [0]
         guard case .some(let remaining) = core.slice_read(input, start: read, count: input.count - read)

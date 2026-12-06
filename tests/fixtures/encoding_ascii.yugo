@@ -1,0 +1,29 @@
+import core
+import encoding
+import raw
+func belgrade_format(_ belgrade_index: Int) -> encoding.Encoding {
+    if belgrade_index == 0 { return .utf8 }
+    if belgrade_index == 1 { return .utf16_le }
+    return .utf16_be
+}
+@export("C", name: "belgrade_transcode")
+unsafe func belgrade_transcode(_ belgrade_source: Int, _ belgrade_destination: Int, _ belgrade_replace: Int,
+    _ belgrade_input: *u8, _ belgrade_count: Int, _ belgrade_limit: Int, _ belgrade_output: *mut u8, _ belgrade_kind: *mut Int) -> Int {
+    let belgrade_result = encoding.transcode(raw.read_span(belgrade_input, count: belgrade_count),
+        from: belgrade_format(belgrade_source), to: belgrade_format(belgrade_destination),
+        policy: if belgrade_replace == 0 { .strict } else { .replacement }, max_bytes: belgrade_limit,
+        allocator: core.system_allocator())
+    switch belgrade_result {
+    case .ok(let belgrade_bytes):
+        for belgrade_index in 0..<belgrade_bytes.count() { raw.offset(belgrade_output, by: belgrade_index).pointee = belgrade_bytes[belgrade_index] }
+        belgrade_kind.pointee = 0
+        return belgrade_bytes.count()
+    case .err(let belgrade_error):
+        belgrade_kind.pointee = if belgrade_error.kind == .limit { 1 } else {
+            if belgrade_error.kind == .truncated_sequence { 2 } else {
+                if belgrade_error.kind == .invalid_sequence { 3 } else { 4 }
+            }
+        }
+        return belgrade_error.offset
+    }
+}
