@@ -27,12 +27,24 @@ struct FutexLock {
         }
     }
 };
+struct FreeSlot;
+struct AllocatorBin {
+    FreeSlot* head = nullptr;
+    unsigned count = 0;
+};
+struct AllocatorCache {
+    static constexpr unsigned class_count = 8;
+    AllocatorBin bins[class_count]{};
+};
+void drain_allocator_cache();
+
 // The thread record addressed by tpidr_el0 (arm64) or FS (x86-64). YugoThread
 // starts with the same id, self pointer and contextual-effect block.
 struct ThreadIdentity {
     uint32_t tid = 1;
     void* identity = this; // FS:8 points back to this record on x86-64.
     alignas(16) unsigned char context[128]{};
+    AllocatorCache allocator_cache;
 };
 static_assert(__builtin_offsetof(ThreadIdentity, context) == 16);
 inline unsigned char* thread_identity() {
@@ -43,6 +55,10 @@ inline unsigned char* thread_identity() {
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(pointer));
 #endif
     return pointer;
+}
+inline AllocatorCache& allocator_cache() {
+    return *reinterpret_cast<AllocatorCache*>(thread_identity() +
+                                              __builtin_offsetof(ThreadIdentity, allocator_cache));
 }
 inline uint32_t current_thread_id() {
     return __atomic_load_n(reinterpret_cast<uint32_t*>(thread_identity()), __ATOMIC_RELAXED);
@@ -56,5 +72,5 @@ inline void initialize_thread(uint32_t* identity) {
     __asm__ volatile("msr tpidr_el0, %0" : : "r"(identity) : "memory");
 #endif
 }
-}
+} // namespace yugo::rt
 #endif

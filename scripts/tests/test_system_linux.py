@@ -131,6 +131,14 @@ with tempfile.TemporaryDirectory(prefix='system-linux-', dir=ROOT / 'build') as 
         run(runner + [str(binary), 'clone'], code=67)
         trapped = run(runner + [str(binary), 'etrap'], code=101)
         assert b'OS entropy unavailable' in trapped.stderr
+    for optimization in ('-O0', '-O2'):
+        obj, binary = tmp / 'vardar.o', tmp / f'vardar{optimization}'
+        run([args.clang, clang_target, '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
+             *architecture_flags, optimization, '-I', ROOT / 'include',
+             '-c', ROOT / 'tests/fixtures/linux_allocator.c', '-o', obj])
+        run([args.linker, '-static', '-e', '_start', '-u', '_start', '--wrap=_yugo_sys_map',
+             '--wrap=_yugo_sys_unmap', obj, runtime, '-o', binary])
+        run(runner + [str(binary)], code=67)
     for name in ('stdlib_pure_expansion', 'stdlib_locale', 'stdlib_platform'):
         for optimization in ('-O0', '-O2'):
             binary = tmp / f'{name}{optimization}'
@@ -168,4 +176,4 @@ with tempfile.TemporaryDirectory(prefix='system-linux-', dir=ROOT / 'build') as 
     print(f'Linux {args.architecture} acceptance: 8 Yugo configurations, 2 C-hosted Yugo objects, '
           f'{environment_runs} no-runtime environment runs, 2 stdlib filesystem runs, 2 stdlib process runs, '
           '2 stdlib network runs, 6 pure/locale/platform runs and '
-          '10 freestanding runtime/fault runs passed')
+          '10 freestanding runtime/fault runs and 2 allocator runs passed')

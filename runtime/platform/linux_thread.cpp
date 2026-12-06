@@ -8,6 +8,7 @@ struct YugoThread {
     Atomic<uint32_t> tid{1}; // Kernel clears and wakes this word only on completed exit.
     void* identity = this;   // x86-64 FS:8 self pointer, before the context at offset 16.
     alignas(16) unsigned char context[128]{};
+    AllocatorCache allocator_cache;
     Atomic<unsigned> references{2};
     void* stack = nullptr;
     uint64_t stack_size = 0;
@@ -20,6 +21,8 @@ struct YugoThread {
     YugoThread* next = nullptr;
 };
 static_assert(__builtin_offsetof(YugoThread, context) == 16);
+static_assert(__builtin_offsetof(YugoThread, allocator_cache) ==
+              __builtin_offsetof(ThreadIdentity, allocator_cache));
 // Every thread identity has a contextual-effect block at the same offset.
 unsigned char* yugo::rt::context_block() {
     return thread_identity() + 16;
@@ -144,6 +147,7 @@ void worker(void* context) {
     state->invoke(state->function, state->input, state->output);
     deallocate(state->input);
     state->input = nullptr;
+    drain_allocator_cache();
     release_state(state);
 }
 }
