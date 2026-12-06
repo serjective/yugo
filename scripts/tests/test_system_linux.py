@@ -65,9 +65,9 @@ with tempfile.TemporaryDirectory(prefix='system-linux-', dir=ROOT / 'build') as 
             run([args.linker, '-static', '--no-dynamic-linker', '-e', '_start', cobj, yobj, '-o', binary])
             run(runner + [str(binary)], code=0, output=b'')
             run(runner + [str(binary), 'bounds'], code=67,
-                output=b'trap kind=5 operands=0 at environment_host.yugo:10:18 index out of bounds a=0 b=0\n')
+                output=b'trap kind=5 operands=0 at environment_host.yugo:8:18 index out of bounds a=0 b=0\n')
             run(runner + [str(binary), 'assert'], code=67,
-                output=b'trap kind=10 operands=1 at environment_host.yugo:17:5 a == 67 a=66 b=67\n')
+                output=b'trap kind=10 operands=1 at environment_host.yugo:15:5 a == 67 a=66 b=67\n')
             run(runner + [str(binary), 'panic'], code=67,
                 output=b'trap kind=11 operands=6 at panic.yugo:5:5 kars stopped\n')
     for profile in ('debug', 'release'):

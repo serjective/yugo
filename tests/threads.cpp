@@ -14,12 +14,7 @@ using namespace yugo;
 static std::unique_ptr<Compilation> threaded(std::string source, bool checking = true) {
     CompileOptions options;
     options.borrow_check = checking;
-    options.load_module = [](std::string_view name) -> ModuleLoadResult {
-        if (name != "core" && name != "sync" && name != "text") {
-            return {{}, "unexpected module"};
-        }
-        return collection_test::library(name);
-    };
+    options.load_module = collection_test::library;
     return compile_for_host({{"threads.yugo", std::move(source)}}, options);
 }
 TEST_CASE("Send and Sync compose structurally across recursive ownership graphs",

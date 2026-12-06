@@ -1,4 +1,5 @@
 import core
+import sync
 import system
 
 struct OhridCapture {
@@ -86,9 +87,9 @@ func exercise() -> Result<(), system.Error> uses system.Process, system.Environm
     let arguments = system.Environment.arguments(allocator: allocator)?
     assert(arguments.count() == 2)
     let echo = system.command("belgrade", arguments: ["echo"], allocator: allocator)?
-    let echo_arguments = echo.arguments.span()
+    let echo_arguments = [sync.copy_local_array(echo.arguments[1])]
     let empty: [core.Array<u8>; 0] = []
-    var command = system.command_bytes(arguments[1].span(), arguments: echo_arguments[1..<2],
+    var command = system.command_bytes(arguments[1].span(), arguments: core.read_span(echo_arguments),
         environment: core.read_span(empty), allocator: allocator)?
     var input = core.buffer<u8>(capacity: 131072)
     for i in 0..<131072 { input.append(u8(i % 251)) }
@@ -102,21 +103,21 @@ func exercise() -> Result<(), system.Error> uses system.Process, system.Environm
         case .err(let error): assert(error.kind == .resource_exhausted)
     }
     let sleeper = system.command("belgrade", arguments: ["sleep"], allocator: allocator)?
-    let sleeper_arguments = sleeper.arguments.span()
-    command = system.command_bytes(arguments[1].span(), arguments: sleeper_arguments[1..<2],
+    let sleeper_arguments = [sync.copy_local_array(sleeper.arguments[1])]
+    command = system.command_bytes(arguments[1].span(), arguments: core.read_span(sleeper_arguments),
         environment: core.read_span(empty), allocator: allocator)?
     switch command.output(input: core.string_bytes(""), timeout_nanoseconds: 20000000, allocator: allocator) {
         case .ok(_): assert(false)
         case .err(let error): assert(error.kind == .timed_out)
     }
     let early = system.command("belgrade", arguments: ["early"], allocator: allocator)?
-    let early_arguments = early.arguments.span()
-    command = system.command_bytes(arguments[1].span(), arguments: early_arguments[1..<2],
+    let early_arguments = [sync.copy_local_array(early.arguments[1])]
+    command = system.command_bytes(arguments[1].span(), arguments: core.read_span(early_arguments),
         environment: core.read_span(empty), allocator: allocator)?
     let partial = command.output(input: input.span(), allocator: allocator)?
     assert(partial.status.code == 67 && partial.stdout.count() == 2)
     assert(partial.stdout[0] == 54 && partial.stdout[1] == 55 && partial.stderr.count() == 0)
-    command = system.command_bytes(arguments[1].span(), arguments: sleeper_arguments[1..<2],
+    command = system.command_bytes(arguments[1].span(), arguments: core.read_span(sleeper_arguments),
         environment: core.read_span(empty), allocator: allocator)?
     command.stdin = .null
     command.stdout = .pipe
