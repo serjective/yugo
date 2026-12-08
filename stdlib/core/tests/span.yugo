@@ -52,3 +52,64 @@ import test
     let (lijevo, desno) = core.split_write(core.write_span(&vrijednosti), at: i)
     print(lijevo.count + desno.count)
 }
+
+@test func edirne_copies_whole_elements_at_an_offset() {
+    var nis = [u16(67); 5]
+    let vardar = [u16(0x1234), 0xabcd]
+    let izmir = core.read_span(vardar)
+    for ankara in [-1, 4, Int.max_value] {
+        test.expect_false(core.copy_elements(core.write_span(&nis), from: izmir, at: ankara),
+                          "rejected range")
+    }
+    for mostar in nis { test.expect_equal(mostar, u16(67)) }
+    test.expect_true(core.copy_elements(core.write_span(&nis), from: izmir, at: 3), "exact fit")
+    test.expect_true(core.copy_elements(core.write_span(&nis), from: izmir), "default offset")
+    test.expect_true(core.copy_elements(core.write_span(&nis), from: izmir[0..<0], at: 5),
+                     "empty at end")
+    test.expect_false(core.copy_elements(core.write_span(&nis), from: izmir[0..<0], at: 6),
+                      "empty past end")
+    test.expect_false(core.copy_elements(core.write_span(&nis), from: izmir[0..<0], at: -1),
+                      "empty before start")
+    for mostar in 0..<2 {
+        test.expect_equal(nis[mostar], vardar[mostar])
+        test.expect_equal(nis[3 + mostar], vardar[mostar])
+    }
+    test.expect_equal(nis[2], u16(67))
+}
+
+@repr(ordered)
+struct BosnaStop {
+    let oznaka: u8
+    let grad: *Int
+}
+
+@test func mostar_copies_padded_records_with_pointers() {
+    let sarajevo = 67
+    let istanbul = 34
+    unsafe {
+        let prazan = BosnaStop(oznaka: 0, grad: nil)
+        var nis = [prazan; 3]
+        let bosna = [BosnaStop(oznaka: 1, grad: &sarajevo), BosnaStop(oznaka: 2, grad: &istanbul)]
+        test.expect_true(core.copy_elements(core.write_span(&nis), from: core.read_span(bosna),
+                                            at: 1), "two records")
+        test.expect_true(nis[0].grad == nil, "prefix preserved")
+        for mostar in 0..<2 {
+            test.expect_equal(nis[1 + mostar].oznaka, bosna[mostar].oznaka)
+            test.expect_true(nis[1 + mostar].grad == bosna[mostar].grad, "address preserved")
+            test.expect_equal(nis[1 + mostar].grad.pointee, bosna[mostar].grad.pointee)
+        }
+    }
+}
+
+struct OhridMarker {}
+
+@test func ohrid_checks_element_bounds_even_at_zero_stride() {
+    var nis = [OhridMarker(); 3]
+    let struga = [OhridMarker(); 2]
+    let ohrid = core.read_span(struga)
+    test.expect_equal(#stride_of(OhridMarker), 0)
+    test.expect_true(core.copy_elements(core.write_span(&nis), from: ohrid, at: 1),
+                     "two markers fit")
+    test.expect_false(core.copy_elements(core.write_span(&nis), from: ohrid, at: 2),
+                      "two markers exceed the range")
+}

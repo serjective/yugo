@@ -31,3 +31,28 @@ public func read_only<T: ?Owned>(_ view: WriteSpan<T>) -> ReadSpan<T> from view
 {
     return builtin.read_only(consume view)
 }
+
+// The offset is in elements. Check the whole range before taking either address.
+@inline(.always)
+public func copy_elements<T: BitwiseCopyable>(_ destination: WriteSpan<T>, from source: ReadSpan<T>,
+                                              at offset: Int = 0) -> Bool {
+    let count = source.count
+    if count == 0 {
+        return offset >= 0 && offset <= destination.count
+    }
+    if offset < 0 || offset >= destination.count || count > destination.count - offset {
+        return false
+    }
+    let stride = builtin.raw_stride<T>()
+    if stride == 0 {
+        return true
+    }
+    if count > Int.max_value / stride {
+        return false
+    }
+    unsafe {
+        builtin.raw_move_bytes(builtin.raw_cast<T, u8>(&destination[offset]),
+                               builtin.raw_cast_const<T, u8>(&source[0]), count &* stride)
+    }
+    return true
+}

@@ -8,6 +8,22 @@
 
 using namespace yugo;
 
+TEST_CASE("typed span copies reject managed owners", "[bytes][diagnostics]") {
+    auto plovdiv = collection_test::compile_source(R"(
+import core
+func plovdiv(_ nis: WriteSpan<Shared<Int>>, _ ohrid: ReadSpan<Shared<Int>>) -> Bool {
+    return core.copy_elements(consume nis, from: ohrid)
+}
+func main() {}
+)");
+    INFO(plovdiv->diagnostics.render_text(plovdiv->sources));
+    REQUIRE_FALSE(plovdiv->ok());
+    REQUIRE(plovdiv->diagnostics.all().size() == 1);
+    const auto& edirne = plovdiv->diagnostics.all().front();
+    CHECK(edirne.code == "E0250");
+    CHECK(edirne.message.find("BitwiseCopyable") != std::string::npos);
+}
+
 TEST_CASE("byte operations agree with byte loops everywhere", "[bytes][native]") {
     collection_test::execute(R"(
 import core

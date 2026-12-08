@@ -654,6 +654,7 @@ footer p { margin: 8px 0; }
 <li><strong>Math &amp; bits:</strong> Checked/saturating integer ops, bit counts/rotations/byte-swaps, <code>min</code>/<code>max</code>/<code>clamp</code>, and basic float ops (<code>sqrt</code>, <code>fma</code>, rounding, <code>fmod</code>, <code>remainder</code>). For trig/log/exp, see <a href="#math"><code>math</code></a>.</li>
 <li><code>core.multiply_wide(a, b)</code> returns the exact product of two unsigned 64-bit integers as two 64-bit words, low word first. It supports constant evaluation.</li>
 <li><code>core.copy_bytes(destination, from: source, at: offset)</code> copies a whole byte span at a destination offset (default zero). Invalid bounds return <code>false</code> and preserve the destination.</li>
+<li><code>core.copy_elements(destination, from: source, at: offset)</code> copies all source elements into an initialized destination span of the same <code>BitwiseCopyable</code> type. The offset counts elements and defaults to zero. An invalid range or an unrepresentable byte count returns <code>false</code> before any write. An empty source fits at the end. Zero-sized elements still require a valid range.</li>
 <li><strong>Raw bytes:</strong> <code>string_bytes</code>, <code>static_bytes</code>, <code>slice_read</code>, <code>bytes_equal</code>, <code>compare_bytes</code>, <code>find_byte</code>.</li>
 <li><strong>Formatting &amp; services:</strong> <code>Format</code> protocol with wrappers <code>hex</code>, <code>upper_hex</code>, <code>octal</code>, <code>binary</code>, <code>padded</code>, <code>fixed</code>, <code>scientific</code>; contextual services <code>Alloc</code>, <code>Console</code>, <code>Log</code>.</li>
 </ul>
@@ -770,28 +771,28 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-copy_bytes">core.copy_bytes</a> · <code>stdlib/core/bytes.yugo:21</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">copy_bytes</span>(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">u8</span>&gt;, <span class="kw">from</span> source: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, at offset: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 <div class="api-entry" id="api-core-slice_read">
-<p class="source"><a href="#api-core-slice_read">core.slice_read</a> · <code>stdlib/core/bytes.yugo:31</code></p>
+<p class="source"><a href="#api-core-slice_read">core.slice_read</a> · <code>stdlib/core/bytes.yugo:25</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">slice_read</span>&lt;<span class="type">T</span>&gt;(_ view: <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;, start: <span class="type">Int</span>, count: <span class="type">Int</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;&gt; <span class="kw">from</span> view</code></pre></div>
 <div class="api-entry" id="api-core-byte_at">
-<p class="source"><a href="#api-core-byte_at">core.byte_at</a> · <code>stdlib/core/bytes.yugo:36</code></p>
+<p class="source"><a href="#api-core-byte_at">core.byte_at</a> · <code>stdlib/core/bytes.yugo:30</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">spec</span> <span class="kw">func</span> <span class="fn">byte_at</span>(_ s: <span class="type">Seq</span>&lt;<span class="type">u8</span>&gt;, _ i: <span class="type">MathInt</span>) -&gt; <span class="type">MathInt</span></code></pre></div>
 <div class="api-entry" id="api-core-bytes_equal">
-<p class="source"><a href="#api-core-bytes_equal">core.bytes_equal</a> · <code>stdlib/core/bytes.yugo:43</code></p>
+<p class="source"><a href="#api-core-bytes_equal">core.bytes_equal</a> · <code>stdlib/core/bytes.yugo:37</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">bytes_equal</span>(_ a: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ b: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Bool</span> <span class="kw">ensures</span> result == (<span class="fn">snapshot</span>(a) == <span class="fn">snapshot</span>(b))</code></pre></div>
 <div class="api-entry" id="api-core-compare_bytes">
-<p class="source"><a href="#api-core-compare_bytes">core.compare_bytes</a> · <code>stdlib/core/bytes.yugo:47</code></p>
+<p class="source"><a href="#api-core-compare_bytes">core.compare_bytes</a> · <code>stdlib/core/bytes.yugo:41</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">compare_bytes</span>(_ a: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ b: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;) -&gt; <span class="type">Int</span> <span class="kw">ensures</span> -<span class="num">1</span> &lt;= result &amp;&amp; result &lt;= <span class="num">1</span> <span class="kw">ensures</span> (result == <span class="num">0</span>) == (<span class="fn">snapshot</span>(a) == <span class="fn">snapshot</span>(b))</code></pre></div>
 <div class="api-entry" id="api-core-find_byte">
-<p class="source"><a href="#api-core-find_byte">core.find_byte</a> · <code>stdlib/core/bytes.yugo:52</code></p>
+<p class="source"><a href="#api-core-find_byte">core.find_byte</a> · <code>stdlib/core/bytes.yugo:46</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">find_byte</span>(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, _ byte: <span class="type">u8</span>, <span class="kw">from</span> start: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Optional</span>&lt;<span class="type">Int</span>&gt; <span class="kw">requires</span> <span class="num">0</span> &lt;= start &amp;&amp; start &lt;= bytes.count <span class="kw">ensures</span> <span class="type">MathInt</span>(start) &lt;= <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) <span class="kw">ensures</span> <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) &lt;= <span class="type">MathInt</span>(bytes.count) <span class="kw">ensures</span> <span class="kw">forall</span> (i: <span class="type">MathInt</span>) { <span class="type">MathInt</span>(start) &lt;= i &amp;&amp; i &lt; <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) ==&gt; <span class="fn">trigger</span>(<span class="fn">byte_at</span>(<span class="fn">snapshot</span>(bytes), i)) != <span class="type">MathInt</span>(byte) } <span class="kw">ensures</span> <span class="fn">has_value</span>(result) ==&gt; <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count)) &lt; <span class="type">MathInt</span>(bytes.count) &amp;&amp; <span class="fn">byte_at</span>(<span class="fn">snapshot</span>(bytes), <span class="fn">found_at</span>(result, <span class="type">MathInt</span>(bytes.count))) == <span class="type">MathInt</span>(byte)</code></pre></div>
 <div class="api-entry" id="api-core-found_at">
-<p class="source"><a href="#api-core-found_at">core.found_at</a> · <code>stdlib/core/bytes.yugo:68</code></p>
+<p class="source"><a href="#api-core-found_at">core.found_at</a> · <code>stdlib/core/bytes.yugo:62</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">spec</span> <span class="kw">func</span> <span class="fn">found_at</span>(_ found: <span class="type">Optional</span>&lt;<span class="type">Int</span>&gt;, _ count: <span class="type">MathInt</span>) -&gt; <span class="type">MathInt</span></code></pre></div>
 <div class="api-entry" id="api-core-try_append_span">
-<p class="source"><a href="#api-core-try_append_span">core.try_append_span</a> · <code>stdlib/core/bytes.yugo:76</code></p>
+<p class="source"><a href="#api-core-try_append_span">core.try_append_span</a> · <code>stdlib/core/bytes.yugo:70</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">try_append_span</span>&lt;<span class="type">T</span>: <span class="type">Copyable</span>&gt;(_ buffer: <span class="kw">inout</span> <span class="type">Buffer</span>&lt;<span class="type">T</span>&gt;, _ view: <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;) -&gt; <span class="type">Bool</span></code></pre></div>
 <div class="api-entry" id="api-core-try_resize_buffer">
-<p class="source"><a href="#api-core-try_resize_buffer">core.try_resize_buffer</a> · <code>stdlib/core/bytes.yugo:95</code></p>
+<p class="source"><a href="#api-core-try_resize_buffer">core.try_resize_buffer</a> · <code>stdlib/core/bytes.yugo:89</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">try_resize_buffer</span>&lt;<span class="type">T</span>: <span class="type">Copyable</span>&gt;(_ buffer: <span class="kw">inout</span> <span class="type">Buffer</span>&lt;<span class="type">T</span>&gt;, count: <span class="type">Int</span>, fill: <span class="type">T</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · char <span>(1)</span></summary>
@@ -2075,7 +2076,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-release_scratch">core.release_scratch</a> · <code>stdlib/core/region.yugo:1262</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">release_scratch</span>()</code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · span <span>(4)</span></summary>
+<details class="api"><summary>Public declarations · span <span>(5)</span></summary>
 <div class="api-entry" id="api-core-read_span">
 <p class="source"><a href="#api-core-read_span">core.read_span</a> · <code>stdlib/core/span.yugo:4</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">read_span</span>&lt;<span class="type">T</span>: ?<span class="type">Owned</span>, <span class="kw">const</span> <span class="type">N</span>: <span class="type">Int</span>&gt;(_ values: <span class="kw">borrowing</span> [<span class="type">T</span>; <span class="type">N</span>]) -&gt; <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt; <span class="kw">from</span> values <span class="kw">ensures</span> result.count == <span class="type">N</span> <span class="kw">ensures</span> <span class="fn">snapshot</span>(result) == <span class="fn">snapshot</span>(values)</code></pre></div>
@@ -2088,6 +2089,9 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-core-read_only">
 <p class="source"><a href="#api-core-read_only">core.read_only</a> · <code>stdlib/core/span.yugo:28</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">read_only</span>&lt;<span class="type">T</span>: ?<span class="type">Owned</span>&gt;(_ view: <span class="type">WriteSpan</span>&lt;<span class="type">T</span>&gt;) -&gt; <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt; <span class="kw">from</span> view <span class="kw">ensures</span> result.count == view.count <span class="kw">ensures</span> <span class="fn">snapshot</span>(result) == <span class="fn">snapshot</span>(view)</code></pre></div>
+<div class="api-entry" id="api-core-copy_elements">
+<p class="source"><a href="#api-core-copy_elements">core.copy_elements</a> · <code>stdlib/core/span.yugo:37</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">copy_elements</span>&lt;<span class="type">T</span>: <span class="type">BitwiseCopyable</span>&gt;(_ destination: <span class="type">WriteSpan</span>&lt;<span class="type">T</span>&gt;, <span class="kw">from</span> source: <span class="type">ReadSpan</span>&lt;<span class="type">T</span>&gt;, at offset: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · thread <span>(8)</span></summary>
 <div class="api-entry" id="api-core-try_spawn">

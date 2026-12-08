@@ -20,13 +20,7 @@ public func static_bytes(_ value: borrowing StaticBytes) -> ReadSpan<u8> from va
 @inline(.always)
 public func copy_bytes(_ destination: WriteSpan<u8>, from source: ReadSpan<u8>, at offset: Int = 0)
     -> Bool {
-    if offset < 0 || offset > destination.count || source.count > destination.count - offset {
-        return false
-    }
-    if source.count > 0 {
-        unsafe { builtin.raw_move_bytes(&destination[offset], &source[0], source.count) }
-    }
-    return true
+    return copy_elements<u8>(consume destination, from: source, at: offset)
 }
 public func slice_read<T>(_ view: ReadSpan<T>, start: Int, count: Int) -> Optional<ReadSpan<T>> from view {
     if start < 0 || count < 0 || start > view.count || count > view.count - start { return .none }
