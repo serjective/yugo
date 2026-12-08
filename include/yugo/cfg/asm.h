@@ -2,7 +2,10 @@
 #define YUGO_CFG_ASM_H
 #include "yugo/support.h"
 #include "yugo/target.h"
+#include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,11 +18,17 @@ enum class AsmDirection : uint8_t {
     Out,     // Writes one output, possibly before the inputs are read (early clobber).
     LateOut, // Writes one output after the inputs are read (may share an input's register).
     InOut,
-    Sym
+    Sym,
+    // Any architecture: holds one register of class `scratch` for the whole block, chosen
+    // by the backend. The instruction passes no
+    // operand for it and its result has no field for it; the value left in it is dropped.
+    Scratch
 };
 struct AsmOperand {
     AsmDirection direction = AsmDirection::In;
     AsmRegister reg;
+    // General or Vector for a Scratch operand, which names no register; None otherwise.
+    AsmRegisterClass scratch = AsmRegisterClass::None;
 };
 constexpr uint32_t asm_no_operand = UINT32_MAX;
 struct AsmSegment {
@@ -45,6 +54,9 @@ struct AsmBlock {
     bool uses_ymm = false;
     SourceSpan template_span;
     std::vector<std::pair<uint32_t, uint32_t>> source_map;
+    // A block printed from parsed instructions records the source of each emitted line here,
+    // one span per line, and leaves source_map empty. A template block leaves this empty.
+    std::vector<SourceSpan> line_spans;
     bool naked = false;
     bool has(AsmOption option) const {
         return options & option;
@@ -84,5 +96,54 @@ inline SourceSpan asm_source_span(const AsmBlock& block, uint32_t begin, uint32_
 }
 constexpr size_t asm_template_limit = 16384, asm_line_limit = 512, asm_operand_limit = 64,
                  asm_clobber_limit = 64;
+struct AsmRegisterDemand {
+    unsigned general = 0, vector = 0;
+};
+// The registers one block may hold at once on an architecture, counting every register
+// operand and every clobber no operand names; nullopt where no budget has been measured,
+// and the backend's allocation failure is the only report.
+// arm64: LLVM allocates 29 general registers on macOS (30 or 31 elsewhere) and all 32
+// vector registers; past that its optimizing allocator searches for seconds before failing.
+// 26 keeps the base pointer and two more registers free.
+constexpr std::optional<AsmRegisterDemand> asm_register_limit(Architecture architecture) {
+    switch (architecture) {
+    case Architecture::Arm64:
+        return AsmRegisterDemand{26, 32};
+    case Architecture::X86_64:
+    case Architecture::RiscV64:
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+// `classes` gives the register class of each operand (None for sym). An operand and a clobber
+// cannot share a register, so a clobber counts unless an operand names that register.
+inline AsmRegisterDemand asm_register_demand(const AsmBlock& block,
+                                             const std::vector<AsmRegisterClass>& classes) {
+    AsmRegisterDemand demand;
+    uint32_t named_general = 0, named_vector = 0;
+    for (size_t i = 0; i < block.operands.size() && i < classes.size(); ++i) {
+        demand.general += classes[i] == AsmRegisterClass::General;
+        demand.vector += classes[i] == AsmRegisterClass::Vector;
+        auto reg = block.operands[i].reg;
+        if (reg.number >= 32) {
+            continue;
+        }
+        if (reg.kind == AsmRegisterClass::General) {
+            named_general |= uint32_t{1} << reg.number;
+        } else if (reg.kind == AsmRegisterClass::Vector) {
+            named_vector |= uint32_t{1} << reg.number;
+        }
+    }
+    demand.general += static_cast<unsigned>(std::popcount(block.general_clobbers & ~named_general));
+    demand.vector += static_cast<unsigned>(std::popcount(block.vector_clobbers & ~named_vector));
+    return demand;
+}
+inline size_t asm_line_count(const AsmBlock& block) {
+    size_t lines = 1;
+    for (const auto& segment : block.segments) {
+        lines += static_cast<size_t>(std::count(segment.text.begin(), segment.text.end(), '\n'));
+    }
+    return lines;
+}
 }
 #endif

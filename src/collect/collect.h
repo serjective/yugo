@@ -454,6 +454,7 @@ class Collector {
                                    NodeId where);
     sem::TypeId expression_type(NodeId expression, bool infer = false);
     sem::Size resolve_size(NodeId id);
+    sem::Size resolve_flag(NodeId id);
     sem::Size constant_extent(NodeId id, const sem::Substitution& environment);
     bool size_arithmetic(NodeId id) const;
     bool size_sum(NodeId id, sem::SizeExpression& out);
@@ -602,6 +603,11 @@ class Collector {
     void require_cpu_features(sem::FunctionId callee, NodeId site, bool value = false);
     std::unordered_set<uint32_t> cpu_feature_sites_;
     sem::TypeId asm_expression(NodeId id);
+    // The state of the structured asm block being expanded (assembly_block.cpp).
+    struct AsmExpansion;
+    AsmExpansion* asm_ = nullptr;
+    sem::TypeId asm_block_expression(NodeId id);
+    void declare_asm_fragments();
     void naked_declaration(NodeId id, NodeId attribute, const sem::Function& function,
                            sem::TypeId owner, std::string_view conflict);
     SourceModuleId source_module(NodeId id) const;
@@ -1035,7 +1041,9 @@ class Collector {
     sem::TypeId constant_reference(NodeId id, bool* failed = nullptr);
     void constant_binding_declaration(NodeId id);
     bool constant_depends(NodeId id, unsigned depth = 0);
-    bool static_region(NodeId id);
+    // `walk` checks each selected or expanded body in place of block()/check_statement():
+    // a structured asm block passes its own statement walker.
+    bool static_region(NodeId id, const std::function<void(NodeId)>* walk = nullptr);
     NodeId clone_expansion(NodeId source);
     void check_body(sem::FunctionId id);
     void check_body_impl(sem::FunctionId id);
@@ -1096,5 +1104,5 @@ class Collector {
     void check_instance_literals(sem::FunctionId function, const sem::Substitution& substitutions,
                                  const std::vector<SourceSpan>& requested);
 };
-} // namespace yugo::detail
+}
 #endif

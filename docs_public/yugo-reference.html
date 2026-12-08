@@ -2330,6 +2330,8 @@ mostar.pointee += <span class="num">7</span>
 <ul>
 <li><strong>CPU features:</strong> Use <code>@target_features(...)</code> for architecture-specific instructions, and query runtime support via the <code>arm64</code> / <code>x86_64</code> modules.</li>
 <li><strong>Inline assembly:</strong> Inside <code>unsafe</code>, write <code>asm("add {r}, {a}, {a}", a: in value, r: out u64)</code> (supports <code>in</code>, <code>out</code>, <code>lateout</code>, <code>inout &amp;x</code>, <code>sym</code>, and <code>@naked</code> functions).</li>
+<li><strong>Asm blocks (arm64):</strong> <code>asm -&gt; (r: u64) { var t: x; mov t, a; add r, t, #7 }</code> names its registers and lets the compiler allocate them, derives clobbers and memory effects, and takes labels, <code>const if</code> / <code>const for</code> and reusable <code>asm func</code> fragments.</li>
+<li><strong>Bool constant parameters:</strong> <code>func filter&lt;const strong: Bool&gt;(...)</code> is called as <code>filter&lt;true&gt;(...)</code>; <code>const if strong</code> selects code per instance.</li>
 </ul>
 </section>
 <section id="tail-calls" class="level2">

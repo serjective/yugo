@@ -4038,12 +4038,16 @@ class Emitter {
         };
         std::vector<Piece> pieces;
         uint32_t begin = 0, end = 0;
+        uint32_t index = 0; // Line number within the block, for AsmBlock::line_spans.
     };
     std::vector<AsmLine> asm_lines_;
     struct AsmProblem {
         uint64_t cookie = 0;
         std::string message, line;
         int column = -1;
+        // A register-allocation failure names at most a function, and no line.
+        std::string function;
+        bool allocation = false;
     };
     std::vector<AsmProblem> asm_problems_;
     struct FrameProblem {
@@ -4072,6 +4076,14 @@ class Emitter {
             return precision == 11 ? 'h' : precision == 24 ? 's' : 'd';
         }
         return 0;
+    }
+    // A scratch operand has no value type: it prints as the whole register of its class.
+    char asm_scratch_modifier(AsmRegisterClass kind) const {
+        bool general = kind == AsmRegisterClass::General;
+        if (source_.target.architecture == Architecture::X86_64) {
+            return general ? 'q' : 'x';
+        }
+        return general ? 'x' : 'v';
     }
     std::string asm_register(AsmRegister reg, mir::TypeId value) const {
         if (source_.target.architecture == Architecture::X86_64) {
@@ -4106,17 +4118,52 @@ class Emitter {
                 }
                 if (info.getSeverity() == llvm::DS_Error) {
                     const auto& diagnostic = source->getSMDiag();
-                    problems_.push_back({source->getLocCookie(), diagnostic.getMessage().str(),
+                    problems_.push_back({source->getLocCookie(),
+                                         diagnostic.getMessage().str(),
                                          diagnostic.getLineContents().str(),
-                                         diagnostic.getColumnNo()});
+                                         diagnostic.getColumnNo(),
+                                         {},
+                                         false});
                 }
                 return true;
             }
             if (const auto* inline_asm = llvm::dyn_cast<llvm::DiagnosticInfoInlineAsm>(&info)) {
                 if (info.getSeverity() == llvm::DS_Error) {
-                    problems_.push_back(
-                        {inline_asm->getLocCookie(), inline_asm->getMsgStr().str(), {}, -1});
+                    problems_.push_back({inline_asm->getLocCookie(),
+                                         inline_asm->getMsgStr().str(),
+                                         {},
+                                         -1,
+                                         {},
+                                         false});
                 }
+                return true;
+            }
+            if (const auto* failure = llvm::dyn_cast<llvm::DiagnosticInfoRegAllocFailure>(&info)) {
+                if (info.getSeverity() == llvm::DS_Error) {
+                    problems_.push_back({0,
+                                         failure->getMsgStr().str(),
+                                         {},
+                                         -1,
+                                         failure->getFunction().getName().str(),
+                                         true});
+                }
+                return true;
+            }
+            // The optimizing allocator reports an abandoned search as a plain error.
+            std::string message, function;
+            if (const auto* generic = llvm::dyn_cast<llvm::DiagnosticInfoGeneric>(&info)) {
+                message = generic->getMsgStr().str();
+                if (const auto* instruction = generic->getInstruction()) {
+                    function = instruction->getFunction()->getName().str();
+                }
+            } else if (const auto* located =
+                           llvm::dyn_cast<llvm::DiagnosticInfoGenericWithLoc>(&info)) {
+                message = located->getMsgStr().str();
+                function = located->getFunction().getName().str();
+            }
+            if (info.getSeverity() == llvm::DS_Error &&
+                message.find("register allocation failed") != std::string::npos) {
+                problems_.push_back({0, std::move(message), {}, -1, std::move(function), true});
                 return true;
             }
             return false;
@@ -4175,18 +4222,63 @@ class Emitter {
         }
         return std::nullopt;
     }
+    // The allocator names only the function. Inline assembly is the one construct that can
+    // demand more registers than exist, so the function's assembly is the place to look.
+    void report_register_failure(const AsmProblem& problem) {
+        SourceSpan span;
+        std::string name = problem.function;
+        std::vector<Label> labels;
+        for (uint32_t i = 1; i < function_names_.size(); ++i) {
+            if (function_names_[i] != problem.function) {
+                continue;
+            }
+            const auto& fn = source_.functions[i];
+            name = fn.name;
+            for (const auto& block : fn.blocks) {
+                for (const auto& in : block.instructions) {
+                    if (in.op != mir::Op::Asm) {
+                        continue;
+                    }
+                    if (span == SourceSpan{}) {
+                        span = in.span;
+                    } else {
+                        labels.push_back({in.span, "this assembly shares the function"});
+                    }
+                }
+            }
+            break;
+        }
+        diagnostics_.emit({Severity::Error,
+                           "E0825",
+                           (name.empty() ? "an assembly block" : "the assembly in '" + name + "'") +
+                               " needs more registers than the target has",
+                           span,
+                           std::move(labels),
+                           {"as reported: " + problem.message,
+                            "each register operand and each clobber holds one register for the "
+                            "whole block"},
+                           {}});
+    }
     // The assembler may report the same error once per layout pass; deduplicate it.
     bool report_asm_problems() {
         std::set<std::tuple<uint64_t, std::string, int>> reported;
         for (const auto& problem : asm_problems_) {
-            if (!reported.emplace(problem.cookie, problem.message, problem.column).second) {
+            if (!reported
+                     .emplace(problem.cookie, problem.function + problem.message, problem.column)
+                     .second) {
+                continue;
+            }
+            if (problem.allocation) {
+                report_register_failure(problem);
                 continue;
             }
             const AsmLine* line = problem.cookie && problem.cookie <= asm_lines_.size()
                                       ? &asm_lines_[problem.cookie - 1]
                                       : nullptr;
             SourceSpan span;
-            if (line) {
+            if (line && line->index < line->block->line_spans.size()) {
+                span = line->block->line_spans[line->index];
+            } else if (line) {
                 span = cfg::asm_source_span(*line->block, line->begin,
                                             std::max(line->end, line->begin + 1));
                 if (problem.column >= 0) {
@@ -4466,6 +4558,10 @@ class Emitter {
             if (operand.direction == cfg::AsmDirection::Sym) {
                 continue;
             }
+            if (operand.direction == cfg::AsmDirection::Scratch) {
+                classes[i] = operand.scratch;
+                continue;
+            }
             values[i] = cfg::asm_writes(operand.direction)
                             ? output_types[output++]
                             : function_->locals[in.operands[input].value].type;
@@ -4504,7 +4600,19 @@ class Emitter {
                               constraint);
             output_machine.push_back(machine(values[i], classes[i]));
         }
-        size_t real_outputs = outputs.size();
+        // A scratch register is an early-clobber output nobody reads: the allocator keeps
+        // it apart from every input and the value left in it is dropped.
+        for (size_t i = 0; i < block.operands.size(); ++i) {
+            if (block.operands[i].direction != cfg::AsmDirection::Scratch) {
+                continue;
+            }
+            numbers[i] = static_cast<unsigned>(outputs.size());
+            bool general = classes[i] == AsmRegisterClass::General;
+            outputs.push_back(general ? "=&r" : x86 ? "=&x" : "=&w");
+            output_machine.push_back(general
+                                         ? static_cast<llvm::Type*>(i64)
+                                         : llvm::FixedVectorType::get(builder_.getInt8Ty(), 16));
+        }
         std::vector<std::string> clobbers;
         for (unsigned n = 0; n < 32; ++n) {
             auto bit = 1u << n;
@@ -4589,12 +4697,12 @@ class Emitter {
         }
         std::string text;
         std::vector<llvm::Metadata*> cookies;
-        AsmLine line{&block, {}, 0, 0};
+        AsmLine line{&block, {}, 0, 0, 0};
         auto finish_line = [&](uint32_t end) {
             line.end = end;
             asm_lines_.push_back(line);
             cookies.push_back(llvm::ConstantAsMetadata::get(builder_.getInt64(asm_lines_.size())));
-            line = AsmLine{&block, {}, end + 1, 0};
+            line = AsmLine{&block, {}, end + 1, 0, line.index + 1};
         };
         for (const auto& segment : block.segments) {
             if (segment.operand == cfg::asm_no_operand) {
@@ -4619,10 +4727,15 @@ class Emitter {
             }
             const auto& operand = block.operands[segment.operand];
             char modifier =
-                segment.modifier ? segment.modifier
-                : operand.direction == cfg::AsmDirection::Sym
-                    ? 'c'
+                segment.modifier                              ? segment.modifier
+                : operand.direction == cfg::AsmDirection::Sym ? 'c'
+                : operand.direction == cfg::AsmDirection::Scratch
+                    ? asm_scratch_modifier(operand.scratch)
                     : asm_default_modifier(values[segment.operand], classes[segment.operand]);
+            // 'v' asks for the whole vector register, which LLVM prints with no modifier.
+            if (!x86 && modifier == 'v') {
+                modifier = 0;
+            }
             // LLVM calls the x86 32-bit register view 'k'; Yugo spells it 'd'.
             if (x86 && modifier == 'd') {
                 modifier = 'k';
@@ -4698,7 +4811,6 @@ class Emitter {
             }
             results.push_back(produced);
         }
-        (void)real_outputs;
         if (results.size() == 1) {
             return results[0];
         }
@@ -7938,7 +8050,7 @@ class Emitter {
         return output;
     }
 };
-} // namespace
+}
 // SelectionDAG legalization can recurse once per block node, exhausting an 8 MiB stack
 // on long inlined functions. Run emission on a 256 MiB stack.
 BackendOutput emit_llvm(const mir::Module& module, const Sources& sources, Diagnostics& diagnostics,
@@ -8148,4 +8260,4 @@ UnitOutput emit_llvm_units(const mir::Module& module, const Sources& sources,
     }
     return output;
 }
-} // namespace yugo
+}

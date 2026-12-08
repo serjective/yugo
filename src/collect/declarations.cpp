@@ -970,7 +970,8 @@ void Collector::run() {
         } else if (syntax.kind != NodeKind::Function && syntax.kind != NodeKind::Import &&
                    syntax.kind != NodeKind::Global && syntax.kind != NodeKind::Constant &&
                    syntax.kind != NodeKind::AttributeDeclaration &&
-                   syntax.kind != NodeKind::SpecModel && syntax.kind != NodeKind::SpecRefinement) {
+                   syntax.kind != NodeKind::AsmFragment && syntax.kind != NodeKind::SpecModel &&
+                   syntax.kind != NodeKind::SpecRefinement) {
             error(id, "E0102", "declaration is not implemented in this compiler stage");
         }
     }
@@ -980,6 +981,7 @@ void Collector::run() {
     resolve_extensions();
     declare_constants();
     declare_attributes();
+    declare_asm_fragments();
     declare_protocol_parents();
     declare_scalar_conformances();
     declare_comparable_conformances();
@@ -1745,4 +1747,4 @@ void Collector::check_body_impl(sem::FunctionId id) {
               "contain static regions");
     }
 }
-} // namespace yugo::detail
+}

@@ -120,6 +120,8 @@ sem::TypeId Collector::asm_expression(NodeId id) {
         }
         auto value = argument.operand();
         switch (operand.direction) {
+        case cfg::AsmDirection::Scratch: // A template names no scratch operands.
+            break;
         case cfg::AsmDirection::In:
             expression(value);
             break;

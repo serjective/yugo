@@ -117,6 +117,11 @@ AsmRegisterClass asm_operand_class(const Types& types, TypeId type, Architecture
     if (types[type].kind == TypeKind::Pointer) {
         return AsmRegisterClass::General;
     }
+    // A Bool is passed as 0 or 1. Assembly cannot return one: any other bit pattern would be
+    // an invalid value.
+    if (type == builtin(Builtin::Bool)) {
+        return AsmRegisterClass::General;
+    }
     if (float_lane(type)) {
         return AsmRegisterClass::Vector;
     }
@@ -153,12 +158,16 @@ std::string asm_block_text(const cfg::AsmBlock& block, Architecture architecture
         body += '}';
     }
     auto text = json_quote(body);
-    static constexpr std::string_view directions[] = {"in", "out", "lateout", "inout", "sym"};
+    static constexpr std::string_view directions[] = {"in",    "out", "lateout",
+                                                      "inout", "sym", "scratch"};
     text += " (";
     for (size_t i = 0; i < block.operands.size(); ++i) {
         const auto& operand = block.operands[i];
         text += i ? ", " : "";
         text += directions[static_cast<unsigned>(operand.direction)];
+        if (operand.scratch != AsmRegisterClass::None) {
+            text += operand.scratch == AsmRegisterClass::General ? " x" : " v";
+        }
         if (operand.reg.kind != AsmRegisterClass::None) {
             text += " " + asm_register_name(operand.reg, architecture);
         }
@@ -900,6 +909,20 @@ class Verifier {
         std::vector<bool> wide_operands;
         size_t input = 0, output = 0;
         for (const auto& operand : block.operands) {
+            if (operand.direction == cfg::AsmDirection::Scratch) {
+                if (operand.reg.kind != AsmRegisterClass::None ||
+                    operand.scratch == AsmRegisterClass::None) {
+                    reject(in.span, "a scratch asm operand is not one register class");
+                    return;
+                }
+                classes.push_back(operand.scratch);
+                wide_operands.push_back(false);
+                continue;
+            }
+            if (operand.scratch != AsmRegisterClass::None) {
+                reject(in.span, "an asm operand with a value names a scratch class");
+                return;
+            }
             bool writes_only =
                 cfg::asm_writes(operand.direction) && !cfg::asm_reads(operand.direction);
             if (operand.reg.kind != AsmRegisterClass::None &&
@@ -935,6 +958,10 @@ class Verifier {
             }
             if (cfg::asm_writes(operand.direction)) {
                 auto written = output_types.at(output++);
+                if (written == builtin(Builtin::Bool)) {
+                    reject(in.span, "an asm operand writes a Bool");
+                    return;
+                }
                 if (value && written != value) {
                     reject(in.span, "an inout asm operand changes type");
                     return;
@@ -965,7 +992,7 @@ class Verifier {
                 (kind == AsmRegisterClass::General &&
                  std::string_view(x86 ? "bwdq" : "wx").find(modifier) != std::string_view::npos) ||
                 (kind == AsmRegisterClass::Vector &&
-                 std::string_view(x86 ? "xy" : "bhsdq").find(modifier) != std::string_view::npos);
+                 std::string_view(x86 ? "xy" : "bhsdqv").find(modifier) != std::string_view::npos);
             if (x86 && kind == AsmRegisterClass::Vector && !modifier.empty()) {
                 valid = segment.modifier == (wide_operands[segment.operand] ? 'y' : 'x');
             }
@@ -992,6 +1019,18 @@ class Verifier {
         if ((block.general_clobbers & reserved) || (x86 && (block.vector_clobbers & 0xffff0000u))) {
             reject(in.span, "asm clobbers a reserved register");
             return;
+        }
+        if (!block.line_spans.empty() &&
+            (block.line_spans.size() != cfg::asm_line_count(block) || !block.source_map.empty())) {
+            reject(in.span, "asm line spans differ from its lines");
+            return;
+        }
+        if (auto limit = cfg::asm_register_limit(module_.target.architecture)) {
+            auto demand = cfg::asm_register_demand(block, classes);
+            if (demand.general > limit->general || demand.vector > limit->vector) {
+                reject(in.span, "asm holds more registers than the target provides");
+                return;
+            }
         }
         if (block.naked != function_->naked) {
             reject(in.span, "a naked asm block outside its naked function");
@@ -3952,7 +3991,7 @@ void print_place(std::ostream& out, const Place& place) {
         }
     }
 }
-} // namespace
+}
 bool verify(const Module& module, Diagnostics& diagnostics, VerifyScope scope) {
     return Verifier(module, diagnostics, scope).run();
 }
@@ -3991,7 +4030,7 @@ void print_debug(std::ostream& out, const DumpOptions& options, cfg::ScopeId sco
     out << " ; s" << statement << " #" << scope.value;
     print_position(out, options, span);
 }
-} // namespace
+}
 void rebuild_initializer(Module& module) {
     if (module.initializers.empty()) {
         if (module.initializer && module.initializer.value < module.functions.size() &&
@@ -4374,4 +4413,4 @@ std::string dump(const Module& module, const DumpOptions& options) {
     }
     return out.str();
 }
-} // namespace yugo::mir
+}

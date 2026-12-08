@@ -60,8 +60,17 @@ std::vector<sem::ParameterId> Collector::declare_generics(NodeId id,
             continue;
         }
         if (parameter.size) {
-            if (constraints.size() != 1 || name(node(constraints[0]).name) != "Int") {
-                error(syntax_id, "E0250", "a size parameter is declared 'const N: Int'");
+            auto written = constraints.size() == 1 ? name(node(constraints[0]).name) : "";
+            if (written == "Bool") {
+                if (node(id).kind != NodeKind::Function) {
+                    error(syntax_id, "E0250",
+                          "a 'const name: Bool' parameter is declared on a function or method");
+                }
+                parameter.boolean = true; // The copy is stored back below.
+                sem_.types.parameter(parameter_id).boolean = true;
+            } else if (written != "Int") {
+                error(syntax_id, "E0250",
+                      "a constant parameter is declared 'const N: Int' or 'const flag: Bool'");
             }
         } else {
             for (auto constraint : constraints) {
@@ -209,7 +218,7 @@ std::optional<sem::SizeOperator> size_operator(TokenKind op) {
         return std::nullopt;
     }
 }
-} // namespace
+}
 bool Collector::size_arithmetic(NodeId id) const {
     const auto& syntax = c_.ast[id];
     if (syntax.kind != NodeKind::Binary || !size_operator(syntax.op)) {
@@ -274,6 +283,40 @@ bool Collector::size_sum(NodeId id, sem::SizeExpression& out) {
         return false;
     }
     return true;
+}
+// The argument for a `const flag: Bool` parameter. There is no arithmetic on flags and
+// nothing to infer one from: the caller writes the value or forwards its own parameter.
+sem::Size Collector::resolve_flag(NodeId id) {
+    const auto syntax = node(id);
+    if (syntax.kind == NodeKind::Boolean) {
+        return {syntax.op == TokenKind::True ? uint64_t{1} : uint64_t{0}, {}};
+    }
+    if ((syntax.kind == NodeKind::Name || syntax.kind == NodeKind::Type) &&
+        c_.ast.children(id).empty()) {
+        auto parameter = generic_parameter(syntax.name);
+        if (parameter && sem_.types.parameter(parameter).boolean) {
+            if (auto found = expansion_substitutions_.find(parameter.value);
+                found != expansion_substitutions_.end()) {
+                return found->second.size;
+            }
+            return {0, parameter};
+        }
+        meta::ConstantId constant;
+        if (auto binding = constant_binding(syntax.name)) {
+            if (auto found = c_.metaprogramming.resolved.find(binding.value);
+                found != c_.metaprogramming.resolved.end()) {
+                constant = found->second;
+            }
+        } else if (!parameter) {
+            constant = named_constant(name(syntax.name), id);
+        }
+        if (constant && c_.metaprogramming[constant].type == builtin(mir::Builtin::Bool)) {
+            return {c_.metaprogramming[constant].integer ? uint64_t{1} : uint64_t{0}, {}};
+        }
+    }
+    error(id, "E0250",
+          "this generic argument must be `true`, `false`, a Bool constant or a Bool parameter");
+    return {};
 }
 sem::Size Collector::resolve_size(NodeId id) {
     if (size_arithmetic(id)) {
@@ -349,6 +392,10 @@ sem::Size Collector::resolve_size(NodeId id) {
     }
     if (node(id).kind == NodeKind::Name || node(id).kind == NodeKind::Type) {
         auto parameter = generic_parameter(node(id).name);
+        if (parameter && sem_.types.parameter(parameter).boolean && c_.ast.children(id).empty()) {
+            error(id, "E0215", "'" + name(node(id).name) + "' is a Bool parameter, not a size");
+            return {};
+        }
         if (parameter && sem_.types.parameter(parameter).size && c_.ast.children(id).empty()) {
             if (auto found = expansion_substitutions_.find(parameter.value);
                 found != expansion_substitutions_.end()) {
@@ -750,7 +797,7 @@ Collector::generic_arguments(const std::vector<sem::ParameterId>& parameters,
             return {};
         }
         if (parameter.size) {
-            argument.size = resolve_size(syntax[i]);
+            argument.size = parameter.boolean ? resolve_flag(syntax[i]) : resolve_size(syntax[i]);
         } else if (parameter.brand) {
             argument.type = resolve_brand(syntax[i]);
             if (!argument.type) {
@@ -908,4 +955,4 @@ void Collector::check_inline_types() {
         }
     }
 }
-} // namespace yugo::detail
+}

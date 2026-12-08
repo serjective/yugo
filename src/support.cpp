@@ -66,7 +66,7 @@ uint32_t line_content_end(std::string_view text, std::span<const uint32_t> lines
     }
     return end;
 }
-} // namespace
+}
 LineCharacter line_character(std::string_view text, std::span<const uint32_t> lines,
                              uint32_t offset, PositionEncoding encoding) {
     if (lines.empty()) {
@@ -222,16 +222,25 @@ void Diagnostics::error(std::string code, SourceSpan span, std::string message) 
     emit({Severity::Error, std::move(code), std::move(message), span, {}, {}, {}});
 }
 std::span<const WarningName> warning_names() {
-    static constexpr WarningName names[] = {
-        {"W0001", "unused-result"},           {"W0002", "unused-variable"},
-        {"W0003", "unreachable-code"},        {"W0004", "unused-label"},
-        {"W0005", "never-mutated"},           {"W0006", "unused-effect"},
-        {"W0007", "copy-at-last-use", true},  {"W0008", "frame-size"},
-        {"W0009", "unknown-stack", true},     {"W0010", "runtime-global", true},
-        {"W0011", "unchecked-capability"},    {"W0012", "confined-count"},
-        {"W0501", "newer-compiler"},          {"W0502", "ignored-manifest-section"},
-        {"W0503", "skipped-package-file"},    {"W0504", "authority-changed"},
-        {"W0505", "unmatched-suite-pattern"}, {"W0506", "unknown-build-token"}};
+    static constexpr WarningName names[] = {{"W0001", "unused-result"},
+                                            {"W0002", "unused-variable"},
+                                            {"W0003", "unreachable-code"},
+                                            {"W0004", "unused-label"},
+                                            {"W0005", "never-mutated"},
+                                            {"W0006", "unused-effect"},
+                                            {"W0007", "copy-at-last-use", true},
+                                            {"W0008", "frame-size"},
+                                            {"W0009", "unknown-stack", true},
+                                            {"W0010", "runtime-global", true},
+                                            {"W0011", "unchecked-capability"},
+                                            {"W0012", "confined-count"},
+                                            {"W0013", "asm-unwritten-register"},
+                                            {"W0501", "newer-compiler"},
+                                            {"W0502", "ignored-manifest-section"},
+                                            {"W0503", "skipped-package-file"},
+                                            {"W0504", "authority-changed"},
+                                            {"W0505", "unmatched-suite-pattern"},
+                                            {"W0506", "unknown-build-token"}};
     return names;
 }
 bool warning_opt_in(std::string_view code) {
@@ -629,7 +638,7 @@ void render_excerpt(std::ostream& out, const Sources& sources, SourceSpan span) 
         << "  " << std::string(prefix, ' ') << '^' << std::string(width > 0 ? width - 1 : 0, '~')
         << '\n';
 }
-} // namespace
+}
 std::string Diagnostics::render_text(const Sources& sources) const {
     std::ostringstream out;
     auto location = [&](SourceSpan span) {
@@ -765,4 +774,4 @@ void merge_diagnostics(const Diagnostics& from, const Sources& from_sources, Dia
         into.emit(std::move(diagnostic));
     }
 }
-} // namespace yugo
+}

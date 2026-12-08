@@ -233,6 +233,8 @@ std::string_view spelling(TokenKind k) {
         return "==>";
     case Out:
         return "out";
+    case AsmWord:
+        return "vector arrangement";
     }
     return "token";
 }
@@ -344,6 +346,17 @@ static void validate_integer(std::string_view text, SourceSpan span, Diagnostics
             return;
         }
     }
+}
+// Register views that begin with a digit, for the architectures with asm blocks. arm64: the
+// lane count and lane size of a vector arrangement, as in `v0.16b`. A new architecture adds
+// its spellings here; the parser and Collect treat a view as an opaque word.
+static bool vector_arrangement(std::string_view text) {
+    for (std::string_view known : {"8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d", "1q"}) {
+        if (text == known) {
+            return true;
+        }
+    }
+    return false;
 }
 static Token character_literal(std::string_view source, size_t& pos, FileId file, Atoms& atoms,
                                Diagnostics& diagnostics, bool byte = false) {
@@ -951,6 +964,10 @@ std::vector<Token> lex(FileId file, const Sources& sources, Atoms& atoms, Diagno
                 while (pos < source.size() &&
                        (letter(source[pos]) || (kind == Integer && digit(source[pos]))))
                     ++pos;
+            }
+            if (kind == Integer && after_dot &&
+                vector_arrangement(source.substr(begin, pos - begin))) {
+                kind = AsmWord;
             }
             if (kind == Integer) {
                 validate_integer(source.substr(begin, pos - begin), span(begin, pos), diagnostics);

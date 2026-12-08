@@ -134,6 +134,8 @@ class State {
     std::unordered_map<uint32_t, Expansion> expansions;
     std::unordered_map<uint32_t, Builder> builders;
     std::unordered_map<std::string, NodeId> attribute_schemas;
+    // `asm func` fragments by qualified name; a structured asm block expands them in place.
+    std::unordered_map<std::string, NodeId> asm_fragments;
     std::unordered_map<uint32_t, std::vector<Attribute>> attributes;
     std::unordered_set<uint32_t> attributes_active;
     std::unordered_map<uint32_t, NodeId> builder_uses;

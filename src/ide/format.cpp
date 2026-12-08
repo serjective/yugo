@@ -847,6 +847,20 @@ std::unique_ptr<FormatResult> format_source(std::string name, std::string text,
         if (node.kind == NodeKind::Interpolation) {
             literals.push_back(node.span);
         }
+        // Assembly is line-oriented and column-aligned by hand: keep a body as written.
+        if (node.kind == NodeKind::AsmBody && node.span.end > node.span.begin + 1) {
+            auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+            auto begin = node.span.begin + 1, end = node.span.end - 1;
+            while (begin < end && blank(source[begin])) {
+                ++begin;
+            }
+            while (end > begin && blank(source[end - 1])) {
+                --end;
+            }
+            if (begin < end) {
+                literals.push_back({node.span.file, begin, end});
+            }
+        }
     }
     std::sort(literals.begin(), literals.end(), [](auto a, auto b) {
         return a.begin < b.begin || (a.begin == b.begin && a.end > b.end);

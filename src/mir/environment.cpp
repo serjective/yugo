@@ -88,7 +88,7 @@ std::optional<RuntimeFeature> guard_feature(GuardKind kind) {
 bool runtime_symbol(std::string_view symbol) {
     return symbol.starts_with("_yugo_sys_") || symbol.starts_with("_yugo_rt_");
 }
-} // namespace
+}
 
 std::string_view runtime_feature_explanation(RuntimeFeature feature) {
     return feature_table[static_cast<unsigned>(feature)].explanation;
@@ -532,7 +532,7 @@ std::string joined_path(const std::vector<std::string>& path) {
     }
     return through;
 }
-} // namespace
+}
 
 bool RuntimeFeatures::fp_simd(TypeId type) {
     return fp_simd_type(type, 0);
@@ -592,7 +592,8 @@ bool RuntimeFeatures::fp_simd(const Function& function, const Instruction& in) {
     const auto& block = function.asm_blocks[id.value];
     return block.vector_clobbers != 0 ||
            std::any_of(block.operands.begin(), block.operands.end(), [](const auto& operand) {
-               return operand.reg.kind == AsmRegisterClass::Vector;
+               return operand.reg.kind == AsmRegisterClass::Vector ||
+                      operand.scratch == AsmRegisterClass::Vector;
            });
 }
 
@@ -850,7 +851,7 @@ std::vector<std::string> path_notes(const std::vector<std::string>& path,
     }
     return notes;
 }
-} // namespace
+}
 
 void check_no_trap(const Module& module, Diagnostics& diagnostics,
                    const std::vector<bool>& standard_files) {
@@ -983,4 +984,4 @@ void check_no_alloc(const Module& module, Diagnostics& diagnostics,
                              std::move(notes)};
         });
 }
-} // namespace yugo::mir
+}

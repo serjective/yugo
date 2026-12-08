@@ -122,7 +122,41 @@ enum class NodeKind : uint8_t {
     ModelTrace,
     ModelPredicate,
     Asm,
-    AsmOperand
+    AsmOperand,
+    // A structured assembly block `asm(options) -> (results) { ... }`. `asm_options()` are
+    // `.name` Member expressions, `asm_results()` are AsmRegister nodes, body() is an AsmBody.
+    AsmBlock,
+    // The statements of an asm block, of a fragment, or of a `const if` / `const for` inside
+    // one: AsmRegister, AsmInstruction, AsmLabel, AsmCall, and If / For marked CompileTime
+    // whose bodies are AsmBody again.
+    AsmBody,
+    // One register an asm block or fragment names. `op` tells its role: Let (input from
+    // initializer()), Var (scratch, or initialised from initializer()), Arrow (a result,
+    // typed by annotation()), Colon (a fragment's register or label parameter) or Const (a
+    // fragment's compile-time parameter, typed by annotation()). `label` is the class word
+    // written after the colon (`x`, `v`, `label`), empty for results and const parameters.
+    // asm_pin() is the String naming a physical register.
+    AsmRegister,
+    // `name` is the mnemonic, `label` the condition written after a dot (`b.ne`), `children`
+    // the operands: AsmReference, AsmImmediate, AsmMemory or AsmList.
+    AsmInstruction,
+    AsmLabel,
+    // A bare word operand: a register, label, condition, shift word or Yugo value. operand()
+    // is a Name node for the same token, `label` the view written after a dot (`16b`, `w`,
+    // `d`), asm_lane() the index in brackets and asm_shift() the amount of `lsl #n`.
+    AsmReference,
+    // `#expression`; operand() is the expression.
+    AsmImmediate,
+    // `[base, offset...]`; `children` are the operands inside. op Bang marks `]!`.
+    AsmMemory,
+    // `{a.16b, b.16b}`; `children` are AsmReference nodes, asm_lane() the index after `}`.
+    AsmList,
+    // A fragment expansion `name(arguments)`: callee() is a Name or Member expression and
+    // `children` are operands (an AsmImmediate for a bare constant expression).
+    AsmCall,
+    // `asm func name(parameters) { ... }`: `children` are AsmRegister parameters, body() an
+    // AsmBody.
+    AsmFragment
 };
 enum NodeModifier : uint32_t {
     Public = 1u << 0,
@@ -366,6 +400,46 @@ class Node {
     void set_asm_register(NodeId id) {
         assert(kind == NodeKind::AsmOperand);
         second_ = id;
+    }
+    Slice asm_results() const {
+        assert(kind == NodeKind::AsmBlock);
+        return generics;
+    }
+    void set_asm_results(Slice results) {
+        assert(kind == NodeKind::AsmBlock);
+        generics = results;
+    }
+    Slice asm_options() const {
+        assert(kind == NodeKind::AsmBlock);
+        return constraints;
+    }
+    void set_asm_options(Slice options) {
+        assert(kind == NodeKind::AsmBlock);
+        constraints = options;
+    }
+    NodeId asm_pin() const {
+        assert(kind == NodeKind::AsmRegister);
+        return third_;
+    }
+    void set_asm_pin(NodeId id) {
+        assert(kind == NodeKind::AsmRegister);
+        third_ = id;
+    }
+    NodeId asm_lane() const {
+        assert(kind == NodeKind::AsmReference || kind == NodeKind::AsmList);
+        return second_;
+    }
+    void set_asm_lane(NodeId id) {
+        assert(kind == NodeKind::AsmReference || kind == NodeKind::AsmList);
+        second_ = id;
+    }
+    NodeId asm_shift() const {
+        assert(kind == NodeKind::AsmReference);
+        return third_;
+    }
+    void set_asm_shift(NodeId id) {
+        assert(kind == NodeKind::AsmReference);
+        third_ = id;
     }
     NodeId callee() const {
         return first_;

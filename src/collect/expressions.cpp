@@ -1308,6 +1308,8 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
         return info(id).type = switch_value(id, expected);
     case NodeKind::Await:
         return await_expression(id);
+    case NodeKind::AsmBlock:
+        return asm_block_expression(id);
     case NodeKind::Asm:
         return asm_expression(id);
     case NodeKind::Directive:
@@ -1419,15 +1421,21 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
         if (!found) {
             auto parameter = generic_parameter(syntax.name);
             if (parameter && sem_.types.parameter(parameter).size) {
+                bool flag = sem_.types.parameter(parameter).boolean;
+                auto value_type = builtin(flag ? mir::Builtin::Bool : mir::Builtin::I64);
                 if (auto found = expansion_substitutions_.find(parameter.value);
                     found != expansion_substitutions_.end()) {
                     info(id).constant = true;
                     info(id).integer = found->second.size.value;
-                    return info(id).type = builtin(mir::Builtin::I64);
+                    return info(id).type = value_type;
+                }
+                // A flag selects code, so each instance is collected with its value known.
+                if (flag) {
+                    sem_.functions[function_.value].staged = true;
                 }
                 info(id).resolution = sem::Resolution::SizeParameter;
                 info(id).target = parameter.value;
-                type = builtin(mir::Builtin::I64);
+                type = value_type;
                 break;
             }
             if (constant_context_) {
@@ -2062,4 +2070,4 @@ void Collector::out_target(NodeId place) {
     }
     mark_written(place);
 }
-} // namespace yugo::detail
+}

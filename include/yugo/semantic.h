@@ -95,6 +95,9 @@ struct GenericParameter {
     Atom name;
     std::string display_name;
     bool size = false;
+    // `const name: Bool` on a function: a size parameter whose value is 0 or 1. It is passed
+    // explicitly, reads as a Bool constant in the body, and is never a length or extent.
+    bool boolean = false;
     bool unsized = false;
     // `?Sized & Thin`: possibly unsized, but never dynamic, so a raw pointer to it is one
     // address. Arguments are sized types, Void or C pointer-only records (opaque handles).
@@ -1044,6 +1047,16 @@ struct Module {
     Types types;
     std::unordered_map<uint32_t, PatternShape> patterns;
     std::unordered_map<uint32_t, cfg::AsmBlock> asm_blocks;
+    // A structured asm block has no AsmOperand syntax to lower from. Its entries run
+    // parallel to its block's operands: the expression a reading operand takes its value
+    // from, or the type of a writing one. `discard` drops the value an initialised register
+    // ends with. Scratch operands have an empty entry.
+    struct AsmSource {
+        NodeId value;
+        TypeId type;
+        bool discard = false;
+    };
+    std::unordered_map<uint32_t, std::vector<AsmSource>> asm_sources;
     std::unordered_map<uint32_t, std::vector<GenericLiteral>> generic_literals;
     std::unordered_map<uint32_t, NodeId> interpolations;
     std::deque<Function> functions{Function{}};
@@ -1252,5 +1265,5 @@ std::vector<ConcreteEvidence> concrete_evidence(Module& module, const Function& 
 TypeId step_value(Module& module, cfg::CoroutineKind kind, TypeId output, TypeId element,
                   TypeId request);
 TypeId resume_slot(Module& module, cfg::CoroutineKind kind, TypeId answer);
-} // namespace yugo::sem
+}
 #endif

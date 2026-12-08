@@ -23,7 +23,7 @@ NodeId Collector::clone_expansion(NodeId source) {
     sem_.info.resize(c_.ast.size());
     return result;
 }
-bool Collector::static_region(NodeId id) {
+bool Collector::static_region(NodeId id, const std::function<void(NodeId)>* walk) {
     const auto syntax = node(id);
     sem_.functions[function_.value].has_static_regions = true;
     // Hidden handler parameters cannot be named, so no constant depends on them.
@@ -47,6 +47,12 @@ bool Collector::static_region(NodeId id) {
             expansion.bodies.push_back(selected);
         }
         state.expansions[id.value] = expansion;
+        if (walk) {
+            if (selected) {
+                (*walk)(selected);
+            }
+            return false;
+        }
         return selected && (node(selected).kind == NodeKind::Block ? block(selected)
                                                                    : check_statement(selected));
     }
@@ -125,7 +131,11 @@ bool Collector::static_region(NodeId id) {
              (integer_range ? "in const for iteration '" + name(syntax.name) + " = " +
                                   std::to_string(value) + "'"
                             : "in const for array iteration " + std::to_string(index))});
-        block(body, false);
+        if (walk) {
+            (*walk)(body);
+        } else {
+            block(body, false);
+        }
         c_.diagnostics.context_labels.resize(labels);
         scopes_.pop_back();
     }

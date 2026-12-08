@@ -84,8 +84,12 @@ TEST_CASE("asm checks its template, operands and options", "[asm][diagnostics]")
     CHECK(errors(in_unsafe("    return asm(\"add x0, x0, x0\", a: in(\"x0\") x, r: "
                            "lateout(\"x0\") u64)"))
               .empty());
-    CHECK(errors(in_unsafe("    let b = x > 3\n    return asm(\"mov {r}, {b}\", b: in b, r: out "
-                           "u64)")) == Codes{{"E0822", "b: in b"}});
+    // A Bool is an input, passed as 0 or 1; assembly cannot produce one.
+    CHECK(errors(in_unsafe("    let b = x > 3\n    return asm(\"mov {r:w}, {b}\", b: in b, r: out "
+                           "u64)"))
+              .empty());
+    CHECK(errors(in_unsafe("    let b: Bool = asm(\"mov {r}, #1\", r: out Bool)\n    return x")) ==
+          Codes{{"E0822", "r: out Bool"}});
     CHECK(has_error(errors(in_unsafe("    return asm(\"fmov {r}, {g}\", g: in(\"x0\") f, r: out "
                                      "u64)")),
                     "E0822"));
@@ -254,6 +258,125 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("an asm block holds a bounded number of registers", "[asm][diagnostics]") {
+    auto kapali_carsi = [](int stalls, const std::string& extra = "") {
+        std::string source = "unsafe func kotor() -> u64 {\n    let dukkan = asm(\"", operands;
+        for (int i = 0; i < stalls; ++i) {
+            source += "mov {o" + std::to_string(i) + "}, #67\\n";
+            operands += ", o" + std::to_string(i) + ": out u64";
+        }
+        return source + "\"" + operands + extra + ")\n    return dukkan.0\n}\nfunc main() {}\n";
+    };
+    CHECK(errors(kapali_carsi(26)).empty());
+    auto crowded = errors(kapali_carsi(27));
+    REQUIRE(crowded.size() == 1);
+    CHECK(crowded[0].first == "E0820");
+    // A clobber holds a register no operand may use.
+    CHECK(errors(kapali_carsi(24, ", clobbers: [\"x9\", \"x10\"]")).empty());
+    CHECK(has_error(errors(kapali_carsi(24, ", clobbers: [\"x9\", \"x10\", \"x11\"]")), "E0820"));
+    CHECK(has_error(
+        errors("import simd\nunsafe func pirot(_ a: simd.Vector<i32, 4>) {\n    "
+               "asm(\"mov {a}.16b, {a}.16b\", a: in a, clobber_abi: .c)\n}\nfunc main() {}\n"),
+        "E0820"));
+}
+
+namespace {
+// One result and two scratch registers, printed as a structured block would print them:
+//   mov x<s>, #60 / movi v<t>.16b, #7 / umov w<r>, v<t>.b[0] / add x<r>, x<r>, x<s>
+std::unique_ptr<Compilation> sarajevo_scratch_block() {
+    auto c =
+        compile("unsafe func kotor() -> u64 {\n    return asm(\"mov {r}, #0\", r: out u64)\n}\n"
+                "func main() -> Int { unsafe { return Int(kotor()) } }\n");
+    REQUIRE(c->ok());
+    for (auto& fn : c->module.functions) {
+        if (fn.asm_blocks.empty()) {
+            continue;
+        }
+        auto& block = fn.asm_blocks[0];
+        auto span = block.template_span;
+        block.operands.push_back({cfg::AsmDirection::Scratch, {}, AsmRegisterClass::General});
+        block.operands.push_back({cfg::AsmDirection::Scratch, {}, AsmRegisterClass::Vector});
+        auto text = [](std::string value) { return cfg::AsmSegment{std::move(value)}; };
+        auto slot = [](uint32_t operand, char modifier) {
+            return cfg::AsmSegment{{}, operand, modifier};
+        };
+        block.segments = {text("mov "),
+                          slot(1, 'x'),
+                          text(", #60\nmovi "),
+                          slot(2, 0),
+                          text(".16b, #7\numov "),
+                          slot(0, 'w'),
+                          text(", "),
+                          slot(2, 'v'),
+                          text(".b[0]\nadd "),
+                          slot(0, 'x'),
+                          text(", "),
+                          slot(0, 'x'),
+                          text(", "),
+                          slot(1, 0)};
+        block.source_map.clear();
+        block.line_spans = {{span.file, span.begin, span.begin + 1},
+                            {span.file, span.begin + 1, span.begin + 2},
+                            {span.file, span.begin + 2, span.begin + 3},
+                            {span.file, span.begin + 3, span.begin + 4}};
+    }
+    return c;
+}
+cfg::AsmBlock& mostar_block(mir::Module& module) {
+    for (auto& fn : module.functions) {
+        if (!fn.asm_blocks.empty()) {
+            return fn.asm_blocks[0];
+        }
+    }
+    throw std::logic_error("asm not found");
+}
+}
+
+TEST_CASE("the verifier checks scratch operands and line spans", "[asm][mir][hardening]") {
+    auto c = sarajevo_scratch_block();
+    Diagnostics accepted;
+    CHECK(mir::verify(c->module, accepted));
+    CHECK(mir::dump(c->module).find("(out, scratch x, scratch v)") != std::string::npos);
+    auto rejected = [](mir::Module module, std::string_view reason) {
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(module, diagnostics));
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all()[0].code == "E0901");
+        CHECK(diagnostics.all()[0].message.find(reason) != std::string::npos);
+    };
+    SECTION("a scratch operand without a class") {
+        auto module = c->module;
+        mostar_block(module).operands[1].scratch = AsmRegisterClass::None;
+        rejected(std::move(module), "not one register class");
+    }
+    SECTION("a scratch operand naming a register") {
+        auto module = c->module;
+        mostar_block(module).operands[1].reg = {AsmRegisterClass::General, 9};
+        rejected(std::move(module), "not one register class");
+    }
+    SECTION("a value operand with a scratch class") {
+        auto module = c->module;
+        mostar_block(module).operands[0].scratch = AsmRegisterClass::General;
+        rejected(std::move(module), "names a scratch class");
+    }
+    SECTION("a general view of a vector scratch register") {
+        auto module = c->module;
+        mostar_block(module).segments[3].modifier = 'x';
+        rejected(std::move(module), "modifier does not fit");
+    }
+    SECTION("fewer line spans than lines") {
+        auto module = c->module;
+        mostar_block(module).line_spans.pop_back();
+        rejected(std::move(module), "line spans differ");
+    }
+    SECTION("more scratch registers than the target provides") {
+        auto module = c->module;
+        auto& block = mostar_block(module);
+        block.operands.resize(28, {cfg::AsmDirection::Scratch, {}, AsmRegisterClass::General});
+        rejected(std::move(module), "more registers than the target provides");
+    }
+}
+
 #ifdef YUGO_HAS_LLVM
 TEST_CASE("asm operands work natively", "[asm][native]") {
     const std::string source = R"(import simd
@@ -324,6 +447,26 @@ func main() -> Int {
     REQUIRE(assembled.success);
     CHECK(assembled.bytes.find("umulh") != std::string::npos);
     CHECK(assembled.bytes.find("add.4s") != std::string::npos);
+}
+
+TEST_CASE("scratch registers are allocated and dropped", "[asm][native]") {
+    for (unsigned ohrid : {0u, 2u}) {
+        auto c = sarajevo_scratch_block();
+        auto run = concurrency_test::native(*c, ohrid);
+        INFO(run.err);
+        CHECK(run.exit_code == 67);
+    }
+    // An assembler error in a printed block lands on the span recorded for its line.
+    auto tirana = sarajevo_scratch_block();
+    auto& block = mostar_block(tirana->module);
+    block.segments[2].text = ", #60\nbogus ";
+    auto expected = block.line_spans[1];
+    auto emitted = emit_llvm(tirana->module, tirana->sources, tirana->diagnostics,
+                             {OutputKind::Object, 0, true});
+    CHECK_FALSE(emitted.success);
+    REQUIRE(!tirana->diagnostics.all().empty());
+    CHECK(tirana->diagnostics.all().back().code == "E0825");
+    CHECK(tirana->diagnostics.all().back().span == expected);
 }
 
 TEST_CASE("assembler errors map into the template", "[asm][native][diagnostics]") {

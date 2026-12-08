@@ -120,7 +120,11 @@ enum class TokenKind : uint8_t {
     Implies,
     // Never lexed (`out` is a contextual word): the operator of a Unary `out x`, the argument
     // for an out parameter.
-    Out
+    Out,
+    // A register view that starts with a digit, directly after '.': a vector arrangement
+    // such as 16b or 4s. Only a structured asm block accepts it; elsewhere the parser reports
+    // E0109. The lexer lists the spellings of every architecture with asm blocks.
+    AsmWord
 };
 struct Token {
     TokenKind kind = TokenKind::End;

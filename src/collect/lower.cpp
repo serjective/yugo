@@ -140,6 +140,27 @@ template <class Context> class Lowerer {
                                  {}});
         }
     }
+    void asm_register_budget(const cfg::AsmBlock& block,
+                             const std::vector<AsmRegisterClass>& classes, SourceSpan span,
+                             cfg::AsmRegisterDemand limit) {
+        auto demand = cfg::asm_register_demand(block, classes);
+        auto report = [&](unsigned used, unsigned limit, std::string_view kind) {
+            if (used > limit) {
+                c_.diagnostics.emit(
+                    {Severity::Error,
+                     "E0820",
+                     "this assembly holds " + std::to_string(used) + " " + std::string(kind) +
+                         " registers at once; at most " + std::to_string(limit) + " are available",
+                     span,
+                     {},
+                     {"each register operand and each clobber holds one register for the whole "
+                      "block"},
+                     {}});
+            }
+        };
+        report(demand.general, limit.general, "general");
+        report(demand.vector, limit.vector, "vector");
+    }
     mir::LocalId asm_value(NodeId id) {
         const auto syntax = node(id);
         auto found = c_.semantics.asm_blocks.find(id.value);
@@ -168,19 +189,39 @@ template <class Context> class Lowerer {
                 syntax.span, "E0831",
                 "YMM assembly requires AVX; enable @target_features(.avx) or --cpu-features=+avx");
         }
-        for (size_t i = 0; i < operands.size(); ++i) {
-            const auto operand = node(operands[i]);
+        // A structured block lowers from its source table; a template from its operand nodes.
+        const std::vector<sem::Module::AsmSource>* sources = nullptr;
+        if (auto listed = c_.semantics.asm_sources.find(id.value);
+            listed != c_.semantics.asm_sources.end()) {
+            sources = &listed->second;
+        }
+        for (size_t i = 0; i < (sources ? block.operands.size() : operands.size()); ++i) {
+            struct {
+                SourceSpan span;
+            } operand{sources ? syntax.span : node(operands[i]).span};
+            auto written = sources ? NodeId{} : node(operands[i]).operand();
             TypeId value;
             switch (block.operands[i].direction) {
+            case cfg::AsmDirection::Scratch:
+                classes.push_back(block.operands[i].scratch);
+                wide_operands.push_back(false);
+                continue;
             case cfg::AsmDirection::In:
-                instruction.operands.push_back(expression(operand.operand()));
+                instruction.operands.push_back(expression(sources ? (*sources)[i].value : written));
                 value = function_.locals[instruction.operands.back().value].type;
                 break;
             case cfg::AsmDirection::Sym:
-                instruction.operands.push_back(expression(operand.operand()));
+                instruction.operands.push_back(expression(written));
                 break;
             case cfg::AsmDirection::InOut: {
-                auto target = place(node(operand.operand()).operand());
+                if (sources) {
+                    // An initialised register: the value it ends with is dropped.
+                    instruction.operands.push_back(expression((*sources)[i].value));
+                    value = function_.locals[instruction.operands.back().value].type;
+                    outputs.push_back(value);
+                    break;
+                }
+                auto target = place(node(written).operand());
                 instruction.operands.push_back(load(target, operand.span));
                 value = type(operands[i]);
                 writebacks.push_back({std::move(target), outputs.size()});
@@ -189,7 +230,7 @@ template <class Context> class Lowerer {
             }
             case cfg::AsmDirection::Out:
             case cfg::AsmDirection::LateOut:
-                value = type(operands[i]);
+                value = sources ? context_.type((*sources)[i].type) : type(operands[i]);
                 user_outputs.push_back(outputs.size());
                 outputs.push_back(value);
                 break;
@@ -203,6 +244,11 @@ template <class Context> class Lowerer {
                 auto kind = mir::asm_operand_class(program_.types, mir::TypeId{value.value},
                                                    architecture, features);
                 classes.back() = kind;
+                if (cfg::asm_writes(block.operands[i].direction) &&
+                    mir::TypeId{value.value} == mir::builtin(mir::Builtin::Bool)) {
+                    error_at(operand.span, "E0822",
+                             "assembly cannot write a Bool: it is an input only, passed as 0 or 1");
+                }
                 wide_operands.back() = kind == AsmRegisterClass::Vector &&
                                        program_.types.layout(value, c_.module.target)->size == 32;
                 auto reg = block.operands[i].reg;
@@ -229,6 +275,9 @@ template <class Context> class Lowerer {
             }
         }
         if constexpr (std::is_same_v<Program, mir::Module>) {
+            if (auto limit = cfg::asm_register_limit(architecture)) {
+                asm_register_budget(block, classes, syntax.span, *limit);
+            }
             for (const auto& segment : block.segments) {
                 if (segment.operand == cfg::asm_no_operand || !segment.modifier) {
                     continue;
@@ -278,8 +327,12 @@ template <class Context> class Lowerer {
         for (auto& [target, index] : writebacks) {
             store(std::move(target), output(index), syntax.span);
         }
-        if (writebacks.empty() || user_outputs.empty()) {
-            return writebacks.empty() ? result : mir::LocalId{};
+        // Written-back places and dropped registers are outputs the expression does not yield.
+        if (user_outputs.size() == outputs.size()) {
+            return result;
+        }
+        if (user_outputs.empty()) {
+            return mir::LocalId{};
         }
         if (user_outputs.size() == 1) {
             return output(user_outputs[0]);
@@ -3471,14 +3524,13 @@ template <class Context> class Lowerer {
         }
         if (info(id).resolution == sem::Resolution::SizeParameter) {
             if constexpr (Context::symbolic) {
-                auto result = temporary(builtin(mir::Builtin::I64), node(id).span);
+                auto result = temporary(type(id), node(id).span);
                 // This is an abstract input, never a sample numeric substitution.
                 context_.symbolic_inputs.push_back(result);
                 context_.scalar_inputs.push_back({result, sem::ParameterId{info(id).target}});
                 return result;
             } else {
-                return constant(builtin(mir::Builtin::I64), context_.size_value(info(id).target),
-                                node(id).span);
+                return constant(type(id), context_.size_value(info(id).target), node(id).span);
             }
         }
         auto syntax = node(id);
@@ -3694,6 +3746,7 @@ template <class Context> class Lowerer {
         case NodeKind::Call:
             return call(id);
         case NodeKind::Asm:
+        case NodeKind::AsmBlock:
             return asm_value(id);
         case NodeKind::ArrayRepeat: {
             if (info(id).resolution == sem::Resolution::VectorLiteral) {
@@ -5057,7 +5110,7 @@ template <class Context> class Lowerer {
         }
     }
 };
-} // namespace
+}
 cfg::Function<sem::TypeId>
 detail::lower_constant_body(Compilation& compilation, sem::FunctionId declaration,
                             const std::unordered_map<uint32_t, sem::FunctionId>& calls) {
@@ -5122,7 +5175,7 @@ bool healthy(const sem::Module& semantics, sem::FunctionId id) {
     }
     return true;
 }
-} // namespace
+}
 std::vector<bool> analyzed_functions(const Compilation& compilation) {
     const auto& semantics = compilation.semantics;
     const auto& trusted = compilation.trusted_modules;
@@ -5486,7 +5539,7 @@ bool append_view_refinements(Compilation& compilation, detail::AnalysisProgram& 
     }
     return true;
 }
-} // namespace
+}
 void analyze_borrows(Compilation& compilation) {
     detail::AnalysisProgram program{compilation.semantics.types, compilation.semantics.bodies,
                                     compilation.semantics.body_definitions,
@@ -5533,4 +5586,4 @@ void lower(Compilation& compilation) {
         cfg::bind_call_accesses(compilation.module);
     }
 }
-} // namespace yugo
+}

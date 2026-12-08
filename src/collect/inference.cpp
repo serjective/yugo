@@ -42,7 +42,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
         const auto& parameter = sem_.types.parameter(parameters[i]);
         sem::Argument argument;
         if (parameter.size) {
-            argument.size = resolve_size(syntax);
+            argument.size = parameter.boolean ? resolve_flag(syntax) : resolve_size(syntax);
         } else if (node(syntax).kind != NodeKind::Type &&
                    node(syntax).kind != NodeKind::TypeMember &&
                    node(syntax).kind != NodeKind::DynamicType) {

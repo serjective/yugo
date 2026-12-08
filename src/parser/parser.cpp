@@ -170,7 +170,8 @@ class Parser {
             return spelling == "safe" || spelling == "async" || spelling == "noncopyable" ||
                    spelling == "immovable" || spelling == "scoped" || spelling == "union" ||
                    spelling == "effect" || spelling == "attribute" || spelling == "consuming" ||
-                   spelling == "suspend" || spelling == "spec" || spelling == "proof";
+                   spelling == "suspend" || spelling == "spec" || spelling == "proof" ||
+                   (spelling == "asm" && current(2).kind == TokenKind::Func);
         }
         default:
             return false;
@@ -189,6 +190,22 @@ class Parser {
         }
         take();
         return true;
+    }
+    // The lexer leaves `16b` after a dot for a structured asm block. Where a tuple index
+    // or field is expected instead, it is the malformed integer it always was.
+    void index_token() {
+        if (!at(TokenKind::AsmWord)) {
+            return;
+        }
+        auto span = current().span;
+        auto text = sources_.text(span);
+        span.begin += static_cast<uint32_t>(text.find_first_not_of("0123456789"));
+        span.end = span.begin + 1;
+        diagnostics_.error(
+            "E0109", span,
+            "invalid digit in integer literal; use digits valid for its base (no suffixes)");
+        ++errors_;
+        tokens_[position_].kind = TokenKind::Integer;
     }
     void report(SourceSpan span, std::string message, std::string code = "E0101",
                 std::vector<Label> labels = {}, std::vector<FixIt> fixes = {}) {
@@ -266,6 +283,9 @@ class Parser {
                 auto spelling = atoms_.get(token.atom);
                 if ((spelling == "union" || spelling == "attribute" || spelling == "effect") &&
                     current(ahead + 1).kind == TokenKind::Identifier) {
+                    return true;
+                }
+                if (spelling == "asm" && current(ahead + 1).kind == TokenKind::Func) {
                     return true;
                 }
                 if (spelling == "package" || spelling == "safe" || spelling == "async" ||
@@ -473,6 +493,12 @@ class Parser {
     NodeId generic_argument() {
         if (word("_")) {
             return ast_.add(Node{NodeKind::InferredArgument, take().span});
+        }
+        if (at(TokenKind::True) || at(TokenKind::False)) {
+            auto flag = take();
+            Node node{NodeKind::Boolean, flag.span};
+            node.op = flag.kind;
+            return ast_.add(node);
         }
         auto first = at(TokenKind::Integer) || grouped_size() ? size_operand() : type();
         return size_arithmetic(first, precedence(TokenKind::Plus));
@@ -1400,6 +1426,8 @@ class Parser {
         NodeId result;
         if (!member && word("spec")) {
             result = model_declaration(written);
+        } else if (!member && word("asm") && current(1).kind == TokenKind::Func) {
+            result = asm_fragment(written);
         } else if (!member && word("attribute")) {
             auto errors = errors_;
             auto start = take();
@@ -1731,6 +1759,7 @@ class Parser {
         source.name = token.atom;
         std::vector<NodeId> path;
         while (accept(TokenKind::Dot)) {
+            index_token();
             auto part = take();
             if (part.kind != TokenKind::Identifier && part.kind != TokenKind::Integer) {
                 fail(part, "expected an input field name or tuple element index");
@@ -1762,6 +1791,7 @@ class Parser {
         std::vector<NodeId> segments;
         accept(TokenKind::Dot);
         do {
+            index_token();
             auto token = take();
             if (token.kind != TokenKind::Identifier && token.kind != TokenKind::Integer) {
                 fail(token, "expected a result field name or tuple element index");
@@ -3252,6 +3282,7 @@ class Parser {
                 result = ast_.add(call);
             } else if (at(TokenKind::Dot)) {
                 auto dot = take();
+                index_token();
                 auto member = current();
                 if (member.kind != TokenKind::Identifier && member.kind != TokenKind::Integer &&
                     member.kind != TokenKind::Type) {
@@ -3479,6 +3510,469 @@ class Parser {
         }
         return ast_.add(query);
     }
+    // A structured block shares the word `asm` with the template form `asm("...", ...)`.
+    bool asm_block_follows() const {
+        if (!word("asm")) {
+            return false;
+        }
+        switch (current(1).kind) {
+        case TokenKind::Arrow:
+            return true;
+        case TokenKind::LBrace:
+            return !no_trailing_;
+        case TokenKind::LParen:
+            return current(2).kind == TokenKind::Dot ||
+                   (current(2).kind == TokenKind::RParen &&
+                    (current(3).kind == TokenKind::Arrow || current(3).kind == TokenKind::LBrace));
+        default:
+            return false;
+        }
+    }
+    bool asm_line_ends() const {
+        return at(TokenKind::Newline) || at(TokenKind::Semicolon) || at(TokenKind::RBrace) ||
+               at(TokenKind::End);
+    }
+    bool adjacent() const {
+        return position_ > 0 && tokens_[position_ - 1].span.end == current().span.begin;
+    }
+    NodeId asm_block() {
+        Depth depth(*this);
+        auto errors = errors_;
+        auto keyword = take();
+        Node node{NodeKind::AsmBlock, keyword.span};
+        if (at(TokenKind::LParen)) {
+            auto open = take();
+            std::vector<NodeId> options;
+            newlines();
+            while (!at(TokenKind::RParen) && !at(TokenKind::End)) {
+                options.push_back(expression());
+                newlines();
+                if (!accept(TokenKind::Comma)) {
+                    break;
+                }
+                newlines();
+            }
+            expect_close(TokenKind::RParen, open.span);
+            node.set_asm_options(ast_.list(options));
+        }
+        if (accept(TokenKind::Arrow)) {
+            auto open = expect(TokenKind::LParen);
+            std::vector<NodeId> results;
+            newlines();
+            while (!at(TokenKind::RParen) && !at(TokenKind::End)) {
+                auto name = expect(TokenKind::Identifier);
+                expect(TokenKind::Colon);
+                Node result{NodeKind::AsmRegister, name.span};
+                result.op = TokenKind::Arrow;
+                result.marks |= Mutable;
+                result.name = name.atom;
+                result.name_offset = name.span.begin;
+                result.set_annotation(type());
+                result.span = joined(name.span, ast_[result.annotation()].span);
+                results.push_back(ast_.add(result));
+                newlines();
+                if (!accept(TokenKind::Comma)) {
+                    break;
+                }
+                newlines();
+            }
+            expect_close(TokenKind::RParen, open.span);
+            node.set_asm_results(ast_.list(results));
+        }
+        node.set_body(asm_body());
+        node.span = joined(keyword.span, ast_[node.body()].span);
+        mark(node, errors);
+        return ast_.add(node);
+    }
+    // Assembly is line-oriented: recovery drops the rest of the line, keeping braces paired.
+    void asm_skip_line() {
+        unsigned braces = 0;
+        while (!at(TokenKind::End)) {
+            if (at(TokenKind::Newline) && braces == 0) {
+                return;
+            }
+            if (at(TokenKind::LBrace)) {
+                ++braces;
+            } else if (at(TokenKind::RBrace)) {
+                if (braces == 0) {
+                    return;
+                }
+                --braces;
+            }
+            take();
+        }
+    }
+    void asm_end_line() {
+        if (!asm_line_ends()) {
+            report(current().span, "expected the end of the line after this asm statement",
+                   "E0860");
+            asm_skip_line();
+        }
+    }
+    NodeId asm_body() {
+        Depth depth(*this);
+        auto errors = errors_;
+        auto open = expect(TokenKind::LBrace);
+        std::vector<NodeId> statements;
+        separators();
+        while (!at(TokenKind::RBrace) && !at(TokenKind::End) && !declaration_follows() &&
+               !diagnostics_.full()) {
+            auto before = position_;
+            try {
+                asm_statement(statements);
+            } catch (ParseFailure&) {
+                asm_skip_line();
+            }
+            if (position_ == before && !at(TokenKind::End) && !at(TokenKind::RBrace)) {
+                take();
+            }
+            separators();
+        }
+        Node node{NodeKind::AsmBody, joined(open.span, expect_close(TokenKind::RBrace, open.span))};
+        node.children = ast_.list(statements);
+        mark(node, errors);
+        return ast_.add(node);
+    }
+    // One line may declare several registers, so a statement appends to the list.
+    void asm_statement(std::vector<NodeId>& statements) {
+        Depth depth(*this);
+        auto start = current();
+        if (at(TokenKind::Const) &&
+            (current(1).kind == TokenKind::If || current(1).kind == TokenKind::For)) {
+            statements.push_back(asm_region());
+            return;
+        }
+        if (at(TokenKind::Let) || at(TokenKind::Var)) {
+            asm_registers(statements);
+            asm_end_line();
+            return;
+        }
+        if (!at(TokenKind::Identifier)) {
+            fail(current(),
+                 "expected an instruction, a register declaration, a label or a const region "
+                 "in an asm block, found " +
+                     std::string(spelling(current().kind)),
+                 "E0860");
+        }
+        if (current(1).kind == TokenKind::Colon) {
+            take();
+            take();
+            Node label{NodeKind::AsmLabel, start.span};
+            label.name = start.atom;
+            label.name_offset = start.span.begin;
+            statements.push_back(ast_.add(label));
+            return; // An instruction may share the label's line.
+        }
+        if (current(1).kind == TokenKind::LParen ||
+            (current(1).kind == TokenKind::Dot && current(2).kind == TokenKind::Identifier &&
+             current(3).kind == TokenKind::LParen)) {
+            statements.push_back(asm_call());
+        } else {
+            statements.push_back(asm_instruction());
+        }
+        asm_end_line();
+    }
+    void asm_registers(std::vector<NodeId>& statements) {
+        auto keyword = take();
+        std::vector<Token> names;
+        do {
+            names.push_back(expect(TokenKind::Identifier));
+        } while (accept(TokenKind::Comma));
+        expect(TokenKind::Colon);
+        if (!at(TokenKind::Identifier)) {
+            fail(current(), "expected a register class after ':', such as `x`", "E0860");
+        }
+        auto register_class = take();
+        NodeId pin, value;
+        if (at(TokenKind::LParen) && current(1).kind == TokenKind::String &&
+            current(2).kind == TokenKind::RParen) {
+            take();
+            pin = primary();
+            take();
+        }
+        if (accept(TokenKind::Equal)) {
+            value = expression();
+        }
+        if (names.size() > 1 && (pin || value)) {
+            report(names[1].span,
+                   "a register with a pin or an initial value is declared on its own line",
+                   "E0860");
+        }
+        auto last = tokens_[position_ - 1].span;
+        for (size_t i = 0; i < names.size(); ++i) {
+            Node reg{NodeKind::AsmRegister,
+                     names.size() == 1 ? joined(keyword.span, last) : names[i].span};
+            reg.op = keyword.kind;
+            reg.marks |= keyword.kind == TokenKind::Var ? Mutable : NodeMark{};
+            reg.name = names[i].atom;
+            reg.name_offset = names[i].span.begin;
+            reg.label = register_class.atom;
+            if (i == 0) {
+                reg.set_initializer(value);
+                reg.set_asm_pin(pin);
+            }
+            statements.push_back(ast_.add(reg));
+        }
+    }
+    // `const if` and `const for` are the ordinary static regions with asm bodies.
+    NodeId asm_region() {
+        auto start = take();
+        Node node{NodeKind::If, start.span};
+        node.modifiers |= CompileTime;
+        if (accept(TokenKind::If)) {
+            node.set_condition(conditions());
+            node.set_body(asm_body());
+            size_t saved = position_;
+            newlines();
+            if (accept(TokenKind::Else)) {
+                node.set_else_body(at(TokenKind::Const) && current(1).kind == TokenKind::If
+                                       ? asm_region()
+                                       : asm_body());
+            } else {
+                position_ = saved;
+            }
+        } else {
+            expect(TokenKind::For);
+            node.kind = NodeKind::For;
+            auto binding = expect(TokenKind::Identifier);
+            node.name = binding.atom;
+            node.name_offset = binding.span.begin;
+            expect(TokenKind::In);
+            {
+                LogicalContext trailing(no_trailing_, true);
+                node.set_condition(expression());
+            }
+            node.set_body(asm_body());
+        }
+        node.span = joined(start.span, tokens_[position_ - 1].span);
+        return ast_.add(node);
+    }
+    NodeId asm_instruction() {
+        auto errors = errors_;
+        auto mnemonic = take();
+        Node node{NodeKind::AsmInstruction, mnemonic.span};
+        node.name = mnemonic.atom;
+        node.name_offset = mnemonic.span.begin;
+        if (at(TokenKind::Dot) && adjacent() && current(1).kind == TokenKind::Identifier) {
+            take();
+            node.label = take().atom;
+        }
+        std::vector<NodeId> operands;
+        if (!asm_line_ends()) {
+            do {
+                operands.push_back(asm_operand());
+            } while (accept(TokenKind::Comma));
+        }
+        node.children = ast_.list(operands);
+        node.span = joined(mnemonic.span, tokens_[position_ - 1].span);
+        mark(node, errors);
+        return ast_.add(node);
+    }
+    NodeId asm_immediate(Token hash) {
+        LogicalContext trailing(no_trailing_, true);
+        Node immediate{NodeKind::AsmImmediate, hash.span};
+        immediate.set_operand(expression());
+        immediate.span = joined(hash.span, ast_[immediate.operand()].span);
+        return ast_.add(immediate);
+    }
+    NodeId asm_reference() {
+        if (!at(TokenKind::Identifier)) {
+            fail(current(),
+                 "expected a register name, found " + std::string(spelling(current().kind)),
+                 "E0860");
+        }
+        auto name = take();
+        Node reference{NodeKind::AsmReference, name.span};
+        reference.name = name.atom;
+        reference.name_offset = name.span.begin;
+        Node value{NodeKind::Name, name.span};
+        value.name = name.atom;
+        value.name_offset = name.span.begin;
+        reference.set_operand(ast_.add(value));
+        if (at(TokenKind::Dot) && adjacent()) {
+            take();
+            if (!at(TokenKind::Identifier) && !at(TokenKind::AsmWord)) {
+                fail(current(), "expected a register view after '.'", "E0860");
+            }
+            auto view = take();
+            reference.label = view.atom ? view.atom : atoms_.intern(sources_.text(view.span));
+        }
+        if (at(TokenKind::LBracket) && adjacent()) {
+            auto open = take();
+            LogicalContext trailing(no_trailing_, true);
+            reference.set_asm_lane(expression());
+            expect_close(TokenKind::RBracket, open.span);
+        }
+        // A shift or extension amount follows its word without a comma: `lsl #2`.
+        if (at(TokenKind::Hash)) {
+            reference.set_asm_shift(asm_immediate(take()));
+        }
+        reference.span = joined(name.span, tokens_[position_ - 1].span);
+        return ast_.add(reference);
+    }
+    NodeId asm_operand() {
+        Depth depth(*this);
+        auto start = current();
+        if (at(TokenKind::Hash)) {
+            return asm_immediate(take());
+        }
+        if (at(TokenKind::LBracket)) {
+            take();
+            std::vector<NodeId> parts;
+            do {
+                parts.push_back(asm_operand());
+            } while (accept(TokenKind::Comma));
+            Node memory{NodeKind::AsmMemory,
+                        joined(start.span, expect_close(TokenKind::RBracket, start.span))};
+            if (at(TokenKind::Bang) && adjacent()) {
+                memory.op = TokenKind::Bang;
+                memory.span = joined(memory.span, take().span);
+            }
+            memory.children = ast_.list(parts);
+            return ast_.add(memory);
+        }
+        if (at(TokenKind::LBrace)) {
+            take();
+            std::vector<NodeId> registers;
+            do {
+                registers.push_back(asm_reference());
+            } while (accept(TokenKind::Comma));
+            Node list{NodeKind::AsmList,
+                      joined(start.span, expect_close(TokenKind::RBrace, start.span))};
+            if (at(TokenKind::LBracket) && adjacent()) {
+                auto open = take();
+                LogicalContext trailing(no_trailing_, true);
+                list.set_asm_lane(expression());
+                list.span = joined(list.span, expect_close(TokenKind::RBracket, open.span));
+            }
+            list.children = ast_.list(registers);
+            return ast_.add(list);
+        }
+        if (at(TokenKind::Identifier)) {
+            return asm_reference();
+        }
+        fail(current(),
+             "expected an asm operand: a register, `#constant`, `[memory]` or `{register list}`, "
+             "found " +
+                 std::string(spelling(current().kind)),
+             "E0860");
+    }
+    // A fragment argument is an operand, or a bare constant expression such as `r + 1`.
+    NodeId asm_call_argument() {
+        auto saved = position_;
+        auto closes = [&] {
+            return at(TokenKind::Comma) || at(TokenKind::RParen) || at(TokenKind::Newline);
+        };
+        if (at(TokenKind::Identifier) || at(TokenKind::LBracket) || at(TokenKind::LBrace) ||
+            at(TokenKind::Hash)) {
+            auto errors = errors_;
+            auto last = last_error_;
+            auto reported = diagnostics_.all().size();
+            try {
+                auto operand = asm_operand();
+                if (closes() && errors_ == errors) {
+                    return operand;
+                }
+            } catch (ParseFailure&) {
+            }
+            if (diagnostics_.all().size() != reported) {
+                throw ParseFailure{};
+            }
+            position_ = saved;
+            errors_ = errors;
+            last_error_ = last;
+        }
+        LogicalContext trailing(no_trailing_, true);
+        Node immediate{NodeKind::AsmImmediate, current().span};
+        immediate.set_operand(expression());
+        immediate.span = ast_[immediate.operand()].span;
+        return ast_.add(immediate);
+    }
+    NodeId asm_call() {
+        auto errors = errors_;
+        auto name = take();
+        Node callee{NodeKind::Name, name.span};
+        callee.name = name.atom;
+        callee.name_offset = name.span.begin;
+        auto target = ast_.add(callee);
+        if (accept(TokenKind::Dot)) {
+            auto member = expect(TokenKind::Identifier);
+            Node qualified{NodeKind::Member, joined(name.span, member.span)};
+            qualified.name = member.atom;
+            qualified.name_offset = member.span.begin;
+            qualified.set_base(target);
+            target = ast_.add(qualified);
+            name = member;
+        }
+        Node call{NodeKind::AsmCall, ast_[target].span};
+        call.name = name.atom;
+        call.name_offset = name.span.begin;
+        call.set_callee(target);
+        auto open = expect(TokenKind::LParen);
+        std::vector<NodeId> arguments;
+        newlines();
+        while (!at(TokenKind::RParen) && !at(TokenKind::End)) {
+            arguments.push_back(asm_call_argument());
+            newlines();
+            if (!accept(TokenKind::Comma)) {
+                break;
+            }
+            newlines();
+        }
+        call.span = joined(call.span, expect_close(TokenKind::RParen, open.span));
+        call.children = ast_.list(arguments);
+        mark(call, errors);
+        return ast_.add(call);
+    }
+    NodeId asm_fragment(NodeModifier written) {
+        auto errors = errors_;
+        auto start = take();
+        expect(TokenKind::Func);
+        auto name = expect(TokenKind::Identifier);
+        Node node{NodeKind::AsmFragment, start.span};
+        node.name = name.atom;
+        node.name_offset = name.span.begin;
+        node.modifiers = written;
+        auto open = expect(TokenKind::LParen);
+        std::vector<NodeId> parameters;
+        newlines();
+        while (!at(TokenKind::RParen) && !at(TokenKind::End)) {
+            Node parameter{NodeKind::AsmRegister, current().span};
+            bool constant = accept(TokenKind::Const);
+            auto written_name = expect(TokenKind::Identifier);
+            parameter.name = written_name.atom;
+            parameter.name_offset = written_name.span.begin;
+            expect(TokenKind::Colon);
+            if (constant) {
+                parameter.op = TokenKind::Const;
+                parameter.set_annotation(type());
+            } else {
+                if (!at(TokenKind::Identifier)) {
+                    fail(current(),
+                         "expected a fragment parameter kind: a register class, `label`, or a "
+                         "`const name: Type` parameter",
+                         "E0860");
+                }
+                parameter.op = TokenKind::Colon;
+                parameter.label = take().atom;
+            }
+            parameter.span = joined(parameter.span, tokens_[position_ - 1].span);
+            parameters.push_back(ast_.add(parameter));
+            newlines();
+            if (!accept(TokenKind::Comma)) {
+                break;
+            }
+            newlines();
+        }
+        expect_close(TokenKind::RParen, open.span);
+        node.children = ast_.list(parameters);
+        node.set_body(asm_body());
+        node.span = joined(start.span, ast_[node.body()].span);
+        mark(node, errors);
+        auto result = ast_.add(node);
+        end_statement();
+        return result;
+    }
     NodeId asm_expression() {
         auto keyword = take();
         auto open = expect(TokenKind::LParen);
@@ -3555,6 +4049,9 @@ class Parser {
         }
         if (at(TokenKind::Hash)) {
             return directive();
+        }
+        if (asm_block_follows()) {
+            return asm_block();
         }
         if (word("asm") && current(1).kind == TokenKind::LParen) {
             return asm_expression();

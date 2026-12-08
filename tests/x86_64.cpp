@@ -151,6 +151,67 @@ func main() -> Int { unsafe { return kotor() } }
 }
 
 #ifdef YUGO_HAS_LLVM
+TEST_CASE("x64 assembly that exhausts the registers is a diagnostic", "[x86-64][diagnostics]") {
+    std::string source = "unsafe func main() {\n    let carsija = asm(\"", operands;
+    for (int i = 0; i < 24; ++i) {
+        source += "mov {o" + std::to_string(i) + "}, 67\\n";
+        operands += ", o" + std::to_string(i) + ": out Int";
+    }
+    source += "\"" + operands + ")\n}\n";
+    for (unsigned ohrid : {0u, 2u}) {
+        auto skadar = compile(source, {"x86_64-linux", ""});
+        REQUIRE(skadar->ok());
+        auto emitted = emit_llvm(skadar->module, skadar->sources, skadar->diagnostics,
+                                 {OutputKind::Object, ohrid, true});
+        CHECK_FALSE(emitted.success);
+        REQUIRE(!skadar->diagnostics.all().empty());
+        CHECK(skadar->diagnostics.all().back().code == "E0825");
+    }
+}
+
+TEST_CASE("x64 scratch operands are allocated by the backend", "[x86-64][mir]") {
+    // The MIR contract structured asm blocks print into is shared by every architecture:
+    //   mov <s>, 60 / pxor <t>, <t> / mov <r>, <s> / add <r>, 7
+    auto bosna =
+        compile("unsafe func kotor() -> Int {\n    return asm(\"mov {r}, 0\", r: out Int)\n"
+                "}\nfunc main() -> Int { unsafe { return kotor() } }\n",
+                {"x86_64-linux", ""});
+    REQUIRE(bosna->ok());
+    for (auto& fn : bosna->module.functions) {
+        if (fn.asm_blocks.empty()) {
+            continue;
+        }
+        auto& block = fn.asm_blocks[0];
+        auto span = block.template_span;
+        block.operands.push_back({cfg::AsmDirection::Scratch, {}, AsmRegisterClass::General});
+        block.operands.push_back({cfg::AsmDirection::Scratch, {}, AsmRegisterClass::Vector});
+        auto text = [](std::string value) {
+            return cfg::AsmSegment{std::move(value), cfg::asm_no_operand, 0, 0};
+        };
+        auto slot = [](uint32_t operand, char modifier) {
+            return cfg::AsmSegment{{}, operand, modifier, 0};
+        };
+        block.segments = {text("mov "), slot(1, 0),   text(", 60\npxor "), slot(2, 0),
+                          text(", "),   slot(2, 'x'), text("\nmov "),      slot(0, 'q'),
+                          text(", "),   slot(1, 'q'), text("\nadd "),      slot(0, 'q'),
+                          text(", 7")};
+        block.source_map.clear();
+        block.line_spans.assign(4, span);
+    }
+    Diagnostics verified;
+    CHECK(mir::verify(bosna->module, verified));
+    for (unsigned ohrid : {0u, 2u}) {
+        auto assembly = emit_llvm(bosna->module, bosna->sources, bosna->diagnostics,
+                                  {OutputKind::Assembly, ohrid, true});
+        INFO(bosna->diagnostics.render_text(bosna->sources));
+        REQUIRE(assembly.success);
+        CHECK(assembly.bytes.find("pxor") != std::string::npos);
+        auto object = emit_llvm(bosna->module, bosna->sources, bosna->diagnostics,
+                                {OutputKind::Object, ohrid, true});
+        CHECK(object.success);
+    }
+}
+
 TEST_CASE("x64 assembler failures retain source diagnostics", "[x86-64][diagnostics]") {
     auto kotor =
         compile("unsafe func main() { asm(\"balkan_invalid_instruction\") }", {"x86_64-linux", ""});

@@ -1,0 +1,1008 @@
+#include "asm_dialect.h"
+#include "collect.h"
+#include <bit>
+
+// Structured asm blocks. Collect expands a block (its const regions and fragments) into one
+// linear instruction list and prints that list into a cfg::AsmBlock: text segments, operand
+// placeholders and one source span per line. Nothing here encodes or allocates registers.
+// A declared register is an operand LLVM assigns; the instruction table says what each
+// instruction reads and writes, which is enough to protect inputs and derive the options.
+//
+// Nothing here knows an architecture either. Mnemonics, register classes, views, operand
+// words and spellings come from the target's AsmDialect (asm_dialect.h).
+namespace yugo::detail {
+namespace {
+constexpr uint32_t pinned_register = UINT32_MAX;
+// Bounds on what one block may expand to.
+constexpr uint32_t line_limit = 4096, label_limit = 1024, fragment_depth_limit = 64;
+}
+
+struct Collector::AsmExpansion {
+    struct Register {
+        std::string name;
+        AsmRegisterClass kind = AsmRegisterClass::None;
+        // Index into block.operands, or pinned_register with the physical number in `pin`.
+        uint32_t operand = pinned_register;
+        uint8_t pin = 0;
+        // The dialect's code for the view a bare use prints, or 0 when a use must write one.
+        char view = 0;
+        bool writable = false;
+        bool written = false;
+        bool warned = false;
+        // A scratch operand returns to the pool when the scope that declared it closes.
+        bool pooled = false;
+    };
+    enum class Kind : uint8_t { Register, Label };
+    struct Entry {
+        Kind kind = Kind::Register;
+        uint32_t index = 0;
+    };
+    struct Scope {
+        std::unordered_map<uint32_t, Entry> names;
+        std::unordered_map<uint32_t, uint32_t> labels;
+        std::vector<uint32_t> declared;
+    };
+    struct Label {
+        std::string name;
+        int64_t line = -1; // Emitted line of the definition; -1 while only referenced.
+        uint32_t alias = 0;
+    };
+    struct LabelUse {
+        uint32_t label, segment, line;
+        SourceSpan span;
+    };
+
+    Collector& c;
+    const AsmDialect& dialect;
+    NodeId root;
+    cfg::AsmBlock block;
+    std::vector<sem::Module::AsmSource> sources;
+    std::vector<Register> registers;
+    std::vector<Scope> scopes;
+    // Scopes below the floor belong to the caller of the fragment being expanded.
+    size_t floor = 0;
+    std::vector<uint32_t> free_general, free_vector;
+    std::unordered_map<uint32_t, uint32_t> implicit;
+    std::vector<Label> labels{Label{}};
+    std::vector<LabelUse> uses;
+    std::vector<NodeId> fragments;
+    std::string pending;
+    uint32_t offset = 0, lines = 0;
+    bool sets_flags = false, loads = false, stores = false, failed = false;
+
+    AsmExpansion(Collector& collector, const AsmDialect& dialect, NodeId id)
+        : c(collector), dialect(dialect), root(id) {}
+    std::string class_name(AsmRegisterClass kind) const {
+        return std::string(kind == AsmRegisterClass::General ? "general" : "vector") + " (`" +
+               std::string(dialect.class_word(kind)) + "`)";
+    }
+
+    void error(SourceSpan span, std::string code, std::string message,
+               std::vector<std::string> notes = {}, std::vector<FixIt> fixes = {}) {
+        failed = true;
+        c.c_.diagnostics.emit({Severity::Error,
+                               std::move(code),
+                               std::move(message),
+                               span,
+                               {},
+                               std::move(notes),
+                               std::move(fixes)});
+    }
+
+    // ---- Printing ----
+    void flush() {
+        if (!pending.empty()) {
+            auto size = static_cast<uint32_t>(pending.size());
+            block.segments.push_back({std::move(pending), cfg::asm_no_operand, 0, offset});
+            offset += size;
+            pending.clear();
+        }
+    }
+    void text(std::string_view piece) {
+        pending += piece;
+    }
+    void placeholder(uint32_t operand, char modifier) {
+        flush();
+        block.segments.push_back({{}, operand, modifier, offset});
+        ++offset;
+    }
+    bool begin_line(SourceSpan span) {
+        if (lines == line_limit) {
+            error(span, "E0860",
+                  "an asm block expands to at most " + std::to_string(line_limit) + " lines");
+            return false;
+        }
+        if (lines) {
+            text("\n");
+        }
+        block.line_spans.push_back(span);
+        ++lines;
+        return true;
+    }
+
+    // ---- Scopes, registers and slots ----
+    const Entry* find(Atom name) const {
+        for (size_t i = scopes.size(); i > floor; --i) {
+            if (auto found = scopes[i - 1].names.find(name.value);
+                found != scopes[i - 1].names.end()) {
+                return &found->second;
+            }
+        }
+        return nullptr;
+    }
+    bool top_level() const {
+        return scopes.size() == 1 && fragments.empty();
+    }
+    uint32_t add_operand(cfg::AsmOperand operand, sem::Module::AsmSource source) {
+        block.operands.push_back(operand);
+        sources.push_back(source);
+        return static_cast<uint32_t>(block.operands.size() - 1);
+    }
+    uint32_t scratch(AsmRegisterClass kind) {
+        auto& pool = kind == AsmRegisterClass::General ? free_general : free_vector;
+        if (!pool.empty()) {
+            auto operand = pool.back();
+            pool.pop_back();
+            return operand;
+        }
+        return add_operand({cfg::AsmDirection::Scratch, {}, kind}, {});
+    }
+    bool declare(Atom name, SourceSpan span, Register reg) {
+        if (scopes.back().names.contains(name.value)) {
+            error(span, "E0862", "'" + c.name(name) + "' is already declared in this asm scope");
+            return false;
+        }
+        reg.name = c.name(name);
+        registers.push_back(std::move(reg));
+        auto index = static_cast<uint32_t>(registers.size() - 1);
+        scopes.back().names[name.value] = {Kind::Register, index};
+        scopes.back().declared.push_back(index);
+        return true;
+    }
+    void open_scope() {
+        scopes.emplace_back();
+    }
+    void close_scope() {
+        auto scope = std::move(scopes.back());
+        scopes.pop_back();
+        for (auto index : scope.declared) {
+            const auto& reg = registers[index];
+            if (reg.pooled) {
+                (reg.kind == AsmRegisterClass::General ? free_general : free_vector)
+                    .push_back(reg.operand);
+            }
+        }
+        // A label that is still only referenced may be defined further out.
+        for (auto [name, id] : scope.labels) {
+            if (labels[id].line >= 0) {
+                continue;
+            }
+            if (scopes.size() <= floor) {
+                continue; // Reported when the uses are resolved.
+            }
+            auto& outer = scopes.back().labels;
+            if (auto found = outer.find(name); found != outer.end()) {
+                labels[id].alias = found->second;
+            } else {
+                outer.emplace(name, id);
+            }
+        }
+    }
+    AsmRegisterClass class_of(sem::TypeId type) {
+        auto& types = c.sem_.types;
+        if (!type) {
+            return AsmRegisterClass::None;
+        }
+        if (types.integer(type) || types[type].kind == sem::TypeKind::Pointer ||
+            type == c.builtin(mir::Builtin::Bool)) {
+            return AsmRegisterClass::General;
+        }
+        if (types.floating(type) || c.vector_lanes(type)) {
+            return AsmRegisterClass::Vector;
+        }
+        return AsmRegisterClass::None;
+    }
+    char default_view(sem::TypeId type, AsmRegisterClass kind) {
+        auto& types = c.sem_.types;
+        AsmValueShape shape{kind, false, 0};
+        if (kind == AsmRegisterClass::General) {
+            shape.wide =
+                type != c.builtin(mir::Builtin::Bool) &&
+                (types[type].kind == sem::TypeKind::Pointer || types.numeric(type).bits == 64);
+        } else if (types.floating(type)) {
+            shape.float_precision = types.numeric(type).precision;
+        }
+        return dialect.natural_view(shape);
+    }
+    AsmRegisterClass written_class(const Node& declaration) {
+        auto word = c.name(declaration.label);
+        auto kind = dialect.register_class(word);
+        if (kind == AsmRegisterClass::None) {
+            error(declaration.span, "E0862",
+                  "unknown register class '" + word + "'; write " +
+                      std::string(dialect.class_help()));
+        }
+        return kind;
+    }
+    void typed_register(const Node& declaration, cfg::AsmDirection direction, NodeId value,
+                        sem::TypeId type, bool writable, bool written) {
+        auto kind = class_of(type);
+        if (kind == AsmRegisterClass::None) {
+            if (type) {
+                error(declaration.span, "E0862",
+                      "a value of type '" + c.sem_.types[type].name + "' fits no register",
+                      {"general registers hold integers and raw pointers; vector registers hold "
+                       "f16, f32, f64 and simd.Vector values"});
+            }
+            return;
+        }
+        if (direction != cfg::AsmDirection::In && type == c.builtin(mir::Builtin::Bool)) {
+            error(declaration.span, "E0862",
+                  "a Bool is an input only, passed as 0 or 1: assembly cannot write one",
+                  {"declare the register with `let`, or give it an integer value"});
+            return;
+        }
+        if (declaration.label) {
+            auto written_kind = written_class(declaration);
+            if (written_kind == AsmRegisterClass::None) {
+                return;
+            }
+            if (written_kind != kind) {
+                error(declaration.span, "E0862",
+                      "'" + c.name(declaration.name) + "' holds a value of type '" +
+                          c.sem_.types[type].name + "', which needs a " + class_name(kind) +
+                          " register");
+                return;
+            }
+        }
+        Register reg;
+        reg.kind = kind;
+        reg.view = default_view(type, kind);
+        reg.writable = writable;
+        reg.written = written;
+        reg.operand = add_operand({direction, {}, AsmRegisterClass::None},
+                                  {value, type, direction == cfg::AsmDirection::InOut});
+        declare(declaration.name, declaration.span, std::move(reg));
+    }
+    void declaration(NodeId id) {
+        const auto syntax = c.node(id);
+        bool initialised = static_cast<bool>(syntax.initializer());
+        if (syntax.op == TokenKind::Let && !initialised) {
+            error(syntax.span, "E0860",
+                  "`let` names an input register and needs a value: `let " + c.name(syntax.name) +
+                      ": x = value`");
+            return;
+        }
+        if (initialised) {
+            if (!top_level()) {
+                error(syntax.span, "E0860",
+                      "a register with a value is declared at the top of its asm block",
+                      {"inside a const region or a fragment it would hold a register for every "
+                       "expansion; pass the register as a fragment parameter instead"});
+                return;
+            }
+            if (syntax.asm_pin()) {
+                error(c.node(syntax.asm_pin()).span, "E0862",
+                      "a register with a value cannot also be pinned");
+                return;
+            }
+            auto type = c.expression(syntax.initializer());
+            if (!type) {
+                failed = true;
+                return;
+            }
+            bool input = syntax.op == TokenKind::Let;
+            typed_register(syntax, input ? cfg::AsmDirection::In : cfg::AsmDirection::InOut,
+                           syntax.initializer(), type, !input, true);
+            return;
+        }
+        auto kind = written_class(syntax);
+        if (kind == AsmRegisterClass::None) {
+            return;
+        }
+        Register reg;
+        reg.kind = kind;
+        reg.view = dialect.natural_view({kind, true, 0});
+        reg.writable = true;
+        if (auto pin = syntax.asm_pin()) {
+            auto spelling = c.name(c.node(pin).name);
+            auto architecture = dialect.architecture();
+            auto physical = asm_register_named(architecture, spelling);
+            auto problem = physical ? asm_register_problem(*physical, true, architecture) : "";
+            if (!physical || physical->kind != kind || !problem.empty()) {
+                error(c.node(pin).span, "E0862",
+                      !physical
+                          ? "'" + spelling + "' names no " +
+                                std::string(architecture_info(architecture).name) + " register"
+                      : physical->kind != kind
+                          ? "'" + spelling + "' is not a " +
+                                (kind == AsmRegisterClass::General ? "general" : "vector") +
+                                " register"
+                          : problem);
+                return;
+            }
+            reg.pin = physical->number;
+            auto& clobbers =
+                kind == AsmRegisterClass::General ? block.general_clobbers : block.vector_clobbers;
+            clobbers |= uint32_t{1} << physical->number;
+        } else {
+            reg.operand = scratch(kind);
+            reg.pooled = true;
+        }
+        declare(syntax.name, syntax.span, std::move(reg));
+    }
+
+    // ---- Labels ----
+    uint32_t resolve(uint32_t label) const {
+        while (labels[label].alias) {
+            label = labels[label].alias;
+        }
+        return label;
+    }
+    uint32_t label_named(Atom name, SourceSpan span) {
+        for (size_t i = scopes.size(); i > floor; --i) {
+            if (auto found = scopes[i - 1].labels.find(name.value);
+                found != scopes[i - 1].labels.end()) {
+                return found->second;
+            }
+        }
+        if (labels.size() > label_limit) {
+            error(span, "E0865",
+                  "an asm block names at most " + std::to_string(label_limit) + " labels");
+            return 0;
+        }
+        labels.push_back({c.name(name), -1, 0});
+        auto id = static_cast<uint32_t>(labels.size() - 1);
+        scopes.back().labels.emplace(name.value, id);
+        return id;
+    }
+    void define_label(const Node& syntax) {
+        if (find(syntax.name)) {
+            error(syntax.span, "E0865",
+                  "'" + c.name(syntax.name) + "' already names a register or parameter here");
+            return;
+        }
+        uint32_t id = 0;
+        auto& local = scopes.back().labels;
+        if (auto found = local.find(syntax.name.value); found != local.end()) {
+            id = found->second;
+            if (labels[id].line >= 0) {
+                error(syntax.span, "E0865",
+                      "label '" + c.name(syntax.name) + "' is defined twice in this asm scope");
+                return;
+            }
+        } else {
+            if (labels.size() > label_limit) {
+                error(syntax.span, "E0865",
+                      "an asm block names at most " + std::to_string(label_limit) + " labels");
+                return;
+            }
+            labels.push_back({c.name(syntax.name), -1, 0});
+            id = static_cast<uint32_t>(labels.size() - 1);
+            local.emplace(syntax.name.value, id);
+        }
+        if (!begin_line(syntax.span)) {
+            return;
+        }
+        labels[id].line = lines - 1;
+        text(std::to_string(id) + ":");
+    }
+    void use_label(uint32_t label, SourceSpan span) {
+        if (!label) {
+            return;
+        }
+        flush();
+        uses.push_back({label, static_cast<uint32_t>(block.segments.size()), lines - 1, span});
+        block.segments.push_back({{}, cfg::asm_no_operand, 0, offset});
+    }
+    // Local labels are numbers; `f` and `b` pick the nearest definition after or before.
+    void resolve_labels() {
+        for (const auto& use : uses) {
+            auto id = resolve(use.label);
+            if (labels[id].line < 0) {
+                error(use.span, "E0865", "unknown label '" + labels[id].name + "'",
+                      {"a label is visible in the block, region or fragment that defines it, "
+                       "and in the regions inside that"});
+                continue;
+            }
+            block.segments[use.segment].text =
+                std::to_string(id) + (labels[id].line <= int64_t{use.line} ? "b" : "f");
+        }
+    }
+
+    // ---- Operands ----
+    struct Access {
+        bool reads = false, writes = false;
+    };
+    void access(Register& reg, Access how, SourceSpan span) {
+        if (how.writes && !reg.writable) {
+            error(span, "E0863",
+                  "'" + reg.name + "' is an input: assembly must leave its register unchanged",
+                  {"declare `var " + reg.name +
+                   "_copy: " + std::string(dialect.class_word(reg.kind)) + " = " + reg.name +
+                   "` at the top of the block for a register the code may modify"});
+        }
+        if (how.reads && !reg.written && !reg.warned) {
+            reg.warned = true;
+            c.warn({Severity::Warning,
+                    "W0013",
+                    "register '" + reg.name + "' is read before any instruction writes it",
+                    span,
+                    {},
+                    {"a scratch register starts with an unspecified value"},
+                    {}});
+        }
+        reg.written |= how.writes;
+    }
+    std::optional<int64_t> constant(NodeId expression, bool lane = false) {
+        auto value = lane ? c.evaluate_constant(expression, c.builtin(mir::Builtin::I64))
+                          : c.evaluate_constant(expression);
+        if (!value) {
+            failed = true;
+            return std::nullopt;
+        }
+        const auto& folded = c.c_.metaprogramming[value];
+        if (!c.sem_.types.integer(folded.type)) {
+            error(c.node(expression).span, "E0860",
+                  "an asm constant is an integer, not '" + c.sem_.types[folded.type].name + "'");
+            return std::nullopt;
+        }
+        return std::bit_cast<int64_t>(folded.integer);
+    }
+    void immediate(NodeId id) {
+        const auto syntax = c.node(id);
+        auto value = c.evaluate_constant(syntax.operand());
+        if (!value) {
+            failed = true;
+            return;
+        }
+        const auto& folded = c.c_.metaprogramming[value];
+        if (!c.sem_.types.integer(folded.type)) {
+            error(syntax.span, "E0860",
+                  "an asm constant is an integer, not '" + c.sem_.types[folded.type].name + "'");
+            return;
+        }
+        text(dialect.immediate(c.sem_.types.numeric(folded.type).is_signed
+                                   ? std::to_string(std::bit_cast<int64_t>(folded.integer))
+                                   : std::to_string(folded.integer)));
+    }
+    void print_register(Register& reg, const Node& syntax, bool listed) {
+        auto view = c.name(syntax.label);
+        std::string lane;
+        if (auto index = syntax.kind == NodeKind::AsmReference ? syntax.asm_lane() : NodeId{}) {
+            auto value = constant(index, true);
+            if (!value) {
+                return;
+            }
+            lane = "[" + std::to_string(*value) + "]";
+        }
+        AsmRegisterUse use{reg.name, reg.kind, reg.view, view, lane, listed, std::nullopt};
+        if (reg.operand == pinned_register) {
+            use.pin = reg.pin;
+        }
+        AsmRegisterText printed;
+        if (auto problem = dialect.register_text(use, printed)) {
+            error(syntax.span, "E0862", std::move(problem->message),
+                  problem->note.empty() ? std::vector<std::string>{}
+                                        : std::vector<std::string>{std::move(problem->note)});
+            return;
+        }
+        text(printed.before);
+        if (printed.placeholder) {
+            placeholder(reg.operand, printed.modifier);
+        }
+        text(printed.after);
+    }
+    // A bare word that names no asm register: a Yugo value becomes an input register.
+    Register* implicit_input(const Node& syntax) {
+        if (!fragments.empty()) {
+            error(syntax.span, "E0866",
+                  "'" + c.name(syntax.name) + "' is not a parameter or register of this fragment",
+                  {"a fragment sees its parameters, its own registers and labels, and "
+                   "constants; pass the caller's registers as arguments"});
+            return nullptr;
+        }
+        bool shared = !c.constant_binding(syntax.name);
+        if (auto found = implicit.find(syntax.name.value); shared && found != implicit.end()) {
+            return &registers[found->second];
+        }
+        auto type = c.expression(syntax.operand());
+        if (!type) {
+            failed = true;
+            return nullptr;
+        }
+        auto kind = class_of(type);
+        if (kind == AsmRegisterClass::None) {
+            error(syntax.span, "E0862",
+                  "'" + c.name(syntax.name) + "' of type '" + c.sem_.types[type].name +
+                      "' fits no register",
+                  {"general registers hold integers and raw pointers; vector registers hold "
+                   "f16, f32, f64 and simd.Vector values"});
+            return nullptr;
+        }
+        Register reg;
+        reg.name = c.name(syntax.name);
+        reg.kind = kind;
+        reg.view = default_view(type, kind);
+        reg.written = true;
+        reg.operand = add_operand({cfg::AsmDirection::In, {}, AsmRegisterClass::None},
+                                  {syntax.operand(), type, false});
+        registers.push_back(std::move(reg));
+        if (shared) {
+            implicit[syntax.name.value] = static_cast<uint32_t>(registers.size() - 1);
+        }
+        return &registers.back();
+    }
+    void shift(const Node& syntax) {
+        if (auto amount = syntax.asm_shift()) {
+            text(" ");
+            immediate(amount);
+        }
+    }
+    void reference(NodeId id, Access how, bool listed, bool label) {
+        const auto syntax = c.node(id);
+        if (const auto* entry = find(syntax.name)) {
+            if (entry->kind == Kind::Label) {
+                use_label(entry->index, syntax.span);
+                return;
+            }
+            auto& reg = registers[entry->index];
+            // A write through a lane index keeps the register's other lanes.
+            how.reads |= how.writes && static_cast<bool>(syntax.asm_lane());
+            access(reg, how, syntax.span);
+            print_register(reg, syntax, listed);
+            shift(syntax);
+            return;
+        }
+        auto word = c.name(syntax.name);
+        bool plain = !syntax.label && !syntax.asm_lane();
+        if (label && plain && !syntax.asm_shift()) {
+            use_label(label_named(syntax.name, syntax.span), syntax.span);
+            return;
+        }
+        if (plain && dialect.operand_word(word)) {
+            text(word);
+            shift(syntax);
+            return;
+        }
+        if (auto machine = asm_register_named(dialect.architecture(), word)) {
+            auto kind = std::string(dialect.class_word(machine->kind));
+            error(syntax.span, "E0862",
+                  "'" + word + "' is a machine register this block has not declared",
+                  {"declare a scratch register and let the compiler choose it (`var t: " + kind +
+                   "`), or pin one: `var t: " + kind + "(\"" + word + "\")`"});
+            return;
+        }
+        if (auto* reg = implicit_input(syntax)) {
+            access(*reg, how, syntax.span);
+            print_register(*reg, syntax, listed);
+            shift(syntax);
+        }
+    }
+    // Lists of two or more registers name consecutive machine registers, which only pins
+    // can promise.
+    void list(NodeId id, Access how) {
+        const auto syntax = c.node(id);
+        auto items = c.c_.ast.children(id);
+        how.reads |= how.writes && static_cast<bool>(syntax.asm_lane());
+        text("{");
+        int previous = -1;
+        auto modulus = dialect.consecutive_list_modulus();
+        auto machine_name = [&](AsmRegisterClass kind, unsigned number) {
+            return asm_register_name({kind, static_cast<uint8_t>(number)}, dialect.architecture());
+        };
+        for (size_t i = 0; i < items.size(); ++i) {
+            text(i ? ", " : "");
+            const auto item = c.node(items[i]);
+            const auto* entry = find(item.name);
+            if (modulus && items.size() > 1 && entry && entry->kind == Kind::Register) {
+                const auto& reg = registers[entry->index];
+                bool consecutive = previous < 0 || reg.pin == (previous + 1) % modulus;
+                if (reg.operand != pinned_register || !consecutive) {
+                    error(item.span, "E0864",
+                          reg.operand != pinned_register
+                              ? "'" + reg.name +
+                                    "' must be pinned: a register list names "
+                                    "consecutive machine registers"
+                              : "'" + reg.name + "' is pinned to " +
+                                    machine_name(reg.kind, reg.pin) + ", but the list needs " +
+                                    machine_name(reg.kind, (previous + 1) % modulus) + " here",
+                          {"pin each register of the list to the next machine register, as in "
+                           "`var a: " +
+                           std::string(dialect.class_word(reg.kind)) + "(\"" +
+                           machine_name(reg.kind, 0) + "\")`"});
+                }
+                previous = reg.pin;
+            }
+            reference(items[i], how, true, false);
+        }
+        text("}");
+        if (auto index = syntax.asm_lane()) {
+            if (auto value = constant(index, true)) {
+                text("[" + std::to_string(*value) + "]");
+            }
+        }
+    }
+    void memory(NodeId id, bool writeback) {
+        const auto syntax = c.node(id);
+        auto parts = c.c_.ast.children(id);
+        text("[");
+        for (size_t i = 0; i < parts.size(); ++i) {
+            text(i ? ", " : "");
+            if (c.node(parts[i]).kind == NodeKind::AsmImmediate) {
+                immediate(parts[i]);
+            } else if (c.node(parts[i]).kind == NodeKind::AsmReference) {
+                reference(parts[i], {true, i == 0 && (writeback || syntax.op == TokenKind::Bang)},
+                          false, false);
+            } else {
+                error(c.node(parts[i]).span, "E0860",
+                      "a memory operand holds a base register, then registers or constants");
+            }
+        }
+        text(syntax.op == TokenKind::Bang ? "]!" : "]");
+    }
+    void instruction(NodeId id) {
+        const auto syntax = c.node(id);
+        auto mnemonic = c.name(syntax.name);
+        const auto* known = dialect.instruction(mnemonic);
+        SourceSpan name_span{syntax.span.file, syntax.name_offset,
+                             syntax.name_offset + static_cast<uint32_t>(mnemonic.size())};
+        if (!known) {
+            auto names = dialect.mnemonics();
+            std::vector<FixIt> fixes;
+            if (auto nearest = nearest_spelling(mnemonic, names)) {
+                fixes.push_back({name_span, std::string(*nearest), false, 0});
+            }
+            error(name_span, "E0861", "'" + mnemonic + "' is not an instruction asm blocks know",
+                  {std::string(dialect.coverage()) +
+                   "; the template form asm(\"...\") takes any instruction"},
+                  std::move(fixes));
+            return;
+        }
+        if (known->effect == AsmEffect::Unsupported) {
+            error(name_span, "E0861", "'" + mnemonic + "' is not available in an asm block",
+                  {"calls, returns and system instructions need the template form "
+                   "asm(\"...\")"});
+            return;
+        }
+        auto condition = c.name(syntax.label);
+        if (auto problem = condition.empty() ? "" : dialect.suffix_problem(mnemonic, condition);
+            !problem.empty()) {
+            error(syntax.span, "E0861", std::move(problem));
+            return;
+        }
+        if (auto feature = known->feature;
+            feature && !c.effective_cpu_features().contains(*feature)) {
+            auto feature_name =
+                std::string(cpu_feature_table()[static_cast<size_t>(*feature)].name);
+            error(name_span, "E0831",
+                  "'" + mnemonic + "' requires the " + feature_name +
+                      " CPU feature; enable @target_features(." + feature_name +
+                      ") or --cpu-features=+" + feature_name);
+            return;
+        }
+        if (!begin_line(syntax.span)) {
+            return;
+        }
+        sets_flags |= known->sets_flags;
+        loads |= known->memory == AsmMemory::Load;
+        stores |= known->memory == AsmMemory::Store;
+        text(mnemonic);
+        if (!condition.empty()) {
+            text("." + condition);
+        }
+        auto operands = c.c_.ast.children(id);
+        for (size_t i = 0; i < operands.size(); ++i) {
+            text(i ? ", " : " ");
+            Access how{true, false};
+            switch (known->effect) {
+            case AsmEffect::Def:
+            case AsmEffect::Address:
+                how = i == 0 ? Access{false, true} : Access{true, false};
+                break;
+            case AsmEffect::DefUse:
+                how = {true, i == 0};
+                break;
+            case AsmEffect::DefPair:
+                how = i < 2 ? Access{false, true} : Access{true, false};
+                break;
+            case AsmEffect::Use:
+            case AsmEffect::Branch:
+            case AsmEffect::Unsupported:
+                break;
+            }
+            bool label = (known->effect == AsmEffect::Branch && i + 1 == operands.size()) ||
+                         (known->effect == AsmEffect::Address && i == 1);
+            switch (c.node(operands[i]).kind) {
+            case NodeKind::AsmReference:
+                reference(operands[i], how, false, label);
+                break;
+            case NodeKind::AsmImmediate:
+                immediate(operands[i]);
+                break;
+            case NodeKind::AsmList:
+                list(operands[i], how);
+                break;
+            case NodeKind::AsmMemory:
+                // An operand after the memory operand of a load or store is a post-index.
+                memory(operands[i], known->memory != AsmMemory::None && i + 1 < operands.size());
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    // ---- Fragments ----
+    void call(NodeId id) {
+        const auto syntax = c.node(id);
+        const auto callee = c.node(syntax.callee());
+        std::string spelling = c.name(callee.name);
+        if (callee.kind == NodeKind::Member) {
+            spelling = c.name(c.node(callee.base()).name) + "." + spelling;
+        }
+        auto& known = c.c_.metaprogramming.asm_fragments;
+        auto found = known.find(c.lookup_key(spelling, id));
+        if (found == known.end()) {
+            error(callee.span, "E0866", "unknown asm fragment '" + spelling + "'",
+                  {"declare it at module level: `asm func " + c.name(syntax.name) +
+                   "(...) { ... }`"});
+            return;
+        }
+        auto fragment = found->second;
+        c.visible(fragment, id);
+        if (std::find(fragments.begin(), fragments.end(), fragment) != fragments.end()) {
+            error(syntax.span, "E0866",
+                  "asm fragment '" + spelling + "' expands itself; fragments cannot recurse");
+            return;
+        }
+        if (fragments.size() == fragment_depth_limit) {
+            error(syntax.span, "E0866",
+                  "asm fragments nest at most " + std::to_string(fragment_depth_limit) + " deep");
+            return;
+        }
+        auto parameters = c.c_.ast.children(fragment);
+        auto arguments = c.c_.ast.children(id);
+        if (parameters.size() != arguments.size()) {
+            error(syntax.span, "E0866",
+                  "asm fragment '" + spelling + "' takes " + std::to_string(parameters.size()) +
+                      " arguments, not " + std::to_string(arguments.size()));
+            return;
+        }
+        // Arguments are read in the caller's scopes; the body then sees only its bindings.
+        Scope bound;
+        Collector::Scope constants;
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            const auto parameter = c.node(parameters[i]);
+            const auto argument = c.node(arguments[i]);
+            auto parameter_name = "'" + c.name(parameter.name) + "'";
+            if (parameter.op == TokenKind::Const) {
+                auto value = argument.operand();
+                auto type = c.resolve_type(parameter.annotation());
+                auto folded = type ? c.evaluate_constant(value, type) : meta::ConstantId{};
+                if (!folded) {
+                    failed = true;
+                    return;
+                }
+                Node constant{NodeKind::Constant, parameter.span};
+                constant.name = parameter.name;
+                auto binding = c.c_.ast.add(constant);
+                c.sem_.info.resize(c.c_.ast.size());
+                c.c_.metaprogramming.resolved[binding.value] = folded;
+                c.info(binding).type = c.c_.metaprogramming[folded].type;
+                constants.constants.emplace(parameter.name.value, binding);
+                continue;
+            }
+            auto kind = c.name(parameter.label);
+            bool bare = argument.kind == NodeKind::AsmReference && !argument.label &&
+                        !argument.asm_lane() && !argument.asm_shift();
+            if (kind == "label") {
+                if (!bare) {
+                    error(argument.span, "E0866",
+                          "parameter " + parameter_name + " takes a label name");
+                    return;
+                }
+                const auto* entry = find(argument.name);
+                if (entry && entry->kind == Kind::Register) {
+                    error(argument.span, "E0866",
+                          "parameter " + parameter_name + " takes a label, not a register");
+                    return;
+                }
+                bound.names[parameter.name.value] = {
+                    Kind::Label, entry ? entry->index : label_named(argument.name, argument.span)};
+                continue;
+            }
+            auto wanted = dialect.register_class(kind);
+            if (wanted == AsmRegisterClass::None) {
+                error(parameter.span, "E0866",
+                      "unknown fragment parameter kind '" + kind + "'; write " +
+                          std::string(dialect.class_help()) + ", `label` or `const name: Type`");
+                return;
+            }
+            const auto* entry = bare ? find(argument.name) : nullptr;
+            Register* reg = entry && entry->kind == Kind::Register ? &registers[entry->index]
+                            : bare && !entry                       ? implicit_input(argument)
+                                                                   : nullptr;
+            if (!reg || reg->kind != wanted) {
+                if (!failed || reg) {
+                    error(argument.span, "E0866",
+                          "parameter " + parameter_name + " takes a " +
+                              (wanted == AsmRegisterClass::General ? "general" : "vector") +
+                              " register, written without a view");
+                }
+                return;
+            }
+            bound.names[parameter.name.value] = {Kind::Register,
+                                                 static_cast<uint32_t>(reg - registers.data())};
+        }
+        auto body = c.clone_expansion(c.node(fragment).body());
+        auto saved_floor = floor;
+        auto saved_scopes = std::move(c.scopes_);
+        c.scopes_.clear();
+        c.scopes_.push_back(std::move(constants));
+        auto context = c.c_.diagnostics.context_labels.size();
+        c.c_.diagnostics.context_labels.push_back(
+            {syntax.span, "in the expansion of asm fragment '" + spelling + "'"});
+        fragments.push_back(fragment);
+        floor = scopes.size();
+        scopes.push_back(std::move(bound));
+        statements(body, false);
+        close_scope();
+        floor = saved_floor;
+        fragments.pop_back();
+        c.c_.diagnostics.context_labels.resize(context);
+        c.scopes_ = std::move(saved_scopes);
+    }
+
+    // ---- Statements ----
+    void statements(NodeId body, bool scoped = true) {
+        if (scoped) {
+            open_scope();
+        }
+        for (auto statement : c.c_.ast.children(body)) {
+            const auto syntax = c.node(statement);
+            switch (syntax.kind) {
+            case NodeKind::AsmRegister:
+                declaration(statement);
+                break;
+            case NodeKind::AsmLabel:
+                define_label(syntax);
+                break;
+            case NodeKind::AsmInstruction:
+                instruction(statement);
+                break;
+            case NodeKind::AsmCall:
+                call(statement);
+                break;
+            case NodeKind::If:
+            case NodeKind::For: {
+                std::function<void(NodeId)> walk = [&](NodeId region) { statements(region); };
+                c.static_region(statement, &walk);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        if (scoped) {
+            close_scope();
+        }
+    }
+};
+
+void Collector::declare_asm_fragments() {
+    for (auto id : c_.ast.declarations) {
+        const auto syntax = node(id);
+        if (syntax.kind != NodeKind::AsmFragment) {
+            continue;
+        }
+        auto key = qualified_name(id);
+        if ((syntax.modifiers & ~AccessModifiers) || syntax.attributes.count) {
+            error(id, "E0866", "an asm fragment takes an access modifier and nothing else");
+        }
+        if (sem_.names.contains(key) || type_names_.contains(key) ||
+            c_.metaprogramming.declarations.contains(key) ||
+            !c_.metaprogramming.asm_fragments.emplace(key, id).second) {
+            error(id, "E0866", "'" + name(syntax.name) + "' is already declared in this module");
+        }
+        std::unordered_set<uint32_t> names;
+        for (auto parameter : c_.ast.children(id)) {
+            if (!names.insert(node(parameter).name.value).second) {
+                error(parameter, "E0866",
+                      "fragment parameter '" + name(node(parameter).name) + "' is repeated");
+            }
+        }
+    }
+}
+
+sem::TypeId Collector::asm_block_expression(NodeId id) {
+    const auto syntax = node(id);
+    require_unsafe(id);
+    std::vector<sem::TypeId> outputs;
+    bool typed = true;
+    for (auto result : c_.ast.children(syntax.asm_results())) {
+        auto type = resolve_type(node(result).annotation());
+        typed &= static_cast<bool>(type);
+        outputs.push_back(type);
+    }
+    auto result_type = !typed                ? sem::TypeId{}
+                       : outputs.empty()     ? builtin(mir::Builtin::Void)
+                       : outputs.size() == 1 ? outputs[0]
+                                             : sem_.types.tuple(outputs);
+    const auto* dialect = asm_dialect(c_.module.target.architecture);
+    if (!dialect) {
+        error(id, "E0867",
+              "asm blocks are not available for " +
+                  std::string(architecture_info(c_.module.target.architecture).name) +
+                  " yet (available: " + asm_dialect_architectures() +
+                  "); the template form asm(\"...\") takes this target's assembly as text");
+        return info(id).type = result_type;
+    }
+    // Operand classes and compile-time regions need concrete types and constants: a generic
+    // function is collected again for each instance, and only then is the block expanded.
+    bool generic =
+        std::any_of(generic_context_.begin(), generic_context_.end(),
+                    [&](auto parameter) { return !sem_.types.parameter(parameter).evidence; });
+    if (generic && expansion_substitutions_.empty()) {
+        sem_.functions[function_.value].staged = true;
+        return info(id).type = result_type;
+    }
+    if (!typed) {
+        return {};
+    }
+    AsmExpansion expansion(*this, *dialect, id);
+    struct Active {
+        AsmExpansion*& slot;
+        AsmExpansion* enclosing;
+        ~Active() {
+            slot = enclosing;
+        }
+    } active{asm_, asm_};
+    asm_ = &expansion;
+    expansion.block.template_span = syntax.span;
+    expansion.open_scope();
+    auto results = c_.ast.children(syntax.asm_results());
+    for (size_t i = 0; i < results.size(); ++i) {
+        expansion.typed_register(node(results[i]), cfg::AsmDirection::Out, {}, outputs[i], true,
+                                 false);
+    }
+    bool pure = false;
+    for (auto option : c_.ast.children(syntax.asm_options())) {
+        const auto written = node(option);
+        if (written.kind == NodeKind::Member && !written.base() && name(written.name) == "pure") {
+            pure = true;
+            continue;
+        }
+        expansion.error(written.span, "E0823", "an asm block takes the option `.pure` only",
+                        {"whether the block preserves the flags or touches memory follows from "
+                         "its instructions"});
+    }
+    expansion.statements(syntax.body(), false);
+    expansion.close_scope();
+    expansion.flush();
+    expansion.resolve_labels();
+    auto& block = expansion.block;
+    if (block.line_spans.empty()) {
+        block.line_spans.push_back(syntax.span);
+    }
+    block.options = (expansion.sets_flags ? 0 : cfg::AsmPreservesFlags) |
+                    (expansion.stores  ? 0
+                     : expansion.loads ? cfg::AsmReadonly
+                                       : cfg::AsmNoMemory);
+    if (pure) {
+        if (outputs.empty() || expansion.stores) {
+            expansion.error(syntax.span, "E0823",
+                            outputs.empty() ? "a `.pure` asm block needs a result"
+                                            : "a `.pure` asm block cannot store to memory");
+        } else {
+            block.options |= cfg::AsmPure;
+        }
+    }
+    if (expansion.failed) {
+        return info(id).type = result_type;
+    }
+    sem_.asm_blocks[id.value] = std::move(block);
+    sem_.asm_sources[id.value] = std::move(expansion.sources);
+    return info(id).type = result_type;
+}
+}
