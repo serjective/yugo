@@ -137,9 +137,104 @@ bool Generator::require_lanes(State& state, TermId goal, const std::string& kind
     }
     return true;
 }
+bool Generator::require_cases(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                              const std::string& description) {
+    constexpr size_t limit = 64, budget = 1u << 16;
+    const auto universal = logic_.terms.at(goal.value);
+    if (universal.operation != "forall" || universal.binders || universal.arguments.size() != 2) {
+        return false;
+    }
+    auto variable = universal.arguments[0];
+    auto body = universal.arguments[1];
+    auto mentions = [&](TermId id) {
+        const auto& free = logic_.terms.at(id.value).free_variables;
+        return std::find(free.begin(), free.end(), variable) != free.end();
+    };
+    // The value of the variable at which `index` equals `stored`, for an index that is the
+    // variable or the variable plus a term without it.
+    std::vector<TermId> values;
+    auto solve = [&](TermId index, TermId stored) {
+        if (mentions(stored) || values.size() > limit) {
+            return;
+        }
+        std::optional<TermId> value;
+        const auto term = logic_.terms.at(index.value);
+        if (index == variable) {
+            value = stored;
+        } else if (term.operation == "+" && term.arguments.size() == 2) {
+            for (size_t k = 0; k < 2; ++k) {
+                if (term.arguments[k] == variable && !mentions(term.arguments[1 - k])) {
+                    value = op("-", stored, term.arguments[1 - k]);
+                }
+            }
+        }
+        if (value && std::find(values.begin(), values.end(), *value) == values.end()) {
+            values.push_back(*value);
+        }
+    };
+    std::set<uint32_t> seen;
+    std::vector<TermId> pending{body};
+    size_t visited = 0;
+    while (!pending.empty()) {
+        auto id = pending.back();
+        pending.pop_back();
+        if (!mentions(id) || !seen.insert(id.value).second) {
+            continue;
+        }
+        if (++visited > budget) {
+            return false;
+        }
+        const auto term = logic_.terms.at(id.value);
+        if (term.operation == "select" && term.arguments.size() == 2) {
+            // Every store under the read is a case of its own.
+            for (auto array = term.arguments[0];;) {
+                const auto& inner = logic_.terms.at(array.value);
+                if (inner.operation != "store" || inner.arguments.size() != 3) {
+                    break;
+                }
+                solve(term.arguments[1], inner.arguments[1]);
+                array = inner.arguments[0];
+            }
+        } else if (term.operation == "=" && term.arguments.size() == 2) {
+            // A read the term graph already resolved against a store left its comparison.
+            for (size_t k = 0; k < 2; ++k) {
+                if (mentions(term.arguments[k]) && !mentions(term.arguments[1 - k]) &&
+                    logic_.terms.at(term.arguments[k].value).sort == logic::Context::integer) {
+                    solve(term.arguments[k], term.arguments[1 - k]);
+                }
+            }
+        }
+        pending.insert(pending.end(), term.arguments.begin(), term.arguments.end());
+    }
+    if (values.empty() || values.size() > limit) {
+        return false;
+    }
+    auto elsewhere = truth(true);
+    for (size_t k = 0; k < values.size(); ++k) {
+        auto instance = logic_.instantiate(goal, values[k]);
+        if (!instance) {
+            return false;
+        }
+        add_obligation(state, instance, kind, span,
+                       description + " (stored element " + std::to_string(k) + ")");
+        elsewhere = logic_.both(elsewhere, logic_.negate(logic_.equal(variable, values[k])));
+    }
+    add_obligation(state, logic_.quantify(true, variable, logic_.implies(elsewhere, body)), kind,
+                   span, description + " (elements not stored)");
+    return true;
+}
+void Generator::asm_obligation(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                               const std::string& description) {
+    if (goal != truth(true) && !require_lanes(state, goal, kind, span, description) &&
+        !require_cases(state, goal, kind, span, description)) {
+        add_obligation(state, goal, kind, span, description);
+    }
+}
 void Generator::require(State& state, TermId goal, std::string kind, SourceSpan span,
                         std::string description) {
-    if (asm_seen_ && goal != truth(true) && require_lanes(state, goal, kind, span, description)) {
+    if (asm_seen_ && goal != truth(true) &&
+        (require_lanes(state, goal, kind, span, description) ||
+         require_cases(state, goal, kind, span, description))) {
         state.path = logic_.both(state.path, goal);
         return;
     }

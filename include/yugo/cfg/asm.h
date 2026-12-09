@@ -77,6 +77,20 @@ struct AsmStep {
     uint32_t first = 0; // The first of them in AsmBlock::step_operands.
     uint32_t line = 0;  // The emitted line, an index into line_spans.
 };
+// What the author stated about a loop of a printed block, for the proof generator. The
+// interpreter and the backend ignore it.
+struct AsmLoop {
+    uint32_t head = 0;   // The step a backward branch returns to.
+    uint32_t unroll = 0; // Run the body at most this many times and prove the loop has left.
+    // Nonzero: the loop has invariant clauses, held by the proof program under this key.
+    uint32_t contract = 0;
+};
+// A loop found in the steps: every step a backward branch targets is a head, and its body
+// runs to the last step that branches back to it.
+struct AsmLoopRange {
+    uint32_t head = 0, last = 0;
+    uint32_t unroll = 0, contract = 0; // From the AsmLoop at this head, else 0.
+};
 enum AsmOption : uint8_t {
     AsmPure = 1u << 0,
     AsmNoMemory = 1u << 1,
@@ -100,6 +114,8 @@ struct AsmBlock {
     // Typed instructions of a printed block; empty for a template block.
     std::vector<AsmStep> steps;
     std::vector<AsmStepOperand> step_operands;
+    // Loop annotations, by ascending head.
+    std::vector<AsmLoop> loops;
     bool naked = false;
     bool has(AsmOption option) const {
         return options & option;
@@ -138,6 +154,7 @@ inline SourceSpan asm_source_span(const AsmBlock& block, uint32_t begin, uint32_
     return {block.template_span.file, source(begin), source(end - 1) + 1};
 }
 constexpr size_t asm_step_limit = 4096, asm_step_operand_limit = 8;
+constexpr uint32_t asm_unroll_limit = 64;
 constexpr size_t asm_template_limit = 16384, asm_line_limit = 512, asm_operand_limit = 64,
                  asm_clobber_limit = 64;
 struct AsmRegisterDemand {
@@ -189,6 +206,13 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
                              const std::vector<AsmRegisterClass>& classes);
 // One step in the MIR dump: the mnemonic, then operands by index, view code and value.
 std::string asm_step_text(Architecture architecture, const AsmBlock& block, const AsmStep& step);
+// The loops of a printed block, outermost first by ascending head. `problem` is set when an
+// annotation is malformed (a head that no step branches back to, a bound out of range,
+// heads out of order). `irreducible` is set when the loops are legal assembly that the
+// structured passes cannot follow: two loops that overlap without nesting, or a branch from
+// outside a loop into its body.
+std::vector<AsmLoopRange> asm_loop_ranges(const AsmBlock& block, std::string& problem,
+                                          bool& irreducible);
 inline size_t asm_line_count(const AsmBlock& block) {
     size_t lines = 1;
     for (const auto& segment : block.segments) {

@@ -1977,6 +1977,7 @@ Generation Generator::run(bool builtin_solver) {
             generated.bit_level.push_back(level);
         }
     }
+    generated.asm_block = asm_seen_;
     size_t bytes = 0, lean_bytes = 0;
     std::optional<logic::Context> allocation_logic;
     const auto hint_deadline =

@@ -2,6 +2,7 @@
 #include "artifacts.h"
 #include <algorithm>
 #include <fstream>
+#include <limits>
 
 namespace yugo::proof {
 using Level = Generation::Level;
@@ -27,7 +28,8 @@ Encodings generate(const Generating& generating) {
     result.bits.resize(result.integer.queries.size());
     result.bits_first.resize(result.integer.queries.size(), false);
     const auto& levels = result.integer.bit_level;
-    if (std::find(levels.begin(), levels.end(), Level::Bitwise) != levels.end()) {
+    if (result.integer.asm_block ||
+        std::find(levels.begin(), levels.end(), Level::Bitwise) != levels.end()) {
         generate_bits(generating, result);
     }
     return result;
@@ -90,8 +92,11 @@ void generate_bits(const Generating& generating, Encodings& encodings) {
         if (auto b = pairs[a]; b >= 0) {
             encodings.bits[a] = std::move(bits.queries[b]);
             encodings.bits[a].id = integer.queries[a].id;
-            encodings.bits_first[a] =
-                integer.bit_level.at(a) == Level::Bitwise && !bits.mixed.at(b);
+            // A goal about values an asm block computed goes to the bit-vector encoding
+            // first even though its offsets are integers; bounds and frame goals, which are
+            // about offsets alone, stay with the integer encoding.
+            encodings.bits_first[a] = integer.bit_level.at(a) == Level::Bitwise &&
+                                      (integer.asm_block || !bits.mixed.at(b));
             if (statements && static_cast<size_t>(b) < bits.lean_goals.size()) {
                 encodings.bit_goals[a] = std::move(bits.lean_goals[b]);
             }
@@ -227,6 +232,15 @@ void decide(Decision& decision, const Generating& generating, FunctionVerificati
         auto remaining = decision.budget();
         if (!remaining) {
             return;
+        }
+        if (bits && encodings.integer.asm_block) {
+            // A lane of a vector kernel is a small bit-vector goal that needs several times
+            // the resource budget tuned for integer goals. The deadlines still apply.
+            constexpr uint64_t asm_resource_scale = 8;
+            remaining->solver_resources =
+                static_cast<decltype(remaining->solver_resources)>(std::min<uint64_t>(
+                    uint64_t{remaining->solver_resources} * asm_resource_scale,
+                    std::numeric_limits<decltype(remaining->solver_resources)>::max()));
         }
         auto answers = decision.solver.solve(queries, *remaining);
         if (answers.size() != queries.size()) {

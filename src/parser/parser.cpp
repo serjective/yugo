@@ -3660,6 +3660,15 @@ class Parser {
             Node label{NodeKind::AsmLabel, start.span};
             label.name = start.atom;
             label.name_offset = start.span.begin;
+            // `again: unroll 16` bounds the loop that branches back to the label;
+            // `invariant` and `decreases` clauses state an inductive proof of it.
+            if (word("unroll")) {
+                take();
+                label.set_operand(expression());
+                label.span = joined(label.span, ast_[label.operand()].span);
+            }
+            // Clauses may follow on their own lines; reading them consumes the line ends.
+            label.contracts = contracts(true);
             statements.push_back(ast_.add(label));
             return; // An instruction may share the label's line.
         }

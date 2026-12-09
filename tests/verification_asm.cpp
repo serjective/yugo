@@ -152,7 +152,7 @@ TEST_CASE("vector asm is proved lane by lane", "[verification][asm-proof]") {
     CHECK(lanes == 16);
     // What has no model is unsupported, with the reason and the instruction.
     CHECK(functions.at("Main.petlja").status == VerificationStatus::Unsupported);
-    CHECK(reason(functions.at("Main.petlja")).find("backward branch") != std::string::npos);
+    CHECK(reason(functions.at("Main.petlja")).find("unroll N") != std::string::npos);
     CHECK(functions.at("Main.pokazivac").status == VerificationStatus::Unsupported);
     // A halving add without rounding does not meet the rounded contract.
     std::string wrong = vektori;
@@ -219,7 +219,7 @@ func main() {}
         lanes += obligation.kind == "postcondition";
     }
     CHECK(bounds >= 3);
-    CHECK(frames == 16);
+    CHECK(frames == 1);
     CHECK(lanes == 16);
     CHECK(functions.at("Main.prvi_bajt").status == VerificationStatus::Proved);
     // A 16-byte store into a 15-byte span fails its bounds obligation, at the instruction.
@@ -394,6 +394,249 @@ func main() {}
     kratko.replace(kratko.find("3*korak+4"), 9, "3*korak+3");
     CHECK(proved(kratko, VerificationEncoding::Auto).at("Main.cetiri_reda").status ==
           VerificationStatus::Unproven);
+}
+
+TEST_CASE("asm loops are proved by unrolling", "[verification][asm-proof][asm-loops]") {
+    // Up to sixteen rows of sixteen bytes at a stride: every access of every turn is in
+    // bounds, and the loop has left after sixteen turns because the height is at most that.
+    const std::string redovi = R"(spec func prosjek(_ a: u8, _ b: u8) -> u8 {
+    return u8((MathInt(a) + MathInt(b) + 1) / 2)
+}
+@verify
+func redovi(_ dst: WriteSpan<u8>, _ src: ReadSpan<u8>, _ korak: Int, _ visina: Int)
+    requires visina >= 1 && visina <= 16 && korak >= 16 && korak <= 4096
+    requires dst.count >= (visina-1)*korak+16 && src.count >= (visina-1)*korak+16
+    modifies dst
+{
+    unsafe {
+        asm {
+            var left: x = visina
+            var from, to: x
+            var a, b: v
+            mov from, src
+            mov to, dst
+        again: unroll 16
+            ld1 {a.16b}, [from], korak
+            ldr b.q, [to]
+            urhadd a.16b, a.16b, b.16b
+            st1 {a.16b}, [to], korak
+            subs left, left, #1
+            b.ne again
+        }
+    }
+}
+func main() {}
+)";
+    auto rows = proved(redovi, VerificationEncoding::Auto).at("Main.redovi");
+    CHECK(rows.status == VerificationStatus::Proved);
+    size_t unwinds = 0;
+    for (const auto& obligation : rows.obligations) {
+        unwinds += obligation.kind == "unwind";
+    }
+    CHECK(unwinds == 1);
+    // A bound below the height the contract allows fails its unwind obligation.
+    std::string kratko = redovi;
+    kratko.replace(kratko.find("unroll 16"), 9, "unroll 15");
+    auto short_rows = proved(kratko, VerificationEncoding::Auto).at("Main.redovi");
+    CHECK(short_rows.status == VerificationStatus::Unproven);
+    bool unwound = false;
+    for (const auto& obligation : short_rows.obligations) {
+        unwound = unwound || (obligation.kind == "unwind" &&
+                              obligation.status == VerificationStatus::Unproven);
+    }
+    CHECK(unwound);
+    // A span one byte short for the last row fails a bounds obligation.
+    std::string tijesno = redovi;
+    tijesno.replace(tijesno.find("dst.count >= (visina-1)*korak+16"), 32,
+                    "dst.count >= (visina-1)*korak+15");
+    CHECK(proved(tijesno, VerificationEncoding::Auto).at("Main.redovi").status ==
+          VerificationStatus::Unproven);
+    // Without a bound, a count that depends on the inputs is not guessed.
+    std::string golo = redovi;
+    golo.replace(golo.find(" unroll 16"), 10, "");
+    auto bare = proved(golo, VerificationEncoding::Auto).at("Main.redovi");
+    CHECK(bare.status == VerificationStatus::Unsupported);
+    CHECK(reason(bare).find("unroll N") != std::string::npos);
+}
+
+TEST_CASE("an asm loop with a literal count needs no bound",
+          "[verification][asm-proof][asm-loops]") {
+    // Four stores of sixteen bytes counted down from a literal: the exit folds to a
+    // constant each turn, and all 64 bytes meet the postcondition.
+    const std::string cetiri = R"(@verify
+func cetiri(_ dst: WriteSpan<u8>)
+    requires dst.count >= 64
+    modifies dst
+    ensures forall (i: MathInt) { 0 <= i && i < 64 ==> dst[i] == 67 }
+{
+    unsafe {
+        asm {
+            var left, to: x
+            var boja: v
+            movi boja.16b, #67
+            mov to, dst
+            mov left, #4
+        again:
+            str boja.q, [to], #16
+            subs left, left, #1
+            b.ne again
+        }
+    }
+}
+func main() {}
+)";
+    CHECK(proved(cetiri, VerificationEncoding::Auto).at("Main.cetiri").status ==
+          VerificationStatus::Proved);
+    // Three turns leave the last sixteen bytes unwritten.
+    std::string tri = cetiri;
+    tri.replace(tri.find("mov left, #4"), 12, "mov left, #3");
+    CHECK(proved(tri, VerificationEncoding::Auto).at("Main.cetiri").status ==
+          VerificationStatus::Unproven);
+    // Nested loops: four rows of two stores each.
+    const std::string ugnijezdeno = R"(@verify
+func mreza(_ dst: WriteSpan<u8>)
+    requires dst.count >= 128
+    modifies dst
+    ensures forall (i: MathInt) { 0 <= i && i < 64 ==> dst[i] == 67 }
+{
+    unsafe {
+        asm {
+            var redova, komada, to: x
+            var boja: v
+            movi boja.16b, #67
+            mov to, dst
+            mov redova, #4
+        red:
+            mov komada, #2
+        komad:
+            str boja.q, [to], #16
+            subs komada, komada, #1
+            b.ne komad
+            subs redova, redova, #1
+            b.ne red
+        }
+    }
+}
+func main() {}
+)";
+    CHECK(proved(ugnijezdeno, VerificationEncoding::Auto).at("Main.mreza").status ==
+          VerificationStatus::Proved);
+}
+
+TEST_CASE("asm loops are proved by invariants at their labels",
+          "[verification][asm-proof][asm-loops]") {
+    // Any number of sixteen-byte blocks up to a million. The clauses name registers: `left`
+    // is its value, `from` and `to` are byte offsets into their spans.
+    const std::string blokovi = R"(spec func prosjek(_ a: u8, _ b: u8) -> u8 {
+    return u8((MathInt(a) + MathInt(b) + 1) / 2)
+}
+@verify
+func blokovi(_ dst: WriteSpan<u8>, _ src: ReadSpan<u8>, _ blokova: Int)
+    requires blokova >= 1 && blokova <= 1000000
+    requires dst.count >= 16*blokova && src.count >= 16*blokova
+    modifies dst
+{
+    unsafe {
+        asm {
+            var left: x = blokova
+            var from, to: x
+            var a, b: v
+            mov from, src
+            mov to, dst
+        again:
+            invariant 1 <= left && left <= MathInt(blokova)
+            invariant from == 16 * (MathInt(blokova) - left) && to == 16 * (MathInt(blokova) - left)
+            decreases left
+            ldr a.q, [from], #16
+            str a.q, [to], #16
+            subs left, left, #1
+            b.ne again
+        }
+    }
+}
+func main() {}
+)";
+    auto safe = proved(blokovi, VerificationEncoding::Auto).at("Main.blokovi");
+    CHECK(safe.status == VerificationStatus::Proved);
+    size_t entries = 0, steps = 0, measures = 0;
+    for (const auto& obligation : safe.obligations) {
+        entries += obligation.kind == "invariant-entry";
+        steps += obligation.kind == "invariant-step";
+        measures += obligation.kind == "termination";
+    }
+    CHECK(entries == 2);
+    CHECK(steps == 2);
+    CHECK(measures > 0);
+    auto changed = [&](const std::string& from, const std::string& to) {
+        std::string source = blokovi;
+        REQUIRE(source.find(from) != std::string::npos);
+        source.replace(source.find(from), from.size(), to);
+        return proved(source, VerificationEncoding::Auto).at("Main.blokovi");
+    };
+    // An invariant that is false on entry; one the body does not keep; a body that outruns
+    // what the invariant promises; a span too short for the last block.
+    CHECK(changed("invariant 1 <= left", "invariant 2 <= left").status ==
+          VerificationStatus::Unproven);
+    CHECK(changed("str a.q, [to], #16", "str a.q, [to], #8").status ==
+          VerificationStatus::Unproven);
+    CHECK(changed("dst.count >= 16*blokova", "dst.count >= 16*blokova-1").status ==
+          VerificationStatus::Unproven);
+    // A measure that does not decrease.
+    CHECK(changed("decreases left", "decreases to").status == VerificationStatus::Unproven);
+    // What the clauses cannot express is reported, not assumed.
+    auto unmeasured = changed("            decreases left\n", "");
+    CHECK(unmeasured.status == VerificationStatus::Unsupported);
+    CHECK(reason(unmeasured).find("decreases") != std::string::npos);
+    auto vector = changed("invariant 1 <= left", "invariant a == 0 && 1 <= left");
+    CHECK(vector.status == VerificationStatus::Unsupported);
+    CHECK(reason(vector).find("vector register") != std::string::npos);
+    auto stranger = changed("invariant 1 <= left", "invariant sokak == 0 && 1 <= left");
+    CHECK(stranger.status == VerificationStatus::Unsupported);
+    CHECK(reason(stranger).find("'sokak'") != std::string::npos);
+}
+
+TEST_CASE("an asm copy loop of any length is proved correct",
+          "[verification][asm-proof][asm-loops]") {
+    // The invariant says the bytes before `to` are copied; one turn extends it by sixteen
+    // stored bytes, each its own case, and the exit gives the postcondition.
+    const std::string kopija = R"(spec func prosjek(_ a: u8, _ b: u8) -> u8 {
+    return u8((MathInt(a) + MathInt(b) + 1) / 2)
+}
+@verify
+func blokovi(_ dst: WriteSpan<u8>, _ src: ReadSpan<u8>, _ blokova: Int)
+    requires blokova >= 1 && blokova <= 1000000
+    requires dst.count >= 16*blokova && src.count >= 16*blokova
+    modifies dst
+    ensures forall (i: MathInt) { 0 <= i && i < 16*MathInt(blokova) ==> dst[i] == src[i] }
+{
+    unsafe {
+        asm {
+            var left: x = blokova
+            var from, to: x
+            var a, b: v
+            mov from, src
+            mov to, dst
+        again:
+            invariant 1 <= left && left <= MathInt(blokova)
+            invariant from == 16 * (MathInt(blokova) - left) && to == 16 * (MathInt(blokova) - left)
+            invariant forall (j: MathInt) { 0 <= j && j < to ==> dst[j] == src[j] }
+            decreases left
+            ldr a.q, [from], #16
+            str a.q, [to], #16
+            subs left, left, #1
+            b.ne again
+        }
+    }
+}
+func main() {}
+)";
+    CHECK(proved(kopija, VerificationEncoding::Auto).at("Main.blokovi").status ==
+          VerificationStatus::Proved);
+    // Copying from one byte further on does not meet it.
+    std::string pomak = kopija;
+    pomak.replace(pomak.find("mov from, src"), 13, "add from, src, #1");
+    CHECK(proved(pomak, VerificationEncoding::Auto).at("Main.blokovi").status !=
+          VerificationStatus::Proved);
 }
 
 TEST_CASE("asm without a model is unsupported, not assumed", "[verification][asm-proof]") {

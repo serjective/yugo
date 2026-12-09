@@ -1080,6 +1080,15 @@ struct Module {
     // remain symbolic until Instances substitutes the concrete Self/owner arguments.
     std::unordered_map<uint32_t, std::unordered_map<uint32_t, FunctionId>> conformances;
     std::unordered_map<uint32_t, NodeId> iteration_bodies;
+    // The registers visible at an asm label that carries loop clauses, by the label's node:
+    // each name with the operand (or pinned register) that holds it there.
+    struct AsmLoopRegister {
+        std::string name;
+        uint32_t operand = 0;
+        uint8_t pin = 0;
+        bool vector = false;
+    };
+    std::unordered_map<uint32_t, std::vector<AsmLoopRegister>> asm_loop_registers;
     // Range values and fluent iteration calls retain original syntax for tooling. Their
     // checked core calls are lowered/evaluated through this bounded expansion table.
     std::unordered_map<uint32_t, NodeId> iteration_values;

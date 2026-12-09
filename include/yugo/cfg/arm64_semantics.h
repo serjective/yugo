@@ -2,6 +2,7 @@
 #define YUGO_CFG_ARM64_SEMANTICS_H
 #include "yugo/cfg/arm64_asm.h"
 #include "yugo/cfg/asm_semantics.h"
+#include <optional>
 #include <vector>
 
 // The meaning of arm64 asm steps, once, for every executor (see asm_semantics.h).
@@ -1235,22 +1236,36 @@ template <class M> class Arm64Step {
         if (!modelled_) {
             return;
         }
-        std::vector<std::vector<Bits>> values(registers);
+        // The lanes occupy one contiguous run of memory. ld1 and st1 move whole registers one
+        // after another; the others interleave. The run is accessed in pieces of up to
+        // sixteen bytes, so a whole-register load or store is one access, not one per lane.
+        std::vector<std::vector<Bits>> values(registers, std::vector<Bits>(lane_count));
         unsigned bytes = lane_bits / 8;
-        for (unsigned e = 0; e < lane_count; ++e) {
-            for (unsigned r = 0; r < registers; ++r) {
-                // ld1 and st1 move whole registers one after another; the others interleave.
-                auto position =
-                    interleaved ? uint64_t{e} * registers + r : uint64_t{r} * lane_count + e;
-                auto at_address = d_.add(access.address, number(64, position * bytes));
-                if (loading) {
-                    values[r].push_back(m_.load(at_address, bytes));
-                } else {
-                    auto whole = m_.vector(at(1 + r).reg);
-                    unsigned lane = list.value >= 0 ? static_cast<unsigned>(list.value) : e;
-                    m_.store(at_address, bytes, d_.extract(whole, lane * lane_bits, lane_bits));
+        unsigned total = registers * lane_count, piece = 16 / bytes;
+        for (unsigned start = 0; start < total; start += piece) {
+            unsigned count = total - start < piece ? total - start : piece;
+            auto at_address = d_.add(access.address, number(64, uint64_t{start} * bytes));
+            auto place = [&](unsigned position) {
+                unsigned r = interleaved ? position % registers : position / lane_count;
+                unsigned e = interleaved ? position / registers : position % lane_count;
+                return std::pair<unsigned, unsigned>{r, e};
+            };
+            if (loading) {
+                auto loaded = m_.load(at_address, count * bytes);
+                for (unsigned k = 0; k < count; ++k) {
+                    auto [r, e] = place(start + k);
+                    values[r][e] = d_.extract(loaded, k * lane_bits, lane_bits);
                 }
+                continue;
             }
+            std::optional<Bits> stored;
+            for (unsigned k = 0; k < count; ++k) {
+                auto [r, e] = place(start + k);
+                unsigned lane = list.value >= 0 ? static_cast<unsigned>(list.value) : e;
+                auto bits = d_.extract(m_.vector(at(1 + r).reg), lane * lane_bits, lane_bits);
+                stored = stored ? d_.concat(bits, *stored) : bits;
+            }
+            m_.store(at_address, count * bytes, *stored);
         }
         finish(memory, access);
         if (!loading) {

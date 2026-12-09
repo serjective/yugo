@@ -212,6 +212,147 @@ TEST_CASE("asm blocks carry typed steps", "[asm-block][mir]") {
     CHECK(mir::dump(plain->module).find("steps {") == std::string::npos);
 }
 
+namespace {
+// A loop counted down from an input, bounded for the proof generator.
+const char* sebilj = R"(func sebilj(_ casa: u64) -> u64 {
+    unsafe {
+        return asm -> (voda: u64) {
+            var left: x = casa
+            mov voda, #0
+        toci: unroll 16
+            add voda, voda, #1
+            subs left, left, #1
+            b.ne toci
+        }
+    }
+}
+func main() -> Int { return Int(sebilj(67)) }
+)";
+}
+
+TEST_CASE("an asm loop carries its unroll bound", "[asm-block][mir]") {
+    auto c = compile(sebilj);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    auto dump = mir::dump(c->module);
+    INFO(dump);
+    // The label precedes step 1.
+    CHECK(dump.find("loops {->1 unroll 16}") != std::string::npos);
+    // The bound is for proofs only: the loop runs as written.
+    auto run = mir::interpret(c->module);
+    INFO(run.error);
+    CHECK(run.result == 67);
+#ifdef YUGO_HAS_LLVM
+    for (int level : {0, 2}) {
+        auto native = compile(sebilj);
+        REQUIRE(native->ok());
+        CHECK(concurrency_test::native(*native, level).exit_code == 67);
+    }
+#endif
+    auto bounded = [](const std::string& clause) {
+        std::string source = sebilj;
+        source.replace(source.find("unroll 16"), 9, clause);
+        return errors(source);
+    };
+    CHECK(has_error(bounded("unroll 0"), "E0869"));
+    CHECK(has_error(bounded("unroll 65"), "E0869"));
+    CHECK(has_error(bounded("unroll casa"), "E0350"));
+    CHECK(bounded("unroll 4*4").empty());
+    // A label nothing branches back to has no loop to bound.
+    std::string straight = sebilj;
+    straight.replace(straight.find("b.ne toci"), 9, "cbz left, kraj\n        kraj:");
+    CHECK(has_error(errors(straight), "E0869"));
+}
+
+TEST_CASE("asm loop clauses are checked and recorded", "[asm-block][mir][diagnostics]") {
+    const std::string cesma = R"(func cesma(_ casa: u64) -> u64 {
+    unsafe {
+        return asm -> (voda: u64) {
+            var left: x = casa
+            mov voda, #0
+        toci:
+            invariant left >= 1
+            decreases left
+            add voda, voda, #1
+            subs left, left, #1
+            b.ne toci
+        }
+    }
+}
+func main() -> Int { return Int(cesma(67)) }
+)";
+    auto c = compile(cesma);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    auto dump = mir::dump(c->module);
+    INFO(dump);
+    CHECK(dump.find("loops {->1 invariant}") != std::string::npos);
+    CHECK(mir::interpret(c->module).result == 67);
+    // In a verified function a clause is a Bool and a measure an integer.
+    std::string broj = "@verify " + cesma;
+    broj.replace(broj.find("invariant left >= 1"), 19, "invariant left");
+    CHECK_FALSE(errors(broj).empty());
+    CHECK(errors("@verify " + cesma).empty());
+    // Clauses name the registers of one loop: not in a fragment, which expands many times.
+    const std::string komad = R"(asm func toci(voda: x, left: x) {
+again:
+    invariant left >= 1
+    decreases left
+    add voda, voda, #1
+    subs left, left, #1
+    b.ne again
+}
+func cesma(_ casa: u64) -> u64 {
+    unsafe {
+        return asm -> (voda: u64) {
+            var left: x = casa
+            mov voda, #0
+            toci(voda, left)
+        }
+    }
+}
+func main() -> Int { return Int(cesma(67)) }
+)";
+    CHECK(has_error(errors(komad), "E0869"));
+}
+
+TEST_CASE("the verifier rejects malformed asm loops", "[asm-block][mir][hardening]") {
+    auto c = compile(sebilj);
+    REQUIRE(c->ok());
+    auto block_of = [](mir::Module& module) -> cfg::AsmBlock& {
+        for (auto& fn : module.functions) {
+            if (!fn.asm_blocks.empty()) {
+                return fn.asm_blocks[0];
+            }
+        }
+        throw std::logic_error("asm not found");
+    };
+    REQUIRE(block_of(c->module).loops.size() == 1);
+    auto rejected = [](mir::Module module, std::string_view reason) {
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(module, diagnostics));
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all()[0].code == "E0901");
+        INFO(diagnostics.all()[0].message);
+        CHECK(diagnostics.all()[0].message.find(reason) != std::string::npos);
+    };
+    SECTION("a head nothing branches back to") {
+        auto module = c->module;
+        block_of(module).loops[0].head = 2;
+        rejected(std::move(module), "nothing branches back to");
+    }
+    SECTION("a bound out of range") {
+        auto module = c->module;
+        block_of(module).loops[0].unroll = 0;
+        rejected(std::move(module), "unroll bound is out of range");
+    }
+    SECTION("heads out of order") {
+        auto module = c->module;
+        block_of(module).loops.push_back(block_of(module).loops[0]);
+        rejected(std::move(module), "not in ascending order");
+    }
+}
+
 TEST_CASE("the verifier rejects malformed asm steps", "[asm-block][mir][hardening]") {
     auto c = compile(dubrovnik);
     REQUIRE(c->ok());

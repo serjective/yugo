@@ -210,6 +210,19 @@ std::string asm_block_text(const cfg::AsmBlock& block, Architecture architecture
         }
         text += "}";
     }
+    if (!block.loops.empty()) {
+        text += " loops {";
+        for (size_t i = 0; i < block.loops.size(); ++i) {
+            text += (i ? "; " : "") + std::string("->") + std::to_string(block.loops[i].head);
+            if (block.loops[i].unroll) {
+                text += " unroll " + std::to_string(block.loops[i].unroll);
+            }
+            if (block.loops[i].contract) {
+                text += " invariant";
+            }
+        }
+        text += "}";
+    }
     return text;
 }
 static std::string sha256_vector_problem(const Types& types, TypeId t) {
@@ -1058,6 +1071,15 @@ class Verifier {
                                                      block.steps[i], classes);
                 !problem.empty()) {
                 reject(in.span, "asm step: " + problem);
+                return;
+            }
+        }
+        if (!block.loops.empty()) {
+            std::string problem;
+            bool irreducible = false;
+            (void)cfg::asm_loop_ranges(block, problem, irreducible);
+            if (!problem.empty()) {
+                reject(in.span, "asm loop: " + problem);
                 return;
             }
         }

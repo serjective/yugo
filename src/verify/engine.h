@@ -96,6 +96,9 @@ struct Generation {
     std::vector<Site> sites;
     std::vector<Level> bit_level;
     std::vector<bool> mixed;
+    // The function ran an asm block: goals about the values it computed try the bit-vector
+    // encoding first, even where that encoding mixes in integer offsets.
+    bool asm_block = false;
 };
 struct Contract {
     unsigned& depth;
@@ -427,6 +430,14 @@ class Generator {
     bool asm_seen_ = false;
     bool require_lanes(State& state, TermId goal, const std::string& kind, SourceSpan span,
                        const std::string& description);
+    // The same for a goal `forall v. P(v)` that reads memory a block has stored into at
+    // offsets that are not literals: one obligation for each value of v that selects a stored
+    // element, and one for every other value.
+    bool require_cases(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                       const std::string& description);
+    // An obligation of a function with an asm block, split as above where it applies.
+    void asm_obligation(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                        const std::string& description);
     // The model of a structured asm block (asm.cpp): its result value.
     Value asm_block(const cfg::Instruction& in, State& state,
                     const cfg::Function<sem::TypeId>& body);

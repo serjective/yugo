@@ -190,6 +190,14 @@ struct Loop {
     cfg::LocalId progress, upper, lower, binding;
     bool inclusive = false;
 };
+// The clauses at a label of an asm block. A general register named in them is an integer
+// variable: the register's signed value at the label, or, when the register holds an address
+// into a span there, its byte offset from the span's first element.
+struct AsmLoop {
+    SourceSpan span;
+    std::vector<ExprId> invariants, decreases;
+    std::vector<std::pair<std::string, VariableId>> registers;
+};
 struct Checkpoint {
     cfg::BlockId block;
     uint32_t instruction = 0;
@@ -198,6 +206,7 @@ struct Checkpoint {
 struct Body {
     std::map<uint32_t, StmtId> source_checkpoints;
     std::map<uint32_t, Loop> loops;
+    std::map<uint32_t, AsmLoop> asm_loops; // By the label's syntax node.
     std::vector<Checkpoint> checkpoints;
 };
 // Source-facing logical IR. All references are typed IDs; no expression is reparsed

@@ -819,6 +819,20 @@ class Collector {
             if (auto value = constant(id)) {
                 return *value;
             }
+            if (asm_loop_) {
+                // In a clause at an asm label, a name that is nothing else is a register of
+                // the block: an integer variable the proof binds at the label.
+                auto found = std::find_if(asm_loop_->registers.begin(), asm_loop_->registers.end(),
+                                          [&](const auto& entry) { return entry.first == text; });
+                if (found == asm_loop_->registers.end()) {
+                    asm_loop_->registers.push_back({text, variable(text, math_type, syntax.span)});
+                    found = std::prev(asm_loop_->registers.end());
+                }
+                result.kind = ExprKind::Variable;
+                result.type = math_type;
+                result.variable = found->second;
+                return add(std::move(result));
+            }
             fail(id, "unknown specification binding '" + text + "'");
         }
         case NodeKind::SwitchExpression:
@@ -1171,7 +1185,7 @@ class Collector {
                 if (arguments.size() != 1) {
                     fail(id, callee + " requires one argument");
                 }
-                if (callee == "old" && !postcondition_) {
+                if (callee == "old" && !postcondition_ && !asm_loop_) {
                     fail(id, "old is restricted to postconditions; use a ghost snapshot elsewhere");
                 }
                 auto value = expression(node(arguments[0]).operand());
@@ -1662,6 +1676,35 @@ class Collector {
             }
         }
     }
+    // The loop clauses at the labels of every asm block under a statement.
+    AsmLoop* asm_loop_ = nullptr;
+    void asm_loops(NodeId id, unsigned depth = 0) {
+        if (!id || depth > 256) {
+            return;
+        }
+        const auto syntax = node(id);
+        if (syntax.kind == NodeKind::Closure || syntax.kind == NodeKind::Function) {
+            return;
+        }
+        if (syntax.kind == NodeKind::AsmLabel) {
+            if (syntax.contracts.count) {
+                AsmLoop loop;
+                loop.span = syntax.span;
+                asm_loop_ = &loop;
+                scopes_.emplace_back();
+                loop_contracts(id, loop.invariants, loop.decreases);
+                scopes_.pop_back();
+                asm_loop_ = nullptr;
+                p_.bodies[function().executable.value].asm_loops[id.value] = std::move(loop);
+            }
+            return;
+        }
+        std::vector<NodeId> children;
+        c_.ast.for_each_child(id, [&](NodeId child) { children.push_back(child); });
+        for (auto child : children) {
+            asm_loops(child, depth + 1);
+        }
+    }
     void runtime_binding(NodeId id) {
         const auto& runtime = c_.semantics.functions[function().executable.value];
         auto found = runtime.bindings.find(id.value);
@@ -1973,6 +2016,22 @@ class Collector {
             (syntax.kind == NodeKind::Binding && (syntax.modifiers & Ghost))) {
             body.source_checkpoints[id.value] = statement(id);
             return;
+        }
+        switch (syntax.kind) {
+        case NodeKind::Block:
+        case NodeKind::If:
+        case NodeKind::Guard:
+        case NodeKind::While:
+        case NodeKind::For:
+        case NodeKind::Switch:
+        case NodeKind::Unsafe:
+        case NodeKind::Defer:
+        case NodeKind::Provide:
+        case NodeKind::Scratch:
+        case NodeKind::ExtentBlock:
+            break; // Their statements are visited one by one below.
+        default:
+            asm_loops(id);
         }
         if (syntax.kind == NodeKind::Binding) {
             if (auto pattern = syntax.binding_pattern()) {

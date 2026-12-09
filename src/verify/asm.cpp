@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "yugo/cfg/arm64_semantics.h"
 #include <functional>
+#include <set>
 
 // The verification model of structured asm blocks. A block's typed steps are executed with
 // the architecture's instruction semantics (include/yugo/cfg/arm64_semantics.h, the same
@@ -35,6 +36,14 @@ struct SymbolicBits {
     // operand that entered from an integer of a type the register holds exactly. Offsets
     // built from it stay in integer arithmetic instead of a round trip through bits.
     TermId exact;
+    // Set for a register an inductive loop forgot: its arithmetic and comparisons are then
+    // done on `exact`, so a counter never passes through bits. Other values keep the plain
+    // bit-vector operations, which serve straight-line and unrolled code better.
+    bool counter = false;
+    // The value when every bit is a known constant. Operations on known values are computed
+    // here rather than left to the solver, so a loop counted down from a literal folds its
+    // exit condition to a constant.
+    std::optional<cfg::ConcreteBits> known;
     SymbolicBits() = default;
     SymbolicBits(TermId term, unsigned width, std::vector<SymbolicBits> pieces = {})
         : term(term), width(width), pieces(std::move(pieces)) {}
@@ -75,7 +84,12 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             if (width == 64) {
                 result.literal = static_cast<int64_t>(low);
             }
+            result.known = cfg::ConcreteBits{value, static_cast<uint8_t>(width), 0, 0};
             return result;
+        }
+        Bits value(const cfg::ConcreteBits& bits) {
+            return constant(bits.width, static_cast<uint64_t>(bits.value),
+                            static_cast<uint64_t>(bits.value >> 64));
         }
         Bool truth(bool value) {
             return g.truth(value);
@@ -86,6 +100,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         Bits extract(const Bits& a, unsigned low, unsigned width) {
             if (low == 0 && width == a.width) {
                 return a;
+            }
+            if (a.known) {
+                return value(concrete.extract(*a.known, low, width));
             }
             // Inside one remembered piece, or exactly a run of them: no new term is needed.
             unsigned start = 0;
@@ -126,6 +143,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         }
         Bits concat(const Bits& high, const Bits& low) {
             auto width = high.width + low.width;
+            if (high.known && low.known) {
+                return value(concrete.concat(*high.known, *low.known));
+            }
             Bits result{g.bit_app("concat", sort(width), {high.term, low.term}), width, {}};
             append(result.pieces, low);
             append(result.pieces, high);
@@ -134,6 +154,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         Bits zero_extend(const Bits& a, unsigned width) {
             if (width == a.width) {
                 return a;
+            }
+            if (a.known) {
+                return value(concrete.zero_extend(*a.known, width));
             }
             Bits result{g.bit_app("(_ zero_extend " + std::to_string(width - a.width) + ")",
                                   sort(width), {a.term}),
@@ -146,6 +169,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         Bits sign_extend(const Bits& a, unsigned width) {
             if (width == a.width) {
                 return a;
+            }
+            if (a.known) {
+                return value(concrete.sign_extend(*a.known, width));
             }
             return {g.bit_app("(_ sign_extend " + std::to_string(width - a.width) + ")",
                               sort(width), {a.term}),
@@ -168,8 +194,35 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             return g.bit_app("sbv_to_int", logic::Context::integer, {a.term});
         }
+        // The signed value as an integer term, when one is known without converting bits.
+        std::optional<TermId> whole(const Bits& a) {
+            if (a.width != 64 || a.span >= 0 || !((a.exact && a.counter) || a.literal)) {
+                return std::nullopt;
+            }
+            return integer(a);
+        }
+        // Both are integers and one of them is a loop counter.
+        bool counted(const Bits& a, const Bits& b) {
+            return (a.counter || b.counter) && whole(a) && whole(b);
+        }
+        // The integer result of 64-bit arithmetic: `sum` unless it wrapped.
+        TermId wrapped(TermId sum, TermId bits) {
+            auto low = g.op("-", g.number(0), g.integer("9223372036854775808"));
+            auto fits = g.logic_.both(g.compare("<=", low, sum),
+                                      g.compare("<=", sum, g.integer("9223372036854775807")));
+            return g.logic_.choose(fits, sum,
+                                   g.bit_app("sbv_to_int", logic::Context::integer, {bits}));
+        }
         Bits add(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.add(*a.known, *b.known));
+            }
             auto result = binary("bvadd", a, b);
+            if (counted(a, b)) {
+                result.exact = wrapped(g.op("+", *whole(a), *whole(b)), result.term);
+                result.counter = true;
+                return result;
+            }
             if ((a.span >= 0) != (b.span >= 0) && a.width == 64) {
                 const auto& address = a.span >= 0 ? a : b;
                 const auto& delta = a.span >= 0 ? b : a;
@@ -182,7 +235,15 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return result;
         }
         Bits sub(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.sub(*a.known, *b.known));
+            }
             auto result = binary("bvsub", a, b);
+            if (counted(a, b)) {
+                result.exact = wrapped(g.op("-", *whole(a), *whole(b)), result.term);
+                result.counter = true;
+                return result;
+            }
             if (a.span >= 0 && b.span < 0 && a.width == 64) {
                 result.span = a.span;
                 result.offset = g.op("-", a.offset, integer(b));
@@ -190,6 +251,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return result;
         }
         Bits mul(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.mul(*a.known, *b.known));
+            }
             return binary("bvmul", a, b);
         }
         // SMT-LIB division by zero yields all ones; the architecture yields zero.
@@ -202,34 +266,79 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return select(equal(b, zero), zero, binary("bvsdiv", a, b));
         }
         Bits band(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.band(*a.known, *b.known));
+            }
             return binary("bvand", a, b);
         }
         Bits bor(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.bor(*a.known, *b.known));
+            }
             return binary("bvor", a, b);
         }
         Bits bxor(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return value(concrete.bxor(*a.known, *b.known));
+            }
             return binary("bvxor", a, b);
         }
         Bits bnot(const Bits& a) {
+            if (a.known) {
+                return value(concrete.bnot(*a.known));
+            }
             return {g.bit_app("bvnot", sort(a.width), {a.term}), a.width, {}};
         }
         // SMT-LIB shifts by the width or more give zero, or the sign for bvashr, as required.
         Bits shl(const Bits& a, const Bits& amount) {
+            if (a.known && amount.known) {
+                return value(concrete.shl(*a.known, *amount.known));
+            }
             return binary("bvshl", a, amount);
         }
         Bits lshr(const Bits& a, const Bits& amount) {
+            if (a.known && amount.known) {
+                return value(concrete.lshr(*a.known, *amount.known));
+            }
             return binary("bvlshr", a, amount);
         }
         Bits ashr(const Bits& a, const Bits& amount) {
+            if (a.known && amount.known) {
+                return value(concrete.ashr(*a.known, *amount.known));
+            }
             return binary("bvashr", a, amount);
         }
         Bool equal(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return g.truth(concrete.equal(*a.known, *b.known));
+            }
+            // Counters compared as integers: the solver then never converts their bits.
+            if (counted(a, b)) {
+                return g.logic_.equal(*whole(a), *whole(b));
+            }
             return g.logic_.equal(a.term, b.term);
         }
         Bool ult(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return g.truth(concrete.ult(*a.known, *b.known));
+            }
+            if (counted(a, b)) {
+                // Unsigned order from signed values: a negative one is the larger.
+                auto x = whole(a), y = whole(b);
+                auto zero = g.number(0);
+                return g.logic_.choose(
+                    g.logic_.equal(g.compare("<", *x, zero), g.compare("<", *y, zero)),
+                    g.compare("<", *x, *y), g.compare("<", *y, zero));
+            }
             return g.bit_app("bvult", logic::Context::boolean, {a.term, b.term});
         }
         Bool slt(const Bits& a, const Bits& b) {
+            if (a.known && b.known) {
+                return g.truth(concrete.slt(*a.known, *b.known));
+            }
+            if (counted(a, b)) {
+                return g.compare("<", *whole(a), *whole(b));
+            }
             return g.bit_app("bvslt", logic::Context::boolean, {a.term, b.term});
         }
         Bool land(Bool a, Bool b) {
@@ -245,6 +354,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             if (a.term == b.term && a.span == b.span && a.offset == b.offset) {
                 return a;
             }
+            if (condition == g.truth(true) || condition == g.truth(false)) {
+                return condition == g.truth(true) ? a : b;
+            }
             Bits result{g.logic_.choose(condition, a.term, b.term), a.width, {}};
             // Two addresses into one span stay an address; anything else is a plain value.
             if (a.span >= 0 && a.span == b.span) {
@@ -256,8 +368,13 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return result;
         }
         Bool choose(Bool condition, Bool a, Bool b) {
+            if (condition == g.truth(true) || condition == g.truth(false)) {
+                return condition == g.truth(true) ? a : b;
+            }
             return a == b ? a : g.logic_.choose(condition, a, b);
         }
+
+        cfg::ConcreteDomain concrete;
 
       private:
         Generator& g;
@@ -292,7 +409,21 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             return *pinned;
         }
+        // What a run of steps writes, found by executing them once with `dry` set: memory
+        // is not touched, nothing is proved, and every register write is noted.
+        struct Written {
+            std::set<uint32_t> general, vector, pinned_general, pinned_vector;
+            std::set<int> spans;
+            bool flags = false;
+        };
+        Written* record = nullptr;
+        bool dry = false;
         void set_general(const cfg::AsmRegisterUse& use, SymbolicBits value) {
+            if (record) {
+                (use.operand != cfg::asm_no_operand ? record->general : record->pinned_general)
+                    .insert(use.operand != cfg::asm_no_operand ? use.operand
+                                                               : use.pin.number & 31u);
+            }
             if (use.operand != cfg::asm_no_operand) {
                 now.general.at(use.operand) = value;
             } else {
@@ -310,6 +441,11 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return *pinned;
         }
         void set_vector(const cfg::AsmRegisterUse& use, SymbolicBits value) {
+            if (record) {
+                (use.operand != cfg::asm_no_operand ? record->vector : record->pinned_vector)
+                    .insert(use.operand != cfg::asm_no_operand ? use.operand
+                                                               : use.pin.number & 31u);
+            }
             if (use.operand != cfg::asm_no_operand) {
                 now.vector.at(use.operand) = value;
             } else {
@@ -329,6 +465,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return now.v;
         }
         void set_flags(TermId n, TermId z, TermId c, TermId v) {
+            if (record) {
+                record->flags = true;
+            }
             now.n = n;
             now.z = z;
             now.c = c;
@@ -388,6 +527,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return targets;
         }
         SymbolicBits load(const SymbolicBits& address, unsigned bytes) {
+            if (dry) {
+                return unknown(bytes * 8);
+            }
             auto first = access(address, bytes, false);
             const auto& extent = extents.at(static_cast<size_t>(address.span));
             std::optional<SymbolicBits> loaded;
@@ -399,9 +541,29 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             return *loaded;
         }
         void store(const SymbolicBits& address, unsigned bytes, const SymbolicBits& value) {
+            if (dry) {
+                record->spans.insert(address.span);
+                return;
+            }
             auto first = access(address, bytes, true);
             const auto& extent = extents.at(static_cast<size_t>(address.span));
             auto element_type = g.native(extent.element);
+            // One frame obligation for the whole store, not one per element: a solver
+            // query per byte of every vector store dominates the cost of a kernel.
+            auto permitted = g.truth(true);
+            for (unsigned k = 0; k < bytes / extent.bytes; ++k) {
+                for (const auto& target : element(extent, g.op("+", first, g.number(k)))) {
+                    permitted = g.logic_.both(
+                        permitted, g.logic_.implies(target.guard, g.frame(target, *state)));
+                }
+            }
+            auto outer = state->path;
+            if (permitted != g.truth(true)) {
+                state->path = g.logic_.both(outer, *guard);
+                g.add_obligation(*state, permitted, "frame", at,
+                                 "write must be within the declared modifies footprint");
+                outer = g.logic_.both(outer, g.logic_.implies(*guard, permitted));
+            }
             for (unsigned k = 0; k < bytes / extent.bytes; ++k) {
                 auto targets = element(extent, g.op("+", first, g.number(k)));
                 auto stored = to_value(d.extract(value, k * extent.bytes * 8, extent.bytes * 8),
@@ -412,11 +574,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                     auto old = g.read(*state, targets, at);
                     stored.term = g.logic_.choose(*guard, stored.term, old.term);
                 }
-                auto outer = state->path;
                 state->path = g.logic_.both(outer, *guard);
-                g.write(*state, targets, stored, at);
-                state->path = outer;
+                g.write(*state, targets, stored, at, false);
             }
+            state->path = outer;
         }
         void branch(TermId taken, uint32_t target) {
             branched = {{taken, target}};
@@ -626,40 +787,288 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         }
         parked[pc].clear();
     };
-    for (size_t pc = 0; pc < block.steps.size(); ++pc) {
-        join(pc);
-        const auto& step = block.steps[pc];
-        at = block.line_spans.at(step.line);
-        if (!reachable) {
-            continue; // Nothing falls through or branches here: the step never runs.
-        }
-        machine.branched.reset();
-        auto mnemonic =
-            std::string(cfg::arm64_mnemonic(static_cast<cfg::Arm64Opcode>(step.opcode)));
-        if (cfg::arm64_step(machine, block, step) == cfg::AsmOutcome::Unmodelled) {
-            unsupported(at, "this form of '" + mnemonic + "' has no verification model");
-        }
-        if (machine.branched) {
-            auto [taken, target] = *machine.branched;
-            if (target <= pc) {
-                unsupported(at, "a backward branch in an asm block has no verification model: "
-                                "loops inside a block are tested, not proved");
+    // Loops. Every step a backward branch targets heads a loop whose body runs to the last
+    // step branching back to it. A loop is unrolled: its body is executed again for the
+    // states that branched back, until none do. With `unroll N` the count may depend on the
+    // inputs and an obligation shows the loop has left after N turns; without it every
+    // branch back must fold to a constant.
+    std::string loop_problem;
+    bool irreducible = false;
+    const auto loops = cfg::asm_loop_ranges(block, loop_problem, irreducible);
+    if (!loop_problem.empty()) {
+        unsupported(in.span, "malformed asm loop annotations: " + loop_problem);
+    }
+    if (irreducible) {
+        unsupported(in.span, "the loops of this asm block overlap, or a branch enters a loop "
+                             "body from outside: such control flow has no verification model");
+    }
+    struct Active {
+        const cfg::AsmLoopRange* loop;
+        std::vector<Parked> back;
+    };
+    std::vector<Active> active;
+    constexpr size_t step_budget = 1u << 16;
+    size_t executed = 0;
+    auto merge_all = [&](std::vector<Parked>& arrivals) {
+        // The join of `parked`, for an explicit list of arrivals.
+        std::swap(parked[block.steps.size()], arrivals);
+        join(block.steps.size());
+        std::swap(parked[block.steps.size()], arrivals);
+    };
+    std::function<void(size_t, size_t, const cfg::AsmLoopRange*)> run;
+    auto unroll = [&](const cfg::AsmLoopRange& loop) {
+        auto label = block.line_spans.at(block.steps[loop.head].line);
+        const uint32_t limit = loop.unroll ? loop.unroll : cfg::asm_unroll_limit;
+        for (uint32_t turn = 0; reachable; ++turn) {
+            active.push_back({&loop, {}});
+            run(loop.head, size_t{loop.last} + 1, &loop);
+            auto back = std::move(active.back().back);
+            active.pop_back();
+            // What falls out of the body's last step leaves the loop.
+            if (reachable) {
+                parked[size_t{loop.last} + 1].push_back({guard, now});
             }
+            reachable = false;
+            merge_all(back);
+            if (!reachable || guard == truth(false)) {
+                reachable = false;
+                break;
+            }
+            if (!loop.unroll && guard != truth(true)) {
+                unsupported(label,
+                            "whether this asm loop runs again depends on the inputs: bound it "
+                            "with `unroll N` at its label");
+            }
+            if (turn + 1 == limit) {
+                if (!loop.unroll) {
+                    unsupported(label,
+                                "this asm loop runs more than " + std::to_string(limit) + " times");
+                }
+                auto left = logic_.negate(guard);
+                add_obligation(state, left, "unwind", label,
+                               "the loop must have left after " + std::to_string(limit) +
+                                   " iterations");
+                state.path = logic_.both(state.path, left);
+                reachable = false;
+                break;
+            }
+        }
+    };
+    // A loop with invariant clauses is proved by induction: the invariants hold on entry;
+    // from an arbitrary state that satisfies them, one turn of the body restores them at
+    // every branch back and decreases the measure. What leaves the body continues after it.
+    auto induct = [&](const cfg::AsmLoopRange& loop) {
+        auto label = block.line_spans.at(block.steps[loop.head].line);
+        const auto& clauses = p_.bodies.at(function().executable.value).asm_loops;
+        auto contract = clauses.find(loop.contract);
+        auto names = c_.semantics.asm_loop_registers.find(loop.contract);
+        if (contract == clauses.end() || names == c_.semantics.asm_loop_registers.end()) {
+            unsupported(label, "the clauses of this asm loop are unavailable");
+        }
+        if (contract->second.decreases.empty() && !function().partial) {
+            unsupported(label, "an asm loop proved by invariants needs a `decreases` measure");
+        }
+        // Each register a clause names, as the integer it denotes in the current state.
+        auto bind = [&] {
+            for (const auto& [name, variable] : contract->second.registers) {
+                auto found = std::find_if(names->second.begin(), names->second.end(),
+                                          [&](const auto& reg) { return reg.name == name; });
+                if (found == names->second.end()) {
+                    unsupported(label, "'" + name +
+                                           "' in a clause of this asm loop is neither "
+                                           "a value in scope nor a register of the "
+                                           "block");
+                }
+                if (found->vector) {
+                    unsupported(label, "a clause of an asm loop names the vector register '" +
+                                           name + "': only general registers can be named");
+                }
+                cfg::AsmRegisterUse use;
+                use.operand = found->operand;
+                use.pin.number = found->pin;
+                auto bits = machine.general(use);
+                Value value;
+                value.type = math_type;
+                value.term = bits.span >= 0 ? bits.offset : domain.integer(bits);
+                state.ghosts[variable.value] = value;
+            }
+        };
+        auto under = [&](TermId condition, auto&& check) {
+            auto outer = state.path;
+            state.path = logic_.both(outer, condition);
+            check();
+            state.path = outer;
+        };
+        bind();
+        for (auto invariant : contract->second.invariants) {
+            auto goal = evaluate(invariant, state, entry_).term;
+            under(guard, [&] {
+                asm_obligation(state, goal, "invariant-entry", label,
+                               "loop invariant must hold on entry");
+            });
+        }
+        // Forget what the body writes.
+        Machine::Written written;
+        {
+            auto saved = now;
+            machine.record = &written;
+            machine.dry = true;
+            for (size_t pc = loop.head; pc <= loop.last; ++pc) {
+                machine.branched.reset();
+                (void)cfg::arm64_step(machine, block, block.steps[pc]);
+            }
+            machine.branched.reset();
+            machine.dry = false;
+            machine.record = nullptr;
+            now = std::move(saved);
+        }
+        auto forget = [&](const SymbolicBits& old) {
+            if (old.span >= 0) {
+                // Still an address into the same span, at an offset the invariant states.
+                auto address = machine.unknown(64);
+                address.span = old.span;
+                address.offset = fresh(math_type, "asm_offset");
+                return address;
+            }
+            auto whole = fresh(math_type, "asm_register");
+            auto low = op("-", number(0), integer("9223372036854775808"));
+            state.path = logic_.both(
+                state.path, logic_.both(compare("<=", low, whole),
+                                        compare("<=", whole, integer("9223372036854775807"))));
+            const std::string convert = "(_ int2bv 64)";
+            logic_.signature(convert, {{logic::Context::integer}, bit_vector(64)});
+            SymbolicBits bits{logic_.app(convert, bit_vector(64), {whole}), 64, {}};
+            bits.exact = whole;
+            bits.counter = true;
+            return bits;
+        };
+        for (auto k : written.general) {
+            now.general.at(k) = forget(now.general.at(k));
+        }
+        for (auto k : written.pinned_general) {
+            now.pinned_general.at(k) = forget(machine.general([&] {
+                cfg::AsmRegisterUse use;
+                use.operand = cfg::asm_no_operand;
+                use.pin.number = static_cast<uint8_t>(k);
+                return use;
+            }()));
+        }
+        for (auto k : written.vector) {
+            now.vector.at(k) = machine.unknown(128);
+        }
+        for (auto k : written.pinned_vector) {
+            now.pinned_vector.at(k) = machine.unknown(128);
+        }
+        if (written.flags) {
+            now.n = unknown_flag();
+            now.z = unknown_flag();
+            now.c = unknown_flag();
+            now.v = unknown_flag();
+        }
+        for (auto index : written.spans) {
+            if (index < 0) {
+                unsupported(label, "this asm loop stores through an address that is not "
+                                   "derived from a span register");
+            }
+            havoc_span(machine.extents.at(static_cast<size_t>(index)).view, state, label, false);
+        }
+        bind();
+        for (auto invariant : contract->second.invariants) {
+            state.path = logic_.both(
+                state.path, logic_.implies(guard, evaluate(invariant, state, entry_).term));
+        }
+        auto before = measure(contract->second.decreases, state, entry_);
+        active.push_back({&loop, {}});
+        run(loop.head, size_t{loop.last} + 1, &loop);
+        auto back = std::move(active.back().back);
+        active.pop_back();
+        if (reachable) {
+            parked[size_t{loop.last} + 1].push_back({guard, now});
+        }
+        for (auto& arrival : back) {
+            now = std::move(arrival.registers);
+            bind();
+            under(arrival.guard, [&] {
+                for (auto invariant : contract->second.invariants) {
+                    asm_obligation(state, evaluate(invariant, state, entry_).term, "invariant-step",
+                                   label, "loop invariant must survive every branch back");
+                }
+                if (!function().partial) {
+                    decreases(state, before, measure(contract->second.decreases, state, entry_),
+                              label);
+                }
+            });
+        }
+        reachable = false;
+    };
+    run = [&](size_t begin, size_t end, const cfg::AsmLoopRange* self) {
+        for (size_t pc = begin; pc < end; ++pc) {
+            join(pc);
+            auto inner = std::find_if(loops.begin(), loops.end(), [&](const auto& loop) {
+                return loop.head == pc && &loop != self &&
+                       std::none_of(active.begin(), active.end(),
+                                    [&](const Active& a) { return a.loop == &loop; });
+            });
+            if (inner != loops.end()) {
+                if (!reachable) {
+                    // Nothing enters the loop.
+                } else if (inner->contract) {
+                    induct(*inner);
+                } else {
+                    unroll(*inner);
+                }
+                pc = inner->last; // Continue after the loop; arrivals wait in `parked`.
+                continue;
+            }
+            const auto& step = block.steps[pc];
+            at = block.line_spans.at(step.line);
+            if (!reachable) {
+                continue; // Nothing falls through or branches here: the step never runs.
+            }
+            if (++executed > step_budget) {
+                unsupported(at, "unrolling this asm block takes more than " +
+                                    std::to_string(step_budget) + " steps");
+            }
+            machine.branched.reset();
+            auto mnemonic =
+                std::string(cfg::arm64_mnemonic(static_cast<cfg::Arm64Opcode>(step.opcode)));
+            if (cfg::arm64_step(machine, block, step) == cfg::AsmOutcome::Unmodelled) {
+                unsupported(at, "this form of '" + mnemonic + "' has no verification model");
+            }
+            if (!machine.branched) {
+                continue;
+            }
+            auto [taken, target] = *machine.branched;
             if (target > block.steps.size()) {
                 unsupported(at, "an asm branch leaves its block");
             }
-            parked[target].push_back({logic_.both(guard, taken), now});
+            Parked leaving{logic_.both(guard, taken), now};
+            if (target <= pc) {
+                auto loop = std::find_if(active.rbegin(), active.rend(),
+                                         [&](const Active& a) { return a.loop->head == target; });
+                if (loop == active.rend()) {
+                    unsupported(at, "a backward branch that closes no loop has no "
+                                    "verification model");
+                }
+                loop->back.push_back(std::move(leaving));
+            } else {
+                parked[target].push_back(std::move(leaving));
+            }
             if (taken == truth(true)) {
                 reachable = false;
             } else {
                 guard = logic_.both(guard, logic_.negate(taken));
             }
         }
-    }
+    };
+    run(0, block.steps.size(), nullptr);
     join(block.steps.size());
     if (!reachable) {
         unsupported(in.span, "control never reaches the end of this asm block");
     }
+    // The states that reach the end are those that left every loop: a branch back was either
+    // unrolled until none remained or discharged by its loop's invariants and measure.
+    state.path = logic_.both(state.path, guard);
 
     Value result;
     result.type = in.result ? native(body.locals.at(in.result.value).type) : void_type;

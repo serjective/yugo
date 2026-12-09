@@ -74,6 +74,7 @@ struct Collector::AsmExpansion {
     std::string pending;
     uint32_t offset = 0, lines = 0;
     bool pending_label = false;
+    std::vector<SourceSpan> loop_spans; // One per block.loops entry: its label.
     bool sets_flags = false, loads = false, stores = false, failed = false;
 
     AsmExpansion(Collector& collector, const AsmDialect& dialect, NodeId id)
@@ -388,7 +389,7 @@ struct Collector::AsmExpansion {
         scopes.back().labels.emplace(name.value, id);
         return id;
     }
-    void define_label(const Node& syntax) {
+    void define_label(const Node& syntax, NodeId label_node) {
         if (find(syntax.name)) {
             error(syntax.span, "E0865",
                   "'" + c.name(syntax.name) + "' already names a register or parameter here");
@@ -419,6 +420,50 @@ struct Collector::AsmExpansion {
         labels[id].line = lines - 1;
         labels[id].step = static_cast<uint32_t>(block.steps.size());
         text(std::to_string(id) + ":");
+        uint32_t bound_value = 0, contract = 0;
+        if (syntax.operand()) {
+            auto bound = constant(syntax.operand());
+            if (!bound) {
+                // The constant evaluator has said why.
+            } else if (*bound < 1 || *bound > int64_t{cfg::asm_unroll_limit}) {
+                error(c.node(syntax.operand()).span, "E0869",
+                      "an unroll bound is a compile-time integer from 1 to " +
+                          std::to_string(cfg::asm_unroll_limit));
+            } else {
+                bound_value = static_cast<uint32_t>(*bound);
+            }
+        }
+        if (syntax.contracts.count) {
+            // Clauses name registers, so the proof needs to know which operand holds each
+            // name here. One label is one loop: a fragment or a repeated region would give
+            // the same clauses several meanings.
+            auto [slot, fresh] = c.sem_.asm_loop_registers.try_emplace(label_node.value);
+            if (!fragments.empty() || !fresh) {
+                error(syntax.span, "E0869",
+                      "loop clauses belong to a label written once in the block itself, not "
+                      "in a fragment or a repeated region; `unroll N` works there");
+            } else {
+                for (const auto& scope : scopes) {
+                    for (const auto& [name, entry] : scope.names) {
+                        if (entry.kind != Kind::Register) {
+                            continue;
+                        }
+                        const auto& reg = registers[entry.index];
+                        slot->second.push_back(
+                            {reg.name, reg.operand, reg.pin, reg.kind == AsmRegisterClass::Vector});
+                    }
+                }
+                contract = label_node.value;
+            }
+        }
+        if (bound_value || contract) {
+            if (!block.loops.empty() && block.loops.back().head == labels[id].step) {
+                error(syntax.span, "E0869", "this loop already has clauses at another label");
+            } else {
+                block.loops.push_back({labels[id].step, bound_value, contract});
+                loop_spans.push_back(syntax.span);
+            }
+        }
     }
     // The caller places the returned operand in the step and tells the use where it went.
     cfg::AsmStepOperand use_label(uint32_t label, SourceSpan span) {
@@ -457,6 +502,27 @@ struct Collector::AsmExpansion {
             if (use.step_operand != cfg::asm_no_operand) {
                 block.step_operands[use.step_operand].value = labels[id].step;
             }
+        }
+        // An unroll bound belongs to a loop: some later step branches back to its label.
+        for (size_t i = 0; i < block.loops.size();) {
+            bool returns = false;
+            for (uint32_t pc = block.loops[i].head; pc < block.steps.size() && !returns; ++pc) {
+                const auto& step = block.steps[pc];
+                for (uint32_t k = 0; k < step.count; ++k) {
+                    const auto& operand = block.step_operands[step.first + k];
+                    returns = returns || (operand.kind == cfg::AsmArgument::Label &&
+                                          operand.value == int64_t{block.loops[i].head});
+                }
+            }
+            if (returns) {
+                ++i;
+                continue;
+            }
+            error(loop_spans[i], "E0869",
+                  "no later instruction branches back to this label, so there is no loop to "
+                  "unroll");
+            block.loops.erase(block.loops.begin() + static_cast<std::ptrdiff_t>(i));
+            loop_spans.erase(loop_spans.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
 
@@ -1015,7 +1081,7 @@ struct Collector::AsmExpansion {
                 declaration(statement);
                 break;
             case NodeKind::AsmLabel:
-                define_label(syntax);
+                define_label(syntax, statement);
                 break;
             case NodeKind::AsmInstruction:
                 instruction(statement);

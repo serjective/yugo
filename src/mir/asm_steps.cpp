@@ -1,4 +1,5 @@
 #include "yugo/cfg/arm64_asm.h"
+#include <algorithm>
 
 // Structural checks and the dump form of typed asm steps. The shape rules are the same for
 // every architecture; each architecture adds the rules of its own opcodes, views and words.
@@ -214,5 +215,73 @@ std::string asm_step_text(Architecture architecture, const AsmBlock& block, cons
         }
     }
     return text;
+}
+std::vector<AsmLoopRange> asm_loop_ranges(const AsmBlock& block, std::string& problem,
+                                          bool& irreducible) {
+    problem.clear();
+    irreducible = false;
+    struct Edge {
+        uint32_t from, to;
+    };
+    std::vector<Edge> edges;
+    std::vector<AsmLoopRange> ranges;
+    for (uint32_t pc = 0; pc < block.steps.size(); ++pc) {
+        const auto& step = block.steps[pc];
+        for (uint32_t k = 0; k < step.count && step.first + k < block.step_operands.size(); ++k) {
+            const auto& operand = block.step_operands[step.first + k];
+            if (operand.kind != AsmArgument::Label || operand.value < 0) {
+                continue;
+            }
+            auto target = static_cast<uint32_t>(operand.value);
+            edges.push_back({pc, target});
+            if (target > pc) {
+                continue;
+            }
+            auto found = std::find_if(ranges.begin(), ranges.end(),
+                                      [&](const AsmLoopRange& r) { return r.head == target; });
+            if (found == ranges.end()) {
+                ranges.push_back({target, pc, 0});
+            } else {
+                found->last = std::max(found->last, pc);
+            }
+        }
+    }
+    std::sort(ranges.begin(), ranges.end(), [](const AsmLoopRange& a, const AsmLoopRange& b) {
+        return a.head != b.head ? a.head < b.head : a.last > b.last;
+    });
+    for (size_t i = 0; i < block.loops.size(); ++i) {
+        const auto& loop = block.loops[i];
+        if (i && loop.head <= block.loops[i - 1].head) {
+            problem = "loop annotations are not in ascending order";
+            return ranges;
+        }
+        if (loop.unroll > asm_unroll_limit || (!loop.unroll && !loop.contract)) {
+            problem = "a loop's unroll bound is out of range";
+            return ranges;
+        }
+        auto found = std::find_if(ranges.begin(), ranges.end(),
+                                  [&](const AsmLoopRange& r) { return r.head == loop.head; });
+        if (found == ranges.end()) {
+            problem = "a loop annotation is on a step that nothing branches back to";
+            return ranges;
+        }
+        found->unroll = loop.unroll;
+        found->contract = loop.contract;
+    }
+    for (size_t a = 0; a < ranges.size(); ++a) {
+        for (size_t b = a + 1; b < ranges.size(); ++b) {
+            // Sorted by head: b starts at or after a. It is nested, or starts after a ends.
+            if (ranges[b].head <= ranges[a].last && ranges[b].last > ranges[a].last) {
+                irreducible = true;
+            }
+        }
+        for (const auto& edge : edges) {
+            bool outside = edge.from < ranges[a].head || edge.from > ranges[a].last;
+            if (outside && edge.to > ranges[a].head && edge.to <= ranges[a].last) {
+                irreducible = true;
+            }
+        }
+    }
+    return ranges;
 }
 }
