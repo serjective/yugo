@@ -1,3 +1,4 @@
+#include "interpret_asm.h"
 #include "interpreter_memory.h"
 #include "scheduler.h"
 #include "statics.h"
@@ -388,8 +389,10 @@ class Interpreter {
             return false;
         }
         if (in.op == Op::Asm) {
+            // A block may read addresses, which are fixed only at load time, and its
+            // effects on memory are not tracked for static folding.
             halt(StaticStop::SideEffect, in.span,
-                 "runs inline assembly, which only native code executes");
+                 "runs inline assembly, which is not evaluated at compile time");
         } else if (in.op == Op::Raw && cfg::raw_address_value(in.raw)) {
             halt(StaticStop::Value, in.span,
                  "uses an address as a number, which is fixed only when the program is loaded");
@@ -5362,9 +5365,21 @@ class Interpreter {
                     activation->yielded = operand(0);
                     activation->produced = cfg::StepCase::Yielded;
                     break;
-                case Op::Asm:
-                    trap(in.span, "interpreter does not execute inline assembly");
+                case Op::Asm: {
+                    std::vector<Value> inputs;
+                    for (size_t i = 0; i < in.operands.size(); ++i) {
+                        inputs.push_back(operand(i));
+                    }
+                    AsmHost host{[&](SourceSpan span) { tick(span); },
+                                 [&](SourceSpan span, std::string message) {
+                                     trap(span, std::move(message));
+                                 }};
+                    auto produced = run_asm_block(module_, memory_, fn, in, inputs, host);
+                    if (in.result) {
+                        result = std::move(produced);
+                    }
                     break;
+                }
                 case Op::Assert:
                     if (!operand(0).integer) {
                         if (in.operands.size() == 3) {

@@ -1,4 +1,5 @@
 #include "async_policy.h"
+#include "collect/agreement.h"
 #include "yugo/cfg/matrix.h"
 #include "yugo/frontend.h"
 #include "yugo/sha256.h"
@@ -413,7 +414,23 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
                  "public safe func is_aligned<T: ?Movable>(_ pointer: *T, _ alignment: UInt) "
                  "-> Bool\n"});
         }
-        for (auto& input : work.files) {
+        // In a test build the program's own module gains one generated file after its sources:
+        // an agreement test for each `@reference` pair they declare.
+        const auto first_declaration = c.ast.declarations.size();
+        bool agreement = !c.options.test || work.module.value != 1;
+        auto generated = [&] {
+            if (std::exchange(agreement, true) || c.diagnostics.has_errors()) {
+                return false;
+            }
+            auto tests = detail::agreement_tests(c, first_declaration);
+            if (tests.empty()) {
+                return false;
+            }
+            work.files.push_back({detail::agreement_file, std::move(tests)});
+            return true;
+        };
+        for (size_t file_index = 0; file_index < work.files.size() || generated(); ++file_index) {
+            auto& input = work.files[file_index];
             if (c.sources.size() >= 16384) {
                 c.diagnostics.error("E0900", {}, "source file count exceeds the limit of 16384");
                 return;

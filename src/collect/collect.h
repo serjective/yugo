@@ -90,6 +90,8 @@ class Collector {
     };
     std::unordered_map<uint32_t, ExtentHidden> extent_hidden_;
     std::vector<std::pair<sem::FunctionId, NodeId>> pending_default_handlers_;
+    // `@reference(f)` attributes, resolved once every signature exists.
+    std::vector<std::pair<sem::FunctionId, NodeId>> pending_references_;
     std::unordered_set<uint32_t> checked_dynamic_types_;
     unsigned unsafe_depth_ = 0;
     // Resolving a sym operand: the one place a naked code block may be named.
@@ -608,6 +610,7 @@ class Collector {
     AsmExpansion* asm_ = nullptr;
     sem::TypeId asm_block_expression(NodeId id);
     void declare_asm_fragments();
+    void check_references();
     void naked_declaration(NodeId id, NodeId attribute, const sem::Function& function,
                            sem::TypeId owner, std::string_view conflict);
     SourceModuleId source_module(NodeId id) const;

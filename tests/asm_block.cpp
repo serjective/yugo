@@ -190,6 +190,94 @@ TEST_CASE("asm blocks print scratch operands and derive their options", "[asm-bl
     CHECK(listed.find("~v1 ~v2") != std::string::npos);
 }
 
+TEST_CASE("asm blocks carry typed steps", "[asm-block][mir]") {
+    auto c = compile(dubrovnik);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    auto dump = mir::dump(c->module);
+    INFO(dump);
+    // Operands: 0 total (out), 1 cursor and 2 left (in/out), 3 byte (scratch). Views: 1 is x,
+    // 2 is w. The label precedes step 1; `b.ne` (condition 1) returns to it.
+    CHECK(dump.find("steps {mov %0:1 #0; ldrb %3:2 [%1:1]+ #1; add %0:1 %0:1 %3:1; "
+                    "subs %2:1 %2:1 #1; b.1 ->1}") != std::string::npos);
+    auto listed = compile(mostar);
+    REQUIRE(listed->ok());
+    auto lists = mir::dump(listed->module);
+    INFO(lists);
+    CHECK(lists.find("ld1 {2} $v1:9 $v2:9 [%1:1]; umov %0:2 $v2:17[0]") != std::string::npos);
+    // A template block has no steps.
+    auto plain = compile("unsafe func kotor() -> u64 {\n    return asm(\"mov {r}, #67\", r: out "
+                         "u64)\n}\nfunc main() -> Int { unsafe { return Int(kotor()) } }\n");
+    REQUIRE(plain->ok());
+    CHECK(mir::dump(plain->module).find("steps {") == std::string::npos);
+}
+
+TEST_CASE("the verifier rejects malformed asm steps", "[asm-block][mir][hardening]") {
+    auto c = compile(dubrovnik);
+    REQUIRE(c->ok());
+    auto block_of = [](mir::Module& module) -> cfg::AsmBlock& {
+        for (auto& fn : module.functions) {
+            if (!fn.asm_blocks.empty()) {
+                return fn.asm_blocks[0];
+            }
+        }
+        throw std::logic_error("asm not found");
+    };
+    REQUIRE(block_of(c->module).steps.size() == 5);
+    auto rejected = [](mir::Module module, std::string_view reason) {
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(module, diagnostics));
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all()[0].code == "E0901");
+        INFO(diagnostics.all()[0].message);
+        CHECK(diagnostics.all()[0].message.find(reason) != std::string::npos);
+    };
+    SECTION("an unknown opcode") {
+        auto module = c->module;
+        block_of(module).steps[0].opcode = UINT16_MAX;
+        rejected(std::move(module), "unknown arm64 opcode");
+    }
+    SECTION("operands outside the block") {
+        auto module = c->module;
+        block_of(module).steps[4].first = 1000;
+        rejected(std::move(module), "operands lie outside");
+    }
+    SECTION("a register naming no operand") {
+        auto module = c->module;
+        auto& block = block_of(module);
+        block.step_operands[block.steps[0].first].reg.operand = 67;
+        rejected(std::move(module), "names no operand");
+    }
+    SECTION("a vector view of a general register") {
+        auto module = c->module;
+        auto& block = block_of(module);
+        block.step_operands[block.steps[0].first].reg.view = 9;
+        rejected(std::move(module), "view does not fit its class");
+    }
+    SECTION("a label past the last step") {
+        auto module = c->module;
+        auto& block = block_of(module);
+        block.step_operands[block.steps[4].first].value = 6;
+        rejected(std::move(module), "label names no step");
+    }
+    SECTION("steps out of line order") {
+        auto module = c->module;
+        std::swap(block_of(module).steps[1], block_of(module).steps[2]);
+        rejected(std::move(module), "out of line order");
+    }
+    SECTION("a post-index with nothing after it") {
+        auto module = c->module;
+        auto& block = block_of(module);
+        block.steps[1].count = 2;
+        rejected(std::move(module), "no step operand after it");
+    }
+    SECTION("steps on a template block") {
+        auto module = c->module;
+        block_of(module).line_spans.clear();
+        rejected(std::move(module), "steps on a template block");
+    }
+}
+
 TEST_CASE("asm blocks report their mistakes", "[asm-block][diagnostics]") {
     CHECK(errors("func kotor() -> u64 {\n    return asm -> (r: u64) {\n        mov r, #67\n    "
                  "}\n}\nfunc main() {}\n")

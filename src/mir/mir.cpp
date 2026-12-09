@@ -117,6 +117,13 @@ AsmRegisterClass asm_operand_class(const Types& types, TypeId type, Architecture
     if (types[type].kind == TypeKind::Pointer) {
         return AsmRegisterClass::General;
     }
+    // A span of scalars is passed as the address of its first element. The register is an
+    // input: the span's extent, which every access must stay inside, never changes.
+    if (types[type].kind == TypeKind::Span) {
+        auto element = types.span(type).element;
+        return types.integer(element) || float_lane(element) ? AsmRegisterClass::General
+                                                             : AsmRegisterClass::None;
+    }
     // A Bool is passed as 0 or 1. Assembly cannot return one: any other bit pattern would be
     // an invalid value.
     if (type == builtin(Builtin::Bool)) {
@@ -195,6 +202,13 @@ std::string asm_block_text(const cfg::AsmBlock& block, Architecture architecture
     }
     if (block.naked) {
         text += " naked";
+    }
+    if (!block.steps.empty()) {
+        text += " steps {";
+        for (size_t i = 0; i < block.steps.size(); ++i) {
+            text += (i ? "; " : "") + cfg::asm_step_text(architecture, block, block.steps[i]);
+        }
+        text += "}";
     }
     return text;
 }
@@ -958,8 +972,9 @@ class Verifier {
             }
             if (cfg::asm_writes(operand.direction)) {
                 auto written = output_types.at(output++);
-                if (written == builtin(Builtin::Bool)) {
-                    reject(in.span, "an asm operand writes a Bool");
+                if (written == builtin(Builtin::Bool) ||
+                    module_.types[written].kind == TypeKind::Span) {
+                    reject(in.span, "an asm operand writes a Bool or a span");
                     return;
                 }
                 if (value && written != value) {
@@ -1024,6 +1039,27 @@ class Verifier {
             (block.line_spans.size() != cfg::asm_line_count(block) || !block.source_map.empty())) {
             reject(in.span, "asm line spans differ from its lines");
             return;
+        }
+        // Steps describe a printed block instruction by instruction, in line order.
+        if ((!block.steps.empty() || !block.step_operands.empty()) && block.line_spans.empty()) {
+            reject(in.span, "asm steps on a template block");
+            return;
+        }
+        if (block.steps.size() > cfg::asm_step_limit) {
+            reject(in.span, "asm has more steps than its limit");
+            return;
+        }
+        for (size_t i = 0; i < block.steps.size(); ++i) {
+            if (i && block.steps[i].line <= block.steps[i - 1].line) {
+                reject(in.span, "asm steps are out of line order");
+                return;
+            }
+            if (auto problem = cfg::asm_step_problem(module_.target.architecture, block,
+                                                     block.steps[i], classes);
+                !problem.empty()) {
+                reject(in.span, "asm step: " + problem);
+                return;
+            }
         }
         if (auto limit = cfg::asm_register_limit(module_.target.architecture)) {
             auto demand = cfg::asm_register_demand(block, classes);

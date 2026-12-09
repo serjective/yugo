@@ -746,6 +746,13 @@ struct Function {
     bool allocates = false;
     // The written group body is checked only; analysis and lowering use its expansion.
     FunctionId group_expansion;
+    // `@reference(f)`: a portable function with the same signature as this one, whose body
+    // uses assembly. While `reference_active`, every request for this function is served by
+    // the reference (the target has no asm blocks, or the build asked for references).
+    // `unbuilt` also holds when this body cannot be built for the target at all: it is then
+    // not checked, analysed or lowered.
+    FunctionId reference;
+    bool reference_active = false, unbuilt = false;
     // A core function the compiler bound as a builtin type's conformance (numeric, format,
     // comparison, hashing): lowered when a conformance use requests it, not as a root.
     bool builtin_witness = false;

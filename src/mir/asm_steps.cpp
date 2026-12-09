@@ -1,0 +1,218 @@
+#include "yugo/cfg/arm64_asm.h"
+
+// Structural checks and the dump form of typed asm steps. The shape rules are the same for
+// every architecture; each architecture adds the rules of its own opcodes, views and words.
+namespace yugo::cfg {
+namespace {
+std::string register_problem(const AsmBlock& block, const AsmRegisterUse& use) {
+    if (use.operand != asm_no_operand) {
+        if (use.operand >= block.operands.size()) {
+            return "a register names no operand of its block";
+        }
+        if (block.operands[use.operand].direction == AsmDirection::Sym) {
+            return "a register names a sym operand";
+        }
+        if (use.pin.kind != AsmRegisterClass::None) {
+            return "a register is both an operand and a pin";
+        }
+        return {};
+    }
+    if (use.pin.kind == AsmRegisterClass::None) {
+        return "a register names neither an operand nor a pin";
+    }
+    return use.pin.number < 32 ? "" : "a pinned register is out of range";
+}
+AsmRegisterClass class_of(const AsmRegisterUse& use, const std::vector<AsmRegisterClass>& classes) {
+    return use.operand != asm_no_operand
+               ? (use.operand < classes.size() ? classes[use.operand] : AsmRegisterClass::None)
+               : use.pin.kind;
+}
+std::string arm64_register_problem(const AsmRegisterUse& use,
+                                   const std::vector<AsmRegisterClass>& classes) {
+    if (use.view == 0 || use.view >= static_cast<uint8_t>(Arm64View::Count)) {
+        return "a register has no arm64 view";
+    }
+    auto shape = arm64_view_shape(static_cast<Arm64View>(use.view));
+    auto kind = class_of(use, classes);
+    if (kind != AsmRegisterClass::None && shape.vector != (kind == AsmRegisterClass::Vector)) {
+        return "a register view does not fit its class";
+    }
+    if (use.lane >= 0 && (!shape.vector || use.lane >= 128 / std::max<int>(shape.lane_bits, 1))) {
+        return "a lane index is out of range";
+    }
+    return {};
+}
+std::string register_text(Architecture architecture, const AsmRegisterUse& use) {
+    auto text = use.operand != asm_no_operand ? "%" + std::to_string(use.operand)
+                                              : "$" + asm_register_name(use.pin, architecture);
+    text += ":" + std::to_string(use.view);
+    if (use.lane >= 0) {
+        text += "[" + std::to_string(use.lane) + "]";
+    }
+    return text;
+}
+}
+
+std::string arm64_step_problem(const AsmBlock& block, const AsmStep& step,
+                               const std::vector<AsmRegisterClass>& classes) {
+    if (step.opcode >= static_cast<uint16_t>(Arm64Opcode::Count)) {
+        return "an unknown arm64 opcode";
+    }
+    if (step.condition != asm_no_condition && step.condition > 15) {
+        return "an unknown arm64 condition";
+    }
+    for (uint32_t i = step.first; i < step.first + step.count; ++i) {
+        const auto& operand = block.step_operands[i];
+        std::string problem;
+        switch (operand.kind) {
+        case AsmArgument::Register:
+            problem = arm64_register_problem(operand.reg, classes);
+            break;
+        case AsmArgument::Memory:
+            problem = arm64_register_problem(operand.reg, classes);
+            if (problem.empty() && class_of(operand.reg, classes) == AsmRegisterClass::Vector) {
+                problem = "a memory base is a vector register";
+            }
+            if (problem.empty() && operand.index.present()) {
+                problem = arm64_register_problem(operand.index, classes);
+            }
+            if (problem.empty() && operand.word >= static_cast<uint8_t>(Arm64Word::Condition)) {
+                problem = "a memory operand's extension is not a shift or extension word";
+            }
+            break;
+        case AsmArgument::Word:
+            if (operand.word >= static_cast<uint8_t>(Arm64Word::Count)) {
+                problem = "an unknown arm64 operand word";
+            }
+            break;
+        case AsmArgument::Immediate:
+        case AsmArgument::List:
+        case AsmArgument::Label:
+            break;
+        }
+        if (!problem.empty()) {
+            return problem;
+        }
+    }
+    return {};
+}
+
+std::string asm_step_problem(Architecture architecture, const AsmBlock& block, const AsmStep& step,
+                             const std::vector<AsmRegisterClass>& classes) {
+    if (step.count > asm_step_operand_limit ||
+        uint64_t{step.first} + step.count > block.step_operands.size()) {
+        return "a step's operands lie outside its block";
+    }
+    if (step.line >= asm_line_count(block)) {
+        return "a step names no line of its block";
+    }
+    for (uint32_t i = step.first; i < step.first + step.count; ++i) {
+        const auto& operand = block.step_operands[i];
+        std::string problem;
+        switch (operand.kind) {
+        case AsmArgument::Register:
+            problem = register_problem(block, operand.reg);
+            break;
+        case AsmArgument::Memory:
+            problem = register_problem(block, operand.reg);
+            if (problem.empty() && operand.index.present()) {
+                problem = register_problem(block, operand.index);
+            }
+            if (problem.empty() && operand.writeback > AsmWriteback::Post) {
+                problem = "an unknown writeback";
+            }
+            if (problem.empty() && operand.writeback == AsmWriteback::Post &&
+                i + 1 == step.first + step.count) {
+                problem = "a post-indexed memory operand has no step operand after it";
+            }
+            break;
+        case AsmArgument::List: {
+            if (operand.count == 0 ||
+                uint64_t{i} + operand.count >= uint64_t{step.first} + step.count) {
+                problem = "a register list is empty or runs past its step";
+            }
+            for (uint32_t k = 1; problem.empty() && k <= operand.count; ++k) {
+                if (block.step_operands[i + k].kind != AsmArgument::Register) {
+                    problem = "a register list holds something other than registers";
+                }
+            }
+            break;
+        }
+        case AsmArgument::Label:
+            if (operand.value < 0 || static_cast<uint64_t>(operand.value) > block.steps.size()) {
+                problem = "a label names no step of its block";
+            }
+            break;
+        case AsmArgument::Immediate:
+        case AsmArgument::Word:
+            break;
+        default:
+            problem = "an unknown operand kind";
+        }
+        if (!problem.empty()) {
+            return problem;
+        }
+    }
+    switch (architecture) {
+    case Architecture::Arm64:
+        return arm64_step_problem(block, step, classes);
+    case Architecture::X86_64:
+    case Architecture::RiscV64:
+        return "typed asm steps are not defined for this architecture";
+    }
+    return {};
+}
+
+std::string asm_step_text(Architecture architecture, const AsmBlock& block, const AsmStep& step) {
+    std::string text = architecture == Architecture::Arm64
+                           ? std::string(arm64_mnemonic(static_cast<Arm64Opcode>(step.opcode)))
+                           : "op" + std::to_string(step.opcode);
+    if (step.condition != asm_no_condition) {
+        text += "." + std::to_string(step.condition);
+    }
+    for (uint32_t i = step.first; i < step.first + step.count && i < block.step_operands.size();
+         ++i) {
+        const auto& operand = block.step_operands[i];
+        text += " ";
+        switch (operand.kind) {
+        case AsmArgument::Register:
+            text += register_text(architecture, operand.reg);
+            break;
+        case AsmArgument::Immediate:
+            text += "#" + std::to_string(operand.value);
+            break;
+        case AsmArgument::Memory:
+            text += "[" + register_text(architecture, operand.reg);
+            if (operand.index.present()) {
+                text += "+" + register_text(architecture, operand.index);
+            }
+            if (operand.word || operand.has_amount) {
+                text += " w" + std::to_string(operand.word) + "<<" + std::to_string(operand.amount);
+            }
+            if (operand.value) {
+                text += " #" + std::to_string(operand.value);
+            }
+            text += operand.writeback == AsmWriteback::Pre    ? "]!"
+                    : operand.writeback == AsmWriteback::Post ? "]+"
+                                                              : "]";
+            break;
+        case AsmArgument::List:
+            text += "{" + std::to_string(operand.count) + "}";
+            if (operand.value >= 0) {
+                text += "[" + std::to_string(operand.value) + "]";
+            }
+            break;
+        case AsmArgument::Label:
+            text += "->" + std::to_string(operand.value);
+            break;
+        case AsmArgument::Word:
+            text += "w" + std::to_string(operand.word);
+            if (operand.has_amount) {
+                text += "<<" + std::to_string(operand.amount);
+            }
+            break;
+        }
+    }
+    return text;
+}
+}

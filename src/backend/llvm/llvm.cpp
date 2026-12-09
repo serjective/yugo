@@ -4067,6 +4067,7 @@ class Emitter {
         }
         if (kind == AsmRegisterClass::General) {
             return source_.types[value].kind == mir::TypeKind::Pointer ||
+                           source_.types[value].kind == mir::TypeKind::Span ||
                            source_.types.numeric(value).bits == 64
                        ? 'x'
                        : 'w';
@@ -4669,6 +4670,10 @@ class Emitter {
             if (classes[i] == AsmRegisterClass::General) {
                 if (source_.types[values[i]].kind == mir::TypeKind::Pointer) {
                     argument = builder_.CreatePtrToInt(argument, i64);
+                } else if (source_.types[values[i]].kind == mir::TypeKind::Span) {
+                    // A span enters as the address of its first element.
+                    argument =
+                        builder_.CreatePtrToInt(builder_.CreateExtractValue(argument, 0), i64);
                 } else if (source_.types.numeric(values[i]).bits < 64) {
                     argument = source_.types.numeric(values[i]).is_signed
                                    ? builder_.CreateSExt(argument, i64)

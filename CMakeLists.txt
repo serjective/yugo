@@ -80,7 +80,7 @@ find_package(Threads REQUIRED)
 add_library(yugo_mir src/mir/types.cpp src/mir/mir.cpp src/mir/borrow.cpp src/mir/interpret.cpp
     src/mir/scheduler.cpp src/mir/coroutines.cpp src/mir/system_host.cpp src/mir/system_files.cpp
     src/mir/copy_forwarding.cpp src/mir/result_forwarding.cpp src/mir/environment.cpp src/mir/statics.cpp
-    src/mir/allocation.cpp src/mir/targets.cpp
+    src/mir/allocation.cpp src/mir/targets.cpp src/mir/asm_steps.cpp src/mir/interpret_asm.cpp
     src/mir/traps.cpp)
 target_link_libraries(yugo_mir PUBLIC yugo_support PRIVATE yugo_options Threads::Threads)
 add_library(yugo_device src/device/device.cpp src/device/structure.cpp src/device/host.cpp
@@ -95,7 +95,7 @@ add_library(yugo_frontend src/lexer/lexer.cpp src/lexer/string_map.cpp src/parse
     src/collect/extents.cpp src/collect/tail_calls.cpp src/collect/async_policy.cpp
     src/collect/patterns.cpp src/collect/exhaustiveness.cpp src/collect/numeric.cpp src/collect/values.cpp src/collect/defaults.cpp src/collect/raw_values.cpp src/collect/nested.cpp src/collect/aliases.cpp src/collect/tests.cpp src/collect/kernels.cpp src/collect/shaders.cpp src/collect/groups.cpp src/collect/simd.cpp src/collect/columns.cpp src/collect/matrix.cpp src/collect/operators.cpp src/collect/subscripts.cpp
     src/collect/interpolation.cpp src/collect/derive.cpp src/collect/extensions.cpp src/collect/contracts.cpp
-    src/collect/proof.cpp src/verify/program.cpp src/collect/constants.cpp src/collect/associated_constants.cpp src/collect/dependent_constants.cpp src/collect/constant_branches.cpp src/collect/constant_values.cpp src/collect/regions.cpp src/collect/reflection.cpp src/collect/queries.cpp src/collect/builders.cpp src/collect/attributes.cpp src/collect/cpu_features.cpp src/collect/placement.cpp src/collect/representation.cpp src/collect/capabilities.cpp src/collect/movability.cpp src/collect/assembly.cpp src/collect/assembly_block.cpp src/collect/asm_arm64.cpp src/collect/static_map.cpp src/collect/static_map_storage.cpp src/collect/constant_functions.cpp src/collect/constant_interpret.cpp
+    src/collect/proof.cpp src/verify/program.cpp src/collect/constants.cpp src/collect/associated_constants.cpp src/collect/dependent_constants.cpp src/collect/constant_branches.cpp src/collect/constant_values.cpp src/collect/regions.cpp src/collect/reflection.cpp src/collect/queries.cpp src/collect/builders.cpp src/collect/attributes.cpp src/collect/cpu_features.cpp src/collect/placement.cpp src/collect/representation.cpp src/collect/capabilities.cpp src/collect/movability.cpp src/collect/assembly.cpp src/collect/assembly_block.cpp src/collect/references.cpp src/collect/agreement.cpp src/collect/asm_arm64.cpp src/collect/static_map.cpp src/collect/static_map_storage.cpp src/collect/constant_functions.cpp src/collect/constant_interpret.cpp
     src/collect/lookup.cpp src/collect/semantic.cpp src/collect/generics.cpp src/collect/protocols.cpp src/collect/functions.cpp src/collect/closures.cpp src/collect/handlers.cpp src/collect/suspending.cpp src/collect/coroutines.cpp src/collect/effects.cpp src/collect/identities.cpp src/collect/instances.cpp src/resources.cpp src/modules.cpp src/dependencies.cpp src/builtins.cpp src/validation.cpp src/census.cpp src/frontend.cpp)
 target_link_libraries(yugo_frontend PUBLIC yugo_mir yugo_device PRIVATE yugo_options)
 target_compile_definitions(yugo_frontend PRIVATE
@@ -137,7 +137,7 @@ add_library(yugo_verify src/verify/logic.cpp src/verify/solver.cpp src/verify/ar
     src/verify/export/check.cpp src/verify/export/refinements.cpp
     src/verify/values.cpp src/verify/expressions.cpp src/verify/memory.cpp src/verify/columns.cpp
     src/verify/regions.cpp src/verify/local_vectors.cpp
-    src/verify/cfg.cpp
+    src/verify/cfg.cpp src/verify/asm.cpp
     src/verify/verify.cpp src/verify/backend.cpp src/verify/artifacts.cpp src/verify/certify.cpp src/verify/sexpr.cpp
     src/verify/concrete.cpp src/verify/runs.cpp
     src/verify/lean/printer.cpp src/verify/lean/witness.cpp src/verify/lean/checker.cpp

@@ -37,6 +37,46 @@ struct AsmSegment {
     char modifier = 0;
     uint32_t offset = 0;
 };
+// A structured block also records its instructions as typed steps, in the order they run
+// when no branch is taken. The text in `segments` is what the backend assembles; the steps
+// are what the interpreter executes and the proof generator reasons about, so the two must
+// describe the same instructions. Opcode, view, condition and word codes belong to the
+// module's architecture (arm64: include/yugo/cfg/arm64_asm.h). Steps name operands by index
+// and machine registers by number: no types, no syntax.
+enum class AsmArgument : uint8_t { Register, Immediate, Memory, List, Label, Word };
+enum class AsmWriteback : uint8_t { None, Pre, Post };
+struct AsmRegisterUse {
+    // AsmBlock::operands index. asm_no_operand for a pinned register, named by `pin`, and for
+    // an absent register (an unused Memory index).
+    uint32_t operand = asm_no_operand;
+    AsmRegister pin;
+    uint8_t view = 0;
+    int8_t lane = -1; // The lane index written in brackets, or -1.
+    bool present() const {
+        return operand != asm_no_operand || pin.kind != AsmRegisterClass::None;
+    }
+};
+struct AsmStepOperand {
+    AsmArgument kind = AsmArgument::Immediate;
+    AsmRegisterUse reg;   // Register: the register. Memory: the base.
+    AsmRegisterUse index; // Memory: the index register, when present.
+    // Immediate: the value. Memory: the displacement. Label: the step the label precedes
+    // (steps.size() for a label at the end). List: its lane index or -1. Word: its amount.
+    int64_t value = 0;
+    uint8_t word = 0;        // Word: the word code. Memory: the index's extension word.
+    bool has_amount = false; // Word, or Memory with an index: an amount was written in `amount`.
+    uint8_t amount = 0;
+    AsmWriteback writeback = AsmWriteback::None; // Memory. Post: the next operand is the step.
+    uint8_t count = 0; // List: this many Register operands follow as its members.
+};
+constexpr uint8_t asm_no_condition = UINT8_MAX;
+struct AsmStep {
+    uint16_t opcode = 0;
+    uint8_t condition = asm_no_condition;
+    uint8_t count = 0;  // Operands, including the members that follow a List.
+    uint32_t first = 0; // The first of them in AsmBlock::step_operands.
+    uint32_t line = 0;  // The emitted line, an index into line_spans.
+};
 enum AsmOption : uint8_t {
     AsmPure = 1u << 0,
     AsmNoMemory = 1u << 1,
@@ -57,6 +97,9 @@ struct AsmBlock {
     // A block printed from parsed instructions records the source of each emitted line here,
     // one span per line, and leaves source_map empty. A template block leaves this empty.
     std::vector<SourceSpan> line_spans;
+    // Typed instructions of a printed block; empty for a template block.
+    std::vector<AsmStep> steps;
+    std::vector<AsmStepOperand> step_operands;
     bool naked = false;
     bool has(AsmOption option) const {
         return options & option;
@@ -94,6 +137,7 @@ inline SourceSpan asm_source_span(const AsmBlock& block, uint32_t begin, uint32_
     };
     return {block.template_span.file, source(begin), source(end - 1) + 1};
 }
+constexpr size_t asm_step_limit = 4096, asm_step_operand_limit = 8;
 constexpr size_t asm_template_limit = 16384, asm_line_limit = 512, asm_operand_limit = 64,
                  asm_clobber_limit = 64;
 struct AsmRegisterDemand {
@@ -138,6 +182,13 @@ inline AsmRegisterDemand asm_register_demand(const AsmBlock& block,
     demand.vector += static_cast<unsigned>(std::popcount(block.vector_clobbers & ~named_vector));
     return demand;
 }
+// Empty when `step` is well formed for `block` on `architecture`: its operands lie in the
+// block, registers name operands or pins, labels name steps, and the architecture's own
+// codes are in range. `classes` gives each block operand's register class (None for sym).
+std::string asm_step_problem(Architecture architecture, const AsmBlock& block, const AsmStep& step,
+                             const std::vector<AsmRegisterClass>& classes);
+// One step in the MIR dump: the mnemonic, then operands by index, view code and value.
+std::string asm_step_text(Architecture architecture, const AsmBlock& block, const AsmStep& step);
 inline size_t asm_line_count(const AsmBlock& block) {
     size_t lines = 1;
     for (const auto& segment : block.segments) {

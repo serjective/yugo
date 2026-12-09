@@ -830,7 +830,7 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
         break;
     }
     case mir::Op::Asm:
-        unsupported(in.span, "inline assembly has no verification model");
+        result = asm_block(in, state, body);
         break;
     default:
         unsupported(in.span, "this runtime operation has no verification model");
@@ -1995,6 +1995,18 @@ Generation Generator::run(bool builtin_solver) {
             for (size_t i = 0; i < obligations_.size(); ++i) {
                 generated.lean_goals.push_back({{}, error.what(), false, {}});
             }
+        }
+    }
+    if (options_.lean.certify && asm_seen_ && generated.lean_goals.empty()) {
+        // The instruction model exists only in the compiler: no proof backend has it yet, so
+        // nothing about a function that ran an asm block may be reported as checked.
+        generated.lean_declarations.clear();
+        for (size_t i = 0; i < obligations_.size(); ++i) {
+            generated.lean_goals.push_back(
+                {{},
+                 "asm blocks have no certificate model: this result rests on the solver",
+                 false,
+                 {}});
         }
     }
     for (size_t index = 0; index < obligations_.size(); ++index) {

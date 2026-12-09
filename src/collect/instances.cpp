@@ -278,6 +278,10 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
 mir::FunctionId Instances::request(sem::FunctionId declaration,
                                    std::vector<sem::Argument> arguments, SourceSpan origin,
                                    uint32_t parent) {
+    // A paired function whose reference is active is never built: its reference is.
+    if (const auto& paired = c_.semantics.functions[declaration.value]; paired.reference_active) {
+        declaration = paired.reference;
+    }
     std::string key = std::to_string(declaration.value);
     for (auto& argument : arguments) {
         // Extent brands cannot distinguish executable instances.

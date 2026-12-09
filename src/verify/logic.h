@@ -92,6 +92,15 @@ class Context {
     TermId quantify(bool universal, std::vector<TermId> variables, TermId body,
                     std::vector<std::vector<TermId>> patterns, std::string qid = {});
     bool pattern_term(TermId id) const;
+    // The body of a plain `forall v. body` with `value` in place of v; null for any other
+    // term (several binders, patterns, an existential).
+    TermId instantiate(TermId universal, TermId value) {
+        const auto term = terms.at(universal.value);
+        if (term.operation != "forall" || term.binders || term.arguments.size() != 2) {
+            return {};
+        }
+        return substitute(term.arguments[1], term.arguments[0], value);
+    }
     TermId negate(TermId value) {
         return app("not", boolean, {value});
     }

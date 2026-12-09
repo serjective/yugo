@@ -26,11 +26,12 @@ std::string digest(std::string_view text) {
     return sha256_hex(text);
 }
 std::string manifest_environment(const Compilation& c) {
-    return digest("yugo-proof-1;primitive-model-14;" + c.module.target.triple + ";" +
+    return digest("yugo-proof-1;primitive-model-15;" + c.module.target.triple + ";" +
                   c.module.target.layout.identity() + ";" +
                   std::to_string(c.module.target.uses_libc()) + ";" +
                   std::to_string(c.module.overflow_checked) +
-                  ";borrow=" + std::to_string(c.options.borrow_check));
+                  ";borrow=" + std::to_string(c.options.borrow_check) +
+                  ";asm-references=" + std::to_string(c.options.asm_references));
 }
 bool library_function(const Compilation& c, uint32_t function) {
     auto declaration = c.proofs.functions.at(function).declaration;

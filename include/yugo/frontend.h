@@ -139,6 +139,9 @@ struct CompileOptions {
     Profile profile = Profile::Debug;
     std::optional<bool> overflow_checks;
     bool borrow_check = true;
+    // Serve every `@reference` pair by its portable reference, as a target without asm
+    // blocks does.
+    bool asm_references = false;
     Safety default_safety = Safety::Safe;
     mir::TargetInfo target;
     std::vector<DeviceTarget> devices;

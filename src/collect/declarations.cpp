@@ -226,6 +226,7 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
     auto result = destructor ? builtin(mir::Builtin::Void) : resolve_type(syntax.return_type());
     function.result = result;
     NodeId default_handler;
+    NodeId reference_attribute;
     NodeId features_attribute;
     std::string features_conflict;
     NodeId naked_attribute;
@@ -293,6 +294,10 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
         if (spelling == "target_features") {
             features_attribute = features_attribute ? features_attribute : attribute;
             target_features_attribute(attribute, function);
+            continue;
+        }
+        if (spelling == "reference") {
+            reference_attribute = attribute;
             continue;
         }
         if (spelling == "naked") {
@@ -668,6 +673,9 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
     sem_.functions.push_back(std::move(function));
     if (default_handler) {
         pending_default_handlers_.push_back({sid, default_handler});
+    }
+    if (reference_attribute) {
+        pending_references_.push_back({sid, reference_attribute});
     }
     if (requirement && syntax.body()) {
         auto implementation = sem_.functions[sid.value];
@@ -1498,6 +1506,7 @@ void Collector::run() {
     check_conformances();
     inherit_allocation();
     check_default_handlers();
+    check_references();
     check_contextual_types();
     check_restricted_code();
     sem_.methods = methods_;
@@ -1678,6 +1687,11 @@ void Collector::check_body_impl(sem::FunctionId id) {
     const auto& signature = function;
     if (function.body_checked || signature.external || signature.requirement ||
         signature.primitive != sem::Primitive::None) {
+        return;
+    }
+    // A paired body the target cannot build is served by its reference and never checked.
+    if (function.unbuilt) {
+        function.body_checked = true;
         return;
     }
     // A failed signature leaves parameter types missing: nothing reliable to check. The

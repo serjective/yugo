@@ -206,10 +206,23 @@ template <class Context> class Lowerer {
                 classes.push_back(block.operands[i].scratch);
                 wide_operands.push_back(false);
                 continue;
-            case cfg::AsmDirection::In:
-                instruction.operands.push_back(expression(sources ? (*sources)[i].value : written));
+            case cfg::AsmDirection::In: {
+                auto source = sources ? (*sources)[i].value : written;
+                if (c_.semantics.types[info(source).type].kind == sem::TypeKind::Span) {
+                    // A span is borrowed for the block, as `inout span[..]` borrows it for a
+                    // call: the caller keeps it, and the borrow checker sees the access.
+                    mir::Instruction reborrow;
+                    reborrow.op = mir::Op::SpanReborrow;
+                    reborrow.span = node(source).span;
+                    reborrow.place = place(source);
+                    reborrow.result = temporary(type(source), node(source).span);
+                    instruction.operands.push_back(emit(std::move(reborrow)));
+                } else {
+                    instruction.operands.push_back(expression(source));
+                }
                 value = function_.locals[instruction.operands.back().value].type;
                 break;
+            }
             case cfg::AsmDirection::Sym:
                 instruction.operands.push_back(expression(written));
                 break;
@@ -248,6 +261,12 @@ template <class Context> class Lowerer {
                     mir::TypeId{value.value} == mir::builtin(mir::Builtin::Bool)) {
                     error_at(operand.span, "E0822",
                              "assembly cannot write a Bool: it is an input only, passed as 0 or 1");
+                }
+                if (cfg::asm_writes(block.operands[i].direction) &&
+                    program_.types[value].kind == mir::TypeKind::Span) {
+                    error_at(operand.span, "E0822",
+                             "a span is an input only: assembly reads the address of its first "
+                             "element and cannot replace the span");
                 }
                 wide_operands.back() = kind == AsmRegisterClass::Vector &&
                                        program_.types.layout(value, c_.module.target)->size == 32;
@@ -5291,7 +5310,7 @@ void analyze_bodies(Compilation& compilation) {
         result.partition_summary = !source.staged && !source.dependent_metadata;
         result.external = source.external || source.staged || bool(source.requirement) ||
                           source.primitive != sem::Primitive::None || bool(source.polls) ||
-                          bool(source.group_expansion);
+                          bool(source.group_expansion) || source.unbuilt;
         result.variadic = source.variadic;
         for (auto parameter : source.parameters) {
             result.parameters.push_back({parameter.name, parameter.label,

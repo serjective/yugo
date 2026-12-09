@@ -10,10 +10,11 @@ bool Collector::builtin_attribute(std::string_view name) {
            name == "contextual" || name == "lean" || name == "proof" || name == "fuel" ||
            name == "opaque" || name == "c_opaque" || name == "c_layout" || name == "c_field" ||
            name == "c_bitfield" || name == "c_tail" || name == "c_volatile" || name == "c_target" ||
-           name == "target_features" || name == "naked" || name == "section" || name == "align" ||
-           name == "weak" || name == "used" || name == "retain" || name == "inline" ||
-           name == "cold" || name == "no_trap" || name == "no_alloc" || name == "allocates" ||
-           name == "needs_drop" || name == "columns" || name == "requires_async";
+           name == "target_features" || name == "naked" || name == "reference" ||
+           name == "section" || name == "align" || name == "weak" || name == "used" ||
+           name == "retain" || name == "inline" || name == "cold" || name == "no_trap" ||
+           name == "no_alloc" || name == "allocates" || name == "needs_drop" || name == "columns" ||
+           name == "requires_async";
 }
 void Collector::declare_attributes() {
     for (auto id : c_.ast.declarations) {

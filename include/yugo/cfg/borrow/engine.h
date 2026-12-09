@@ -1937,7 +1937,7 @@ template <class Program> class Engine {
             in.op != Op::CallableConsume && in.op != Op::IndirectCall &&
             in.op != Op::StorageAppend && in.op != Op::StoragePop && in.op != Op::StoragePopFront &&
             in.op != Op::StorageTruncate && in.op != Op::StorageAppendBytes &&
-            in.op != Op::StorageExtendUninit) {
+            in.op != Op::StorageExtendUninit && in.op != Op::Asm) {
             return;
         }
         std::set<uint32_t> modified;
@@ -3485,6 +3485,8 @@ template <class Program> class Engine {
         case Op::StorageExtendUninit:
         case Op::SpanSplit:
         case Op::SpanReadOnly:
+        // Assembly reads or writes what a span operand views, as a call taking it would.
+        case Op::Asm:
             for (auto operand : in.operands) {
                 for (const auto& edge : value_of(state, operand.value).views) {
                     Access through;

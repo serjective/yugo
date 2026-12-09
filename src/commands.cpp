@@ -346,6 +346,9 @@ void apply_settings(const project::Manifest& manifest, Options& options) {
     if (build.borrow_check) {
         options.compile.borrow_check = *build.borrow_check;
     }
+    if (build.asm_references) {
+        options.compile.asm_references = *build.asm_references;
+    }
     if (build.default_safety) {
         options.compile.default_safety =
             *build.default_safety == "unsafe" ? Safety::Unsafe : Safety::Safe;

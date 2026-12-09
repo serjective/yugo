@@ -87,8 +87,62 @@ void Generator::collect_symbols(TermId root, std::set<std::string>& symbols) {
         pending.insert(pending.end(), term.arguments.begin(), term.arguments.end());
     }
 }
+// `forall v. lo <= v && v < hi ==> P(v)` with literal bounds, as one obligation per value of
+// v. Both encodings see the same term shape, so both split at the same sites.
+bool Generator::require_lanes(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                              const std::string& description) {
+    constexpr __int128 limit = 64;
+    const auto universal = logic_.terms.at(goal.value);
+    if (universal.operation != "forall" || universal.binders || universal.arguments.size() != 2) {
+        return false;
+    }
+    auto variable = universal.arguments[0];
+    const auto body = logic_.terms.at(universal.arguments[1].value);
+    if (body.operation != "=>" || body.arguments.size() != 2) {
+        return false;
+    }
+    std::optional<__int128> low, high; // low <= v < high
+    std::vector<TermId> conjuncts{body.arguments[0]};
+    while (!conjuncts.empty()) {
+        const auto term = logic_.terms.at(conjuncts.back().value);
+        conjuncts.pop_back();
+        if (term.operation == "and") {
+            conjuncts.insert(conjuncts.end(), term.arguments.begin(), term.arguments.end());
+            continue;
+        }
+        if (term.arguments.size() != 2 || (term.operation != "<" && term.operation != "<=")) {
+            continue;
+        }
+        bool strict = term.operation == "<";
+        if (term.arguments[1] == variable) {
+            if (auto bound = integer_constant(term.arguments[0])) {
+                low = std::max(low.value_or(*bound + strict), *bound + strict);
+            }
+        } else if (term.arguments[0] == variable) {
+            if (auto bound = integer_constant(term.arguments[1])) {
+                high = std::min(high.value_or(*bound + !strict), *bound + !strict);
+            }
+        }
+    }
+    if (!low || !high || *high <= *low || *high - *low > limit || *low < 0) {
+        return false;
+    }
+    for (auto lane = *low; lane < *high; ++lane) {
+        auto instance = logic_.instantiate(goal, number(static_cast<uint64_t>(lane)));
+        if (!instance) {
+            return false;
+        }
+        add_obligation(state, instance, kind, span,
+                       description + " (lane " + std::to_string(static_cast<uint64_t>(lane)) + ")");
+    }
+    return true;
+}
 void Generator::require(State& state, TermId goal, std::string kind, SourceSpan span,
                         std::string description) {
+    if (asm_seen_ && goal != truth(true) && require_lanes(state, goal, kind, span, description)) {
+        state.path = logic_.both(state.path, goal);
+        return;
+    }
     if (goal != truth(true)) {
         add_obligation(state, goal, std::move(kind), span, std::move(description));
     } else if (!defining_spec_) {

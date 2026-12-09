@@ -157,14 +157,14 @@ TEST_CASE("asm keeps its spacing through the formatter and counts as a use", "[a
               .empty());
 }
 
-TEST_CASE("the interpreter does not run inline assembly", "[asm]") {
+TEST_CASE("the interpreter does not run template assembly", "[asm]") {
     auto c =
         compile("func main() -> Int {\n    unsafe {\n        let r: u64 = asm(\"mov {r}, #67\", "
                 "r: out u64)\n        return Int(r)\n    }\n}\n");
     REQUIRE(c->ok());
     auto result = mir::interpret(c->module);
     CHECK_FALSE(result.ok());
-    CHECK(result.error.find("interpreter does not execute inline assembly") != std::string::npos);
+    CHECK(result.error.find("does not execute template assembly") != std::string::npos);
 }
 
 TEST_CASE("the verifier rejects malformed asm", "[asm][mir][hardening]") {
@@ -578,7 +578,7 @@ func main() -> Int {
     CHECK(body.find("add\tx0, x0, x1") != std::string::npos);
     auto result = mir::interpret(c->module);
     CHECK_FALSE(result.ok());
-    CHECK(result.error.find("inline assembly") != std::string::npos);
+    CHECK(result.error.find("template assembly") != std::string::npos);
 }
 #endif
 

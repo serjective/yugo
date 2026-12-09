@@ -29,8 +29,9 @@ Sha256::Digest options_digest(const Compilation& c) {
     for (const auto& device : c.module.devices) {
         add(hasher, "gpu:" + device.name);
     }
-    add(hasher,
-        std::to_string(c.module.overflow_checked) + "/" + std::to_string(c.options.borrow_check));
+    add(hasher, std::to_string(c.module.overflow_checked) + "/" +
+                    std::to_string(c.options.borrow_check) + "/" +
+                    std::to_string(c.options.asm_references));
     const auto& limits = c.options.metaprogramming_limits;
     add(hasher, std::to_string(limits.evaluation_steps) + "/" + std::to_string(limits.total_steps) +
                     "/" + std::to_string(limits.depth) + "/" + std::to_string(limits.bytes) + "/" +

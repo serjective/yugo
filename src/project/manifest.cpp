@@ -560,6 +560,7 @@ void read_settings(Reader& reader, toml::ValueId root, Manifest& manifest) {
             settings.cpu_features = std::move(*names);
         }
         settings.borrow_check = reader.boolean(build, "borrow-check", "build.borrow-check");
+        settings.asm_references = reader.boolean(build, "asm-references", "build.asm-references");
         settings.default_safety =
             reader.choice(build, "default-safety", "build.default-safety", {"safe", "unsafe"});
         settings.warnings_as_errors =

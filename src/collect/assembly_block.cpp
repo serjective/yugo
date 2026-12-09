@@ -31,6 +31,8 @@ struct Collector::AsmExpansion {
         bool warned = false;
         // A scratch operand returns to the pool when the scope that declared it closes.
         bool pooled = false;
+        // The address of a ReadSpan: a store may not use it as its base.
+        bool read_only = false;
     };
     enum class Kind : uint8_t { Register, Label };
     struct Entry {
@@ -46,10 +48,13 @@ struct Collector::AsmExpansion {
         std::string name;
         int64_t line = -1; // Emitted line of the definition; -1 while only referenced.
         uint32_t alias = 0;
+        uint32_t step = 0; // The step the label precedes.
     };
     struct LabelUse {
         uint32_t label, segment, line;
         SourceSpan span;
+        // The Label operand of the typed step, patched with the target once it is known.
+        uint32_t step_operand;
     };
 
     Collector& c;
@@ -68,6 +73,7 @@ struct Collector::AsmExpansion {
     std::vector<NodeId> fragments;
     std::string pending;
     uint32_t offset = 0, lines = 0;
+    bool pending_label = false;
     bool sets_flags = false, loads = false, stores = false, failed = false;
 
     AsmExpansion(Collector& collector, const AsmDialect& dialect, NodeId id)
@@ -197,10 +203,26 @@ struct Collector::AsmExpansion {
             type == c.builtin(mir::Builtin::Bool)) {
             return AsmRegisterClass::General;
         }
+        // A span of scalars enters as the address of its first element.
+        if (types[type].kind == sem::TypeKind::Span) {
+            auto element = types.span(type).element;
+            return types.integer(element) || types.floating(element) ? AsmRegisterClass::General
+                                                                     : AsmRegisterClass::None;
+        }
         if (types.floating(type) || c.vector_lanes(type)) {
             return AsmRegisterClass::Vector;
         }
         return AsmRegisterClass::None;
+    }
+    // The optimizer is told what the block may touch. Memory a span hands in counts even if
+    // no instruction happens to use it.
+    bool note_span(sem::TypeId type) {
+        if (c.sem_.types[type].kind != sem::TypeKind::Span) {
+            return false;
+        }
+        bool writable = c.sem_.types.span(type).writable;
+        (writable ? stores : loads) = true;
+        return !writable;
     }
     char default_view(sem::TypeId type, AsmRegisterClass kind) {
         auto& types = c.sem_.types;
@@ -208,7 +230,8 @@ struct Collector::AsmExpansion {
         if (kind == AsmRegisterClass::General) {
             shape.wide =
                 type != c.builtin(mir::Builtin::Bool) &&
-                (types[type].kind == sem::TypeKind::Pointer || types.numeric(type).bits == 64);
+                (types[type].kind == sem::TypeKind::Pointer ||
+                 types[type].kind == sem::TypeKind::Span || types.numeric(type).bits == 64);
         } else if (types.floating(type)) {
             shape.float_precision = types.numeric(type).precision;
         }
@@ -236,6 +259,14 @@ struct Collector::AsmExpansion {
             }
             return;
         }
+        if (direction != cfg::AsmDirection::In && c.sem_.types[type].kind == sem::TypeKind::Span) {
+            error(declaration.span, "E0862",
+                  "a span is an input: its register holds the address of the first element",
+                  {"declare it with `let`, and copy it into a scratch register to step "
+                   "through the span: `var cursor: " +
+                   std::string(dialect.class_word(AsmRegisterClass::General)) + "`, then `mov`"});
+            return;
+        }
         if (direction != cfg::AsmDirection::In && type == c.builtin(mir::Builtin::Bool)) {
             error(declaration.span, "E0862",
                   "a Bool is an input only, passed as 0 or 1: assembly cannot write one",
@@ -260,6 +291,7 @@ struct Collector::AsmExpansion {
         reg.view = default_view(type, kind);
         reg.writable = writable;
         reg.written = written;
+        reg.read_only = note_span(type);
         reg.operand = add_operand({direction, {}, AsmRegisterClass::None},
                                   {value, type, direction == cfg::AsmDirection::InOut});
         declare(declaration.name, declaration.span, std::move(reg));
@@ -351,7 +383,7 @@ struct Collector::AsmExpansion {
                   "an asm block names at most " + std::to_string(label_limit) + " labels");
             return 0;
         }
-        labels.push_back({c.name(name), -1, 0});
+        labels.push_back({c.name(name), -1, 0, 0});
         auto id = static_cast<uint32_t>(labels.size() - 1);
         scopes.back().labels.emplace(name.value, id);
         return id;
@@ -377,7 +409,7 @@ struct Collector::AsmExpansion {
                       "an asm block names at most " + std::to_string(label_limit) + " labels");
                 return;
             }
-            labels.push_back({c.name(syntax.name), -1, 0});
+            labels.push_back({c.name(syntax.name), -1, 0, 0});
             id = static_cast<uint32_t>(labels.size() - 1);
             local.emplace(syntax.name.value, id);
         }
@@ -385,15 +417,30 @@ struct Collector::AsmExpansion {
             return;
         }
         labels[id].line = lines - 1;
+        labels[id].step = static_cast<uint32_t>(block.steps.size());
         text(std::to_string(id) + ":");
     }
-    void use_label(uint32_t label, SourceSpan span) {
+    // The caller places the returned operand in the step and tells the use where it went.
+    cfg::AsmStepOperand use_label(uint32_t label, SourceSpan span) {
+        cfg::AsmStepOperand operand;
+        operand.kind = cfg::AsmArgument::Label;
         if (!label) {
-            return;
+            return operand;
         }
         flush();
-        uses.push_back({label, static_cast<uint32_t>(block.segments.size()), lines - 1, span});
+        uses.push_back({label, static_cast<uint32_t>(block.segments.size()), lines - 1, span,
+                        cfg::asm_no_operand});
         block.segments.push_back({{}, cfg::asm_no_operand, 0, offset});
+        pending_label = true;
+        return operand;
+    }
+    // Appends one operand of the step being built.
+    void place(const cfg::AsmStepOperand& operand) {
+        if (pending_label && operand.kind == cfg::AsmArgument::Label && !uses.empty()) {
+            uses.back().step_operand = static_cast<uint32_t>(block.step_operands.size());
+        }
+        pending_label = false;
+        block.step_operands.push_back(operand);
     }
     // Local labels are numbers; `f` and `b` pick the nearest definition after or before.
     void resolve_labels() {
@@ -407,6 +454,9 @@ struct Collector::AsmExpansion {
             }
             block.segments[use.segment].text =
                 std::to_string(id) + (labels[id].line <= int64_t{use.line} ? "b" : "f");
+            if (use.step_operand != cfg::asm_no_operand) {
+                block.step_operands[use.step_operand].value = labels[id].step;
+            }
         }
     }
 
@@ -449,31 +499,47 @@ struct Collector::AsmExpansion {
         }
         return std::bit_cast<int64_t>(folded.integer);
     }
-    void immediate(NodeId id) {
+    // Prints the constant and returns its 64 bits.
+    std::optional<int64_t> immediate(NodeId id) {
         const auto syntax = c.node(id);
-        auto value = c.evaluate_constant(syntax.operand());
+        // A bare literal is a 64-bit pattern (`#0x8000000000000000`), not an Int.
+        auto value = c.node(syntax.operand()).kind == NodeKind::Integer
+                         ? c.evaluate_constant(syntax.operand(), c.builtin(mir::Builtin::U64))
+                         : c.evaluate_constant(syntax.operand());
         if (!value) {
             failed = true;
-            return;
+            return std::nullopt;
         }
         const auto& folded = c.c_.metaprogramming[value];
         if (!c.sem_.types.integer(folded.type)) {
             error(syntax.span, "E0860",
                   "an asm constant is an integer, not '" + c.sem_.types[folded.type].name + "'");
-            return;
+            return std::nullopt;
         }
         text(dialect.immediate(c.sem_.types.numeric(folded.type).is_signed
                                    ? std::to_string(std::bit_cast<int64_t>(folded.integer))
                                    : std::to_string(folded.integer)));
+        return std::bit_cast<int64_t>(folded.integer);
     }
-    void print_register(Register& reg, const Node& syntax, bool listed) {
+    cfg::AsmRegisterUse print_register(Register& reg, const Node& syntax, bool listed) {
         auto view = c.name(syntax.label);
         std::string lane;
+        cfg::AsmRegisterUse typed;
+        if (reg.operand == pinned_register) {
+            typed.pin = {reg.kind, reg.pin};
+        } else {
+            typed.operand = reg.operand;
+        }
         if (auto index = syntax.kind == NodeKind::AsmReference ? syntax.asm_lane() : NodeId{}) {
             auto value = constant(index, true);
             if (!value) {
-                return;
+                return typed;
             }
+            if (*value < 0 || *value > INT8_MAX) {
+                error(c.node(index).span, "E0862", "a lane index is between 0 and 127");
+                return typed;
+            }
+            typed.lane = static_cast<int8_t>(*value);
             lane = "[" + std::to_string(*value) + "]";
         }
         AsmRegisterUse use{reg.name, reg.kind, reg.view, view, lane, listed, std::nullopt};
@@ -485,13 +551,15 @@ struct Collector::AsmExpansion {
             error(syntax.span, "E0862", std::move(problem->message),
                   problem->note.empty() ? std::vector<std::string>{}
                                         : std::vector<std::string>{std::move(problem->note)});
-            return;
+            return typed;
         }
         text(printed.before);
         if (printed.placeholder) {
             placeholder(reg.operand, printed.modifier);
         }
         text(printed.after);
+        typed.view = printed.view;
+        return typed;
     }
     // A bare word that names no asm register: a Yugo value becomes an input register.
     Register* implicit_input(const Node& syntax) {
@@ -525,6 +593,7 @@ struct Collector::AsmExpansion {
         reg.kind = kind;
         reg.view = default_view(type, kind);
         reg.written = true;
+        reg.read_only = note_span(type);
         reg.operand = add_operand({cfg::AsmDirection::In, {}, AsmRegisterClass::None},
                                   {syntax.operand(), type, false});
         registers.push_back(std::move(reg));
@@ -533,37 +602,51 @@ struct Collector::AsmExpansion {
         }
         return &registers.back();
     }
-    void shift(const Node& syntax) {
+    // An amount belongs to a shift or extension word (`lsl #2`), never to a register.
+    cfg::AsmStepOperand registered(Register& reg, const Node& syntax, Access how, bool listed) {
+        cfg::AsmStepOperand operand;
+        operand.kind = cfg::AsmArgument::Register;
+        // A write through a lane index keeps the register's other lanes.
+        how.reads |= how.writes && static_cast<bool>(syntax.asm_lane());
+        access(reg, how, syntax.span);
+        operand.reg = print_register(reg, syntax, listed);
         if (auto amount = syntax.asm_shift()) {
-            text(" ");
-            immediate(amount);
+            error(c.node(amount).span, "E0860",
+                  "a constant directly after a register needs a comma or an operator before it");
         }
+        return operand;
     }
-    void reference(NodeId id, Access how, bool listed, bool label) {
+    cfg::AsmStepOperand reference(NodeId id, Access how, bool listed, bool label) {
         const auto syntax = c.node(id);
         if (const auto* entry = find(syntax.name)) {
             if (entry->kind == Kind::Label) {
-                use_label(entry->index, syntax.span);
-                return;
+                return use_label(entry->index, syntax.span);
             }
-            auto& reg = registers[entry->index];
-            // A write through a lane index keeps the register's other lanes.
-            how.reads |= how.writes && static_cast<bool>(syntax.asm_lane());
-            access(reg, how, syntax.span);
-            print_register(reg, syntax, listed);
-            shift(syntax);
-            return;
+            return registered(registers[entry->index], syntax, how, listed);
         }
         auto word = c.name(syntax.name);
         bool plain = !syntax.label && !syntax.asm_lane();
         if (label && plain && !syntax.asm_shift()) {
-            use_label(label_named(syntax.name, syntax.span), syntax.span);
-            return;
+            return use_label(label_named(syntax.name, syntax.span), syntax.span);
         }
-        if (plain && dialect.operand_word(word)) {
+        if (auto known = plain ? dialect.operand_word(word) : std::nullopt) {
+            cfg::AsmStepOperand operand;
+            operand.kind = cfg::AsmArgument::Word;
+            operand.word = *known;
             text(word);
-            shift(syntax);
-            return;
+            if (auto amount = syntax.asm_shift()) {
+                text(" ");
+                if (auto value = immediate(amount)) {
+                    if (*value < 0 || *value > UINT8_MAX) {
+                        error(c.node(amount).span, "E0860",
+                              "a shift or extension amount is between 0 and 255");
+                    }
+                    operand.has_amount = true;
+                    operand.amount = static_cast<uint8_t>(*value);
+                    operand.value = *value;
+                }
+            }
+            return operand;
         }
         if (auto machine = asm_register_named(dialect.architecture(), word)) {
             auto kind = std::string(dialect.class_word(machine->kind));
@@ -571,13 +654,12 @@ struct Collector::AsmExpansion {
                   "'" + word + "' is a machine register this block has not declared",
                   {"declare a scratch register and let the compiler choose it (`var t: " + kind +
                    "`), or pin one: `var t: " + kind + "(\"" + word + "\")`"});
-            return;
+            return {};
         }
         if (auto* reg = implicit_input(syntax)) {
-            access(*reg, how, syntax.span);
-            print_register(*reg, syntax, listed);
-            shift(syntax);
+            return registered(*reg, syntax, how, listed);
         }
+        return {};
     }
     // Lists of two or more registers name consecutive machine registers, which only pins
     // can promise.
@@ -586,6 +668,12 @@ struct Collector::AsmExpansion {
         auto items = c.c_.ast.children(id);
         how.reads |= how.writes && static_cast<bool>(syntax.asm_lane());
         text("{");
+        auto slot = block.step_operands.size();
+        cfg::AsmStepOperand typed;
+        typed.kind = cfg::AsmArgument::List;
+        typed.value = -1;
+        typed.count = static_cast<uint8_t>(std::min<size_t>(items.size(), UINT8_MAX));
+        place(typed);
         int previous = -1;
         auto modulus = dialect.consecutive_list_modulus();
         auto machine_name = [&](AsmRegisterClass kind, unsigned number) {
@@ -614,32 +702,74 @@ struct Collector::AsmExpansion {
                 }
                 previous = reg.pin;
             }
-            reference(items[i], how, true, false);
+            auto member = reference(items[i], how, true, false);
+            if (member.kind != cfg::AsmArgument::Register) {
+                error(item.span, "E0864", "a register list holds registers");
+            }
+            place(member);
         }
         text("}");
         if (auto index = syntax.asm_lane()) {
             if (auto value = constant(index, true)) {
                 text("[" + std::to_string(*value) + "]");
+                block.step_operands[slot].value = *value;
             }
         }
     }
-    void memory(NodeId id, bool writeback) {
+    cfg::AsmStepOperand memory(NodeId id, bool post_index, bool storing) {
         const auto syntax = c.node(id);
         auto parts = c.c_.ast.children(id);
+        bool pre_index = syntax.op == TokenKind::Bang;
+        cfg::AsmStepOperand typed;
+        typed.kind = cfg::AsmArgument::Memory;
+        typed.writeback = pre_index    ? cfg::AsmWriteback::Pre
+                          : post_index ? cfg::AsmWriteback::Post
+                                       : cfg::AsmWriteback::None;
         text("[");
         for (size_t i = 0; i < parts.size(); ++i) {
             text(i ? ", " : "");
-            if (c.node(parts[i]).kind == NodeKind::AsmImmediate) {
-                immediate(parts[i]);
-            } else if (c.node(parts[i]).kind == NodeKind::AsmReference) {
-                reference(parts[i], {true, i == 0 && (writeback || syntax.op == TokenKind::Bang)},
-                          false, false);
+            const auto part = c.node(parts[i]);
+            if (part.kind == NodeKind::AsmImmediate) {
+                if (auto value = immediate(parts[i])) {
+                    typed.value = *value;
+                }
+                if (i == 0) {
+                    error(part.span, "E0860", "a memory operand starts with its base register");
+                }
+            } else if (part.kind == NodeKind::AsmReference) {
+                auto inner =
+                    reference(parts[i], {true, i == 0 && (post_index || pre_index)}, false, false);
+                if (inner.kind == cfg::AsmArgument::Register && i == 0) {
+                    const auto* base = find(part.name);
+                    auto shared = implicit.find(part.name.value);
+                    const Register* named = base && base->kind == Kind::Register
+                                                ? &registers[base->index]
+                                            : shared != implicit.end() ? &registers[shared->second]
+                                                                       : nullptr;
+                    if (storing && named && named->read_only) {
+                        error(part.span, "E0863",
+                              "'" + named->name +
+                                  "' is a read-only span: assembly cannot store through it");
+                    }
+                    typed.reg = inner.reg;
+                } else if (inner.kind == cfg::AsmArgument::Register && !typed.index.present()) {
+                    typed.index = inner.reg;
+                } else if (inner.kind == cfg::AsmArgument::Word && i != 0) {
+                    typed.word = inner.word;
+                    typed.has_amount = inner.has_amount;
+                    typed.amount = inner.amount;
+                } else if (!failed) {
+                    error(part.span, "E0860",
+                          "a memory operand holds a base register, then an index register, a "
+                          "constant, or an extension");
+                }
             } else {
-                error(c.node(parts[i]).span, "E0860",
+                error(part.span, "E0860",
                       "a memory operand holds a base register, then registers or constants");
             }
         }
-        text(syntax.op == TokenKind::Bang ? "]!" : "]");
+        text(pre_index ? "]!" : "]");
+        return typed;
     }
     void instruction(NodeId id) {
         const auto syntax = c.node(id);
@@ -688,8 +818,13 @@ struct Collector::AsmExpansion {
         loads |= known->memory == AsmMemory::Load;
         stores |= known->memory == AsmMemory::Store;
         text(mnemonic);
+        cfg::AsmStep step;
+        step.opcode = known->opcode;
+        step.first = static_cast<uint32_t>(block.step_operands.size());
+        step.line = lines - 1;
         if (!condition.empty()) {
             text("." + condition);
+            step.condition = dialect.condition_code(condition);
         }
         auto operands = c.c_.ast.children(id);
         for (size_t i = 0; i < operands.size(); ++i) {
@@ -715,22 +850,36 @@ struct Collector::AsmExpansion {
                          (known->effect == AsmEffect::Address && i == 1);
             switch (c.node(operands[i]).kind) {
             case NodeKind::AsmReference:
-                reference(operands[i], how, false, label);
+                place(reference(operands[i], how, false, label));
                 break;
-            case NodeKind::AsmImmediate:
-                immediate(operands[i]);
+            case NodeKind::AsmImmediate: {
+                cfg::AsmStepOperand typed;
+                typed.value = immediate(operands[i]).value_or(0);
+                place(typed);
                 break;
+            }
             case NodeKind::AsmList:
                 list(operands[i], how);
                 break;
             case NodeKind::AsmMemory:
                 // An operand after the memory operand of a load or store is a post-index.
-                memory(operands[i], known->memory != AsmMemory::None && i + 1 < operands.size());
+                place(memory(operands[i],
+                             known->memory != AsmMemory::None && i + 1 < operands.size(),
+                             known->memory == AsmMemory::Store));
                 break;
             default:
                 break;
             }
         }
+        auto count = block.step_operands.size() - step.first;
+        if (count > cfg::asm_step_operand_limit) {
+            error(syntax.span, "E0860",
+                  "an instruction takes at most " + std::to_string(cfg::asm_step_operand_limit) +
+                      " operands and list members");
+            return;
+        }
+        step.count = static_cast<uint8_t>(count);
+        block.steps.push_back(step);
     }
 
     // ---- Fragments ----

@@ -27,6 +27,7 @@ enum class AsmEffect : uint8_t {
 enum class AsmMemory : uint8_t { None, Load, Store };
 struct AsmInstruction {
     std::string_view mnemonic;
+    uint16_t opcode = 0; // The opcode a cfg::AsmStep carries: the row's position in the table.
     AsmEffect effect = AsmEffect::DefUse;
     AsmMemory memory = AsmMemory::None;
     bool sets_flags = false;
@@ -55,6 +56,7 @@ struct AsmRegisterText {
     std::string before, after;
     bool placeholder = false;
     char modifier = 0;
+    uint8_t view = 0; // The architecture's view code, for the typed step.
 };
 struct AsmProblem {
     std::string message, note;
@@ -71,9 +73,11 @@ class AsmDialect {
     // Empty when `mnemonic.suffix` is a valid spelling (a condition, as in `b.ne`).
     virtual std::string suffix_problem(std::string_view mnemonic,
                                        std::string_view suffix) const = 0;
+    // The step's condition code for a suffix that suffix_problem accepts.
+    virtual uint8_t condition_code(std::string_view suffix) const = 0;
     // A bare operand word that is printed as written and names no declared register:
-    // conditions, shift and extension operators, fixed registers.
-    virtual bool operand_word(std::string_view word) const = 0;
+    // conditions, shift and extension operators, fixed registers. Returns its word code.
+    virtual std::optional<uint8_t> operand_word(std::string_view word) const = 0;
     // The class a declaration's word names (`x`, `v`), or None.
     virtual AsmRegisterClass register_class(std::string_view word) const = 0;
     virtual std::string_view class_word(AsmRegisterClass kind) const = 0;

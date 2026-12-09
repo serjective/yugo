@@ -421,6 +421,15 @@ class Generator {
     bool bits() const {
         return encoding_ == Encoding::Bits;
     }
+    // Set once the function has run an asm block. Its goals over a literal range of lanes
+    // are then proved one lane at a time: a solver handles sixteen small bit-vector goals
+    // far better than one goal quantified over the lane index.
+    bool asm_seen_ = false;
+    bool require_lanes(State& state, TermId goal, const std::string& kind, SourceSpan span,
+                       const std::string& description);
+    // The model of a structured asm block (asm.cpp): its result value.
+    Value asm_block(const cfg::Instruction& in, State& state,
+                    const cfg::Function<sem::TypeId>& body);
     std::map<uint32_t, unsigned> widths_;
     std::set<std::string> bit_signatures_;
     SortId bit_sort(unsigned width);

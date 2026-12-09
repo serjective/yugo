@@ -155,6 +155,7 @@ Options:
   --arg VALUE             Append a program argument (--run and --interpret)
   --overflow-checks=on|off Override ordinary arithmetic checking
   --borrow-check=on|off   Validate borrowing contracts (default: on)
+  --asm-references        Build every @reference pair from its portable reference
                           off requires a build with YUGO_ALLOW_BORROW_CHECK_OFF=ON
   --borrow-limit NAME=VALUE  Set a borrow budget (repeatable, last value wins).
                           Function budgets: analysis-points, storage-cells, relation-facts
@@ -400,6 +401,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             } else {
                 options.verification.proof.module_ms = static_cast<unsigned>(count);
             }
+        } else if (arg == "--asm-references") {
+            options.compile.asm_references = true;
         } else if (arg == "--verify-certify") {
             options.verification.lean.certify = true;
         } else if (arg == "--verify-trust-native") {
@@ -1551,7 +1554,8 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     }
     add(std::to_string(int(c.options.profile)) + "/" +
         std::to_string(c.options.overflow_checks.value_or(c.options.profile == Profile::Debug)) +
-        "/" + std::to_string(c.options.borrow_check));
+        "/" + std::to_string(c.options.borrow_check) + "/" +
+        std::to_string(c.options.asm_references));
     add(std::to_string(build.backend.optimization) + "/" +
         std::to_string(int(build.backend.debug_info)) + "/" +
         std::to_string(build.backend.instrument_functions) + "/" +

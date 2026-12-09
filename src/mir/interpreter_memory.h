@@ -997,6 +997,11 @@ class Memory {
                 : (region.gpu ? std::max<uint64_t>(region.alignment, 16) : region.alignment);
         return (uint64_t{index} << 32) + (skew < (uint64_t{1} << 32) ? skew : 0);
     }
+    // The synthetic numeric base of a live region, for code that computes with addresses
+    // while keeping their provenance (asm blocks).
+    uint64_t region_base(uint64_t region) const {
+        return base_of(slot(region));
+    }
     uint64_t expose(Address address) {
         address = raw(std::move(address));
         if (!address.region) {

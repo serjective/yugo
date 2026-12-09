@@ -96,7 +96,7 @@ struct BuildSettings {
     std::vector<std::string> approved_scripts;
     std::map<std::string, BuildPreset> presets;
     std::optional<std::string> profile, target, gpu_target, default_safety;
-    std::optional<bool> link_libc, borrow_check, warnings_as_errors;
+    std::optional<bool> link_libc, borrow_check, warnings_as_errors, asm_references;
     std::vector<std::string> disabled_warnings;
     std::vector<std::string> enabled_warnings;
     std::vector<std::string> link_objects;      // Relative to the project root.
