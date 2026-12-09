@@ -363,6 +363,39 @@ TEST_CASE("paired kernels are proved, tested and built three ways", "[verificati
 #endif
 }
 
+TEST_CASE("asm rows at a symbolic stride are proved in bounds", "[verification][asm-proof]") {
+    // Four rows of four bytes, the cursor moved by a register between stores. The offsets
+    // are multiples of an Int parameter: they must stay integer terms, not round trips
+    // through the register's bits, for the solver to bound them.
+    const std::string redovi = R"(@verify
+func cetiri_reda(_ avlija: WriteSpan<u8>, _ korak: Int)
+    requires korak >= 4 && korak <= 65536 && avlija.count >= 3*korak+4
+    modifies avlija
+{
+    unsafe {
+        asm {
+            var red: x
+            var boja: v
+            movi boja.16b, #67
+            mov red, avlija
+            st1 {boja.s}[0], [red], korak
+            st1 {boja.s}[1], [red], korak
+            st1 {boja.s}[2], [red], korak
+            st1 {boja.s}[3], [red]
+        }
+    }
+}
+func main() {}
+)";
+    CHECK(proved(redovi, VerificationEncoding::Auto).at("Main.cetiri_reda").status ==
+          VerificationStatus::Proved);
+    // One byte less than the last row needs is refuted at its store.
+    std::string kratko = redovi;
+    kratko.replace(kratko.find("3*korak+4"), 9, "3*korak+3");
+    CHECK(proved(kratko, VerificationEncoding::Auto).at("Main.cetiri_reda").status ==
+          VerificationStatus::Unproven);
+}
+
 TEST_CASE("asm without a model is unsupported, not assumed", "[verification][asm-proof]") {
     auto functions = proved(R"(@verify
 func sablon(_ a: u64) -> u64

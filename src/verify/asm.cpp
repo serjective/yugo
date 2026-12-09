@@ -31,6 +31,10 @@ struct SymbolicBits {
     TermId offset;
     // The value when it is a compile-time constant, so that offsets stay literal.
     std::optional<int64_t> literal;
+    // The register's value as a signed integer, when an integer term is known to equal it: an
+    // operand that entered from an integer of a type the register holds exactly. Offsets
+    // built from it stay in integer arithmetic instead of a round trip through bits.
+    TermId exact;
     SymbolicBits() = default;
     SymbolicBits(TermId term, unsigned width, std::vector<SymbolicBits> pieces = {})
         : term(term), width(width), pieces(std::move(pieces)) {}
@@ -158,6 +162,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                     static_cast<uint64_t>(*a.literal < 0 ? -(*a.literal + 1) : *a.literal));
                 return *a.literal < 0 ? g.op("-", g.op("-", g.number(0), magnitude), g.number(1))
                                       : magnitude;
+            }
+            if (a.exact) {
+                return a.exact;
             }
             return g.bit_app("sbv_to_int", logic::Context::integer, {a.term});
         }
@@ -449,8 +456,14 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         if (types.integer(type)) {
             auto scalar = types.numeric(type);
             auto own = scalar_bits(value, scalar.bits);
-            return {AsmRegisterClass::General,
-                    scalar.is_signed ? domain.sign_extend(own, 64) : domain.zero_extend(own, 64)};
+            auto extended =
+                scalar.is_signed ? domain.sign_extend(own, 64) : domain.zero_extend(own, 64);
+            // Every value of the type but a u64 above the signed range is its own signed
+            // 64-bit reading.
+            if (!width(value.term) && (scalar.is_signed || scalar.bits < 64)) {
+                extended.exact = value.term;
+            }
+            return {AsmRegisterClass::General, extended};
         }
         if (types[type].kind == sem::TypeKind::Record && types.record(type).simd &&
             types.record(type).fields.size() == 1) {
