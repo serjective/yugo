@@ -167,8 +167,11 @@ func main() {}
         CHECK(output.find("agreement_of_rakija    ... ok") != std::string::npos);
         CHECK(output.find("agreement_of_pogresna  ... FAILED") != std::string::npos);
         CHECK(output.find("agreement_of_sa_spanom ... skipped") != std::string::npos);
-        CHECK(output.find("pogresna(2147483648), pogresna_portable(2147483648)") !=
+        // The failure names the pair, the sample and its inputs.
+        CHECK(output.find("agreement of 'pogresna' with 'pogresna_portable' failed on sample") !=
               std::string::npos);
+        CHECK(output.find(": the result is ") != std::string::npos);
+        CHECK(output.find("nothing sizes the span 's' of 'sa_spanom'") != std::string::npos);
         // A build from references has no asm to compare.
         command.insert(command.begin() + 1, "--asm-references");
         auto references = run_process(command);
@@ -178,4 +181,179 @@ func main() {}
         CHECK((references.out + references.err).find("agreement_of_pogresna  ... skipped") !=
               std::string::npos);
     }
+}
+
+TEST_CASE("agreement tests build spans, arrays and vectors from the stated inputs",
+          "[asm-reference][test-runner]") {
+    // `where:` sizes the spans and bounds the integers of a pair that proves nothing; a
+    // verified pair uses its `requires`. The buffers are compared with the storage around them.
+    const std::string kernels = R"(import simd
+typealias Sedlo = simd.Vector<i16, 8>
+typealias Planine = [Sedlo; 4]
+unsafe func prosek_portable(_ dst: WriteSpan<u8>, _ stride: Int, _ src: ReadSpan<u8>, _ rows: Int) {
+    for y in 0..<rows { for x in 0..<16 {
+        dst[y*stride+x] = u8((Int(dst[y*stride+x]) + Int(src[y*stride+x]) + 1) >> 1)
+    } }
+}
+@reference(prosek_portable, where: stride >= 16 && stride <= 67 && rows >= 1 && rows <= 8 &&
+    dst.count >= (rows - 1) * stride + 16 && src.count >= (rows - 1) * stride + 16)
+unsafe func prosek(_ dst: WriteSpan<u8>, _ stride: Int, _ src: ReadSpan<u8>, _ rows: Int) {
+    asm {
+        let pocetak: x = dst
+        let izvor: x = src
+        let korak: x = stride
+        var to, from: x
+        var left: x = rows
+        var a, b: v
+        mov to, pocetak
+        mov from, izvor
+    again:
+        ldr a.q, [from]
+        ldr b.q, [to]
+        urhadd a.16b, a.16b, b.16b
+        str a.q, [to]
+        add from, from, korak
+        add to, to, korak
+        subs left, left, #1
+        b.ne again
+    }
+}
+unsafe func preko_portable(_ dst: WriteSpan<u8>) { for i in 0..<16 { dst[i] = 67 } }
+@reference(preko_portable, where: dst.count == 16)
+unsafe func preko(_ dst: WriteSpan<u8>) {
+    asm {
+        let to: x = dst
+        var a: v
+        movi a.16b, #67
+        str a.q, [to, #1]
+    }
+}
+unsafe func greben_portable(_ vrhovi: inout Planine, _ blizu: borrowing Sedlo, _ dubina: Int) -> i16 {
+    for k in 0..<8 { vrhovi[1].lanes[k] = vrhovi[1].lanes[k] &+ blizu.lanes[k] }
+    return blizu.lanes[0]
+}
+@reference(greben_portable)
+unsafe func greben(_ vrhovi: inout Planine, _ blizu: borrowing Sedlo, _ dubina: Int) -> i16 {
+    let out = &vrhovi[1]; let from = &blizu
+    return asm -> (r: i16) {
+        var a, b: v
+        ldr a.q, [out]
+        ldr b.q, [from]
+        add a.8h, a.8h, b.8h
+        str a.q, [out]
+        umov r.w, b.h[0]
+    }
+}
+unsafe func lanac_portable(_ vrhovi: inout Planine) { vrhovi[2].lanes[5] = 67 }
+@reference(lanac_portable)
+unsafe func lanac(_ vrhovi: inout Planine) {
+    let out = &vrhovi[2]
+    asm {
+        var a: x
+        mov a, #67
+        strh a.w, [out, #8]
+    }
+}
+func ugovor_portable(_ dst: WriteSpan<u8>, _ n: Int) {
+    for i in 0..<n { dst[i] = 67 }
+}
+@verify @reference(ugovor_portable)
+func ugovor(_ dst: WriteSpan<u8>, _ n: Int)
+    requires n >= 1 && n <= 8 && dst.count == 8
+    modifies dst
+{
+    unsafe { asm {
+        let to: x = dst
+        var at: x
+        var value: x
+        mov at, #0
+        mov value, #67
+    again: unroll 8
+        strb value.w, [to, at]
+        add at, at, #1
+        cmp at, n
+        b.lt again
+    } }
+}
+func logika_portable(_ src: ReadSpan<u8>) -> u8 {
+    return src[0]
+}
+@verify @reference(logika_portable)
+func logika(_ src: ReadSpan<u8>) -> u8
+    requires src.count == 1 && forall (i: MathInt) { 0 <= i && i < 1 ==> src[i] < 67 }
+{
+    unsafe { return asm -> (r: u8) {
+        let from: x = src
+        ldrb r.w, [from]
+    } }
+}
+unsafe func pokazivac_portable(_ p: *mut u8) {}
+@reference(pokazivac_portable)
+unsafe func pokazivac(_ p: *mut u8) { asm { nop } }
+unsafe func nigde_portable(_ n: Int) -> Int { return n }
+@reference(nigde_portable, where: n > 67 && n < 67)
+unsafe func nigde(_ n: Int) -> Int { return asm -> (r: Int) { mov r, n } }
+unsafe func retko_portable(_ dst: WriteSpan<u8>, _ n: Int) {}
+@reference(retko_portable, where: n >= 2000 && dst.count >= n)
+unsafe func retko(_ dst: WriteSpan<u8>, _ n: Int) { asm { nop } }
+func main() {}
+)";
+    TempDirectory sofra;
+    auto source = sofra.path() / "kernels.yugo";
+    std::string error;
+    REQUIRE(write_file(source, kernels, error));
+    std::vector<std::vector<std::string>> modes = {{"--test", "--interpret"}};
+#ifdef YUGO_HAS_LLVM
+    modes.push_back({"--test"});
+    modes.push_back({"--test", "-O2"});
+#endif
+    for (const auto& mode : modes) {
+        std::vector<std::string> command{YUGO_TEST_COMPILER};
+        command.insert(command.end(), mode.begin(), mode.end());
+        command.push_back(source.string());
+        auto run = run_process(command);
+        INFO(run.out);
+        INFO(run.err);
+        CHECK(run.exit_code != 0);
+        auto output = run.out + run.err;
+        auto reported = [&](std::string_view text) {
+            return output.find(text) != std::string::npos;
+        };
+        CHECK(reported("agreement_of_prosek    ... ok"));
+        CHECK(reported("agreement_of_greben    ... ok"));
+        CHECK(reported("agreement_of_ugovor    ... ok"));
+        // A store one byte past the span: the interpreter traps at the instruction, and a
+        // native run shows the byte in the storage after the span.
+        CHECK(reported("agreement_of_preko     ... FAILED"));
+        if (mode.size() > 1 && mode[1] == "--interpret") {
+            CHECK(reported("asm accesses memory outside the span its address came from"));
+        } else {
+            CHECK(reported("agreement of 'preko' with 'preko_portable' failed on sample 0 with "
+                           "dst.count = 16: dst["));
+        }
+        // The wrong lane of an inout array of vectors.
+        CHECK(reported("agreement_of_lanac     ... FAILED"));
+        CHECK(reported("agreement of 'lanac' with 'lanac_portable' failed on sample 0: "
+                       "vrhovi[2][4] is 67, but the reference gives "));
+        CHECK(reported("agreement_of_logika    ... skipped"));
+        CHECK(reported("the generated test cannot evaluate 'requires forall"));
+        CHECK(reported("@reference(logika_portable, where: ...)"));
+        CHECK(reported("agreement_of_pokazivac ... skipped"));
+        CHECK(reported("has type '*mutu8', which the sampler does not generate"));
+        CHECK(reported("agreement_of_nigde     ... skipped"));
+        CHECK(reported("the bounds on 'n' of 'nigde' leave it no value"));
+        // Every sample asked for more than a sampled span holds: nothing was compared.
+        CHECK(reported("agreement_of_retko     ... FAILED"));
+        CHECK(reported("agreement of 'retko': no sampled input met its conditions"));
+    }
+}
+
+TEST_CASE("@reference takes its test inputs after the function", "[asm-reference][diagnostics]") {
+    CHECK(errors(paired(portable, "@reference(kafana_portable, where: a < 67 && b > 0)")).empty());
+    CHECK(
+        has_error(errors(paired(portable, "@reference(kafana_portable, kada: a < 67)")), "E0868"));
+    CHECK(has_error(errors(paired(portable, "@reference(where: a < 67)")), "E0868"));
+    CHECK(has_error(
+        errors(paired(portable, "@reference(kafana_portable, where: a < 67, where: b > 0)")),
+        "E0868"));
 }

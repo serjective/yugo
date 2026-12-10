@@ -33,7 +33,10 @@ void Collector::check_references() {
         };
         auto arguments = c_.ast.children(attribute);
         std::string spelling;
-        if (arguments.size() == 1 && !node(arguments[0]).name) {
+        // An optional `where:` states the inputs the generated agreement test may use. It is
+        // compiled as part of that test, so only its place is checked here.
+        bool conditioned = arguments.size() == 2 && name(node(arguments[1]).name) == "where";
+        if ((arguments.size() == 1 || conditioned) && !node(arguments[0]).name) {
             const auto written = node(node(arguments[0]).operand());
             if (written.kind == NodeKind::Name) {
                 spelling = name(written.name);
@@ -43,7 +46,8 @@ void Collector::check_references() {
             }
         }
         if (spelling.empty()) {
-            fail("@reference names one function: @reference(portable_function)");
+            fail("@reference names one function, then at most the inputs its agreement test "
+                 "may use: @reference(portable_function, where: condition)");
             continue;
         }
         auto target = named_function(spelling, attribute);

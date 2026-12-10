@@ -3086,9 +3086,12 @@ class Parser {
                !declaration_follows()) {
             try {
                 Node argument{NodeKind::Argument, current().span};
-                if (at(TokenKind::Identifier) && current(1).kind == TokenKind::Colon) {
+                // `where:` labels the test condition of `@reference`.
+                if ((at(TokenKind::Identifier) || at(TokenKind::Where)) &&
+                    current(1).kind == TokenKind::Colon) {
                     auto label = take();
-                    argument.name = label.atom;
+                    argument.name =
+                        label.kind == TokenKind::Where ? atoms_.intern("where") : label.atom;
                     argument.name_offset = label.span.begin;
                     take();
                 }
