@@ -1632,12 +1632,13 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
         break;
     }
     case NodeKind::ArrayRepeat: {
-        auto count = resolve_size(syntax.extent());
         auto vector = vector_lanes(expected) ? expected : sem::TypeId{};
         auto target = vector ? vector_lanes(vector) : expected;
         auto wanted = target && sem_.types[target].kind == sem::TypeKind::Array
                           ? sem_.types.array(target).element
                           : sem::TypeId{};
+        auto count = wanted && inferred_repeats_.contains(id.value) ? sem_.types.array(target).count
+                                                                    : resolve_size(syntax.extent());
         auto value = syntax.repeat_value();
         auto element = expression(value, wanted);
         if (!element) {

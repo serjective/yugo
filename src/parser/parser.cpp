@@ -701,9 +701,14 @@ class Parser {
         } else if (accept(TokenKind::LBracket)) {
             node.name = atoms_.intern("Array");
             node.children = ast_.list({type()});
-            if (accept(TokenKind::Semicolon)) {
+            if (at(TokenKind::Semicolon)) {
+                auto separator = take();
                 node.name = atoms_.intern("FixedArray");
-                node.set_extent(expression(2));
+                if (at(TokenKind::RBracket)) {
+                    node.set_extent(ast_.add(Node{NodeKind::InferredArgument, separator.span}));
+                } else {
+                    node.set_extent(expression(2));
+                }
             }
             node.span = joined(start.span, expect(TokenKind::RBracket).span);
         } else if (accept(TokenKind::LParen)) {

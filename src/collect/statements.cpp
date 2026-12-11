@@ -422,7 +422,7 @@ bool Collector::check_statement(NodeId id) {
             builder_declaration(id);
             break;
         }
-        auto expected = syntax.annotation() ? resolve_type(syntax.annotation()) : sem::TypeId{};
+        auto expected = resolve_binding_type(syntax);
         auto outer_initializer = annotated_initializer_;
         annotated_initializer_ = syntax.annotation() ? syntax.initializer() : NodeId{};
         auto actual = expression(syntax.initializer(), expected);

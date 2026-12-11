@@ -256,6 +256,9 @@ class Collector {
     };
     std::unordered_map<std::string, Alias> aliases_;
     NodeId annotated_initializer_;
+    // These repeat literals supply their binding's extent. Their expected type already
+    // carries the checked count, including any generic substitutions.
+    std::unordered_set<uint32_t> inferred_repeats_;
     std::unordered_map<uint32_t, std::vector<NodeId>> synthesized_members_;
     // Magnitudes of synthesized Integer nodes, which have no source text (magnitude()).
     std::unordered_map<uint32_t, uint64_t> synthesized_literals_;
@@ -350,8 +353,9 @@ class Collector {
     static bool reserved_type_name(std::string_view spelling);
     uint64_t magnitude(NodeId id, bool& valid);
     sem::TypeId integer_literal(NodeId id, sem::TypeId expected, bool negative = false);
-    sem::TypeId resolve_type(NodeId id, bool expand_optional = true);
-    sem::TypeId resolve_type_impl(NodeId id, bool expand_optional);
+    sem::TypeId resolve_binding_type(const Node& binding);
+    sem::TypeId resolve_type(NodeId id, NodeId initializer = {}, bool expand_optional = true);
+    sem::TypeId resolve_type_impl(NodeId id, NodeId initializer, bool expand_optional);
     sem::TypeId resolve_dynamic_type(NodeId id);
     void check_dynamic_type(sem::TypeId type, NodeId where);
     bool dynamic_requirement_invalid(sem::FunctionId requirement, sem::TypeId type);

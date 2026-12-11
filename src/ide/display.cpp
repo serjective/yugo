@@ -168,8 +168,24 @@ std::string Snapshot::declaration_text(NodeId id) const {
         return range(modifier_start(text, node.span.begin), end);
     }
     case NodeKind::Global: {
+        auto begin = modifier_start(text, node.span.begin);
         auto end = node.annotation() ? extent(node.annotation()).end : whole.end;
-        return range(modifier_start(text, node.span.begin), end);
+        // The signature omits the initializer, so make its inferred length explicit.
+        auto annotation = node.annotation();
+        while (annotation && (c.ast[annotation].marks & Grouped)) {
+            annotation = c.ast[annotation].grouped_type();
+        }
+        auto size = annotation ? c.ast[annotation].extent() : NodeId{};
+        if (size && c.ast[size].kind == NodeKind::InferredArgument) {
+            auto type = type_of({SymbolKind::Global, id});
+            if (type && c.semantics.types[type].kind == sem::TypeKind::Array) {
+                auto offset = c.ast[size].span.end;
+                return range(begin, offset) + " " +
+                       std::to_string(c.semantics.types.array(type).count.value) +
+                       range(offset, end);
+            }
+        }
+        return range(begin, end);
     }
     case NodeKind::Constant: {
         auto end = node.initializer() ? extent(node.initializer()).end : whole.end;

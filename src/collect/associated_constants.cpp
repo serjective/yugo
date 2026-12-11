@@ -171,7 +171,7 @@ sem::TypeId Collector::check_constant_member(NodeId id) {
         }
     }
     const auto errors = c_.diagnostics.error_count();
-    member.type = syntax.annotation() ? resolve_type(syntax.annotation()) : sem::TypeId{};
+    member.type = resolve_binding_type(syntax);
     if (syntax.initializer()) {
         const auto actual = expression(syntax.initializer(), member.type);
         mismatch(id, member.type, actual);

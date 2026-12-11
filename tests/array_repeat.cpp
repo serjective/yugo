@@ -51,6 +51,82 @@ void izmir_execute(Compilation& balkan_compilation, std::string_view balkan_outp
 }
 }
 
+TEST_CASE("a fixed array binding infers the outer length and keeps its element type",
+          "[array-inference][frontend][native]") {
+    for (auto balkan_profile : {Profile::Debug, Profile::Release}) {
+        CompileOptions balkan_options;
+        balkan_options.profile = balkan_profile;
+        auto sarajevo = sarajevo_compile(R"(
+let sarajevo_rows: [[u8; 9];] = [
+    [255, 254, 253, 238, 14, 3, 2, 1, 0],
+    [255, 254, 252, 218, 35, 3, 2, 1, 0],
+    [255, 254, 250, 208, 59, 4, 2, 1, 0],
+    [255, 254, 246, 194, 71, 10, 2, 1, 0],
+    [255, 252, 236, 183, 82, 8, 2, 1, 0],
+    [255, 252, 235, 180, 90, 17, 2, 1, 0],
+    [255, 248, 224, 171, 97, 30, 4, 1, 0],
+    [255, 254, 236, 173, 95, 37, 7, 1, 0],
+]
+const edirne: [u8;] = [60, 7]
+struct Bursa { const kapi: [u8;] = [67] }
+static let skopje: [u8;] = [255; 2]
+func izmir(_ ankara: [[u8; 9]; 8]) -> Int {
+    return Int(ankara[6][4]) - Int(ankara[6][5])
+}
+func kotor<const N: Int>() -> [u8; N] {
+    const mostar: [u8;] = [67; N]
+    return mostar
+}
+func main() -> Int {
+    const plovdiv: [u8;] = [edirne[0], edirne[1]]
+    var ankara: [u8;] = [plovdiv[0], skopje[1]]
+    ankara[1] = plovdiv[1]
+    let ohrid: [u8;] = []
+    let sofia: [u8; 0] = ohrid
+    drop(sofia)
+    assert(ankara[0] + ankara[1] == Bursa.kapi[0])
+    assert(kotor<3>()[2] == 67)
+    return izmir(sarajevo_rows)
+}
+)",
+                                         balkan_options);
+        izmir_execute(*sarajevo);
+    }
+}
+
+TEST_CASE("inferred fixed array lengths diagnose unsupported contexts and invalid elements",
+          "[array-inference][diagnostics]") {
+    struct BalkanCase {
+        const char* balkan_source;
+        const char* balkan_code;
+        const char* balkan_span;
+    };
+    for (auto sarajevo : {
+             BalkanCase{"func main() { let izmir: [u8;] }", "E0215", ";"},
+             BalkanCase{"static var izmir: [u8;] = zeroed", "E0215", ";"},
+             BalkanCase{"@extern(\"C\") let izmir: [u8;]", "E0215", ";"},
+             BalkanCase{"func edirne(_ izmir: [u8;]) {}", "E0215", ";"},
+             BalkanCase{"typealias Bursa = [u8;]", "E0215", ";"},
+             BalkanCase{"let izmir: [[u8;]; 1] = [[67]]", "E0215", ";"},
+             BalkanCase{"let izmir: [[u8; 2];] = [[67, 7], [60]]", "E0203", "[60]"},
+             BalkanCase{"const izmir: [u8;] = [256]", "E0204", "256"},
+             BalkanCase{"func main() { let izmir: [u8;] = [67; -1] }", "E0215", "-1"},
+             BalkanCase{"func main() { let edirne = [67]; let izmir: [Int;] = edirne }", "E0215",
+                        ";"},
+             BalkanCase{"const _: Int = 2\nlet izmir: [u8; _] = [67]", "E0203", "[67]"},
+         }) {
+        auto izmir = sarajevo_compile(sarajevo.balkan_source);
+        INFO(izmir->diagnostics.render_text(izmir->sources));
+        REQUIRE_FALSE(izmir->ok());
+        REQUIRE(izmir->diagnostics.error_count() == 1);
+        const auto& ankara = izmir->diagnostics.all().front();
+        CHECK(ankara.code == sarajevo.balkan_code);
+        CHECK(izmir->sources.text(ankara.span) == sarajevo.balkan_span);
+        CHECK(izmir->diagnostics.render_json(izmir->sources).find(sarajevo.balkan_code) !=
+              std::string::npos);
+    }
+}
+
 TEST_CASE("fixed array repetition evaluates once and supports symbolic sizes",
           "[array-repeat][frontend][generics][native]") {
     for (auto balkan_profile : {Profile::Debug, Profile::Release}) {

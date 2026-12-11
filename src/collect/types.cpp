@@ -71,8 +71,14 @@ sem::TypeId Collector::integer_literal(NodeId id, sem::TypeId expected, bool neg
     info(id).constant = true;
     return info(id).type = type;
 }
-sem::TypeId Collector::resolve_type(NodeId id, bool expand_optional) {
-    auto type = resolve_type_impl(id, expand_optional);
+sem::TypeId Collector::resolve_binding_type(const Node& binding) {
+    if (!binding.annotation()) {
+        return {};
+    }
+    return resolve_type(binding.annotation(), binding.initializer());
+}
+sem::TypeId Collector::resolve_type(NodeId id, NodeId initializer, bool expand_optional) {
+    auto type = resolve_type_impl(id, initializer, expand_optional);
     if (type && !sem_.types[type].origin.file) {
         sem_.types[type].origin = node(id).span;
     }
@@ -85,7 +91,7 @@ sem::TypeId Collector::resolve_type(NodeId id, bool expand_optional) {
     }
     return result;
 }
-sem::TypeId Collector::resolve_type_impl(NodeId id, bool expand_optional) {
+sem::TypeId Collector::resolve_type_impl(NodeId id, NodeId initializer, bool expand_optional) {
     if (!id) {
         return builtin(mir::Builtin::Void);
     }
@@ -131,7 +137,7 @@ sem::TypeId Collector::resolve_type_impl(NodeId id, bool expand_optional) {
         return {};
     }
     if ((syntax.marks & Optional) && expand_optional) {
-        auto base = resolve_type(id, false);
+        auto base = resolve_type(id, {}, false);
         if ((base == builtin(mir::Builtin::Void) || base == builtin(mir::Builtin::Never))) {
             error(id, "E0203", "Optional requires a storable type; use the empty tuple '()'");
             return {};
@@ -312,7 +318,7 @@ sem::TypeId Collector::resolve_type_impl(NodeId id, bool expand_optional) {
         error(id, "E0260", "unsafe in a type annotation requires a function pointer type");
     }
     if (syntax.marks & Grouped) {
-        return resolve_type(syntax.grouped_type());
+        return resolve_type(syntax.grouped_type(), initializer);
     }
     if (name(syntax.name) == "FixedArray") {
         auto arguments = c_.ast.children(id);
@@ -330,7 +336,33 @@ sem::TypeId Collector::resolve_type_impl(NodeId id, bool expand_optional) {
             error(id, "E0217",
                   "scoped arrays require view descriptors or Copyable metadata, without guards");
         }
-        return element ? sem_.types.array(element, resolve_size(syntax.extent())) : sem::TypeId{};
+        if (!element) {
+            return {};
+        }
+        if (node(syntax.extent()).kind != NodeKind::InferredArgument) {
+            return sem_.types.array(element, resolve_size(syntax.extent()));
+        }
+        if (initializer && node(initializer).kind == NodeKind::Array) {
+            return sem_.types.array(element, c_.ast.children(initializer).size());
+        }
+        if (initializer && node(initializer).kind == NodeKind::ArrayRepeat) {
+            auto count = resolve_size(node(initializer).extent());
+            inferred_repeats_.insert(initializer.value);
+            return sem_.types.array(element, count);
+        }
+        Diagnostic diagnostic{Severity::Error,
+                              "E0215",
+                              "cannot infer this array length",
+                              node(syntax.extent()).span,
+                              {},
+                              {"write a length after ';' or use '[T;]' as the outer type of a "
+                               "binding initialized with an array literal"},
+                              {}};
+        if (initializer) {
+            diagnostic.labels.push_back({node(initializer).span, "expected an array literal here"});
+        }
+        c_.diagnostics.emit(std::move(diagnostic));
+        return {};
     }
     return resolve_named_type(name(syntax.name), c_.ast.children(id), id);
 }

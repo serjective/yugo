@@ -1330,6 +1330,7 @@ extension Kutija: core.Equatable <span class="kw">where</span> T: core.Equatable
 <section id="arrays" class="level2">
 <h2>Arrays, spans, and subscripts<a class="anchor" href="#arrays" aria-label="Link to Arrays, spans, and subscripts">#</a></h2>
 <p>Fixed-size arrays have type <code>[T; count]</code>, where <code>count</code> is known at compile time. All built-in array and span indexing is bounds-checked in both debug and release builds.</p>
+<p>On a <code>let</code>, <code>var</code>, or <code>const</code> binding, write <code>[T;]</code> to infer the outer length from a list or repeat literal. An empty list gives length zero. For example, <code>let izmir: [[u8; 2];] = [[60, 7], [67, 0]]</code> has type <code>[[u8; 2]; 2]</code>. Each row must contain two bytes.</p>
 <pre tabindex="0" class="yugo"><code><span class="kw">let</span> sarajevo = [<span class="num">60</span>, <span class="num">7</span>]
 <span class="kw">let</span> izmir: [u8; <span class="num">4</span>] = [<span class="num">0</span>; <span class="num">4</span>]
 <span class="kw">let</span> mostar = sarajevo[<span class="num">0</span>] + sarajevo[<span class="num">1</span>]</code></pre>

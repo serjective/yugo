@@ -40,6 +40,7 @@ public protocol Prodavac {
 func pomoc() -> Int { return 1 }
 package func cijena(_ roba: borrowing Roba) -> Int { return 60 }
 public let radno_vrijeme: Int = 7
+public let izmir: [[u8; 2];] = [[60, 7], [67, 0]]
 private func sakriveno() -> Int { return 0 }
 func main() -> Int { return carsija.kafa() + pomoc() + sakriveno() + 6 }
 )";
@@ -66,6 +67,7 @@ TEST_CASE("the interface lists exported declarations without bodies", "[interfac
         text.out,
         "public protocol Prodavac {\n    /// Sells one item.\n    func prodaj() -> Int\n}"));
     CHECK(contains(text.out, "public let radno_vrijeme: Int\n"));
+    CHECK(contains(text.out, "public let izmir: [[u8; 2]; 2]\n"));
     for (auto hidden : {"tajna", "skriveno", "zajedno", "pomoc", "cijena", "sakriveno", "main",
                         "return", "= 7"}) {
         CAPTURE(hidden);
@@ -104,7 +106,7 @@ TEST_CASE("the JSON interface is structured for tools", "[interface][driver]") {
     CHECK(document->find("access")->string() == "package");
     CHECK_FALSE(document->find("truncated")->boolean());
     const auto& declarations = document->find("declarations")->items();
-    REQUIRE(declarations.size() == 5);
+    REQUIRE(declarations.size() == 6);
     const auto& stall = declarations[0];
     CHECK(stall.find("kind")->string() == "struct");
     CHECK(stall.find("name")->string() == "Tezga");
@@ -125,6 +127,7 @@ TEST_CASE("the JSON interface is structured for tools", "[interface][driver]") {
     CHECK(declarations[3].find("access")->string() == "package");
     CHECK(declarations[3].find("kind")->string() == "function");
     CHECK(declarations[4].find("kind")->string() == "global");
+    CHECK(declarations[5].find("signature")->string() == "public let izmir: [[u8; 2]; 2]");
     project_test::write(root / "pokvareno.yugo", "public func pazar() -> Int { return nema }\n");
     auto broken = drive({"--emit-interface", (root / "pokvareno.yugo").string()});
     CHECK(broken.exit == 1);

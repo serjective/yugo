@@ -82,7 +82,7 @@ meta::ConstantId Collector::evaluate_declaration(meta::Declaration& declaration,
     declaration.status = Status::Evaluating;
     try {
         auto syntax = node(declaration.syntax);
-        auto expected = syntax.annotation() ? resolve_type(syntax.annotation()) : sem::TypeId{};
+        auto expected = resolve_binding_type(syntax);
         declaration.value = evaluate_constant(syntax.initializer(), expected);
         declaration.status = declaration.value ? Status::Complete : Status::Failed;
         if (declaration.value) {
@@ -260,7 +260,7 @@ void Collector::constant_binding_declaration(NodeId id) {
         error(id, "E0202", "constant conflicts with a binding or generic parameter");
         return;
     }
-    auto expected = syntax.annotation() ? resolve_type(syntax.annotation()) : sem::TypeId{};
+    auto expected = resolve_binding_type(syntax);
     if (!generic_context_.empty() && expansion_substitutions_.empty()) {
         ++constant_context_;
         auto type = expression(syntax.initializer(), expected);

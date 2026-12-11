@@ -85,7 +85,7 @@ void Collector::declare_globals() {
         if (syntax.modifiers & ~(AccessModifiers | Static)) {
             error(id, "E0290", "this modifier is not valid on a top-level variable");
         }
-        auto type = resolve_type(syntax.annotation());
+        auto type = resolve_binding_type(syntax);
         if (type == builtin(mir::Builtin::Void) || type == builtin(mir::Builtin::Never)) {
             error(id, "E0290", "a global variable cannot have type Void or Never");
         } else if (type && sem_.types.scoped(type)) {
@@ -174,7 +174,7 @@ void Collector::declare_globals() {
                  {}});
         }
         if (storage.external) {
-            if (syntax.initializer() || !cfg::c_compatible(sem_.types, type)) {
+            if (syntax.initializer() || (type && !cfg::c_compatible(sem_.types, type))) {
                 error(id, "E0805",
                       "an external C global requires C-compatible storage and no initializer");
             }

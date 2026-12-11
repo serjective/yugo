@@ -75,10 +75,16 @@ bool Collector::constant_depends(NodeId id, unsigned depth) {
             child(element);
         }
         break;
-    case NodeKind::ArrayRepeat:
+    case NodeKind::ArrayRepeat: {
         child(syntax.repeat_value());
         child(syntax.extent());
+        // A direct size parameter is resolved as a size without typing its syntax
+        // as a value expression. The array type still carries that dependency.
+        auto type = constant_information(id).type;
+        dependent |= type && sem_.types[type].kind == sem::TypeKind::Array &&
+                     sem_.types.array(type).count.parameter;
         break;
+    }
     case NodeKind::Nil:
     case NodeKind::Member:
         if (information.resolution == sem::Resolution::Variant) {
