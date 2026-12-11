@@ -1,8 +1,8 @@
 # Example programs
 
-Each subfolder is a standalone Yugo project with its own manifest, documentation,
-and Yugo tests (kotor_kernel, a bare-metal image, is tested by the compiler's `[baremetal]`
-suite instead). With `yugoc` on your PATH, enter a project and use:
+Most examples are standalone Yugo projects with a manifest and Yugo tests. The compiler's
+`[baremetal]` suite tests kotor_kernel. Ottoman Saturn uses its own Metal launcher.
+For manifest-based projects, enter the project directory with `yugoc` on your PATH and run
 
 ```sh
 yugoc check
@@ -13,6 +13,7 @@ yugoc run --release
 | Program | Description |
 | --- | --- |
 | [ray_tracer](ray_tracer/README.md) | Deterministic CPU path tracer with diffuse, metal, and glass spheres, SIMD math, parallel rendering, and PPM output. |
+| [Ottoman Saturn](ottoman_saturn/README.md) | Interactive ringed planet with a GPU-generated cloud atlas, Yugo vertex and fragment shaders, and a Metal viewer for Apple Silicon Macs. |
 | [json_tool](json_tool/README.md) | Reusable JSON library and CLI validator/formatter with borrowed views, exact number tokens, ordered duplicate members, and bounded parsing and output. |
 | [vardar8](vardar8/README.md) | An 8-bit CPU with handwritten Lean and HOL4 proofs of its instructions and bounded runner (`yugoc proof check`). The older DSL example is preserved in [vardar8_legacy](vardar8_legacy/README.md). |
 | [danube_header](danube_header/README.md) | A bounded binary header decoder with Lean and HOL4 proofs of truncation, field validation and big-endian length decoding. |
