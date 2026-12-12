@@ -2625,14 +2625,14 @@ class Emitter {
         builder_.CreateRet(total);
         return function;
     }
-    llvm::Value* owner_operation(const mir::Instruction& in, mir::TypeId result_type) {
+    void owner_operation(const mir::Instruction& in, mir::TypeId result_type) {
         using mir::Op;
         auto family = source_.types.enumeration(result_type).family;
         uint32_t success_tag = family == mir::EnumFamily::Optional ? 1 : 0;
         auto payload_type = source_.types.enumeration(result_type).variants[success_tag].payload;
         auto owner_type = source_.types.record(payload_type).fields[0].type;
         llvm::Value* handle = nullptr;
-        llvm::Value* incoming = nullptr;
+        llvm::Value* witness = nullptr;
         if (in.op == Op::AllocatorCreate) {
             std::vector<llvm::Value*> arguments;
             for (auto operand : in.operands) {
@@ -2659,31 +2659,28 @@ class Emitter {
                 {function, locals_[in.operands[1].value], builder_.getInt64(input_layout.size),
                  builder_.getInt64(input_layout.alignment), builder_.getInt64(output_layout.size),
                  builder_.getInt64(output_layout.alignment), thread_invoker(callable), destroy});
-            incoming = value(in.operands[1]);
         } else if (in.op == Op::OwnerAllocate) {
             auto owner = source_.types.owner(owner_type);
             auto allocator = builder_.CreateLoad(builder_.getPtrTy(), value(in.operands[1]));
             handle = owner_allocate(owner.kind, owner.element, allocator);
-            incoming = value(in.operands[0]);
         } else {
-            incoming = value(in.operands[0]);
+            auto incoming = value(in.operands[0]);
             if (in.op == Op::OwnerUpgrade) {
                 auto input_type = function_->locals[in.operands[0].value].type;
                 incoming =
                     builder_.CreateLoad(type(source_.types.pointer(input_type).element), incoming);
             }
-            auto input_handle = source_.types.dynamic_payload(owner_type)
-                                    ? builder_.CreateExtractValue(incoming, 0)
-                                    : incoming;
+            auto input_handle = incoming;
+            if (source_.types.dynamic_payload(owner_type)) {
+                input_handle = builder_.CreateExtractValue(incoming, 0);
+                witness = builder_.CreateExtractValue(incoming, 1);
+            }
             if (in.op == Op::OwnerShare) {
                 // Unique and Shared have identical headers with both counts initially 1.
                 handle = input_handle;
             } else if (in.op == Op::OwnerUpgrade) {
                 handle = runtime("_yugo_rt_weak_upgrade", builder_.getPtrTy(), {input_handle});
             } else {
-                auto witness = source_.types.dynamic_payload(owner_type)
-                                   ? builder_.CreateExtractValue(incoming, 1)
-                                   : nullptr;
                 handle = runtime("_yugo_rt_shared_take_unique", builder_.getPtrTy(),
                                  {input_handle, owner_descriptor(owner_type, witness)});
             }
@@ -2693,7 +2690,11 @@ class Emitter {
         auto failure = llvm::BasicBlock::Create(context_, "owner.failure", function);
         auto end = llvm::BasicBlock::Create(context_, "owner.end", function);
         auto destination = locals_[in.result.value];
-        builder_.CreateStore(llvm::Constant::getNullValue(type(result_type)), destination);
+        // Like Variant, write large results in place. Only the active payload is live.
+        // Loading the whole input or result lets LLVM scalarize even a many-KiB array.
+        if (!large(result_type)) {
+            builder_.CreateStore(llvm::Constant::getNullValue(type(result_type)), destination);
+        }
         auto payload = payload_address(result_type, destination);
         if (in.op == Op::OwnerShare) {
             builder_.CreateBr(success);
@@ -2704,23 +2705,22 @@ class Emitter {
         if (in.op == Op::OwnerAllocate) {
             auto owner = source_.types.owner(owner_type);
             bool counted = cfg::shared_family(owner.kind) || owner.kind == mir::OwnerKind::Unique;
-            builder_.CreateStore(incoming, counted ? owner_payload(owner.element, handle)
-                                                   : payload_data(owner.kind, handle));
+            auto data =
+                counted ? owner_payload(owner.element, handle) : payload_data(owner.kind, handle);
+            store_local(data, in.operands[0], owner.element);
         }
-        auto owned = source_.types.dynamic_payload(owner_type)
-                         ? dynamic_pair(handle, builder_.CreateExtractValue(incoming, 1))
-                         : handle;
+        auto owned = witness ? dynamic_pair(handle, witness) : handle;
         store_case(result_type, destination, success_tag);
         builder_.CreateStore(owned, payload);
         builder_.CreateBr(end);
         builder_.SetInsertPoint(failure);
         store_case(result_type, destination, 1 - success_tag);
         if (family == mir::EnumFamily::Result) {
-            builder_.CreateStore(incoming, payload);
+            auto input = in.operands[in.op == Op::ThreadSpawn ? 1 : 0];
+            store_local(payload, input, function_->locals[input.value].type);
         }
         builder_.CreateBr(end);
         builder_.SetInsertPoint(end);
-        return builder_.CreateLoad(type(result_type), destination);
     }
     mir::TypeId storage_element(const mir::Instruction& in) {
         auto storage_type =
@@ -5087,7 +5087,9 @@ class Emitter {
             break;
         case mir::Op::ArrayRepeat: {
             auto array = source_.types.array(result_type);
-            auto seed = value(in.operands[0]);
+            auto operand = in.operands[0];
+            auto seed =
+                large(array.element) && !ssa_locals_[operand.value] ? nullptr : value(operand);
             auto destination = locals_[in.result.value];
             auto entry = builder_.GetInsertBlock();
             auto function = entry->getParent();
@@ -5103,7 +5105,11 @@ class Emitter {
             builder_.SetInsertPoint(body);
             auto address = builder_.CreateInBoundsGEP(type(result_type), destination,
                                                       {builder_.getInt64(0), index});
-            builder_.CreateStore(seed, address);
+            if (seed) {
+                builder_.CreateStore(seed, address);
+            } else {
+                copy_value(address, locals_[operand.value], array.element);
+            }
             if (source_.types.needs_drop(array.element)) {
                 builder_.CreateCall(lifetime_function(array.element, true), {address});
             }
@@ -5496,7 +5502,8 @@ class Emitter {
         case mir::Op::OwnerUpgrade:
         case mir::Op::OwnerShare:
         case mir::Op::OwnerTakeUnique:
-            result = owner_operation(in, result_type);
+            owner_operation(in, result_type);
+            stored = true;
             break;
         case mir::Op::ThreadJoin:
             runtime("_yugo_rt_thread_join", builder_.getVoidTy(),

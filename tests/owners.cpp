@@ -1,4 +1,4 @@
-#include "collection_support.h"
+#include "concurrency_support.h"
 #include "hosted_compile.h"
 #include "yugo/backend.h"
 #include "yugo/frontend.h"
@@ -9,12 +9,7 @@ using namespace yugo;
 static std::unique_ptr<Compilation> owners(std::string source, bool checking = true) {
     CompileOptions options;
     options.borrow_check = checking;
-    options.load_module = [](std::string_view name) -> ModuleLoadResult {
-        if (name != "core" && name != "sync" && name != "text") {
-            return {{}, "unexpected test module"};
-        }
-        return collection_test::library(name);
-    };
+    options.load_module = collection_test::library;
     return compile_for_host({{"owners.yugo", std::move(source)}}, options);
 }
 // The same program on the thread-safe family: `sync.Shared`, `sync.Weak` and the sync
@@ -352,6 +347,45 @@ func main() -> Int {
     }
 }
 #endif
+
+TEST_CASE("repeated large values survive failed and successful owner allocation",
+          "[owners][array-repeat][large-storage][native]") {
+    const std::string sarajevo_source = R"(
+import core
+struct Izmir { let broj: Int; deinit { print(self.broj) } }
+struct Vardar { var red: [u8; 2048]; let most: Shared<Izmir> }
+func main() -> Int {
+    let skopje = Vardar(red: [u8(60); 2048], most: core.shared(Izmir(broj: 7)))
+    var nis = [skopje; 2]
+    drop(skopje)
+    nis[1].red[2047] = 67
+    let ohrid = core.arena(capacity: 64)
+    let bursa = core.arena_allocator(ohrid)
+    guard case .err(let edirne) = core.try_unique(consume nis, allocator: bursa) else { return 1 }
+    let kotor = core.unique(consume edirne)
+    assert(kotor.pointee[0].red[2047] == 60)
+    assert(kotor.pointee[1].red[2047] == 67)
+    return Int(kotor.pointee[1].red[0]) + kotor.pointee[0].most.pointee.broj
+}
+)";
+    concurrency_test::execute(sarajevo_source, {.output = "7\n"});
+#ifdef YUGO_HAS_LLVM
+    auto belgrade = collection_test::compile_source(sarajevo_source);
+    REQUIRE(belgrade->ok());
+    for (unsigned ankara_level : {0u, 2u}) {
+        CAPTURE(ankara_level);
+        auto sofia_ir = concurrency_test::llvm_ir(*belgrade, ankara_level);
+        // The repeat seed, owner input and Result storage must all stay in memory.
+        for (auto plovdiv_op : {"load ", "store "}) {
+            for (auto varna_type : {"%Main.Vardar", "[2 x %Main.Vardar]", "{ i32, [514 x i64] }"}) {
+                CAPTURE(plovdiv_op, varna_type);
+                CHECK(sofia_ir.find(std::string(plovdiv_op) + varna_type) == std::string::npos);
+            }
+        }
+        CHECK(sofia_ir.find("@llvm.memcpy") != std::string::npos);
+    }
+#endif
+}
 
 TEST_CASE("owner payloads sit at the fixed block offset for every alignment", "[owners][native]") {
     collection_test::execute(R"(
