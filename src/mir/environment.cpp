@@ -1,3 +1,4 @@
+#include "yugo/cfg/raw.h"
 #include "yugo/mir.h"
 #include <algorithm>
 #include <array>
@@ -16,10 +17,10 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::MetalSimdSum) == 202,
+static_assert(static_cast<unsigned>(RawOp::GpuWaitProfiled) == 203,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
-    if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {
+    if (cfg::raw_gpu_host(op)) {
         return RuntimeFeature::Gpu;
     }
     switch (op) {

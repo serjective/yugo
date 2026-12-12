@@ -694,6 +694,26 @@ public func wait(_ pending: Pending) -> Result<(), Error> {
     if code == 0 { return .ok(()) }
     return .err(error(code))
 }
+
+// GPU execution of one submission, in seconds on Metal's monotonic host clock.
+// These are not wall-clock timestamps. Subtract endpoints from the same clock.
+public struct SubmissionTiming {
+    public let start_seconds: f64
+    public let end_seconds: f64
+    public func elapsed_seconds() -> f64 { return self.end_seconds - self.start_seconds }
+}
+
+// Consumes the submission and reports errors and traps just like wait. A
+// successful wait has no timing in the simulator or without device timestamps.
+public func wait_profiled(_ pending: Pending) -> Result<Optional<SubmissionTiming>, Error> {
+    unsafe {
+        let (code, start, end) = builtin.raw_gpu_wait_profiled(builtin.gpu_pending_handle(pending))
+        if code != 0 { return .err(error(code)) }
+        if start == 0 { return .ok(.none) }
+        return .ok(.some(SubmissionTiming(start_seconds: start, end_seconds: end)))
+    }
+}
+
 public func is_finished(_ pending: borrowing Pending) -> Bool {
     unsafe { return builtin.raw_gpu_finished(builtin.gpu_pending_handle(pending)) }
 }

@@ -1,0 +1,83 @@
+import core
+import gpu
+
+@kernel
+func nis(_ t: gpu.ThreadInfo, _ x: ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    y.write(i, x[Int(i.value)] + 1.0)
+}
+
+func edirne(
+    _ batch: inout gpu.Batch,
+    _ x: ReadSpan<f32>,
+    _ y: WriteSpan<f32>,
+    _ n: Int,
+    _ width: Int
+) {
+    batch.run(nis, grid: (n, 1, 1), group: (width, 1, 1), (x, consume y))
+}
+
+func vardar() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let queue = device.queue()?
+    var xs = device.buffer<f32>(count: 67)?
+    var ys = device.buffer<f32>(count: 67)?
+
+    let empty = device.submit { [] batch in }
+    let empty_time = gpu.wait_profiled(consume empty)?
+    assert(core.is_none(empty_time))
+    let zero = device.submit { [x = borrow xs, y = inout ys] batch in
+        edirne(&batch, x.pointee.read(), y.pointee.write(), 0, 16)
+    }
+    let zero_time = gpu.wait_profiled(consume zero)?
+    assert(core.is_none(zero_time))
+
+    // A failed batch discards even the valid work recorded before the error.
+    let invalid = device.submit { [x = borrow xs, y = inout ys] batch in
+        edirne(&batch, x.pointee.read(), y.pointee.write(), 67, 16)
+        edirne(&batch, x.pointee.read(), y.pointee.write(), 67, 0)
+    }
+    switch gpu.wait_profiled(consume invalid) {
+        case .err(let e):
+            assert(e == gpu.Error.invalid_grid)
+        case .ok(_):
+            return .ok(1)
+    }
+    assert(ys.read()[66] == 0.0)
+
+    let first = device.submit { [x = inout xs, y = inout ys] batch in
+        edirne(&batch, x.pointee.read(), y.pointee.write(), 67, 16)
+        edirne(&batch, y.pointee.read(), x.pointee.write(), 67, 16)
+    }
+    let a = gpu.wait_profiled(consume first)?
+    assert(xs.read()[66] == 2.0)
+    let second = queue.submit { [x = borrow xs, y = inout ys] batch in
+        edirne(&batch, x.pointee.read(), y.pointee.write(), 67, 16)
+    }
+    while !gpu.is_finished(second) {
+    }
+    let b = gpu.wait_profiled(consume second)?
+    assert(ys.read()[66] == 3.0)
+
+    // The simulator returns no timing for either submission. Metal supplies both.
+    guard case .some(let earlier) = a else {
+        assert(core.is_none(b))
+        return .ok(0)
+    }
+    guard case .some(let later) = b else {
+        return .ok(1)
+    }
+    assert(earlier.start_seconds > 0.0 && earlier.end_seconds >= earlier.start_seconds)
+    assert(later.start_seconds >= earlier.end_seconds && later.end_seconds >= later.start_seconds)
+    assert(earlier.elapsed_seconds() == earlier.end_seconds - earlier.start_seconds)
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch vardar() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

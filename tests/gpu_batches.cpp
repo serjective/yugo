@@ -1,5 +1,6 @@
 #include "gpu_support.h"
 #include "yugo/mir.h"
+#include <optional>
 
 using namespace yugo;
 using gpu_test::compile_source;
@@ -43,6 +44,10 @@ TEST_CASE("a pending submission keeps its captured buffers borrowed", "[gpu][bat
     };
     std::vector<Case> rejected{
         {"read", std::string(submit) + "    print(ys.read()[0])\n    gpu.wait(consume p)?\n", "ys"},
+        {"read before profiled wait",
+         std::string(submit) +
+             "    print(ys.read()[0])\n    let _ = gpu.wait_profiled(consume p)?\n",
+         "ys"},
         {"write",
          std::string(submit) + "    let w = ys.write()\n    w[0] = 1.0\n    gpu.wait(consume p)?\n",
          "ys"},
@@ -68,6 +73,9 @@ TEST_CASE("a pending submission keeps its captured buffers borrowed", "[gpu][bat
         {"shared read",
          std::string(submit) + "    print(xs.read()[0])\n    gpu.wait(consume p)?\n"},
         {"after wait", std::string(submit) + "    gpu.wait(consume p)?\n    print(ys.read()[0])\n"},
+        {"after profiled wait",
+         std::string(submit) +
+             "    let _ = gpu.wait_profiled(consume p)?\n    print(ys.read()[0])\n"},
         {"after drop", std::string(submit) + "    drop(p)\n    print(ys.read()[0])\n"},
         {"after scope",
          "    if xs.count() > 0 {\n" + std::string(submit) + "    }\n    print(ys.read()[0])\n"},
@@ -294,12 +302,13 @@ TEST_CASE("MIR rejects malformed submission contracts", "[gpu][batch][mir][harde
         REQUIRE(compilation->ok());
         return compilation;
     };
-    auto locate = [](mir::Module& module,
-                     mir::Op op) -> std::pair<mir::Function*, mir::Instruction*> {
+    auto locate =
+        [](mir::Module& module, mir::Op op,
+           std::optional<cfg::RawOp> raw = {}) -> std::pair<mir::Function*, mir::Instruction*> {
         for (auto& fn : module.functions) {
             for (auto& block : fn.blocks) {
                 for (auto& in : block.instructions) {
-                    if (in.op == op) {
+                    if (in.op == op && (!raw || in.raw == *raw)) {
                         return {&fn, &in};
                     }
                 }
@@ -382,20 +391,18 @@ TEST_CASE("MIR rejects malformed submission contracts", "[gpu][batch][mir][harde
         fn->locals[handle->result.value].type = mir::builtin(mir::Builtin::I64);
         rejected(module, "borrowed GpuPending");
     }
+    SECTION("a profiled wait must return both timestamps with its status") {
+        auto compilation = build();
+        auto& module = compilation->module;
+        auto wait = locate(module, mir::Op::Raw, cfg::RawOp::GpuWait).second;
+        wait->raw = cfg::RawOp::GpuWaitProfiled;
+        rejected(module, "raw operation differs");
+    }
     SECTION("an encoded dispatch's arguments match its kernel") {
         auto compilation = build();
         auto& module = compilation->module;
-        for (auto& fn : module.functions) {
-            for (auto& block : fn.blocks) {
-                for (auto& in : block.instructions) {
-                    if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::GpuEncode) {
-                        in.operands.pop_back();
-                        rejected(module, "");
-                        return;
-                    }
-                }
-            }
-        }
-        FAIL("encode not found");
+        auto encode = locate(module, mir::Op::Raw, cfg::RawOp::GpuEncode).second;
+        encode->operands.pop_back();
+        rejected(module, "");
     }
 }

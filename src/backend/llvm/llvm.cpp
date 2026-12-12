@@ -3846,6 +3846,22 @@ class Emitter {
         case GpuWait:
             return runtime("_yugo_gpu_wait", builder_.getInt32Ty(),
                            {builder_.CreateIntToPtr(operand(0), builder_.getPtrTy())});
+        case GpuWaitProfiled: {
+            auto seconds = builder_.getDoubleTy();
+            auto timing_type = llvm::StructType::get(context_, {seconds, seconds});
+            auto timing = entry_alloca(timing_type);
+            auto batch = builder_.CreateIntToPtr(operand(0), builder_.getPtrTy());
+            auto status =
+                runtime("_yugo_gpu_wait_profiled", builder_.getInt32Ty(), {batch, timing});
+            auto times = builder_.CreateLoad(timing_type, timing);
+            llvm::Value* result = llvm::UndefValue::get(type(result_type));
+            result = builder_.CreateInsertValue(result, status, field_element(result_type, 0));
+            for (unsigned i = 0; i < 2; ++i) {
+                result = builder_.CreateInsertValue(result, builder_.CreateExtractValue(times, i),
+                                                    field_element(result_type, i + 1));
+            }
+            return result;
+        }
         case GpuFinished:
             return builder_.CreateICmpNE(
                 runtime("_yugo_gpu_finished", builder_.getInt32Ty(),

@@ -96,8 +96,8 @@ YUGO_RAW(GpuAvailable, "raw_gpu_available", "public func raw_gpu_available() -> 
 YUGO_RAW(GpuAllocate, "raw_gpu_allocate", "public unsafe func raw_gpu_allocate(_ size: UInt, _ alignment: UInt) -> *mut Void", 0, None, false, VoidPointer, UInt, UInt)
 YUGO_RAW(GpuRelease, "raw_gpu_release", "public unsafe func raw_gpu_release(_ pointer: *mut Void, _ size: UInt, _ alignment: UInt)", 0, None, false, Void, VoidPointer, UInt, UInt)
 YUGO_RAW(GpuDispatch, "raw_gpu_dispatch", "public unsafe func raw_gpu_dispatch<A: ?Owned>(_ kernel: u32, _ grid_x: Int, _ grid_y: Int, _ grid_z: Int, _ group_x: Int, _ group_y: Int, _ group_z: Int, _ arguments: A) -> u32", 1, None, false, U32, U32, Int, Int, Int, Int, Int, Int, T)
-// Batch failures stick: a batch with an error runs nothing. Keep host operations
-// contiguous for raw_gpu_host.
+// Batch failures stick: a batch with an error runs nothing. Classify host
+// operations in raw_gpu_host.
 YUGO_RAW(GpuEncode, "raw_gpu_encode", "public unsafe func raw_gpu_encode<A: ?Owned>(_ batch: UInt, _ kernel: u32, _ grid_x: Int, _ grid_y: Int, _ grid_z: Int, _ group_x: Int, _ group_y: Int, _ group_z: Int, _ arguments: A) -> u32", 1, None, false, U32, UInt, U32, Int, Int, Int, Int, Int, Int, T)
 YUGO_RAW(GpuQueue, "raw_gpu_queue", "public unsafe func raw_gpu_queue() -> UInt", 0, None, false, UInt)
 YUGO_RAW(GpuQueueRelease, "raw_gpu_queue_release", "public unsafe func raw_gpu_queue_release(_ queue: UInt)", 0, None, false, Void, UInt)
@@ -258,3 +258,5 @@ YUGO_RAW(Prefetch, "raw_prefetch", "public func raw_prefetch<T: ?Storable & ?Mov
 YUGO_RAW(PrefetchWrite, "raw_prefetch_write", "public func raw_prefetch_write<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T)", 1, None, true, Void, PointerT)
 YUGO_RAW(ReverseBits, "raw_reverse_bits", "public const func raw_reverse_bits<T: IntegerBits>(_ value: T) -> T", 1, Integer, true, T, T)
 YUGO_RAW(MetalSimdSum, "raw_metal_simd_sum", "public unsafe func raw_metal_simd_sum(_ value: f32) -> f32", 0, None, false, F32, F32)
+// Completion status and Metal host-clock seconds. A zero pair means timing is unavailable.
+YUGO_RAW(GpuWaitProfiled, "raw_gpu_wait_profiled", "public unsafe func raw_gpu_wait_profiled(_ batch: UInt) -> (u32, f64, f64)", 0, None, false, U32F64F64, UInt)

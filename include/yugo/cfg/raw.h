@@ -48,6 +48,7 @@ enum class RawShape {
     F32,
     F32x4,
     UIntU32,
+    U32F64F64,
     OutT
 };
 enum class RawConstraint { None, Copyable, Bitwise, Atomic, AtomicInteger, Integer, Floating };
@@ -141,7 +142,7 @@ inline bool raw_atomic_update(RawOp op) {
     return op >= RawOp::AtomicExchange && op <= RawOp::AtomicFetchMin;
 }
 inline bool raw_gpu_host(RawOp op) {
-    return op >= RawOp::GpuEncode && op <= RawOp::GpuPointer;
+    return (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) || op == RawOp::GpuWaitProfiled;
 }
 inline bool raw_gpu_atomic(RawOp op) {
     return op >= RawOp::GpuAtomic && op <= RawOp::GpuAtomicStore;
@@ -336,6 +337,14 @@ bool raw_matches(Types& types, TypeId actual, RawShape shape, TypeId t, TypeId u
         }
         const auto& fields = types.record(actual).fields;
         return fields.size() == 2 && fields[0].type.value == 10 && fields[1].type.value == 9;
+    }
+    case U32F64F64: {
+        if (types[actual].kind != Kind::Tuple) {
+            return false;
+        }
+        const auto& fields = types.record(actual).fields;
+        return fields.size() == 3 && fields[0].type.value == 9 && fields[1].type.value == 12 &&
+               fields[2].type.value == 12;
     }
     case Bool:
         return actual.value == 2;

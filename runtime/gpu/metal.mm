@@ -4,6 +4,7 @@
 #include "yugo/gpu_profiles.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -623,6 +624,25 @@ int32_t settle(Batch& batch) {
 extern "C" int32_t _yugo_gpu_wait(void* batch) {
     @autoreleasepool {
         return settle(*static_cast<Batch*>(batch));
+    }
+}
+
+extern "C" int32_t _yugo_gpu_wait_profiled(void* opaque, YugoGpuTiming* timing) {
+    @autoreleasepool {
+        auto& batch = *static_cast<Batch*>(opaque);
+        // Only a profiled wait keeps the command buffer alive across settle,
+        // which waits for completion, checks errors and reports device traps.
+        id<MTLCommandBuffer> commands = batch.commands;
+        auto status = settle(batch);
+        *timing = {};
+        if (status == YUGO_GPU_SUCCESS && commands) {
+            double start = commands.GPUStartTime;
+            double end = commands.GPUEndTime;
+            if (start > 0 && end >= start && std::isfinite(end)) {
+                *timing = {start, end};
+            }
+        }
+        return status;
     }
 }
 

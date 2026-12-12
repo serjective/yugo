@@ -1,12 +1,13 @@
+#include "yugo/cfg/raw.h"
 #include "yugo/mir.h"
 
 namespace yugo::mir {
 using cfg::RawOp;
 namespace {
-static_assert(static_cast<unsigned>(RawOp::MetalSimdSum) == 202,
+static_assert(static_cast<unsigned>(RawOp::GpuWaitProfiled) == 203,
               "classify new raw operations in raw_allocates");
 bool raw_allocates(RawOp op) {
-    if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {
+    if (cfg::raw_gpu_host(op)) {
         return true;
     }
     return op == RawOp::SystemAllocate || op == RawOp::AllocatorAllocate;

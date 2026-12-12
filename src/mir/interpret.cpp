@@ -2752,6 +2752,11 @@ class Interpreter {
         case GpuWait:
             result.integer = gpu_batch(in.span, operand(0).integer).status;
             break;
+        case GpuWaitProfiled:
+            // Execution is simulated. Never substitute interpreter time for device time.
+            result.elements.resize(3);
+            result.elements[0].integer = gpu_batch(in.span, operand(0).integer).status;
+            break;
         case GpuFinished:
             gpu_batch(in.span, operand(0).integer);
             result.integer = 1;

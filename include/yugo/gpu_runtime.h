@@ -107,6 +107,12 @@ void _yugo_gpu_commit(void* batch);
 // Blocks until the batch has finished and returns its status. A device trap does not
 // return: the first trapping dispatch, in recording order, reports like a CPU trap.
 int32_t _yugo_gpu_wait(void* batch);
+// GPU execution on Metal's host clock, in seconds. Request this on the first
+// wait. Both fields are zero if no timing is available or the wait fails.
+typedef struct {
+    double start_seconds, end_seconds;
+} YugoGpuTiming;
+int32_t _yugo_gpu_wait_profiled(void* batch, YugoGpuTiming* timing);
 int32_t _yugo_gpu_finished(void* batch);
 // 0 when the batch has finished; otherwise its serial, which _yugo_gpu_next_completion
 // returns once it finishes.

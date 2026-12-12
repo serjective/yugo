@@ -33,10 +33,7 @@ bool uses_gpu(const mir::Module& module) {
     for (const auto& function : module.functions) {
         for (const auto& block : function.blocks) {
             for (const auto& in : block.instructions) {
-                if ((in.op == mir::Op::Raw &&
-                     (in.raw == cfg::RawOp::GpuAvailable || in.raw == cfg::RawOp::GpuAllocate ||
-                      in.raw == cfg::RawOp::GpuRelease || in.raw == cfg::RawOp::GpuDispatch ||
-                      cfg::raw_gpu_host(in.raw))) ||
+                if ((in.op == mir::Op::Raw && cfg::raw_gpu_host(in.raw)) ||
                     in.op == mir::Op::GpuSubmit || in.op == mir::Op::GpuHandle) {
                     return true;
                 }
