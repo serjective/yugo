@@ -1,0 +1,103 @@
+import core
+import gpu
+import tile
+
+// Both spellings multiply a full block and then reuse scratch for the K tail.
+// The 2 x 2 layout shares A across columns and B across rows.
+@kernel(.group)
+func varna(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>
+) {
+    let (row, col) = g.block_origin(32, 32, columns: out.column_count())
+    var sum = tile.Block<f32, 32, 32>.zeros()
+    var k = 0
+    while k < a.column_count() {
+        sum += a.block<32, 32>(row, k) @ b.block<32, 32>(k, col)
+        k += 32
+    }
+    out.store(sum)
+}
+
+// The named left block forces a 4 x 1 layout. Every subgroup needs the same B.
+@kernel(.group)
+func sofia(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>
+) {
+    let (row, col) = g.block_origin(32, 32, columns: out.column_count())
+    var sum = tile.Block<f32, 32, 32>.zeros()
+    var k = 0
+    while k < a.column_count() {
+        let left = a.block<32, 32>(row, k)
+        sum += left @ b.block<32, 32>(k, col)
+        k += 32
+    }
+    out.store(sum)
+}
+
+func plovdiv() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let m = 35
+    let k = 33
+    let n = 37
+    var a = device.buffer<f32>(count: m * k)?
+    var b = device.buffer<f32>(count: k * n)?
+    var x = device.buffer<f32>(count: m * n)?
+    var y = device.buffer<f32>(count: m * n)?
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<m * k {
+        wa[i] = f32((i * 7 + 1) % 31 - 15) / 32.0
+    }
+    for i in 0..<k * n {
+        wb[i] = f32((i * 11 + 1) % 31 - 15) / 32.0
+    }
+    device.run_groups(
+        varna,
+        groups: (4, 1, 1),
+        (
+            tile.Matrix<f32>.of(a.read(), columns: k),
+            tile.Matrix<f32>.of(b.read(), columns: n),
+            tile.MatrixWrite<f32>.of(x.write(), columns: n)
+        )
+    )?
+    device.run_groups(
+        sofia,
+        groups: (4, 1, 1),
+        (
+            tile.Matrix<f32>.of(a.read(), columns: k),
+            tile.Matrix<f32>.of(b.read(), columns: n),
+            tile.MatrixWrite<f32>.of(y.write(), columns: n)
+        )
+    )?
+    let ra = a.read()
+    let rb = b.read()
+    let rx = x.read()
+    let ry = y.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            var expected: f64 = 0
+            for p in 0..<k {
+                expected += f64(ra[i * k + p]) * f64(rb[p * n + j])
+            }
+            if f64(rx[i * n + j]) != expected || f64(ry[i * n + j]) != expected {
+                return .ok(2)
+            }
+        }
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch plovdiv() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

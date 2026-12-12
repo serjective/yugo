@@ -59,7 +59,9 @@ public noncopyable struct GroupTile<T: core.Floating, const Rows: Int, const Col
                         let sc = column + first + e
                         var value: T = 0
                         if sr >= 0 && sr < rows && sc >= 0 && sc < columns {
-                            value = builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(source, sr * columns + sc))
+                            // The checked rows * columns bounds every in-range offset.
+                            let at = builtin.raw_offset_const<T>(source, sr &* columns &+ sc)
+                            value = builtin.raw_read_copy<T>(at)
                         }
                         builtin.raw_replace<T>(builtin.raw_offset<T>(to, e), value)
                         e += 1
@@ -108,7 +110,8 @@ public noncopyable struct GroupTileRead<T: core.Floating, const Rows: Int, const
     // The block at (row, column) without a bounds check: callers check whole tiles once, so
     // their loads have no early exits between them (matrix loads cannot move across those).
     unsafe func load_unchecked<Role>(_ row: Int, _ column: Int, _ transposed: Bool) -> Fragment<T, Role> {
-        let base = builtin.raw_as_const<T>(builtin.raw_offset<T>(self.base, row * Stride + column))
+        let at = builtin.raw_offset<T>(self.base, row &* Stride &+ column)
+        let base = builtin.raw_as_const<T>(at)
         return builtin.raw_gpu_matrix_load<Fragment<T, Role>, T>(base, Stride, transposed)
     }
     public static func advance(_ phase: GroupTileRead<T, Rows, Columns, Stride>) -> GroupTile<T, Rows, Columns, Stride> {

@@ -28,17 +28,20 @@ public struct RegisterTile<T: core.Floating, Role, const R: Int, const C: Int> {
             builtin.trap("register tile block out of bounds")
         }
         var tile = RegisterTile<T, Role, R, C>.filled(0)
+        // The complete rectangle fits, so all fragment origins below are exact.
         unsafe {
             if transposed {
                 const for i in 0..<R {
                     const for j in 0..<C {
-                        tile.atoms[i][j] = source.load_unchecked<Role>(row + j * side, column + i * side, true)
+                        tile.atoms[i][j] = source.load_unchecked<Role>(row &+ j * side,
+                            column &+ i * side, true)
                     }
                 }
             } else {
                 const for i in 0..<R {
                     const for j in 0..<C {
-                        tile.atoms[i][j] = source.load_unchecked<Role>(row + i * side, column + j * side, false)
+                        tile.atoms[i][j] = source.load_unchecked<Role>(row &+ i * side,
+                            column &+ j * side, false)
                     }
                 }
             }

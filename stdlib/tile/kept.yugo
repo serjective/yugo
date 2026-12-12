@@ -47,10 +47,14 @@ public func stage_pair<T: core.Floating, const R: Int, const C: Int, const S: In
 public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const BC: Int,
     T: core.Floating, const R: Int, const C: Int, const S: Int>(
         _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
-        _ t: gpu.ThreadInfo) -> RegisterTile<T, Role, TR, TC> {
+        _ t: gpu.ThreadInfo, repeat_columns: u32 = 1) -> RegisterTile<T, Role, TR, TC> {
+    // A product repeats its left panel across the output columns, and its
+    // right panel across the output rows. Only the origin within the block
+    // varies by subgroup. The full-block check must be uniform for barriers.
+    let gr = BR / (TR * side)
     let gc = BC / (TC * side)
-    let s = Int(t.subgroup_index)
-    let r = (s / gc) * TR * side
+    let s = Int(t.subgroup_index / repeat_columns)
+    let r = (s / gc % gr) * TR * side
     let c = (s % gc) * TC * side
     let columns = m.columns
     if row >= 0 && column >= 0 && row + BR <= rows && column + BC <= columns &&

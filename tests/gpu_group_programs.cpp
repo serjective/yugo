@@ -189,6 +189,36 @@ TEST_CASE("block group programs compute the GPU kernels' bits", "[group-programs
           std::string::npos);
 }
 
+TEST_CASE("Metal chooses register panels only for small non-transposed f32 products",
+          "[group-programs][panels]") {
+    auto compilation = compile_source(R"(import gpu
+import tile
+@kernel(.group)
+func izmir(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    c.store(a.block<32, 16>(0, 0) @ b.block<16, 32>(0, 0))
+}
+@kernel(.group)
+func ankara(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    c.store(a.block<32, 16>(0, 0) @ b.block<32, 16>(0, 0).transposed())
+}
+@kernel(.group)
+func bursa(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    c.store(a.block<32, 64>(0, 0) @ b.block<64, 32>(0, 0))
+}
+func main() {}
+)");
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    auto dump = mir::dump(compilation->module);
+    CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 2, 2>") !=
+          std::string::npos);
+    CHECK(dump.find("tile.stage_pair<f32, 32, 16, 24, f32, 32, 16, 24>") != std::string::npos);
+    CHECK(dump.find("tile.stage_pair<f32, 32, 64, 72, f32, 64, 32, 40>") != std::string::npos);
+}
+
 TEST_CASE("a product that is not accumulated in place is added separately",
           "[group-programs][simulator]") {
     auto root = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";

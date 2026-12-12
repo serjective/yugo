@@ -8,9 +8,8 @@
 using namespace yugo;
 
 namespace {
-std::string bitola_gradient() {
-    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
-                "tests/fixtures/bitola_gradient.yugo";
+std::string metal_fixture(const char* name) {
+    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "tests/fixtures" / name;
     std::string error;
     auto source = read_file(path, error);
     INFO(error);
@@ -23,7 +22,7 @@ TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][
     CompileOptions options;
     options.target.triple = "arm64-macos";
     options.overflow_checks = true;
-    auto compilation = gpu_test::compile_source(bitola_gradient(), options);
+    auto compilation = gpu_test::compile_source(metal_fixture("bitola_gradient.yugo"), options);
     INFO(compilation->diagnostics.render_text(compilation->sources));
     REQUIRE(compilation->ok());
     REQUIRE(compilation->device);
@@ -34,6 +33,32 @@ TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][
     INFO(simulated.error);
     REQUIRE(simulated.ok());
     CHECK(simulated.result == 67);
+}
+
+TEST_CASE("Metal f32 products share full panels and reuse scratch for edge loads",
+          "[gpu][msl][group-programs][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("varna_panels.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE(module.entries.size() == 2);
+    for (const auto& entry : module.entries) {
+        REQUIRE(entry.parameters.size() == 4);
+        CHECK(entry.parameters.back().kind == mir::EntryParameter::Kind::GroupTile);
+    }
+    auto dump = mir::dump(module);
+    CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 2>") !=
+          std::string::npos);
+    CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 4>") !=
+          std::string::npos);
+    CHECK(dump.find("tile.stage") == std::string::npos);
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
 }
 
 #if defined(YUGO_HAS_LLVM) && defined(__APPLE__)
@@ -335,7 +360,13 @@ func mostar() -> Result<Int, gpu.Error> {
 
 TEST_CASE("Metal writes gradients with an unused strided load path", "[gpu][metal][gpu-trap]") {
     REQUIRE_METAL();
-    parity(bitola_gradient());
+    parity(metal_fixture("bitola_gradient.yugo"));
+}
+
+TEST_CASE("Metal f32 products match the simulator across full and partial panels",
+          "[gpu][metal][tile][panels]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("varna_panels.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

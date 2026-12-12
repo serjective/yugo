@@ -79,12 +79,13 @@ public struct BlockWrite<T: core.Floating, const GR: Int, const GC: Int, const T
         let column = block_column + (s % GC) * TC * side
         let rows = self.rows()
         if row + TR * side <= rows && column + TC * side <= self.columns {
+            // rows is length / columns, so each fragment's offset fits the span.
             const for i in 0..<TR {
                 const for j in 0..<TC {
                     let converted = tile.atoms[i][j].convert<T, Accumulator>()
                     unsafe {
-                        let base = builtin.raw_offset<T>(self.base, (row + i * side) * self.columns +
-                                column + j * side)
+                        let at = (row &+ i * side) &* self.columns &+ column &+ j * side
+                        let base = builtin.raw_offset<T>(self.base, at)
                         builtin.raw_gpu_matrix_store<Fragment<T, Accumulator>, T>(converted, base,
                             self.columns, false)
                     }
