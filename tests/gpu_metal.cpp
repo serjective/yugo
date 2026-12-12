@@ -7,6 +7,35 @@
 
 using namespace yugo;
 
+namespace {
+std::string bitola_gradient() {
+    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
+                "tests/fixtures/bitola_gradient.yugo";
+    std::string error;
+    auto source = read_file(path, error);
+    INFO(error);
+    REQUIRE(source);
+    return std::move(*source);
+}
+} // namespace
+
+TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][gpu-trap]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(bitola_gradient(), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    auto emitted = msl::emit(compilation->module, *compilation->device, compilation->sources);
+    CHECK_FALSE(emitted.sites.empty());
+    CHECK(emitted.source.find("noinline))\nstatic void yugo_trap(") != std::string::npos);
+    auto simulated = gpu_test::interpret_both(compilation->module);
+    INFO(simulated.error);
+    REQUIRE(simulated.ok());
+    CHECK(simulated.result == 67);
+}
+
 #if defined(YUGO_HAS_LLVM) && defined(__APPLE__)
 namespace {
 struct Native {
@@ -302,6 +331,11 @@ func mostar() -> Result<Int, gpu.Error> {
     return .ok(67)
 }
 )") + runner);
+}
+
+TEST_CASE("Metal writes gradients with an unused strided load path", "[gpu][metal][gpu-trap]") {
+    REQUIRE_METAL();
+    parity(bitola_gradient());
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

@@ -107,9 +107,10 @@ static bool yugo_claim(device YugoTrapRecord* record, uint stage) {
     }
     return true;
 }
-// Unused in a library without trap sites.
-__attribute__((unused)) static void yugo_trap(thread YugoState& state, uint site, uint kind,
-                                              ulong left, ulong right) {
+// Keep the atomic retry loop out of each checked operation. Replicating it across
+// nested helpers can make Metal silently skip stores even when no check fails.
+__attribute__((unused, noinline))
+static void yugo_trap(thread YugoState& state, uint site, uint kind, ulong left, ulong right) {
     if (!state.trapped && state.record && yugo_claim(state.record, state.stage)) {
         state.record->site = site;
         state.record->x = state.position.x;
