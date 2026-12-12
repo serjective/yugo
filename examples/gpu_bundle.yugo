@@ -1,0 +1,46 @@
+// Build once with --gpu-target=metal3.1,metal3.2,metal4.0.
+// Each kernel reports the Metal language version of its selected image.
+import gpu
+import target
+
+@gpu_target(.metal)
+func izmir_version() -> u32 {
+    return u32(target.gpu_metal_version)
+}
+
+func izmir_version() -> u32 { return 0 }
+
+@kernel
+func mostar(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, izmir_version())
+}
+
+@kernel
+func edirne(_ t: gpu.ThreadInfo, _ input: ReadSpan<u32>, _ out: gpu.GridWrite<u32>) {
+    let i = t.global_index
+    assert(input[Int(i.value)] == izmir_version())
+    out.write(i, izmir_version())
+}
+
+func sarajevo() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var first = device.buffer<u32>(count: 67)?
+    var second = device.buffer<u32>(count: 67)?
+    device.run(mostar, grid: (67, 1, 1), group: (32, 1, 1), first.write())?
+    let pending = device.submit({ [x = borrow first, y = inout second]
+        consuming (batch: inout gpu.Batch) -> Void in
+        batch.run(edirne, grid: (67, 1, 1), group: (32, 1, 1),
+                  (x.pointee.read(), y.pointee.write()))
+    })
+    gpu.wait(consume pending)?
+    print(second.read()[66])
+    return .ok(0)
+}
+
+func main() -> Int {
+    assert(izmir_version() == 0)
+    switch sarajevo() {
+    case .ok(let status): return status
+    case .err(_): return 1
+    }
+}

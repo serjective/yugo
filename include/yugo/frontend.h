@@ -144,6 +144,8 @@ struct CompileOptions {
     bool asm_references = false;
     Safety default_safety = Safety::Safe;
     mir::TargetInfo target;
+    // Ordered profiles. The first supplies the host MIR and the default simulator.
+    // Each subsequent profile gets an independent device specialization.
     std::vector<DeviceTarget> devices;
     bool default_devices = true;
     // Select simulator branches without changing the requested device profile.
@@ -197,6 +199,12 @@ struct EmissionCensus {
     size_t shared = 0, shared_instructions = 0;
     size_t emitted_shared_instructions = 0;
 };
+// Keep only the verified MIR and device graph from each additional frontend.
+// Source IDs refer to the primary Compilation's matching input files.
+struct DeviceVariant {
+    mir::Module module;
+    std::shared_ptr<device::Program> device;
+};
 struct Compilation {
     explicit Compilation(size_t max_errors = 20) : diagnostics(max_errors) {}
     Sources sources;
@@ -215,6 +223,9 @@ struct Compilation {
     mir::Module module;
     std::vector<mir::BlockId> global_segments;
     std::shared_ptr<device::Program> device;
+    std::vector<DeviceVariant> device_variants;
+    // Whole-build identity. Validation within each profile uses its own MIR identity.
+    std::string device_identity() const;
     CompileOptions options;
     std::vector<PhaseTiming> timings;
     std::vector<std::string> module_keys;

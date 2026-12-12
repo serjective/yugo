@@ -415,7 +415,9 @@ TEST_CASE("invalid GPU targets diagnose E0608", "[target][gpu][diagnostics]") {
     for (const auto& ohrid :
          {Case{"arm64-macos", {DeviceTarget{"metal9"}}, "unknown GPU target 'metal9'"},
           Case{"arm64-linux", {DeviceTarget{"metal3.2"}}, "requires a macOS host target"},
-          Case{"arm64-macos", {DeviceTarget{"metal"}, DeviceTarget{"sm_80"}}, "one GPU target"}}) {
+          Case{"arm64-macos",
+               {DeviceTarget{"metal"}, DeviceTarget{"metal3.1"}},
+               "duplicate GPU profile"}}) {
         CompileOptions ankara;
         ankara.target.triple = ohrid.triple;
         ankara.devices = ohrid.devices;

@@ -50,6 +50,14 @@ typedef struct {
     const YugoGpuTrapSite* sites;
     const char* language; // "metal3.1"
 } YugoGpuLibrary;
+// A bundle is immutable for the life of the executable. All images implement
+// the same kernel ordinal and host argument layout. Sites and dispatch limits
+// belong to the selected image. Keep the single-image calling convention intact.
+enum { YUGO_GPU_BUNDLE_VERSION = 1, YUGO_GPU_MAX_IMAGES = 16 };
+typedef struct {
+    uint32_t version, count;
+    const YugoGpuLibrary* images;
+} YugoGpuBundle;
 // The record a trapping thread writes (first trap wins). State is 1 for a thread at (x, y, z).
 // `kind` is 0xffffffff for a plain trap. For an assertion it is the operand kind of
 // _yugo_rt_assert_failed (0 signed, 1 unsigned, 2 Bool, 3 Char, 4 binary64 bits), or 5 for
@@ -88,6 +96,13 @@ void* _yugo_gpu_begin(void* queue);
 // batch then records and runs nothing, and this and later calls return it.
 int32_t _yugo_gpu_encode(void* batch, const YugoGpuLibrary* library, uint32_t kernel,
                          const int64_t grid[3], const int64_t group[3], const void* arguments);
+int32_t _yugo_gpu_bundle_available(const YugoGpuBundle* bundle);
+int32_t _yugo_gpu_bundle_dispatch(const YugoGpuBundle* bundle, uint32_t kernel,
+                                  const int64_t grid[3], const int64_t group[3],
+                                  const void* arguments);
+int32_t _yugo_gpu_bundle_encode(void* batch, const YugoGpuBundle* bundle, uint32_t kernel,
+                                const int64_t grid[3], const int64_t group[3],
+                                const void* arguments);
 void _yugo_gpu_commit(void* batch);
 // Blocks until the batch has finished and returns its status. A device trap does not
 // return: the first trapping dispatch, in recording order, reports like a CPU trap.

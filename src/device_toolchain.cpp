@@ -75,7 +75,7 @@ const MetalToolchain& metal_toolchain() {
 }
 // Metal reports the mapped Yugo path and line from #line. Its column refers
 // to expanded placeholders, so point at the original literal in diagnostics.
-SourceSpan native_error(const Compilation& c, std::string_view text) {
+SourceSpan native_error(const Compilation& c, std::string_view language, std::string_view text) {
     auto error = text.find(": error:");
     if (error == text.npos) {
         return {};
@@ -96,7 +96,14 @@ SourceSpan native_error(const Compilation& c, std::string_view text) {
     if (parsed.ec != std::errc{} || parsed.ptr != location.data() + column) {
         return {};
     }
-    for (const auto& fn : c.module.functions) {
+    auto* module = &c.module;
+    for (const auto& variant : c.device_variants) {
+        if (variant.module.device_target()->name == language) {
+            module = &variant.module;
+            break;
+        }
+    }
+    for (const auto& fn : module->functions) {
         for (const auto& block : fn.gpu_native_blocks) {
             auto span = block.template_span;
             if (span.file && c.sources.output_name(span.file) == location.substr(0, line) &&
@@ -148,8 +155,11 @@ std::optional<std::string> metallib(Compilation& c, const std::string& source,
         auto result = run_process(command, 300);
         if (!result.ok()) {
             auto details = result.err.substr(0, 4000);
-            auto span = native_error(c, details);
+            auto span = native_error(c, language, details);
             std::vector<std::string> notes;
+            if (!c.device_variants.empty()) {
+                notes.push_back("while compiling GPU profile " + language);
+            }
             if (!result.error.empty()) {
                 notes.push_back(result.error);
             }

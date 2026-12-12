@@ -21,6 +21,7 @@ struct DeviceResource {
     bool writable = false;
     // A texture uses a resource ID and dimensions. Only buffer views have an element stride.
     cfg::TextureFormat texture_format = cfg::TextureFormat::None;
+    bool operator==(const DeviceResource&) const = default;
 };
 struct DeviceEntry {
     std::string symbol;
@@ -31,7 +32,7 @@ struct DeviceEntry {
     cfg::EntryStage stage = cfg::EntryStage::Compute;
     std::vector<uint32_t> outputs; // Component count of each fragment color.
 };
-struct DeviceArtifacts {
+struct DeviceImage {
     DeviceApi api = DeviceApi::Metal;
     uint32_t format = 0;
     std::string bytes;
@@ -39,6 +40,11 @@ struct DeviceArtifacts {
     std::vector<DeviceTrapSite> sites;
     std::vector<DeviceEntry> entries;
     DeviceTarget target;
+};
+// The primary image retains the single-target API. Additional images use the
+// same entry indices and host argument ABI, with their own code and trap sites.
+struct DeviceArtifacts : DeviceImage {
+    std::vector<DeviceImage> additional;
 };
 namespace device {
 using mir::BlockId;

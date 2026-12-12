@@ -46,6 +46,7 @@ bool uses_gpu(const mir::Module& module) {
     return false;
 }
 bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts) {
+    artifacts = {};
     if (c.module.entries.empty()) {
         return true;
     }
@@ -55,30 +56,52 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
                                 " has none (use --gpu-target, or run them with --interpret)");
         return false;
     }
-    const auto& device = *c.module.device_target();
-    const auto* backend = device_backend(device);
-    const auto* toolchain = device_toolchain(device.api);
-    if (!backend || !toolchain) {
-        c.diagnostics.error("E0608", {},
-                            "code generation for the GPU target " + device.name +
-                                " is unsupported; use a Metal target or --interpret");
+    // Reject an unsupported profile before running any external tools. A successful
+    // build must contain every requested image.
+    for (const auto& target : c.options.devices) {
+        if (!device_backend(target) || !device_toolchain(target.api)) {
+            c.diagnostics.error("E0608", {},
+                                "code generation for the GPU target " + target.name +
+                                    " is unsupported; use a Metal target or --interpret");
+            return false;
+        }
+    }
+    auto emit = [&](const mir::Module& module, const device::Program* program, DeviceImage& image) {
+        const auto* profile = module.device_target();
+        const auto* backend = profile ? device_backend(*profile) : nullptr;
+        const auto* toolchain = profile ? device_toolchain(profile->api) : nullptr;
+        if (!backend || !toolchain || !program) {
+            c.diagnostics.error("E0608", {}, "missing GPU program or device toolchain");
+            return false;
+        }
+        auto phase = std::string(backend->language());
+        if (!c.device_variants.empty()) {
+            phase = profile->name + "/" + phase;
+        }
+        auto code = timed(c, phase, [&] { return backend->emit(module, *program, c.sources); });
+        if (!toolchain->finish(c, mode, *profile, code)) {
+            return false;
+        }
+        image.target = *profile;
+        image.api = profile->api;
+        image.language = profile->name;
+        image.format = code.format;
+        image.bytes = std::move(code.bytes);
+        image.sites = std::move(code.sites);
+        image.entries = device::reflect(module, *program);
+        return true;
+    };
+    DeviceArtifacts result;
+    if (!emit(c.module, c.device.get(), result)) {
         return false;
     }
-    if (!c.device) {
-        return false;
+    result.additional.reserve(c.device_variants.size());
+    for (const auto& variant : c.device_variants) {
+        if (!emit(variant.module, variant.device.get(), result.additional.emplace_back())) {
+            return false;
+        }
     }
-    auto code = timed(c, std::string(backend->language()),
-                      [&] { return backend->emit(c.module, *c.device, c.sources); });
-    if (!toolchain->finish(c, mode, device, code)) {
-        return false;
-    }
-    artifacts.target = device;
-    artifacts.api = device.api;
-    artifacts.language = device.name;
-    artifacts.format = code.format;
-    artifacts.bytes = std::move(code.bytes);
-    artifacts.sites = std::move(code.sites);
-    artifacts.entries = device::reflect(c.module, *c.device);
+    artifacts = std::move(result);
     return true;
 }
 bool links_gpu_runtime(const Compilation& c) {
@@ -151,7 +174,7 @@ std::string record_configuration(const Compilation& c, const BackendOptions& bac
         std::to_string(backend.instrument_functions) + std::to_string(backend.entry_wrapper) +
         "\n" + std::to_string(static_cast<int>(c.options.profile)) + "\n" +
         std::to_string(c.options.test) + std::to_string(c.options.asm_references) +
-        "/gpu=" + c.module.device_identity());
+        "/gpu=" + c.device_identity());
 }
 std::string source_digest(const Compilation& c, SourceModuleId id) {
     const auto& module = c.source_modules[id.value];
@@ -177,7 +200,7 @@ std::string unit_configuration(const Compilation& c, const BackendOptions& backe
     out << "profile " << static_cast<int>(c.options.profile) << " test " << c.options.test
         << " safety " << static_cast<int>(c.options.default_safety) << " checks "
         << c.module.overflow_checked << c.module.borrow_checked << c.options.asm_references
-        << " gpu " << c.module.device_identity() << "\n";
+        << " gpu " << c.device_identity() << "\n";
     out << "backend " << static_cast<int>(backend.kind) << ' ' << backend.optimization << ' '
         << backend.entry_wrapper << ' ' << static_cast<int>(backend.debug_info) << ' '
         << backend.instrument_functions << backend.keep_unreferenced << backend.report_passes

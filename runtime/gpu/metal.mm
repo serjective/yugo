@@ -1,7 +1,7 @@
 // The resource lock is never held while waiting; completion handlers use only their
 // own lock. Every Metal entry point needs an autorelease pool because Yugo threads
 // have none. Resources must still have strong owners until submissions finish.
-#include "yugo/gpu_runtime.h"
+#include "yugo/gpu_profiles.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <condition_variable>
@@ -33,7 +33,14 @@ bool started = false;
 id<MTLDevice> device;
 id<MTLCommandQueue> queue;
 std::map<uintptr_t, Buffer> buffers;
-std::map<const YugoGpuLibrary*, Library> libraries;
+// Selection and pipeline state are specific to the device backing the queue.
+// Descriptor storage is immutable and lives for the lifetime of the program.
+struct DeviceCache {
+    unsigned version = 0;
+    std::map<const YugoGpuBundle*, const YugoGpuLibrary*> selected;
+    std::map<const YugoGpuLibrary*, Library> libraries;
+};
+DeviceCache cache;
 struct Queue {
     id<MTLCommandQueue> queue;
 };
@@ -64,15 +71,75 @@ std::condition_variable completed;
 uint64_t next_serial = 0;
 std::deque<uint64_t> watched_completions;
 
-bool start() {
-    if (!started) {
-        started = true;
-        device = MTLCreateSystemDefaultDevice();
-        if (device) {
-            queue = [device newCommandQueue];
+unsigned metal_version(id<MTLDevice> gpu) {
+    if (@available(macOS 26.0, *)) {
+        if ([gpu supportsFamily:MTLGPUFamilyMetal4]) {
+            return 40;
         }
     }
-    return device && queue;
+    if (@available(macOS 14.0, *)) {
+        if ([gpu supportsFamily:MTLGPUFamilyMetal3]) {
+            if (@available(macOS 15.0, *)) {
+                return 32;
+            }
+            return 31;
+        }
+    }
+    return 0;
+}
+// All buffers and queues currently share one system device. Pick it before
+// allocating anything and never migrate outstanding resources between GPUs.
+bool start(const YugoGpuBundle* bundle = nullptr) {
+    if (started) {
+        return device && queue;
+    }
+    auto open_device = [&](id<MTLDevice> candidate) {
+        if (!candidate) {
+            return false;
+        }
+        auto version = metal_version(candidate);
+        auto image = bundle ? yugo::gpu::select_metal(bundle, version) : nullptr;
+        if (bundle && !image) {
+            return false;
+        }
+        auto commands = [candidate newCommandQueue];
+        if (!commands) {
+            return false;
+        }
+        device = candidate;
+        queue = commands;
+        cache.version = version;
+        if (image) {
+            cache.selected.emplace(bundle, image);
+        }
+        started = true;
+        return true;
+    };
+    auto preferred = MTLCreateSystemDefaultDevice();
+    if (open_device(preferred)) {
+        return true;
+    }
+    if (bundle) {
+        for (id<MTLDevice> candidate in MTLCopyAllDevices()) {
+            if (candidate != preferred && open_device(candidate)) {
+                return true;
+            }
+        }
+    } else {
+        started = true;
+    }
+    return false;
+}
+// Requires lock. Do not compile a library until a kernel actually needs it.
+const YugoGpuLibrary* selected_image(const YugoGpuBundle* bundle) {
+    if (!bundle || !start(bundle)) {
+        return nullptr;
+    }
+    auto [found, inserted] = cache.selected.try_emplace(bundle, nullptr);
+    if (inserted) {
+        found->second = yugo::gpu::select_metal(bundle, cache.version);
+    }
+    return found->second;
 }
 const Buffer* find(uintptr_t address, uint64_t size, uintptr_t& base) {
     auto found = buffers.upper_bound(address);
@@ -107,6 +174,7 @@ void report_failure(const char* what, NSError* error) {
     fwrite(text.data(), 1, text.size(), stderr);
 }
 Library* library_for(const YugoGpuLibrary* descriptor) {
+    auto& libraries = cache.libraries;
     if (auto found = libraries.find(descriptor); found != libraries.end()) {
         return &found->second;
     }
@@ -166,6 +234,13 @@ id<MTLComputePipelineState> pipeline_for(const YugoGpuLibrary* descriptor, Libra
     return pipeline;
 }
 // Requires lock; pipeline creation must agree with the pass target formats.
+}
+
+extern "C" int32_t _yugo_gpu_bundle_available(const YugoGpuBundle* bundle) {
+    @autoreleasepool {
+        std::lock_guard<std::mutex> guard(lock);
+        return selected_image(bundle) ? 1 : 0;
+    }
 }
 
 extern "C" int32_t _yugo_gpu_available(void) {
@@ -392,7 +467,7 @@ extern "C" void _yugo_gpu_queue_release(void* queue) {
     }
 }
 
-extern "C" void* _yugo_gpu_begin(void* on) {
+static Batch* begin_batch(void* on, const YugoGpuBundle* bundle) {
     @autoreleasepool {
         auto batch = new Batch;
         {
@@ -400,7 +475,7 @@ extern "C" void* _yugo_gpu_begin(void* on) {
             batch->serial = ++next_serial;
         }
         std::lock_guard<std::mutex> guard(lock);
-        if (!start()) {
+        if (!start(bundle)) {
             batch->status = YUGO_GPU_UNAVAILABLE;
         } else {
             batch->queue = on ? static_cast<Queue*>(on)->queue : queue;
@@ -409,9 +484,13 @@ extern "C" void* _yugo_gpu_begin(void* on) {
     }
 }
 
-extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* descriptor, uint32_t kernel,
-                                    const int64_t grid[3], const int64_t group[3],
-                                    const void* arguments) {
+extern "C" void* _yugo_gpu_begin(void* on) {
+    return begin_batch(on, nullptr);
+}
+
+static int32_t encode(void* opaque, const YugoGpuLibrary* descriptor, const YugoGpuBundle* bundle,
+                      uint32_t kernel, const int64_t grid[3], const int64_t group[3],
+                      const void* arguments) {
     @autoreleasepool {
         auto& batch = *static_cast<Batch*>(opaque);
         if (batch.committed) {
@@ -421,6 +500,12 @@ extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* descript
             return batch.status;
         }
         std::lock_guard<std::mutex> guard(lock);
+        if (bundle) {
+            descriptor = selected_image(bundle);
+            if (!descriptor) {
+                return batch.status = YUGO_GPU_UNAVAILABLE;
+            }
+        }
         Prepared prepared;
         if (auto status = prepare(descriptor, kernel, grid, group, arguments, prepared)) {
             return batch.status = status;
@@ -465,6 +550,18 @@ extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* descript
         [encoder dispatchThreads:grid_size threadsPerThreadgroup:group_size];
         return YUGO_GPU_SUCCESS;
     }
+}
+
+extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* descriptor, uint32_t kernel,
+                                    const int64_t grid[3], const int64_t group[3],
+                                    const void* arguments) {
+    return encode(opaque, descriptor, nullptr, kernel, grid, group, arguments);
+}
+
+extern "C" int32_t _yugo_gpu_bundle_encode(void* opaque, const YugoGpuBundle* bundle,
+                                           uint32_t kernel, const int64_t grid[3],
+                                           const int64_t group[3], const void* arguments) {
+    return encode(opaque, nullptr, bundle, kernel, grid, group, arguments);
 }
 
 extern "C" void _yugo_gpu_commit(void* opaque) {
@@ -560,15 +657,27 @@ extern "C" void _yugo_gpu_pending_release(void* opaque) {
     }
 }
 
-extern "C" int32_t _yugo_gpu_dispatch(const YugoGpuLibrary* descriptor, uint32_t kernel,
-                                      const int64_t grid[3], const int64_t group[3],
-                                      const void* arguments) {
+static int32_t dispatch(const YugoGpuLibrary* descriptor, const YugoGpuBundle* bundle,
+                        uint32_t kernel, const int64_t grid[3], const int64_t group[3],
+                        const void* arguments) {
     @autoreleasepool {
-        auto batch = static_cast<Batch*>(_yugo_gpu_begin(nullptr));
-        auto status = _yugo_gpu_encode(batch, descriptor, kernel, grid, group, arguments);
+        auto batch = begin_batch(nullptr, bundle);
+        auto status = encode(batch, descriptor, bundle, kernel, grid, group, arguments);
         _yugo_gpu_commit(batch);
         auto result = settle(*batch);
         delete batch;
         return status ? status : result;
     }
+}
+
+extern "C" int32_t _yugo_gpu_dispatch(const YugoGpuLibrary* descriptor, uint32_t kernel,
+                                      const int64_t grid[3], const int64_t group[3],
+                                      const void* arguments) {
+    return dispatch(descriptor, nullptr, kernel, grid, group, arguments);
+}
+
+extern "C" int32_t _yugo_gpu_bundle_dispatch(const YugoGpuBundle* bundle, uint32_t kernel,
+                                             const int64_t grid[3], const int64_t group[3],
+                                             const void* arguments) {
+    return dispatch(nullptr, bundle, kernel, grid, group, arguments);
 }

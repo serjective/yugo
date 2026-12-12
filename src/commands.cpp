@@ -330,11 +330,7 @@ void apply_settings(const project::Manifest& manifest, Options& options) {
         options.compile.target.triple = *build.target;
     }
     if (build.gpu_target) {
-        options.compile.devices.clear();
-        options.compile.default_devices = *build.gpu_target != "none";
-        if (*build.gpu_target != "none") {
-            options.compile.devices.emplace_back(*build.gpu_target);
-        }
+        set_gpu_targets(options.compile, *build.gpu_target);
     }
     if (build.link_libc) {
         options.compile.target.link_libc = *build.link_libc;

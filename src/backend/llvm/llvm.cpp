@@ -3782,6 +3782,12 @@ class Emitter {
             return builder_.CreateAnd(in_range, builder_.CreateICmpNE(bit, builder_.getInt64(0)));
         }
         case GpuAvailable:
+            if (bundled_device()) {
+                return builder_.CreateICmpNE(runtime("_yugo_gpu_bundle_available",
+                                                     builder_.getInt32Ty(),
+                                                     {device_library(in.span)}),
+                                             builder_.getInt32(0));
+            }
             return builder_.CreateICmpNE(runtime("_yugo_gpu_available", builder_.getInt32Ty(), {}),
                                          builder_.getInt32(0));
         case GpuAllocate:
@@ -3806,8 +3812,8 @@ class Emitter {
             auto arguments_type = function_->locals[in.operands[7].value].type;
             auto arguments = entry_alloca(type(arguments_type));
             builder_.CreateStore(operand(7), arguments);
-            return runtime("_yugo_gpu_dispatch", builder_.getInt32Ty(),
-                           {library, operand(0), grid, group, arguments});
+            return runtime(bundled_device() ? "_yugo_gpu_bundle_dispatch" : "_yugo_gpu_dispatch",
+                           builder_.getInt32Ty(), {library, operand(0), grid, group, arguments});
         }
         case GpuEncode: {
             auto batch = builder_.CreateIntToPtr(operand(0), builder_.getPtrTy());
@@ -3826,7 +3832,8 @@ class Emitter {
             auto arguments_type = function_->locals[in.operands[8].value].type;
             auto arguments = entry_alloca(type(arguments_type));
             builder_.CreateStore(operand(8), arguments);
-            return runtime("_yugo_gpu_encode", builder_.getInt32Ty(),
+            return runtime(bundled_device() ? "_yugo_gpu_bundle_encode" : "_yugo_gpu_encode",
+                           builder_.getInt32Ty(),
                            {batch, library, operand(1), grid, group, arguments});
         }
         case GpuQueue:
@@ -6019,16 +6026,42 @@ class Emitter {
         return new llvm::GlobalVariable(module_, type, true, llvm::GlobalValue::PrivateLinkage,
                                         llvm::ConstantArray::get(type, values), "yugo.gpu.table");
     }
-    llvm::Constant* device_library(SourceSpan span) {
-        if (device_library_ || !device_) {
-            if (!device_ && !device_reported_) {
-                diagnostics_.error("E0300", span,
-                                   "a GPU dispatch needs the module's device code; build kernels "
-                                   "with yugoc, which compiles them for the GPU target");
-                device_reported_ = true;
-            }
-            return device_library_;
+    // Embedders may supply their own compiled images. Never let a different
+    // argument size or resource map reach the runtime for the same kernel ID.
+    bool valid_bundle(const DeviceArtifacts& bundle) const {
+        if (bundle.additional.size() >= YUGO_GPU_MAX_IMAGES ||
+            bundle.entries.size() != source_.entries.size() || !source_.device_target() ||
+            !same_device_target(*source_.device_target(), bundle.target)) {
+            return false;
         }
+        std::set<std::string> profiles;
+        auto valid = [&](const DeviceImage& image) {
+            if (image.bytes.empty() || image.api != bundle.api ||
+                image.entries.size() != bundle.entries.size() ||
+                image.language != image.target.name || !profiles.insert(image.language).second) {
+                return false;
+            }
+            for (size_t k = 0; k < image.entries.size(); ++k) {
+                const auto& expected = bundle.entries[k];
+                const auto& entry = image.entries[k];
+                if (entry.stage != source_.entries[k].stage || entry.symbol != expected.symbol ||
+                    entry.argument_size != expected.argument_size ||
+                    entry.argument_alignment != expected.argument_alignment ||
+                    entry.resources != expected.resources) {
+                    return false;
+                }
+            }
+            return std::all_of(image.sites.begin(), image.sites.end(), [&](const auto& site) {
+                return site.span.file.value <= sources_.size();
+            });
+        };
+        return valid(bundle) &&
+               std::all_of(bundle.additional.begin(), bundle.additional.end(), valid);
+    }
+    bool bundled_device() const {
+        return device_ && !device_->additional.empty();
+    }
+    llvm::Constant* device_image(const DeviceImage& image) {
         auto i32 = builder_.getInt32Ty();
         auto i64 = builder_.getInt64Ty();
         auto ptr = builder_.getPtrTy();
@@ -6039,7 +6072,7 @@ class Emitter {
             llvm::StructType::get(context_, {i32, i32, ptr, i64, i32, ptr, i32, ptr, ptr});
         auto word = [&](uint64_t value) { return builder_.getInt32(static_cast<uint32_t>(value)); };
         std::vector<llvm::Constant*> entries;
-        for (const auto& entry : device_->entries) {
+        for (const auto& entry : image.entries) {
             if (entry.stage != cfg::EntryStage::Compute) {
                 break; // Only the compute prefix is dispatchable through the runtime.
             }
@@ -6057,7 +6090,7 @@ class Emitter {
                              word(entry.full_subgroups ? YUGO_GPU_ENTRY_FULL_SUBGROUPS : 0)}));
         }
         std::vector<llvm::Constant*> sites;
-        for (const auto& site : device_->sites) {
+        for (const auto& site : image.sites) {
             auto position = sources_.position(site.span);
             auto file = site.span.file ? sources_.output_name(site.span.file) : "<unknown>";
             sites.push_back(llvm::ConstantStruct::get(
@@ -6065,21 +6098,46 @@ class Emitter {
                             constant_string(site.message)}));
         }
         auto bytes = llvm::ConstantDataArray::get(
-            context_,
-            llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(device_->bytes.data()),
-                                    device_->bytes.size()));
+            context_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(image.bytes.data()),
+                                              image.bytes.size()));
         auto code =
             new llvm::GlobalVariable(module_, bytes->getType(), true,
                                      llvm::GlobalValue::PrivateLinkage, bytes, "yugo.gpu.code");
         code->setAlignment(llvm::Align(16));
-        auto library = llvm::ConstantStruct::get(
-            library_type, {word(YUGO_GPU_LIBRARY_VERSION), word(device_->format), code,
-                           builder_.getInt64(device_->bytes.size()), word(entries.size()),
+        return llvm::ConstantStruct::get(
+            library_type, {word(YUGO_GPU_LIBRARY_VERSION), word(image.format), code,
+                           builder_.getInt64(image.bytes.size()), word(entries.size()),
                            constant_array(entry_type, entries), word(sites.size()),
-                           constant_array(site_type, sites), constant_string(device_->language)});
-        device_library_ =
-            new llvm::GlobalVariable(module_, library_type, true, llvm::GlobalValue::PrivateLinkage,
-                                     library, "yugo.gpu.library");
+                           constant_array(site_type, sites), constant_string(image.language)});
+    }
+    llvm::Constant* device_library(SourceSpan span) {
+        if (device_library_ || !device_) {
+            if (!device_ && !device_reported_) {
+                diagnostics_.error("E0300", span,
+                                   "a GPU dispatch needs the module's device code; build kernels "
+                                   "with yugoc, which compiles them for the GPU target");
+                device_reported_ = true;
+            }
+            return device_library_;
+        }
+        auto library = device_image(*device_);
+        if (bundled_device()) {
+            std::vector<llvm::Constant*> images{library};
+            for (const auto& image : device_->additional) {
+                images.push_back(device_image(image));
+            }
+            // Mirrors YugoGpuBundle. The table owns per-image limits, resources and
+            // trap sites. Kernel ordinals were checked before emitting host code.
+            auto i32 = builder_.getInt32Ty();
+            auto bundle = llvm::StructType::get(context_, {i32, i32, builder_.getPtrTy()});
+            library = llvm::ConstantStruct::get(
+                bundle, {builder_.getInt32(YUGO_GPU_BUNDLE_VERSION),
+                         builder_.getInt32(static_cast<uint32_t>(images.size())),
+                         constant_array(library->getType(), images)});
+        }
+        device_library_ = new llvm::GlobalVariable(
+            module_, library->getType(), true, llvm::GlobalValue::PrivateLinkage, library,
+            bundled_device() ? "yugo.gpu.bundle" : "yugo.gpu.library");
         return device_library_;
     }
     llvm::Value* abi_scratch(llvm::Type* first, llvm::Type* second) {
@@ -7589,6 +7647,11 @@ class Emitter {
         context_.setDiscardValueNames(options.kind != OutputKind::LLVM);
         unit_ = options.unit;
         if (!(options.unit && options.verified) && !mir::verify(source_, diagnostics_)) {
+            return {};
+        }
+        if (options.device && !options.device->additional.empty() &&
+            !valid_bundle(*options.device)) {
+            diagnostics_.error("E0622", {}, "inconsistent GPU images or kernel argument layouts");
             return {};
         }
         static std::once_flag initialized;

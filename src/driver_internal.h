@@ -82,6 +82,7 @@ struct Options {
     std::optional<unsigned> jobs;
 };
 std::string_view driver_help();
+void set_gpu_targets(CompileOptions& options, std::string_view list);
 bool number(std::string_view text, size_t& result);
 bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& options,
                 Diagnostics& diagnostics);

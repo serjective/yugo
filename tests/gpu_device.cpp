@@ -1,6 +1,7 @@
 #include "gpu_intrinsics.h"
 #include "gpu_support.h"
 #include "yugo/driver.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/msl.h"
 #include <sstream>
 
@@ -900,4 +901,212 @@ func main() -> Int { return ohrid() }
     auto result = mir::interpret(c->module);
     REQUIRE(result.ok());
     CHECK(result.result == 67);
+}
+
+TEST_CASE("one GPU build specializes each profile independently", "[gpu][gpu-bundle]") {
+    auto options = varna_profile("metal", true);
+    options.devices.emplace_back("sm_90");
+    options.devices.emplace_back("vulkan");
+    options.devices.emplace_back("sm_86");
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        options.profile = profile;
+        auto c = compile_source(gpu_test::plovdiv_targets, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        REQUIRE(c->options.devices.size() == 4);
+        REQUIRE(c->device_variants.size() == 3);
+        CHECK(c->device_identity() ==
+              "metal3.1/simulator,sm_90/simulator,vulkan1.3/simulator,sm_86/simulator");
+        auto edirne = [](const mir::Module& module, uint64_t answer) {
+            REQUIRE(module.devices.size() == 1);
+            auto result = gpu_test::interpret_both(module);
+            INFO(result.error);
+            REQUIRE(result.ok());
+            CHECK(result.result == answer);
+        };
+        edirne(c->module, 195);
+        edirne(c->device_variants[0].module, 91);
+        edirne(c->device_variants[1].module, 1);
+        edirne(c->device_variants[2].module, 8);
+        DeviceArtifacts images;
+        CHECK_FALSE(device_artifacts(*c, GpuLibrary::Source, images));
+        CHECK(images.bytes.empty());
+        CHECK(images.additional.empty());
+        REQUIRE(find(*c, "E0608"));
+        CHECK(find(*c, "E0608")->message.find("sm_90") != std::string::npos);
+
+        // A bundle must never be represented as several devices in one MIR module.
+        c->module.devices.push_back(c->device_variants[0].module.devices.front());
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(c->module, diagnostics));
+        REQUIRE(diagnostics.has_errors());
+        CHECK(diagnostics.all().front().message.find("one GPU target") != std::string::npos);
+    }
+}
+
+TEST_CASE("Metal bundles share kernel indices and preserve per-image code", "[gpu][gpu-bundle]") {
+    auto options = varna_profile("metal3.2");
+    options.devices.emplace_back("metal4.0");
+    options.devices.emplace_back("metal");
+    std::string error;
+    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/gpu_bundle.yugo";
+    auto source = read_file(path, error);
+    REQUIRE(source);
+    auto c = compile_source(*source, options);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    DeviceArtifacts images;
+    REQUIRE(device_artifacts(*c, GpuLibrary::Source, images));
+    REQUIRE(images.additional.size() == 2);
+    REQUIRE(images.entries.size() == 2);
+    CHECK(images.language == "metal3.2");
+    CHECK(images.additional[0].language == "metal4.0");
+    CHECK(images.additional[1].language == "metal3.1");
+    for (const auto& image : images.additional) {
+        CHECK(image.bytes != images.bytes);
+        REQUIRE(image.entries.size() == 2);
+        CHECK_FALSE(image.sites.empty());
+        for (size_t k = 0; k < 2; ++k) {
+            CHECK(image.entries[k].symbol == images.entries[k].symbol);
+            CHECK(image.entries[k].resources == images.entries[k].resources);
+        }
+    }
+    CHECK(gpu_test::interpret_both(c->module).output == "32\n");
+    CHECK(gpu_test::interpret_both(c->device_variants[0].module).output == "40\n");
+    CHECK(gpu_test::interpret_both(c->device_variants[1].module).output == "31\n");
+#ifdef YUGO_HAS_LLVM
+    BackendOptions backend{OutputKind::LLVM, 0, true};
+    backend.device = &images;
+    auto ir = emit_llvm(c->module, c->sources, c->diagnostics, backend);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(ir.success);
+    for (auto symbol :
+         {"yugo.gpu.bundle", "_yugo_gpu_bundle_available", "_yugo_gpu_bundle_dispatch",
+          "_yugo_gpu_bundle_encode", "metal3.1", "metal3.2", "metal4.0"}) {
+        CHECK(ir.bytes.find(symbol) != std::string::npos);
+    }
+    images.additional[0].entries[0].argument_size += 67;
+    auto malformed = emit_llvm(c->module, c->sources, c->diagnostics, backend);
+    CHECK_FALSE(malformed.success);
+    CHECK(find(*c, "E0622"));
+#endif
+}
+
+TEST_CASE("Metal selects the best compatible image independent of list order",
+          "[gpu][gpu-bundle]") {
+    const uint8_t bursa = 67;
+    auto image = [&](const char* name) {
+        return YugoGpuLibrary{YUGO_GPU_LIBRARY_VERSION,
+                              YUGO_GPU_FORMAT_SOURCE,
+                              &bursa,
+                              1,
+                              0,
+                              nullptr,
+                              0,
+                              nullptr,
+                              name};
+    };
+    YugoGpuLibrary images[]{image("metal3.2"), image("sm_90"), image("metal4.0"),
+                            image("metal3.1")};
+    images[2].format = YUGO_GPU_FORMAT_METALLIB;
+    YugoGpuBundle bundle{YUGO_GPU_BUNDLE_VERSION, 4, images};
+    CHECK(gpu::select_metal(&bundle, 40) == &images[2]);
+    CHECK(gpu::select_metal(&bundle, 32) == &images[0]);
+    CHECK(gpu::select_metal(&bundle, 31) == &images[3]);
+    CHECK_FALSE(gpu::select_metal(&bundle, 30));
+    bundle.count = 3;
+    CHECK_FALSE(gpu::select_metal(&bundle, 31));
+    images[2].version = 0;
+    CHECK(gpu::select_metal(&bundle, 40) == &images[0]);
+    images[0].bytes = nullptr;
+    CHECK_FALSE(gpu::select_metal(&bundle, 40));
+    bundle.count = YUGO_GPU_MAX_IMAGES + 1;
+    CHECK_FALSE(gpu::select_metal(&bundle, 40));
+    bundle.count = 1;
+    bundle.version = 0;
+    CHECK_FALSE(gpu::select_metal(&bundle, 40));
+    CHECK_FALSE(gpu::select_metal(nullptr, 40));
+}
+
+TEST_CASE("GPU builds diagnose changes to the shared host ABI and secondary profile errors",
+          "[gpu][gpu-bundle][diagnostics]") {
+    auto options = varna_profile();
+    options.devices.emplace_back("metal3.2");
+    auto c = compile_source(R"(import gpu
+import target
+struct Bursa { let a: [u32; target.gpu_metal_version] }
+@kernel
+func izmir(_ t: gpu.ThreadInfo, _ x: ReadSpan<Bursa>, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, x[0].a[0])
+}
+func main() {}
+)",
+                            options);
+    auto diagnostic = find(*c, "E0622");
+    REQUIRE(diagnostic);
+    CHECK(c->sources.text(diagnostic->span) == "izmir");
+    CHECK(diagnostic->message.find("metal3.1 and metal3.2") != std::string::npos);
+
+    options.devices.back() = DeviceTarget("sm_90");
+    auto other = compile_source(R"(import gpu
+@gpu_target(.metal) func kotor() -> u32 { return 67 }
+@gpu_target(.cuda) func kotor() -> u32 { return missing_izmir() }
+@kernel func ankara(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, kotor())
+}
+func main() {}
+)",
+                                options);
+    REQUIRE_FALSE(other->ok());
+    CHECK(other->diagnostics.render_json(other->sources).find("sm_90") != std::string::npos);
+    CHECK(other->diagnostics.render_text(other->sources).find("missing_izmir") !=
+          std::string::npos);
+    CHECK_FALSE(find(*other, "E0901"));
+}
+
+TEST_CASE("a shared GPU source map rejects a changing module loader", "[gpu][gpu-bundle]") {
+    auto options = varna_profile();
+    options.devices.emplace_back("metal3.2");
+    unsigned loads = 0;
+    options.load_module = [&](std::string_view name) {
+        if (name == "bosna") {
+            ModuleLoadResult result;
+            result.files = {{"mostar.yugo",
+                             ++loads == 1 ? "public const izmir = 67" : "public const izmir = 68"}};
+            return result;
+        }
+        return collection_test::library(name);
+    };
+    auto c = compile({{"kotor.yugo", "import bosna\nfunc main() -> Int { return bosna.izmir }"}},
+                     options);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(find(*c, "E0622"));
+    CHECK(loads == 2);
+    std::atomic<bool> cancelled{true};
+    options.cancel = &cancelled;
+    CHECK(compile({{"kotor.yugo", "func main() {}"}}, options)->cancelled);
+}
+
+TEST_CASE("the driver parses profile lists and rejects ambiguous outputs",
+          "[gpu][gpu-bundle][driver]") {
+    TempDirectory sarajevo;
+    auto path = sarajevo.path() / "mostar.yugo";
+    std::string error;
+    REQUIRE(write_file(path, gpu_test::plovdiv_targets, error));
+    auto check = [&](std::string profiles, std::string action, int expected, std::string message) {
+        std::ostringstream out, err;
+        std::vector<std::string> args{"--target=arm64-macos", "--gpu-target=" + profiles, action,
+                                      "--diagnostics=json", path.string()};
+        auto result = run_driver(args, out, err);
+        INFO(err.str());
+        CHECK(result == expected);
+        CHECK(err.str().find(message) != std::string::npos);
+    };
+    check("sm_90, metal, vulkan", "--interpret", 91, "");
+    check("metal3.2,sm_86", "--check", 0, "");
+    check("metal,metal3.1", "--check", 1, "duplicate GPU profile");
+    check("cuda,sm_80", "--check", 1, "duplicate GPU profile");
+    check("metal,none", "--check", 1, "E0608");
+    check("metal,", "--check", 1, "E0608");
+    check("metal,metal3.2", "--emit-msl", 1, "one GPU profile");
 }

@@ -124,6 +124,27 @@ TEST_CASE("associated constants agree between Metal and the simulator",
     parity(gpu_test::associated_constants_program);
 }
 
+TEST_CASE("Metal selects one bundled image for direct and submitted kernels",
+          "[gpu][metal][gpu-bundle]") {
+    REQUIRE_METAL();
+    std::string error;
+    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/gpu_bundle.yugo";
+    auto source = read_file(path, error);
+    REQUIRE(source);
+    for (auto mode : {"--gpu-library=source", "--gpu-library=metallib"}) {
+        if (std::string_view(mode) == "--gpu-library=metallib" && !toolchain_available()) {
+            continue;
+        }
+        auto first = native(*source, {mode, "-O0", "--gpu-target=metal3.1,metal4.0,metal3.2"});
+        auto second = native(*source, {mode, "-O2", "--gpu-target=metal3.2,metal3.1,metal4.0"});
+        INFO(first.err << second.err);
+        REQUIRE(first.exit_code == 0);
+        REQUIRE(second.exit_code == 0);
+        CHECK(first.out == second.out);
+        CHECK((first.out == "31\n" || first.out == "32\n" || first.out == "40\n"));
+    }
+}
+
 TEST_CASE("kernels run on the Metal GPU like in the simulator", "[gpu][metal]") {
     REQUIRE_METAL();
     parity(std::string(R"(import gpu

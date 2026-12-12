@@ -7,6 +7,7 @@
 #include "yugo/device_backend.h"
 #include "yugo/format.h"
 #include "yugo/frontend.h"
+#include "yugo/gpu_runtime.h"
 #include "yugo/ide.h"
 #include "yugo/interpreter.h"
 #include "yugo/json.h"
@@ -137,9 +138,10 @@ Options:
                           x86_64-macos and riscv64-linux are checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86-64
-  --gpu-target GPU       GPU target: metal3.1 (alias metal; the default for
-                          arm64 macOS), metal3.2, metal4.0, or none; sm_80, sm_86, sm_90
-                          and vulkan1.3 are recognized for checking
+  --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
+                          (metal defaults to 3.1 on arm64 macOS), or none.
+                          sm_80, sm_86, sm_90 and vulkan1.3 support checks and simulation.
+                          The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux
   -O0|-O1|-O2|-O3         Override optimization independently of profile
   -g, -g=none|lines|full  Debug information (default: full for debug builds, lines for
@@ -239,6 +241,25 @@ Disabling borrow checking does not change ownership semantics.
 }
 std::string_view driver_help() {
     return help;
+}
+void set_gpu_targets(CompileOptions& options, std::string_view list) {
+    options.devices.clear();
+    options.default_devices = list != "none";
+    if (!options.default_devices) {
+        return;
+    }
+    for (;;) {
+        auto comma = list.find(',');
+        auto name = list.substr(0, comma);
+        auto start = name.find_first_not_of(" \t");
+        name = start == name.npos ? std::string_view{}
+                                  : name.substr(start, name.find_last_not_of(" \t") - start + 1);
+        options.devices.emplace_back(std::string(name));
+        if (comma == list.npos || options.devices.size() > YUGO_GPU_MAX_IMAGES) {
+            break;
+        }
+        list.remove_prefix(comma + 1);
+    }
 }
 bool number(std::string_view text, size_t& result) {
     auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
@@ -658,11 +679,7 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
         } else if (auto v = value("--cpu-features")) {
             options.compile.target.cpu_feature_request = *v;
         } else if (auto v = value("--gpu-target")) {
-            options.compile.devices.clear();
-            options.compile.default_devices = *v != "none";
-            if (*v != "none") {
-                options.compile.devices.emplace_back(*v);
-            }
+            set_gpu_targets(options.compile, *v);
         } else if (auto v = value("--linker-script")) {
             options.linker_script = *v;
         } else if (auto v = value("--linker")) {
@@ -1552,7 +1569,7 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     add(std::to_string(int(c.options.profile)) + "/" +
         std::to_string(c.options.overflow_checks.value_or(c.options.profile == Profile::Debug)) +
         "/" + std::to_string(c.options.borrow_check) + "/" +
-        std::to_string(c.options.asm_references) + "/gpu=" + c.module.device_identity());
+        std::to_string(c.options.asm_references) + "/gpu=" + c.device_identity());
     add(std::to_string(build.backend.optimization) + "/" +
         std::to_string(int(build.backend.debug_info)) + "/" +
         std::to_string(build.backend.instrument_functions) + "/" +
@@ -1911,6 +1928,19 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
             merge_diagnostics(prelude->diagnostics, prelude->sources, diagnostics, sources);
         }
         diagnostics.error("E0001", {}, problem);
+        render(diagnostics, sources, options.json, err);
+        return 1;
+    }
+    if (options.compile.devices.size() > 1 &&
+        (options.action == Action::MIR || options.action == Action::MSL ||
+         options.action == Action::GpuReflection || options.action == Action::GpuHeader ||
+         options.action == Action::Metallib || options.action == Action::Proof ||
+         options.action == Action::Verify || options.action == Action::Manifest ||
+         options.interface)) {
+        Diagnostics diagnostics;
+        Sources sources;
+        diagnostics.error("E0608", {},
+                          "this output requires one GPU profile; select a single --gpu-target");
         render(diagnostics, sources, options.json, err);
         return 1;
     }

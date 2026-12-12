@@ -2,6 +2,7 @@
 #include "collect/agreement.h"
 #include "yugo/cfg/matrix.h"
 #include "yugo/frontend.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/sha256.h"
 #include <algorithm>
 #include <cctype>
@@ -314,6 +315,9 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
             text += boolean(c.module.gpu_is_simulator);
             text += "\npublic const gpu_is_metal = ";
             text += api(DeviceApi::Metal);
+            // Major * 10 + minor. A device constant, never a runtime capability probe.
+            text += "\npublic const gpu_metal_version = ";
+            text += std::to_string(device ? gpu::metal_version(device->name) : 0);
             text += "\npublic const gpu_is_cuda = ";
             text += api(DeviceApi::Cuda);
             text += "\npublic const gpu_is_vulkan = ";

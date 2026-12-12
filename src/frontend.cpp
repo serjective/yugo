@@ -1,10 +1,13 @@
-#include "yugo/frontend.h"
+#include "device_profiles.h"
 #include "yugo/cfg/borrow/budget.h"
 #include <chrono>
 #include <stdexcept>
 
 namespace yugo {
 std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOptions options) {
+    if (options.devices.size() > 1) {
+        return detail::compile_profiles(std::move(inputs), std::move(options));
+    }
     auto compilation = std::make_unique<Compilation>(options.max_errors);
     auto& c = *compilation;
     c.options = std::move(options);
@@ -54,10 +57,6 @@ std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOpt
         if (auto device = default_device_target(c.options.target); !device.empty()) {
             c.options.devices.emplace_back(std::move(device));
         }
-    }
-    if (c.options.devices.size() > 1) {
-        c.diagnostics.error("E0608", {}, "a compilation supports one GPU target");
-        return compilation;
     }
     for (auto& device : c.options.devices) {
         if (auto error = resolve_device_target(device, c.options.target); !error.empty()) {
