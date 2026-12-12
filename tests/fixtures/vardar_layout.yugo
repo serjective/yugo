@@ -1,0 +1,72 @@
+import gpu
+
+struct VardarLayout {
+    let dense: Bool
+    let offset: Int
+    var strides: [Int; 8]
+}
+
+// The early return should not require a private copy of the array.
+func skopje(_ layout: VardarLayout, _ i: Int) -> Int {
+    if layout.dense {
+        return layout.offset + i
+    }
+    return layout.offset + layout.strides[i]
+}
+
+func edirne(_ layout: VardarLayout, _ i: Int) -> Int {
+    return skopje(layout, i)
+}
+
+// This helper is shared by callers passing a kernel argument and a local value.
+func izmir(_ layout: VardarLayout, _ i: Int) -> Int {
+    return layout.strides[i]
+}
+
+func kotor(_ layout: borrowing VardarLayout) -> Int {
+    return layout.offset
+}
+
+func bursa(_ layout: VardarLayout, _ i: Int) -> Int {
+    return kotor(layout) + layout.strides[i]
+}
+
+@kernel
+func bitola(_ t: gpu.ThreadInfo, _ a: VardarLayout, _ b: VardarLayout, _ out: gpu.GridWrite<Int>) {
+    let i = Int(t.global_index.value)
+    let sum = skopje(a, i) + edirne(b, i)
+    out.write(t.global_index, sum + izmir(b, i) + bursa(a, i))
+}
+
+@kernel
+func mostar(_ t: gpu.ThreadInfo, _ layout: VardarLayout, _ out: gpu.GridWrite<Int>) {
+    let i = Int(t.global_index.value)
+    var local = layout
+    local.strides[i] = i
+    out.write(t.global_index, izmir(local, i) + skopje(layout, i))
+}
+
+func nis() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var ys = device.buffer<Int>(count: 8)?
+    let a = VardarLayout(dense: true, offset: 67, strides: [2; 8])
+    let b = VardarLayout(dense: false, offset: 3, strides: [7, 6, 5, 4, 3, 2, 1, 0])
+    device.run(bitola, grid: (8, 1, 1), group: (4, 1, 1), (a, b, ys.write()))?
+    for i in 0..<8 {
+        assert(ys.read()[i] == (67 + i) + (3 + 7 - i) + (7 - i) + (67 + 2))
+    }
+    device.run(mostar, grid: (8, 1, 1), group: (4, 1, 1), (b, ys.write()))?
+    for i in 0..<8 {
+        assert(ys.read()[i] == i + (3 + 7 - i))
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch nis() {
+        case .ok(let value):
+            return value
+        case .err(_):
+            return 1
+    }
+}

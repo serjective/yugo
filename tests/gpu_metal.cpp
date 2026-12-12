@@ -18,6 +18,39 @@ std::string metal_fixture(const char* name) {
 }
 } // namespace
 
+TEST_CASE("Metal forwards read-only layouts from the argument buffer through helper calls",
+          "[gpu][msl][gpu-layout]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("vardar_layout.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    auto emitted = msl::emit(compilation->module, *compilation->device, compilation->sources);
+    auto function = [&](const std::string& name) {
+        auto start = emitted.source.find("// Main." + name + "\n");
+        REQUIRE(start != std::string::npos);
+        auto end = emitted.source.find("\n}", start);
+        REQUIRE(end != std::string::npos);
+        return emitted.source.substr(start, end - start);
+    };
+    CHECK(function("bitola").find("constant ") != std::string::npos);
+    auto forward = function("edirne");
+    CHECK(forward.find("constant ") != std::string::npos);
+    CHECK(forward.find(" = l1;") == std::string::npos);
+    auto read = function("skopje");
+    CHECK(read.find("constant ") != std::string::npos);
+    CHECK(read.find(">= 8ul") != std::string::npos);
+    // A local at another call site or a borrow inside the helper needs thread storage.
+    CHECK(function("izmir").find("constant ") == std::string::npos);
+    CHECK(function("bursa").find("constant ") == std::string::npos);
+    auto simulated = gpu_test::interpret_both(compilation->module);
+    INFO(simulated.error);
+    REQUIRE(simulated.ok());
+    CHECK(simulated.result == 67);
+}
+
 TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][gpu-trap]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -361,6 +394,19 @@ func mostar() -> Result<Int, gpu.Error> {
     return .ok(67)
 }
 )") + runner);
+}
+
+TEST_CASE("Metal layout helpers preserve dense and indexed results and bounds traps",
+          "[gpu][metal][gpu-layout]") {
+    REQUIRE_METAL();
+    auto source = metal_fixture("vardar_layout.yugo");
+    parity(source);
+    // Only the last thread on the indexed path goes out of bounds.
+    const std::string read = "return layout.offset + layout.strides[i]";
+    auto at = source.find(read);
+    REQUIRE(at != std::string::npos);
+    source.replace(at, read.size(), "return layout.offset + layout.strides[i + 1]");
+    trap_parity(source, "index out of bounds (GPU thread (7, 0, 0))");
 }
 
 TEST_CASE("Metal writes gradients with an unused strided load path", "[gpu][metal][gpu-trap]") {

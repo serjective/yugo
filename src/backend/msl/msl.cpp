@@ -376,11 +376,139 @@ template <typename T> static T yugo_matrix_row_choose(T e0, T e1, bool maximum) 
 }
 )";
 
+void visit_call_arguments(const mir::Function& function, const device::Instance& instance,
+                          auto visit) {
+    for (const auto& [site, callee] : instance.callees) {
+        const auto& call = function.blocks[site >> 32].instructions[uint32_t(site)];
+        for (size_t i = 0; i < call.operands.size(); ++i) {
+            visit(callee, i + 1, call.operands[i]);
+        }
+    }
+}
+
+// A dynamic array subscript can force Metal to materialize an entire by-value
+// aggregate in thread memory, even on paths that return before the subscript.
+// Keep read-only arguments in the kernel's constant buffer through direct calls.
+// Each nonzero entry names the parameter backing a local (itself for a parameter).
+using ConstantInputs = std::vector<LocalId>;
+
+ConstantInputs constant_inputs(const mir::Function& function, const device::Instance& instance,
+                               const std::vector<ConstantInputs>& callees) {
+    const auto count = function.parameters.size();
+    ConstantInputs source(function.locals.size());
+    std::vector<bool> blocked(source.size()), needed(count + 1);
+    for (uint32_t p = 1; p <= count; ++p) {
+        if (function.locals[p].convention == mir::Convention::Owned && instance.spaces[p].empty()) {
+            source[p] = LocalId{p};
+        }
+    }
+    // Only forward whole, single-definition copies. A store to any field or
+    // taking an address requires the original thread storage and snapshot.
+    std::vector<std::optional<uint64_t>> constants;
+    for (const auto& block : function.blocks) {
+        for (const auto& in : block.instructions) {
+            auto root = in.place.base.local();
+            if (root && in.op != mir::Op::Load && in.op != mir::Op::Drop) {
+                blocked[root.value] = true;
+            }
+            bool parameter_load =
+                in.op == mir::Op::Load && root && root.value <= count && source[root.value];
+            if (in.result) {
+                auto result = in.result.value;
+                if (parameter_load && result > count && in.place.projections.empty() &&
+                    !source[result]) {
+                    source[result] = root;
+                } else {
+                    blocked[result] = true;
+                }
+            }
+            for (auto output : in.outputs) {
+                blocked[output.value] = true;
+            }
+            if (!parameter_load) {
+                continue;
+            }
+            for (const auto& projection : in.place.projections) {
+                if (projection.kind != mir::ProjectionKind::Index) {
+                    continue;
+                }
+                if (constants.empty()) {
+                    constants = device::constant_locals(function);
+                }
+                if (!constants[projection.index.value]) {
+                    needed[root.value] = true;
+                }
+            }
+        }
+    }
+    visit_call_arguments(function, instance, [&](uint32_t callee, size_t param, LocalId arg) {
+        if (callees[callee][param] && !blocked[arg.value] && source[arg.value]) {
+            needed[source[arg.value].value] = true;
+        }
+    });
+    for (size_t l = 1; l < source.size(); ++l) {
+        if (blocked[l] || !needed[source[l].value]) {
+            source[l] = {};
+        }
+    }
+    return source;
+}
+
+std::vector<ConstantInputs> plan_constant_inputs(const mir::Module& module,
+                                                 const device::Program& program,
+                                                 mir::LayoutTable& layouts) {
+    // Callees precede callers. Propagate demand up, then require constant
+    // storage at every incoming call site before changing a signature.
+    std::vector<ConstantInputs> inputs;
+    inputs.reserve(program.instances.size());
+    for (const auto& instance : program.instances) {
+        const auto& function = module.functions[instance.function.value];
+        inputs.push_back(constant_inputs(function, instance, inputs));
+    }
+    for (size_t k = 0; k < module.entries.size(); ++k) {
+        const auto& entry = module.entries[k];
+        auto& source = inputs[program.entries[k]];
+        // Only actual buffer fields can bind a constant reference. The wrapper
+        // creates thread info, stage inputs, views and zero-sized values locally.
+        size_t first = entry.stage == cfg::EntryStage::Fragment ? 3 : 2;
+        for (size_t p = 1; p < first; ++p) {
+            source[p] = {};
+        }
+        for (size_t i = 0; i < entry.parameters.size(); ++i) {
+            const auto& arg = entry.parameters[i];
+            if (!source[first + i]) {
+                continue;
+            }
+            auto layout = layouts.layout(arg.device);
+            if (arg.kind != mir::EntryParameter::Kind::Value || !layout || !layout->size) {
+                source[first + i] = {};
+            }
+        }
+    }
+    for (size_t i = inputs.size(); i-- > 0;) {
+        const auto& instance = program.instances[i];
+        const auto& function = module.functions[instance.function.value];
+        auto& source = inputs[i];
+        for (size_t l = function.parameters.size() + 1; l < source.size(); ++l) {
+            if (source[l] && !source[source[l].value]) {
+                source[l] = {};
+            }
+        }
+        visit_call_arguments(function, instance, [&](uint32_t callee, size_t param, LocalId arg) {
+            if (!source[arg.value]) {
+                inputs[callee][param] = {};
+            }
+        });
+    }
+    return inputs;
+}
+
 class Emitter {
     const mir::Module& module_;
     const device::Program& program_;
     const Sources& sources_;
     mir::LayoutTable layouts_;
+    const std::vector<ConstantInputs> constant_inputs_;
     std::string types_, functions_, native_helpers_;
     std::set<std::pair<uint32_t, uint32_t>> native_sites_;
     std::vector<DeviceTrapSite> sites_;
@@ -722,6 +850,9 @@ class Emitter {
         }
     }
     std::string local(LocalId id) {
+        if (auto source = constant_inputs_[current_->index][id.value]) {
+            id = source;
+        }
         return "l" + std::to_string(id.value);
     }
     const mir::Function& fn() {
@@ -1734,6 +1865,9 @@ class Emitter {
         case mir::Op::Load:
         case mir::Op::Move:
         case mir::Op::SpanReborrow: {
+            if (constant_inputs_[current_->index][in.result.value]) {
+                break;
+            }
             auto source = place(in.place, in.span);
             assign(in.result, source.zero ? "{}" : source.text);
             break;
@@ -2060,14 +2194,18 @@ class Emitter {
         std::string signature =
             "static " + f.result_type + " f" + std::to_string(index) + "(thread YugoState& ys";
         for (size_t p = 1; p <= function.parameters.size(); ++p) {
-            signature +=
-                ", " + local_type(instance, function, p) + " " + local(LocalId{uint32_t(p)});
+            auto name = local_type(instance, function, p);
+            if (constant_inputs_[index][p]) {
+                name = "constant " + name + "&";
+            }
+            signature += ", " + name + " " + local(LocalId{uint32_t(p)});
         }
         signature += ")";
         f.out << "// " << function.name << "\n" << signature << " {\n";
         auto mentioned = mir::mentioned_locals(function);
         for (size_t l = function.parameters.size() + 1; l < function.locals.size(); ++l) {
-            if (function.locals[l].type == mir::builtin(mir::Builtin::String) || !mentioned[l]) {
+            if (function.locals[l].type == mir::builtin(mir::Builtin::String) || !mentioned[l] ||
+                constant_inputs_[index][l]) {
                 continue;
             }
             f.out << "    " << local_type(instance, function, l) << " "
@@ -2436,7 +2574,8 @@ class Emitter {
   public:
     Emitter(const mir::Module& module, const device::Program& program, const Sources& sources)
         : module_(module), program_(program), sources_(sources),
-          layouts_(module.types, module.target) {}
+          layouts_(module.types, module.target),
+          constant_inputs_(plan_constant_inputs(module, program, layouts_)) {}
     Output run() {
         for (uint32_t i = 0; i < program_.instances.size(); ++i) {
             functions_ += emit_function(i) + "\n";
