@@ -153,8 +153,8 @@ inline bool raw_matrix(RawOp op) {
 // as interpreter threads, and their control flow must be uniform (E0609). A matrix
 // coordinate is the calling lane's alone.
 inline bool raw_subgroup(RawOp op) {
-    return op == RawOp::GpuSubgroup || op == RawOp::GpuSubgroupBallot ||
-           (raw_matrix(op) && op != RawOp::GpuMatrixCoordinate);
+    return op == RawOp::MetalSimdSum || op == RawOp::GpuSubgroup ||
+           op == RawOp::GpuSubgroupBallot || (raw_matrix(op) && op != RawOp::GpuMatrixCoordinate);
 }
 inline bool raw_collective(RawOp op) {
     return op == RawOp::GpuBarrier || raw_subgroup(op);
@@ -167,7 +167,8 @@ inline bool raw_texture(RawOp op) {
     return op == RawOp::GpuTextureRead || op == RawOp::GpuTextureSample;
 }
 inline bool raw_device_only(RawOp op) {
-    return (op >= RawOp::GpuAtomic && op <= RawOp::GpuAligned) || raw_texture(op);
+    return op == RawOp::MetalSimdSum || (op >= RawOp::GpuAtomic && op <= RawOp::GpuAligned) ||
+           raw_texture(op);
 }
 enum class GpuMatrixReduceKind : uint32_t { Sum, Minimum, Maximum };
 enum class GpuSubgroupKind : uint32_t {
@@ -194,7 +195,7 @@ inline const char* gpu_subgroup_name(uint64_t kind) {
 }
 enum class GpuAtomicKind : uint32_t { Add, Subtract, Min, Max, And, Or, Xor, Exchange };
 inline bool raw_bits(RawOp op) {
-    return op >= RawOp::CountOnes && op <= RawOp::RotateRight;
+    return op == RawOp::ReverseBits || (op >= RawOp::CountOnes && op <= RawOp::RotateRight);
 }
 inline bool raw_x86(RawOp op) {
     return (op >= RawOp::X86Crc32c && op <= RawOp::X86Rdtscp) ||

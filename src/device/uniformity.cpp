@@ -102,7 +102,17 @@ class Uniformity {
     Diagnostics& diagnostics_;
     Leaves leaves_;
     std::vector<std::unique_ptr<Shape>> shapes_;
+    static bool native_subgroup(const mir::Function& function, const mir::Instruction& in) {
+        if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::MetalSimdSum) {
+            return true;
+        }
+        auto block = cfg::gpu_native(function, in);
+        return block && block->participation == cfg::GpuParticipation::Subgroup;
+    }
     struct Reaches {
+        // Native contracts cross unsafe helpers too. Existing unsafe raw barriers keep
+        // their original opt-out.
+        const mir::Instruction* native = nullptr;
         const mir::Instruction* barrier = nullptr;
         const mir::Instruction* subgroup = nullptr;
     };
@@ -495,7 +505,8 @@ class Uniformity {
             }
             for (uint32_t i = 0; i < function.blocks[block].instructions.size(); ++i) {
                 const auto& in = function.blocks[block].instructions[i];
-                bool collective = in.op == mir::Op::Raw && cfg::raw_collective(in.raw);
+                bool collective = native_subgroup(function, in) ||
+                                  (in.op == mir::Op::Raw && cfg::raw_collective(in.raw));
                 if (in.op == mir::Op::Call) {
                     auto callee = program_.instances[f.instance].callees.find(
                         (uint64_t(block) << 32) | i);
@@ -671,6 +682,13 @@ class Uniformity {
         case mir::Op::Call:
             call(f, block, index, in);
             break;
+        case mir::Op::GpuNative:
+            if (native_subgroup(function, in) && control > Level::Subgroup) {
+                report_control(f, block, in, Level::Subgroup,
+                               "this native operation needs all lanes of the subgroup");
+            }
+            set(f, in.result, Level::Varying, span);
+            break;
         case mir::Op::Raw:
             raw(f, block, in);
             break;
@@ -760,6 +778,7 @@ class Uniformity {
         case CountOnes:
         case LeadingZeros:
         case TrailingZeros:
+        case ReverseBits:
         case ByteSwap:
         case RotateLeft:
         case RotateRight:
@@ -791,11 +810,12 @@ class Uniformity {
         case GpuAtomicLoad:
             set(f, in.result, Level::Varying, span);
             break;
+        case MetalSimdSum:
         case GpuSubgroup:
         case GpuSubgroupBallot: {
             using Kind = cfg::GpuSubgroupKind;
-            auto kind = in.raw == GpuSubgroupBallot ? Kind::Sum : Kind(literal(function, in.operands[0]));
-            if (function.unsafe) {
+            auto kind = in.raw == GpuSubgroup ? Kind(literal(function, in.operands[0])) : Kind::Sum;
+            if (function.unsafe && in.raw != MetalSimdSum) {
                 // Unchecked like unsafe barriers.
             } else if (control > Level::Subgroup) {
                 report_control(f, block, in, Level::Subgroup,
@@ -1214,15 +1234,14 @@ class Uniformity {
         for (uint32_t i = 0; i < program_.instances.size(); ++i) {
             const auto& instance = program_.instances[i];
             const auto& function = module_.functions[instance.function.value];
-            if (function.unsafe) {
-                continue; // `unsafe gpu.group_barrier()`: the caller vouches for it.
-            }
             auto& reaches = reaches_[i];
             for (uint32_t b = 1; b < function.blocks.size(); ++b) {
                 const auto& instructions = function.blocks[b].instructions;
                 for (uint32_t k = 0; k < instructions.size(); ++k) {
                     const auto& in = instructions[k];
-                    if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::GpuBarrier) {
+                    if (native_subgroup(function, in)) {
+                        reaches.native = &in;
+                    } else if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::GpuBarrier) {
                         reaches.barrier = reaches.barrier ? reaches.barrier : &in;
                     } else if (in.op == mir::Op::Raw && cfg::raw_subgroup(in.raw)) {
                         reaches.subgroup = reaches.subgroup ? reaches.subgroup : &in;
@@ -1232,10 +1251,18 @@ class Uniformity {
                             continue;
                         }
                         const auto& inner = reaches_[callee->second];
+                        reaches.native = reaches.native ? reaches.native : inner.native;
                         reaches.barrier = reaches.barrier ? reaches.barrier : inner.barrier;
                         reaches.subgroup = reaches.subgroup ? reaches.subgroup : inner.subgroup;
                     }
                 }
+            }
+            if (function.unsafe) {
+                reaches.barrier = nullptr;
+                reaches.subgroup = nullptr;
+            }
+            if (reaches.native) {
+                reaches.subgroup = reaches.native;
             }
         }
         for (uint32_t k = 0; k < module_.entries.size(); ++k) {

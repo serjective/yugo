@@ -1,0 +1,29 @@
+import gpu
+import metal
+import target
+import test
+
+@kernel
+func mostar_sum(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<f32>) {
+    let value = f32(t.subgroup_lane + 1)
+    let sum = metal.simd_sum(value)
+    const if target.gpu_is_simulator {
+        assert(sum == gpu.subgroup_sum(value))
+    } else {
+        unsafe {
+            let total = gpu.native(.msl, "{r} = metal::simd_sum({x});",
+                participation: .subgroup, x: in value, r: out f32)
+            assert(sum == total)
+        }
+    }
+    out.write(t.global_index, sum)
+}
+
+@test func belgrade_sum_includes_the_entire_tail() {
+    let device = test.expect_ok(gpu.Device.system())
+    var totals = test.expect_ok(device.buffer<f32>(count: 67))
+    test.expect_ok(device.run(mostar_sum, grid: (67, 1, 1), group: (32, 1, 1), totals.write()))
+    let values = totals.read()
+    for i in 0..<64 { test.expect_true(values[i] == 528.0, "all 32 lanes") }
+    for i in 64..<67 { test.expect_true(values[i] == 6.0, "three active lanes") }
+}

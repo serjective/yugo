@@ -1549,13 +1549,10 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     add(target.cpu + "/" + std::to_string(target.cpu_features.bits) +
         (target.simd ? "" : "/no-simd"));
     add("gpu-library:" + std::to_string(int(build.gpu_library)));
-    for (const auto& device : c.module.devices) {
-        add("gpu:" + device.name);
-    }
     add(std::to_string(int(c.options.profile)) + "/" +
         std::to_string(c.options.overflow_checks.value_or(c.options.profile == Profile::Debug)) +
         "/" + std::to_string(c.options.borrow_check) + "/" +
-        std::to_string(c.options.asm_references));
+        std::to_string(c.options.asm_references) + "/gpu=" + c.module.device_identity());
     add(std::to_string(build.backend.optimization) + "/" +
         std::to_string(int(build.backend.debug_info)) + "/" +
         std::to_string(build.backend.instrument_functions) + "/" +
@@ -1917,6 +1914,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         render(diagnostics, sources, options.json, err);
         return 1;
     }
+    options.compile.gpu_is_simulator = options.action == Action::Interpret;
     // A bare-metal image starts at its linker script's ENTRY, not at main.
     options.compile.require_main =
         options.compile.target.has_runtime() && !options.test &&
@@ -2567,8 +2565,8 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                                 std::string(flag) + " needs a program with GPU entry points");
             return finish(1);
         }
-        const auto* backend =
-            c.module.devices.empty() ? nullptr : device_backend(c.module.devices.front());
+        const auto* device = c.module.device_target();
+        const auto* backend = device ? device_backend(*device) : nullptr;
         if (!backend || backend->language() != "msl") {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) + " needs a Metal GPU target (--gpu-target)");

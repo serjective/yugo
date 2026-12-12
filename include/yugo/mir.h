@@ -502,6 +502,21 @@ struct Module {
     using Function = mir::Function;
     TargetInfo target;
     std::vector<DeviceTarget> devices;
+    bool gpu_is_simulator = false;
+    // One compilation specializes for one resolved profile. Its canonical name
+    // determines all capabilities, independently of how it will be executed.
+    const DeviceTarget* device_target() const {
+        return devices.empty() ? nullptr : &devices.front();
+    }
+    const DeviceCapabilities& device_capabilities() const {
+        auto target = device_target();
+        return target ? target->capabilities : reference_device_capabilities();
+    }
+    std::string device_identity() const {
+        auto target = device_target();
+        return (target ? target->name : std::string("none")) +
+               (gpu_is_simulator ? "/simulator" : "/native");
+    }
     Types types;
     BlobPool blobs;
     const std::string& constant_text(const Instruction& in) const {

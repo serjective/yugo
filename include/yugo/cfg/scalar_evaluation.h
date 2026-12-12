@@ -28,6 +28,11 @@ inline uint64_t evaluate_scalar_bits(RawOp op, uint64_t value, unsigned bits, ui
         return value ? static_cast<uint64_t>(std::countl_zero(value)) - (64 - bits) : bits;
     case RawOp::TrailingZeros:
         return value ? static_cast<uint64_t>(std::countr_zero(value)) : bits;
+    case RawOp::ReverseBits:
+        value = ((value & 0x5555555555555555ULL) << 1) | ((value >> 1) & 0x5555555555555555ULL);
+        value = ((value & 0x3333333333333333ULL) << 2) | ((value >> 2) & 0x3333333333333333ULL);
+        value = ((value & 0x0f0f0f0f0f0f0f0fULL) << 4) | ((value >> 4) & 0x0f0f0f0f0f0f0f0fULL);
+        [[fallthrough]];
     case RawOp::ByteSwap:
         return __builtin_bswap64(value) >> (64 - bits);
     case RawOp::RotateLeft:

@@ -3860,6 +3860,7 @@ class Emitter {
         case GpuAtomicLoad:
         case GpuAtomicStore:
         case GpuBarrier:
+        case MetalSimdSum:
         case GpuSubgroup:
         case GpuSubgroupBallot:
         case GpuMatrixMultiply:
@@ -3900,6 +3901,9 @@ class Emitter {
             auto count = builder_.CreateIntrinsic(id, {type(element)}, arguments);
             return builder_.CreateZExtOrTrunc(count, builder_.getInt64Ty());
         }
+        case ReverseBits:
+            return builder_.CreateIntrinsic(llvm::Intrinsic::bitreverse, {type(element)},
+                                            {operand(0)});
         case ByteSwap:
             if (type(element)->getIntegerBitWidth() == 8) {
                 return operand(0);
@@ -5623,6 +5627,11 @@ class Emitter {
         case mir::Op::CoroutineRequest:
             builder_.CreateStore(value(in.operands[0]),
                                  payload_address(coroutine_poll_, coroutine_output_));
+            break;
+        case mir::Op::GpuNative:
+            // The host reachability check excludes these helpers from host execution.
+            builder_.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            result = llvm::PoisonValue::get(type(result_type));
             break;
         case mir::Op::Asm:
             result = asm_call(in, result_type);

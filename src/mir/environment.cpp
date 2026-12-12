@@ -16,7 +16,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::PrefetchWrite) == 200,
+static_assert(static_cast<unsigned>(RawOp::MetalSimdSum) == 202,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {
@@ -219,6 +219,7 @@ std::optional<RuntimeFeature> RuntimeFeatures::of(const Function& function, cons
     case Op::ThreadSpawn:
     case Op::ThreadJoin:
         return RuntimeFeature::Threads;
+    case Op::GpuNative:
     case Op::GpuSubmit:
     case Op::GpuHandle:
     case Op::KernelReference:

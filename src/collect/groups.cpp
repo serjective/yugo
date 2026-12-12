@@ -218,8 +218,7 @@ void Collector::expand_group_program(sem::Entry& entry) {
         }
         return -1;
     };
-    const auto& caps = c_.module.devices.empty() ? reference_device_capabilities()
-                                                 : c_.module.devices.front().capabilities;
+    const auto& caps = c_.module.device_capabilities();
     const uint64_t side = caps.matrix.side;
     const uint64_t subgroups = caps.simd_width ? entry.group_threads / caps.simd_width : 0;
     auto block_type = sem_.types.named("tile.Block");

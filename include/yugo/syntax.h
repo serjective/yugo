@@ -156,7 +156,9 @@ enum class NodeKind : uint8_t {
     AsmCall,
     // `asm func name(parameters) { ... }`: `children` are AsmRegister parameters, body() an
     // AsmBody.
-    AsmFragment
+    AsmFragment,
+    // gpu.native(.msl, template, participation: .lane, ...), children are AsmOperand.
+    GpuNative
 };
 enum NodeModifier : uint32_t {
     Public = 1u << 0,
@@ -384,6 +386,30 @@ class Node {
     }
     void set_operand(NodeId id) {
         first_ = id;
+    }
+    NodeId gpu_dialect() const {
+        assert(kind == NodeKind::GpuNative);
+        return first_;
+    }
+    void set_gpu_dialect(NodeId id) {
+        assert(kind == NodeKind::GpuNative);
+        first_ = id;
+    }
+    NodeId gpu_template() const {
+        assert(kind == NodeKind::GpuNative);
+        return second_;
+    }
+    void set_gpu_template(NodeId id) {
+        assert(kind == NodeKind::GpuNative);
+        second_ = id;
+    }
+    NodeId gpu_participation() const {
+        assert(kind == NodeKind::GpuNative);
+        return third_;
+    }
+    void set_gpu_participation(NodeId id) {
+        assert(kind == NodeKind::GpuNative);
+        third_ = id;
     }
     NodeId asm_template() const {
         assert(kind == NodeKind::Asm);

@@ -608,6 +608,7 @@ class Collector {
     CpuFeatures effective_cpu_features() const;
     void require_cpu_features(sem::FunctionId callee, NodeId site, bool value = false);
     std::unordered_set<uint32_t> cpu_feature_sites_;
+    sem::TypeId gpu_native_expression(NodeId id);
     sem::TypeId asm_expression(NodeId id);
     // The state of the structured asm block being expanded (assembly_block.cpp).
     struct AsmExpansion;

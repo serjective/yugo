@@ -72,6 +72,7 @@ std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOpt
         c.semantics.types = sem::Types(c.module.target.layout.integers);
     }
     c.module.devices = c.options.devices;
+    c.module.gpu_is_simulator = c.options.gpu_is_simulator;
     c.module.borrow_checked = c.options.borrow_check;
     c.module.overflow_checked =
         c.options.overflow_checks.value_or(c.options.profile == Profile::Debug);

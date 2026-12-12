@@ -2520,6 +2520,7 @@ class Interpreter {
         case CountOnes:
         case LeadingZeros:
         case TrailingZeros:
+        case ReverseBits:
         case ByteSwap:
         case RotateLeft:
         case RotateRight: {
@@ -2770,6 +2771,7 @@ class Interpreter {
         case GpuBarrier:
             gpu_barrier(in);
             break;
+        case MetalSimdSum:
         case GpuSubgroup:
         case GpuSubgroupBallot: {
             std::vector<Value> operands;
@@ -3087,7 +3089,12 @@ class Interpreter {
         return result.value;
     }
     Value gpu_subgroup(const Instruction& in, TypeId element, const std::vector<Value>& operands) {
-        bool ballot = in.raw == cfg::RawOp::GpuSubgroupBallot;
+        // Only the generic operation takes a kind and an auxiliary operand.
+        // Simulate Metal's f32 reduction with the fixed tree. Native rounding may differ.
+        bool generic = in.raw == cfg::RawOp::GpuSubgroup;
+        if (in.raw == cfg::RawOp::MetalSimdSum) {
+            element = builtin(Builtin::F32);
+        }
         return subgroup_rendezvous(
             in,
             [&](SubgroupWait& wait, size_t present) {
@@ -3095,13 +3102,14 @@ class Interpreter {
                 wait.operands.assign(present, {});
             },
             [&](SubgroupWait& wait, uint32_t lane) {
-                wait.values[lane] = operands[ballot ? 0 : 1];
-                if (!ballot) {
+                wait.values[lane] = operands[generic ? 1 : 0];
+                if (generic) {
                     wait.operands[lane] = operands[2];
                 }
             },
             [&](const SubgroupWait& wait, uint32_t width) {
-                return subgroup_results(in, element, ballot ? 0 : operands[0].integer, wait, width);
+                auto kind = generic ? operands[0].integer : uint64_t(cfg::GpuSubgroupKind::Sum);
+                return subgroup_results(in, element, kind, wait, width);
             });
     }
     // Match GPU reduction order: lane-xor butterflies, absent lanes adding -0.0,
@@ -3190,7 +3198,8 @@ class Interpreter {
                     return other ? choose(own, *other, kind == Kind::Max) : own;
                 });
                 for (size_t l = 0; l < present; ++l) {
-                    results[l].value = reduced[l];
+                    // The high lanes of an incomplete butterfly can miss partners.
+                    results[l].value = reduced[present == width ? l : 0];
                 }
             } else {
                 int64_t total = signed_value(values[0]);
@@ -3275,8 +3284,7 @@ class Interpreter {
         return results;
     }
     const DeviceCapabilities& matrix_capabilities() const {
-        return module_.devices.empty() ? reference_device_capabilities()
-                                       : module_.devices.front().capabilities;
+        return module_.device_capabilities();
     }
     struct FragmentShape {
         cfg::MatrixRole role = cfg::MatrixRole::None;
@@ -3643,8 +3651,8 @@ class Interpreter {
             grid[i] = static_cast<int64_t>(operand(1 + i).integer);
             group[i] = static_cast<int64_t>(operand(4 + i).integer);
         }
-        uint64_t limit =
-            module_.devices.empty() ? 1024 : module_.devices.front().capabilities.max_group_threads;
+        const auto& caps = module_.device_capabilities();
+        uint64_t limit = caps.max_group_threads;
         uint64_t threads = 1, total = 1;
         for (size_t i = 0; i < 3; ++i) {
             if (grid[i] < 0 || grid[i] > UINT32_MAX || group[i] < 1 ||
@@ -3660,10 +3668,7 @@ class Interpreter {
         }
         // Whole groups of whole subgroups for kernels whose operations need every lane.
         if (requires_full_subgroups(module_, index)) {
-            uint64_t width =
-                module_.devices.empty() || !module_.devices.front().capabilities.simd_width
-                    ? 32
-                    : module_.devices.front().capabilities.simd_width;
+            uint64_t width = caps.simd_width ? caps.simd_width : 32;
             for (size_t i = 0; i < 3; ++i) {
                 if (grid[i] % group[i] != 0) {
                     return YUGO_GPU_INVALID_GRID;
@@ -3761,16 +3766,14 @@ class Interpreter {
                 flag = saved;
             }
         } model{gpu_flush_, gpu_flush_};
-        bool flushing =
-            !module_.devices.empty() && module_.devices.front().capabilities.flushes_f32_denormals;
+        const auto& caps = module_.device_capabilities();
+        bool flushing = module_.device_target() && caps.flushes_f32_denormals;
         gpu_flush_ = flushing;
         const auto& thread_fields = module_.types.record(kernel.info).fields;
         auto index_fields = [&](size_t field) {
             return module_.types.record(thread_fields[field].type).fields.size();
         };
-        uint64_t width = module_.devices.empty() || !module_.devices.front().capabilities.simd_width
-                             ? 32
-                             : module_.devices.front().capabilities.simd_width;
+        uint64_t width = caps.simd_width ? caps.simd_width : 32;
         auto sealed = [&](size_t field, uint64_t value) {
             Value result;
             result.elements.resize(index_fields(field));
@@ -5365,6 +5368,9 @@ class Interpreter {
                     activation->yielded = operand(0);
                     activation->produced = cfg::StepCase::Yielded;
                     break;
+                case Op::GpuNative:
+                    trap(in.span, "inline GPU code cannot run in the simulator; select a Yugo "
+                                  "fallback with const if target.gpu_is_simulator");
                 case Op::Asm: {
                     std::vector<Value> inputs;
                     for (size_t i = 0; i < in.operands.size(); ++i) {

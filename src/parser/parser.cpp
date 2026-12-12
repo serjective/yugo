@@ -3990,6 +3990,44 @@ class Parser {
         end_statement();
         return result;
     }
+    NodeId gpu_native_expression() {
+        auto start = take();
+        take(); // .
+        take(); // native
+        auto open = expect(TokenKind::LParen);
+        auto errors = errors_;
+        Node call{NodeKind::GpuNative, start.span};
+        call.name = start.atom;
+        newlines();
+        call.set_gpu_dialect(expression());
+        expect(TokenKind::Comma);
+        newlines();
+        call.set_gpu_template(expression());
+        newlines();
+        std::vector<NodeId> operands;
+        while (accept(TokenKind::Comma)) {
+            newlines();
+            if (at(TokenKind::RParen)) {
+                break;
+            }
+            if (word("participation") && current(1).kind == TokenKind::Colon) {
+                if (call.gpu_participation()) {
+                    fail(current(), "duplicate GPU participation", "E0617");
+                }
+                take();
+                take();
+                call.set_gpu_participation(expression());
+            } else {
+                operands.push_back(asm_argument(true));
+            }
+            newlines();
+        }
+        expect_close(TokenKind::RParen, open.span);
+        call.children = ast_.list(operands);
+        call.span = joined(start.span, tokens_[position_ - 1].span);
+        mark(call, errors);
+        return ast_.add(call);
+    }
     NodeId asm_expression() {
         auto keyword = take();
         auto open = expect(TokenKind::LParen);
@@ -4017,7 +4055,14 @@ class Parser {
         mark(node, errors);
         return ast_.add(node);
     }
-    NodeId asm_argument() {
+    NodeId asm_argument(bool gpu = false) {
+        if (gpu &&
+            (!at(TokenKind::Identifier) || current(1).kind != TokenKind::Colon ||
+             (current(2).kind != TokenKind::In && !(current(2).kind == TokenKind::Identifier &&
+                                                    atoms_.get(current(2).atom) == "out")))) {
+            fail(current(), "expected a GPU operand such as 'x: in value' or 'r: out u32'",
+                 "E0616");
+        }
         if (!at(TokenKind::Identifier) || current(1).kind != TokenKind::Colon) {
             fail(current(),
                  "expected an asm operand such as `value: in x`, or options:, clobbers: or "
@@ -4027,7 +4072,7 @@ class Parser {
         auto label = take();
         take();
         auto spelled = atoms_.get(label.atom);
-        if (spelled == "options" || spelled == "clobbers" || spelled == "clobber_abi") {
+        if (!gpu && (spelled == "options" || spelled == "clobbers" || spelled == "clobber_abi")) {
             Node argument{NodeKind::Argument, label.span};
             argument.name = label.atom;
             argument.name_offset = label.span.begin;
@@ -4066,6 +4111,17 @@ class Parser {
         }
         if (at(TokenKind::Hash)) {
             return directive();
+        }
+        if (word("gpu") && current(1).kind == TokenKind::Dot &&
+            current(2).kind == TokenKind::Identifier && atoms_.get(current(2).atom) == "native" &&
+            current(3).kind == TokenKind::LParen) {
+            size_t ahead = 4;
+            while (current(ahead).kind == TokenKind::Newline) {
+                ++ahead;
+            }
+            if (current(ahead).kind == TokenKind::Dot) {
+                return gpu_native_expression();
+            }
         }
         if (asm_block_follows()) {
             return asm_block();

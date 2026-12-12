@@ -256,3 +256,5 @@ YUGO_RAW(GpuTextureRead, "raw_gpu_texture_read", "public unsafe func raw_gpu_tex
 YUGO_RAW(GpuTextureSample, "raw_gpu_texture_sample", "public unsafe func raw_gpu_texture_sample<T: BitwiseCopyable>(_ texture: T, _ u: f32, _ v: f32) -> (f32, f32, f32, f32)", 1, Bitwise, false, F32x4, T, F32, F32)
 YUGO_RAW(Prefetch, "raw_prefetch", "public func raw_prefetch<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *T)", 1, None, true, Void, ConstPointerT)
 YUGO_RAW(PrefetchWrite, "raw_prefetch_write", "public func raw_prefetch_write<T: ?Storable & ?Movable & ?Sized & Thin>(_ pointer: *mut T)", 1, None, true, Void, PointerT)
+YUGO_RAW(ReverseBits, "raw_reverse_bits", "public const func raw_reverse_bits<T: IntegerBits>(_ value: T) -> T", 1, Integer, true, T, T)
+YUGO_RAW(MetalSimdSum, "raw_metal_simd_sum", "public unsafe func raw_metal_simd_sum(_ value: f32) -> f32", 0, None, false, F32, F32)

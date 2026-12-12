@@ -1308,6 +1308,8 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
         return info(id).type = switch_value(id, expected);
     case NodeKind::Await:
         return await_expression(id);
+    case NodeKind::GpuNative:
+        return gpu_native_expression(id);
     case NodeKind::AsmBlock:
         return asm_block_expression(id);
     case NodeKind::Asm:

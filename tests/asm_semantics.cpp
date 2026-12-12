@@ -7,6 +7,7 @@
 using namespace yugo;
 using namespace yugo::asm_test;
 
+#ifdef YUGO_HAS_LLVM
 namespace {
 // One kernel per instruction form: `kafa(a, b, c)` returns a value every operand feeds.
 struct Tezga {
@@ -114,6 +115,7 @@ std::vector<std::array<uint64_t, 3>> samples(uint64_t seed) {
     return inputs;
 }
 }
+#endif
 
 TEST_CASE("the interpreter executes asm blocks", "[asm-semantics][interpreter]") {
     auto c = compile(R"(unsafe func dubrovnik(_ p: *u8, _ n: Int) -> u64 {
@@ -183,6 +185,7 @@ TEST_CASE("the interpreter checks what an asm block touches", "[asm-semantics][i
               .find("no model for this form of 'fadd'") != std::string::npos);
 }
 
+#ifdef YUGO_HAS_LLVM
 namespace {
 // Vector forms: `va`, `vb` hold the four inputs, `vr` starts as their exclusive-or so that
 // accumulating forms have a defined input, and the result folds both halves of `vr`.
@@ -335,7 +338,6 @@ std::string memory_program(const Tezga& tezga) {
 }
 }
 
-#ifdef YUGO_HAS_LLVM
 namespace {
 // Runs every form in one program, natively and interpreted, and compares the digest each
 // form prints. One native launch per suite keeps the test quick and its failures few.

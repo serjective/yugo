@@ -161,6 +161,36 @@ template <class Context> class Lowerer {
         report(demand.general, limit.general, "general");
         report(demand.vector, limit.vector, "vector");
     }
+    mir::LocalId gpu_native_value(NodeId id) {
+        auto found = c_.semantics.gpu_native_blocks.find(id.value);
+        if (found == c_.semantics.gpu_native_blocks.end()) {
+            return {};
+        }
+        mir::Instruction instruction;
+        instruction.op = mir::Op::GpuNative;
+        instruction.span = node(id).span;
+        for (auto child : c_.ast.children(id)) {
+            bool input = c_.atoms.get(node(child).label) == "in";
+            auto value = input ? node(child).operand() : id;
+            if constexpr (!Context::symbolic) {
+                auto scalar = type(value);
+                if (scalar != builtin(mir::Builtin::I32) && scalar != builtin(mir::Builtin::U32) &&
+                    scalar != builtin(mir::Builtin::F32)) {
+                    error_at(node(child).span, "E0616",
+                             "a GPU operand must specialize to i32, u32 or f32");
+                    return {};
+                }
+            }
+            if (input) {
+                instruction.operands.push_back(expression(value));
+            }
+        }
+        instruction.result = temporary(type(id), instruction.span);
+        instruction.integer = function_.gpu_native_blocks.size();
+        function_.gpu_native_blocks.push_back(found->second);
+        c_.module.device_operations = true;
+        return emit(std::move(instruction));
+    }
     mir::LocalId asm_value(NodeId id) {
         const auto syntax = node(id);
         auto found = c_.semantics.asm_blocks.find(id.value);
@@ -3764,6 +3794,8 @@ template <class Context> class Lowerer {
             return load(place(id), syntax.span);
         case NodeKind::Call:
             return call(id);
+        case NodeKind::GpuNative:
+            return gpu_native_value(id);
         case NodeKind::Asm:
         case NodeKind::AsmBlock:
             return asm_value(id);

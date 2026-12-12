@@ -1,3 +1,4 @@
+#include "gpu_intrinsics.h"
 #include "gpu_support.h"
 #include "tile_support.h"
 #include "yugo/driver.h"
@@ -94,6 +95,22 @@ std::string runner_named(const std::string& name) {
     if (!metal_available()) {                                                                      \
         SKIP("no Metal GPU");                                                                      \
     }
+
+TEST_CASE("inline MSL and typed reductions handle every subgroup tail",
+          "[gpu][gpu-native][metal]") {
+    REQUIRE_METAL();
+    for (auto optimization : {"-O0", "-O2"}) {
+        for (auto mode : {"--gpu-library=source", "--gpu-library=metallib"}) {
+            if (std::string_view(mode).ends_with("metallib") && !toolchain_available()) {
+                continue;
+            }
+            INFO(optimization << " " << mode);
+            auto run = native(gpu_test::izmir_reductions, {optimization, mode});
+            INFO(run.err);
+            CHECK(run.exit_code == 67);
+        }
+    }
+}
 
 TEST_CASE("associated constants agree between Metal and the simulator",
           "[associated-constants][gpu][metal]") {

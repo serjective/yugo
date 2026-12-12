@@ -249,6 +249,7 @@ footer p { margin: 8px 0; }
 <li><a href="#binary">binary — checked byte cursors</a></li>
 <li><a href="#digest">digest — hashes and checksums</a></li>
 <li><a href="#math">math — floating-point functions</a></li>
+<li><a href="#metal">metal — compute intrinsics</a></li>
 <li><a href="#simd">simd — vectors and matrices</a></li>
 <li><a href="#time">time — durations, calendars and zones</a></li>
 <li><a href="#time-os">time_os — operating-system time</a></li>
@@ -289,6 +290,7 @@ footer p { margin: 8px 0; }
 <li><a href="#binary">binary — checked byte cursors</a></li>
 <li><a href="#digest">digest — hashes and checksums</a></li>
 <li><a href="#math">math — floating-point functions</a></li>
+<li><a href="#metal">metal — compute intrinsics</a></li>
 <li><a href="#simd">simd — vectors and matrices</a></li>
 <li><a href="#time">time — durations, calendars and zones</a></li>
 <li><a href="#time-os">time_os — operating-system time</a></li>
@@ -362,6 +364,11 @@ footer p { margin: 8px 0; }
 <td><a href="#math"><code>math</code></a></td>
 <td>Transcendentals, special functions and complex numbers</td>
 <td><code>sin</code>, <code>hypot</code>, <code>Complex</code></td>
+</tr>
+<tr>
+<td><a href="#metal"><code>metal</code></a></td>
+<td>Metal compute intrinsics</td>
+<td><code>simd_sum</code></td>
 </tr>
 <tr>
 <td><a href="#simd"><code>simd</code></a></td>
@@ -651,7 +658,7 @@ footer p { margin: 8px 0; }
 <section id="core-values" class="level3">
 <h3>Numbers, bytes and formatting<a class="anchor" href="#core-values" aria-label="Link to section">#</a></h3>
 <ul>
-<li><strong>Math &amp; bits:</strong> Checked/saturating integer ops, bit counts/rotations/byte-swaps, <code>min</code>/<code>max</code>/<code>clamp</code>, and basic float ops (<code>sqrt</code>, <code>fma</code>, rounding, <code>fmod</code>, <code>remainder</code>). For trig/log/exp, see <a href="#math"><code>math</code></a>.</li>
+<li><strong>Math &amp; bits:</strong> Checked/saturating integer ops, bit counts, reversal, rotations and byte swaps, <code>min</code>/<code>max</code>/<code>clamp</code>, and basic float ops (<code>sqrt</code>, <code>fma</code>, rounding, <code>fmod</code>, <code>remainder</code>). For trig/log/exp, see <a href="#math"><code>math</code></a>.</li>
 <li><code>core.multiply_wide(a, b)</code> returns the exact product of two unsigned 64-bit integers as two 64-bit words, low word first. It supports constant evaluation.</li>
 <li><code>core.copy_bytes(destination, from: source, at: offset)</code> copies a whole byte span at a destination offset (default zero). Invalid bounds return <code>false</code> and preserve the destination.</li>
 <li><code>core.copy_elements(destination, from: source, at: offset)</code> copies all source elements into an initialized destination span of the same <code>BitwiseCopyable</code> type. The offset counts elements and defaults to zero. An invalid range or an unrepresentable byte count returns <code>false</code> before any write. An empty source fits at the end. Zero-sized elements still require a valid range.</li>
@@ -737,7 +744,7 @@ footer p { margin: 8px 0; }
 <p class="source"><a href="#api-core-saturating_negate">core.saturating_negate</a> · <code>stdlib/core/arithmetic.yugo:52</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">saturating_negate</span>&lt;<span class="type">T</span>: <span class="type">SignedInteger</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 </details>
-<details class="api"><summary>Public declarations · bits <span>(7)</span></summary>
+<details class="api"><summary>Public declarations · bits <span>(8)</span></summary>
 <div class="api-entry" id="api-core-count_ones">
 <p class="source"><a href="#api-core-count_ones">core.count_ones</a> · <code>stdlib/core/bits.yugo:3</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">count_ones</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Int</span></code></pre></div>
@@ -747,17 +754,20 @@ footer p { margin: 8px 0; }
 <div class="api-entry" id="api-core-trailing_zeros">
 <p class="source"><a href="#api-core-trailing_zeros">core.trailing_zeros</a> · <code>stdlib/core/bits.yugo:11</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">trailing_zeros</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Int</span></code></pre></div>
+<div class="api-entry" id="api-core-reverse_bits">
+<p class="source"><a href="#api-core-reverse_bits">core.reverse_bits</a> · <code>stdlib/core/bits.yugo:15</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">reverse_bits</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-byte_swap">
-<p class="source"><a href="#api-core-byte_swap">core.byte_swap</a> · <code>stdlib/core/bits.yugo:15</code></p>
+<p class="source"><a href="#api-core-byte_swap">core.byte_swap</a> · <code>stdlib/core/bits.yugo:19</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">byte_swap</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-rotate_left">
-<p class="source"><a href="#api-core-rotate_left">core.rotate_left</a> · <code>stdlib/core/bits.yugo:19</code></p>
+<p class="source"><a href="#api-core-rotate_left">core.rotate_left</a> · <code>stdlib/core/bits.yugo:23</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">rotate_left</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>, by amount: <span class="type">Int</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-rotate_right">
-<p class="source"><a href="#api-core-rotate_right">core.rotate_right</a> · <code>stdlib/core/bits.yugo:23</code></p>
+<p class="source"><a href="#api-core-rotate_right">core.rotate_right</a> · <code>stdlib/core/bits.yugo:27</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">rotate_right</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>, by amount: <span class="type">Int</span>) -&gt; <span class="type">T</span></code></pre></div>
 <div class="api-entry" id="api-core-is_power_of_two">
-<p class="source"><a href="#api-core-is_power_of_two">core.is_power_of_two</a> · <code>stdlib/core/bits.yugo:27</code></p>
+<p class="source"><a href="#api-core-is_power_of_two">core.is_power_of_two</a> · <code>stdlib/core/bits.yugo:31</code></p>
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">is_power_of_two</span>&lt;<span class="type">T</span>: <span class="type">Integer</span>&gt;(_ value: <span class="type">T</span>) -&gt; <span class="type">Bool</span></code></pre></div>
 </details>
 <details class="api"><summary>Public declarations · bytes <span>(11)</span></summary>
@@ -2992,6 +3002,13 @@ footer p { margin: 8px 0; }
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">const</span> <span class="kw">func</span> <span class="fn">fast_pow</span>&lt;<span class="type">T</span>: core.<span class="type">Real</span>&gt;(_ x: <span class="type">T</span>, _ y: <span class="type">T</span>) -&gt; <span class="type">T</span></code></pre></div>
 </details>
 </div>
+</section>
+<section id="metal" class="level2">
+<h2>metal — compute intrinsics<a class="anchor" href="#metal" aria-label="Link to section">#</a></h2>
+<p>In Metal compute kernels, <code>metal.simd_sum</code> sums the active lanes of a subgroup. Every active lane must reach the call and receives the result. Metal chooses the addition order. The simulator uses the fixed tree of <code>gpu.subgroup_sum</code>, so results may differ in rounding.</p>
+<div class="api-entry" id="api-metal-simd_sum">
+<p class="source"><a href="#api-metal-simd_sum">metal.simd_sum</a> · <code>stdlib/metal/metal.yugo:5</code></p>
+<pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">simd_sum</span>(_ value: <span class="type">f32</span>) -&gt; <span class="type">f32</span></code></pre></div>
 </section>
 <section id="simd" class="level2">
 <h2>simd — vectors and matrices<a class="anchor" href="#simd" aria-label="Link to section">#</a></h2>

@@ -76,7 +76,8 @@ void check_host(const mir::Module& module, Diagnostics& diagnostics) {
         for (const auto& block : functions[f].blocks) {
             const mir::Instruction* found = nullptr;
             for (const auto& in : block.instructions) {
-                if (in.op == mir::Op::Raw && cfg::raw_device_only(in.raw)) {
+                if (in.op == mir::Op::GpuNative ||
+                    (in.op == mir::Op::Raw && cfg::raw_device_only(in.raw))) {
                     found = &in;
                     break;
                 }
@@ -92,11 +93,14 @@ void check_host(const mir::Module& module, Diagnostics& diagnostics) {
             if (!reach[at].parent) {
                 labels.push_back({functions[at].span, reach[at].entry});
             }
+            auto name = found->op == mir::Op::GpuNative ? "gpu.native"
+                        : found->raw == cfg::RawOp::MetalSimdSum
+                            ? "metal.simd_sum"
+                            : cfg::raw_contract(found->raw).name;
             diagnostics.emit(
                 {Severity::Error,
                  "E0607",
-                 "'" + std::string(cfg::raw_contract(found->raw).name) +
-                     "' runs only on the GPU, but host code reaches it",
+                 "'" + std::string(name) + "' runs only on the GPU, but host code reaches it",
                  found->span,
                  std::move(labels),
                  {cfg::raw_texture(found->raw)

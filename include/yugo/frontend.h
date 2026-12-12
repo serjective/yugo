@@ -146,6 +146,8 @@ struct CompileOptions {
     mir::TargetInfo target;
     std::vector<DeviceTarget> devices;
     bool default_devices = true;
+    // Select simulator branches without changing the requested device profile.
+    bool gpu_is_simulator = false;
     std::string module_name = "Main";
     std::function<ModuleLoadResult(std::string_view)> load_module;
     std::function<ModuleResolution(ScopeId, std::string_view, bool)> resolve_module;

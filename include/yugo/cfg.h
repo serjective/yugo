@@ -328,6 +328,18 @@ enum class Binary {
     ShiftLeft,
     ShiftRight
 };
+// Native GPU statements use value operands only. Names are in input order, followed
+// by the one output. Their concrete scalar types come from the instruction locals.
+using GpuNativeId = Id<struct GpuNativeTag>;
+enum class GpuDialect : uint8_t { Msl, Ptx };
+enum class GpuParticipation : uint8_t { Lane, Subgroup };
+struct GpuNative {
+    GpuDialect dialect = GpuDialect::Msl;
+    GpuParticipation participation = GpuParticipation::Lane;
+    SourceSpan template_span;
+    std::string text;
+    std::vector<std::string> names;
+};
 enum class RawOp {
     None,
 #define YUGO_RAW(op, ...) op,
@@ -459,7 +471,9 @@ enum class Op {
     // (Int count, borrowing Allocator) -> Optional<Storage<T>>. On success all
     // count elements are live all-zero values; requires ZeroValid T. Appended to
     // preserve the numeric encodings of existing instructions.
-    StorageAllocateZeroed
+    StorageAllocateZeroed,
+    // integer is a zero-based GpuNativeId. No memory or ownership effects.
+    GpuNative
 };
 enum class DropMode { IfLive, RequireLive };
 // Permission restricted to one direct call. Only Address may carry this link;
@@ -883,6 +897,7 @@ template <class TypeId> struct Function {
     DeviceBuiltin device_builtin = DeviceBuiltin::None;
     CpuFeatures cpu_features;
     std::vector<AsmBlock> asm_blocks;
+    std::vector<GpuNative> gpu_native_blocks;
     bool naked = false;
     Placement placement;
     InlinePolicy inline_policy = InlinePolicy::Default;
@@ -899,7 +914,8 @@ template <class TypeId> bool inlinable_across_units(const Function<TypeId>& func
     if (function.unit_kind != UnitKind::Declaration || function.external || function.exported ||
         function.naked || function.gpu_entry || function.traced || function.coroutine ||
         function.blocks.empty() || !function.asm_blocks.empty() ||
-        function.placement != Placement{} || function.inline_policy == InlinePolicy::Never ||
+        !function.gpu_native_blocks.empty() || function.placement != Placement{} ||
+        function.inline_policy == InlinePolicy::Never ||
         function.inline_policy == InlinePolicy::Always) {
         return false;
     }
@@ -914,6 +930,14 @@ template <class TypeId> bool inlinable_across_units(const Function<TypeId>& func
         }
     }
     return true;
+}
+template <class TypeId>
+const GpuNative* gpu_native(const Function<TypeId>& function, const Instruction& in) {
+    if (in.op != Op::GpuNative || in.integer >= function.gpu_native_blocks.size()) {
+        return nullptr;
+    }
+    auto id = GpuNativeId{static_cast<uint32_t>(in.integer)};
+    return &function.gpu_native_blocks[id.value];
 }
 template <class TypeId> AsmId asm_id(const Function<TypeId>&, const Instruction& in) {
     return AsmId{static_cast<uint32_t>(in.integer)};

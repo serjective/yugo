@@ -40,12 +40,13 @@ std::vector<SourceInput> test_sources(const std::string& module) {
     return inputs;
 }
 bool needs_metal(const std::string& module) {
-    return module == "gpu" || module == "tile";
+    return module == "gpu" || module == "metal" || module == "tile";
 }
-std::unique_ptr<Compilation> test_build(const std::string& module, Profile profile) {
+std::unique_ptr<Compilation> test_build(const std::string& module, Profile profile, TestMode mode) {
     CompileOptions options;
     options.load_module = collection_test::library;
     options.test = true;
+    options.gpu_is_simulator = mode == TestMode::Interpreter;
     options.profile = profile;
     if (needs_metal(module)) {
         // The simulator needs the same subgroup/matrix profile as these Metal tests.
@@ -269,7 +270,7 @@ TEST_CASE("the standard library's Yugo tests pass in the interpreter", "[stdlib-
     for (const auto& module : tested_modules()) {
         for (auto profile : {Profile::Debug, Profile::Release}) {
             DYNAMIC_SECTION(module << (profile == Profile::Debug ? " debug" : " release")) {
-                auto c = test_build(module, profile);
+                auto c = test_build(module, profile, TestMode::Interpreter);
                 INFO(c->diagnostics.render_text(c->sources));
                 REQUIRE(c->ok());
                 TestRunOptions options;
@@ -292,7 +293,7 @@ TEST_CASE("the standard library's Yugo tests pass natively", "[stdlib-tests][nat
             }
 #endif
             DYNAMIC_SECTION(module << " O" << optimization) {
-                auto c = test_build(module, profile);
+                auto c = test_build(module, profile, TestMode::Native);
                 INFO(c->diagnostics.render_text(c->sources));
                 REQUIRE(c->ok());
                 TestRunOptions options;

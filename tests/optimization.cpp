@@ -955,7 +955,6 @@ func main() -> Int {
     CHECK(witness.find("readonly") == std::string::npos);
     CHECK(witness.find("noalias") != std::string::npos);
 }
-#endif
 
 TEST_CASE("plain Shared copies count in place; sync.Shared copies call the atomic runtime",
           "[native][codegen][optimization][owners]") {
@@ -1017,3 +1016,4 @@ func main() -> Int {
     CHECK(atomic.find("_yugo_rt_shared_release") != std::string::npos);
     CHECK(weak.find("store i32") != std::string::npos);
 }
+#endif

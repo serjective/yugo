@@ -5,6 +5,7 @@
 #include "yugo/cfg/c_abi.h"
 #include "yugo/cfg/coroutine.h"
 #include "yugo/cfg/device_builtins.h"
+#include "yugo/cfg/gpu_native.h"
 #include "yugo/cfg/initialization.h"
 #include "yugo/cfg/lanes.h"
 #include "yugo/cfg/matrix.h"
@@ -1186,6 +1187,25 @@ class Verifier {
             }
         };
         switch (in.op) {
+        case Op::GpuNative: {
+            auto native = cfg::gpu_native(*function_, in);
+            if (!native || native->dialect != cfg::GpuDialect::Msl ||
+                (native->participation != cfg::GpuParticipation::Lane &&
+                 native->participation != cfg::GpuParticipation::Subgroup) ||
+                native->names.size() != in.operands.size() + 1 || cfg::gpu_template(*native)) {
+                reject(in.span, "invalid native GPU template or operands");
+                break;
+            }
+            auto scalar = [](TypeId t) {
+                return t == builtin(Builtin::I32) || t == builtin(Builtin::U32) ||
+                       t == builtin(Builtin::F32);
+            };
+            if (!scalar(result) || std::any_of(in.operands.begin(), in.operands.end(),
+                                               [&](auto l) { return !scalar(type(l)); })) {
+                reject(in.span, "invalid native GPU scalar type");
+            }
+            break;
+        }
         case Op::Asm:
             asm_instruction(in);
             break;
@@ -3629,8 +3649,7 @@ class Verifier {
             if (kind == TypeKind::Record &&
                 module_.types.record(id).matrix != cfg::MatrixRole::None) {
                 const auto& fragment = module_.types.record(id);
-                const auto& caps = module_.devices.empty() ? reference_device_capabilities()
-                                                           : module_.devices.front().capabilities;
+                const auto& caps = module_.device_capabilities();
                 bool valid = fragment.fields.size() == 1 && fragment.fields[0].mutable_field &&
                              !fragment.noncopyable && !fragment.scoped && !fragment.repr_c &&
                              !fragment.union_layout && !fragment.closure && !fragment.destructor &&
@@ -4004,6 +4023,8 @@ const char* op_name(Op op) {
         return "coroutine-yield";
     case Op::CoroutineRequest:
         return "coroutine-request";
+    case Op::GpuNative:
+        return "gpu-native";
     case Op::Asm:
         return "asm";
     case Op::OutAddress:
@@ -4369,6 +4390,12 @@ std::string dump(const Module& module, const DumpOptions& options) {
                 }
                 if (in.op == Op::LaneBinary) {
                     out << '.' << binary_name(in.binary);
+                }
+                if (auto native = cfg::gpu_native(fn, in)) {
+                    out << ".msl."
+                        << (native->participation == cfg::GpuParticipation::Subgroup ? "subgroup"
+                                                                                     : "lane")
+                        << " " << native->text;
                 }
                 if (in.op == Op::Asm && in.integer < fn.asm_blocks.size()) {
                     out << ' '

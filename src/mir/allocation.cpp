@@ -3,7 +3,7 @@
 namespace yugo::mir {
 using cfg::RawOp;
 namespace {
-static_assert(static_cast<unsigned>(RawOp::PrefetchWrite) == 200,
+static_assert(static_cast<unsigned>(RawOp::MetalSimdSum) == 202,
               "classify new raw operations in raw_allocates");
 bool raw_allocates(RawOp op) {
     if (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) {
@@ -139,6 +139,7 @@ std::vector<AllocationSite> allocation_sites(const Module& module, const Functio
             case Op::CoroutineInput:
             case Op::CoroutineYield:
             case Op::CoroutineRequest:
+            case Op::GpuNative:
             case Op::Asm:
             case Op::OutAddress:
             case Op::OutCommit:

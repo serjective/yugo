@@ -50,3 +50,10 @@ import test
     test.expect_equal(vodeci, 1)
     test.expect_equal(niz[2], 67)
 }
+
+@test func mostar_reverses_bits() {
+    const drina = core.reverse_bits(u8(67))
+    test.expect_equal(drina, u8(194))
+    test.expect_equal(core.reverse_bits(i16(1)), i16.min_value)
+    test.expect_equal(core.reverse_bits(core.reverse_bits(i64(-67))), i64(-67))
+}

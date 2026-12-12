@@ -16,8 +16,7 @@ cfg::MatrixRole matrix_role(const sem::Types& types, sem::TypeId type) {
 }
 void Collector::check_matrix_contract() {
     auto floating = protocol_names_.find("core.Floating");
-    const auto& caps = c_.module.devices.empty() ? reference_device_capabilities()
-                                                 : c_.module.devices.front().capabilities;
+    const auto& caps = c_.module.device_capabilities();
     auto lanes = cfg::matrix_lane_elements(caps);
     for (auto [syntax_id, type] : records_) {
         auto& record = sem_.types.record(type);

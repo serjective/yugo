@@ -2,6 +2,7 @@
 #include "yugo/frontend.h"
 #include "yugo/gpu_runtime.h"
 #include "yugo/sha256.h"
+#include <charconv>
 #include <chrono>
 #include <mutex>
 #include <sstream>
@@ -72,6 +73,41 @@ const MetalToolchain& metal_toolchain() {
     });
     return toolchain;
 }
+// Metal reports the mapped Yugo path and line from #line. Its column refers
+// to expanded placeholders, so point at the original literal in diagnostics.
+SourceSpan native_error(const Compilation& c, std::string_view text) {
+    auto error = text.find(": error:");
+    if (error == text.npos) {
+        return {};
+    }
+    auto start = text.rfind('\n', error);
+    start = start == text.npos ? 0 : start + 1;
+    auto location = text.substr(start, error - start);
+    auto column = location.rfind(':');
+    if (column == location.npos || column == 0) {
+        return {};
+    }
+    auto line = location.rfind(':', column - 1);
+    if (line == location.npos) {
+        return {};
+    }
+    uint32_t number = 0;
+    auto parsed = std::from_chars(location.data() + line + 1, location.data() + column, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != location.data() + column) {
+        return {};
+    }
+    for (const auto& fn : c.module.functions) {
+        for (const auto& block : fn.gpu_native_blocks) {
+            auto span = block.template_span;
+            if (span.file && c.sources.output_name(span.file) == location.substr(0, line) &&
+                c.sources.position(span).line <= number &&
+                c.sources.position({span.file, span.end, span.end}).line >= number) {
+                return span;
+            }
+        }
+    }
+    return {};
+}
 std::optional<std::string> metallib(Compilation& c, const std::string& source,
                                     const std::string& language) {
     const auto& toolchain = metal_toolchain();
@@ -111,14 +147,27 @@ std::optional<std::string> metallib(Compilation& c, const std::string& source,
              {toolchain.metallib, air.string(), "-o", library.string()}}) {
         auto result = run_process(command, 300);
         if (!result.ok()) {
+            auto details = result.err.substr(0, 4000);
+            auto span = native_error(c, details);
+            std::vector<std::string> notes;
+            if (!result.error.empty()) {
+                notes.push_back(result.error);
+            }
+            if (!details.empty()) {
+                notes.push_back(std::move(details));
+            }
+            if (span.file) {
+                notes.push_back("check the inline MSL after operand substitution");
+            } else {
+                notes.push_back("check the Metal toolchain or use --gpu-library=source to "
+                                "compile on the device");
+            }
             c.diagnostics.emit({Severity::Error,
                                 "E0307",
                                 "the Metal toolchain could not compile the GPU entries",
+                                span,
                                 {},
-                                {},
-                                {result.error, result.err.substr(0, 4000),
-                                 "this is a compiler defect; --gpu-library=source embeds the "
-                                 "source instead"},
+                                std::move(notes),
                                 {}});
             return std::nullopt;
         }

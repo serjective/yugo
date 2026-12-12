@@ -327,6 +327,7 @@ class Layer {
         case CountOnes:
         case LeadingZeros:
         case TrailingZeros:
+        case ReverseBits:
         case ByteSwap:
         case RotateLeft:
         case RotateRight:
@@ -350,6 +351,7 @@ class Layer {
         case GpuAtomicLoad:
         case GpuAtomicStore:
         case GpuBarrier:
+        case MetalSimdSum:
         case GpuSubgroup:
         case GpuSubgroupBallot:
         case GpuMatrixMultiply:
@@ -421,6 +423,13 @@ class Layer {
                    "subgroup operations need a fixed subgroup width; " + target_->name +
                        "'s varies",
                    in.span, index);
+            return;
+        }
+        if (in.raw == cfg::RawOp::MetalSimdSum) {
+            if (!target_ || target_->api != DeviceApi::Metal) {
+                report("E0604", "metal.simd_sum requires a Metal GPU target", in.span, index,
+                       {"use gpu.subgroup_sum for a portable reduction"});
+            }
             return;
         }
         if (in.raw == cfg::RawOp::GpuSubgroupBallot) {
@@ -560,6 +569,7 @@ class Layer {
         case mir::Op::Unpack:
         case mir::Op::Address:
         case mir::Op::Assert:
+        case mir::Op::GpuNative:
         case mir::Op::Raw:
             return "";
         case mir::Op::Print:
@@ -606,6 +616,27 @@ class Layer {
             }
         }
         return text;
+    }
+    size_t native_bytes_ = 0;
+    void check_native(uint32_t index, const mir::Instruction& in, cfg::EntryStage stage) {
+        const auto* block = cfg::gpu_native(module_.functions[index], in);
+        if (!block || block->dialect != cfg::GpuDialect::Msl) {
+            report("E0617", "unsupported native GPU dialect", in.span, index);
+        } else if (stage != cfg::EntryStage::Compute) {
+            report("E0603", "gpu.native requires a compute kernel", in.span, index);
+        } else if (module_.gpu_is_simulator) {
+            report("E0617", "inline MSL cannot run in the GPU simulator", in.span, index,
+                   {"select a Yugo fallback with const if target.gpu_is_simulator"});
+        } else if (!target_ || target_->api != DeviceApi::Metal) {
+            report("E0604", "inline MSL requires a Metal GPU target", in.span, index,
+                   {"select this implementation with const if target.gpu_is_metal"});
+        } else {
+            // One helper per native site, shared by its address-space specializations.
+            native_bytes_ += block->text.size() + 128 + 32 * block->names.size();
+            if (native_bytes_ > 4 * 1024 * 1024) {
+                report("E0900", "GPU templates exceed the 4 MiB program budget", in.span, index);
+            }
+        }
     }
     void profile(uint32_t index) {
         const auto& function = module_.functions[index];
@@ -695,7 +726,9 @@ class Layer {
                         continue;
                     }
                 }
-                if (in.op == mir::Op::Raw && !raw_allowed(in.raw)) {
+                if (in.op == mir::Op::GpuNative) {
+                    check_native(index, in, stage);
+                } else if (in.op == mir::Op::Raw && !raw_allowed(in.raw)) {
                     report("E0603",
                            std::string("'") + std::string(cfg::raw_contract(in.raw).name) +
                                "' is not available on the GPU",
@@ -1431,8 +1464,7 @@ class Layer {
 
   public:
     Layer(const mir::Module& module, Diagnostics& diagnostics)
-        : module_(module), diagnostics_(diagnostics),
-          target_(module.devices.empty() ? nullptr : &module.devices.front()),
+        : module_(module), diagnostics_(diagnostics), target_(module.device_target()),
           backend_(target_ ? device_backend(*target_) : nullptr), leaves_(module.types, false) {}
     void check_graphics_limits(const mir::Entry& entry) {
         const auto& caps = target_ ? target_->capabilities : reference_device_capabilities();

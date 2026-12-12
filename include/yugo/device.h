@@ -38,6 +38,7 @@ struct DeviceArtifacts {
     std::string language;
     std::vector<DeviceTrapSite> sites;
     std::vector<DeviceEntry> entries;
+    DeviceTarget target;
 };
 namespace device {
 using mir::BlockId;

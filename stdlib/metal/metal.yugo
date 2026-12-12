@@ -1,0 +1,7 @@
+import builtin
+
+// Every active lane participates. Metal chooses the addition order.
+// Use gpu.subgroup_sum for a fixed tree shared with the simulator.
+public func simd_sum(_ value: f32) -> f32 {
+    unsafe { return builtin.raw_metal_simd_sum(value) }
+}

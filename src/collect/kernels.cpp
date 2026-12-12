@@ -242,8 +242,7 @@ void Collector::kernel_declaration(NodeId id) {
             return;
         }
         thread = group_info;
-        const auto& caps = c_.module.devices.empty() ? reference_device_capabilities()
-                                                     : c_.module.devices.front().capabilities;
+        const auto& caps = c_.module.device_capabilities();
         uint64_t threads = uint64_t(subgroups) * caps.simd_width;
         if (!caps.simd_width) {
             invalid(declared, "E0604",

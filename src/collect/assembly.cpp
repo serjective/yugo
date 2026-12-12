@@ -1,4 +1,5 @@
 #include "collect.h"
+#include "yugo/cfg/gpu_native.h"
 #include <cctype>
 
 // AsmBlock records no types: operand shapes must be checked for each concrete instance.
@@ -37,6 +38,98 @@ cfg::AsmDirection direction_named(std::string_view name) {
            : name == "sym"     ? cfg::AsmDirection::Sym
                                : cfg::AsmDirection::In;
 }
+}
+
+sem::TypeId Collector::gpu_native_expression(NodeId id) {
+    const auto call = node(id);
+    require_unsafe(id);
+    auto module = imported_module(call.name, id);
+    if (!module || c_.source_modules[module.value].name != "gpu" || value_binding(call.name)) {
+        error(id, "E0617", "gpu.native requires the imported gpu module");
+        return {};
+    }
+    auto member = [&](NodeId arg) -> std::string {
+        return arg && node(arg).kind == NodeKind::Member && !node(arg).base() ? name(node(arg).name)
+                                                                              : "";
+    };
+    cfg::GpuNative block;
+    if (member(call.gpu_dialect()) != "msl") {
+        error(call.gpu_dialect(), "E0617", "unsupported GPU dialect; only .msl is implemented");
+        return {};
+    }
+    auto participation = member(call.gpu_participation());
+    if (participation == "subgroup") {
+        block.participation = cfg::GpuParticipation::Subgroup;
+    } else if (participation != "lane") {
+        error(call.gpu_participation() ? call.gpu_participation() : id, "E0617",
+              "write participation: .lane or participation: .subgroup");
+        return {};
+    }
+    auto literal = node(call.gpu_template());
+    if (literal.kind != NodeKind::String) {
+        error(call.gpu_template(), "E0615",
+              "a GPU template must be a string literal without interpolation");
+        return {};
+    }
+    if (c_.ast.children(id).size() > cfg::asm_operand_limit) {
+        error(id, "E0616", "a GPU template has at most 64 operands");
+        return {};
+    }
+    NodeId output;
+    sem::TypeId result;
+    for (auto child : c_.ast.children(id)) {
+        auto arg = node(child);
+        auto spelled = name(arg.name);
+        if (arg.asm_register()) {
+            error(arg.asm_register(), "E0616", "a GPU operand cannot name a CPU register");
+            return {};
+        }
+        if ((output && node(output).name == arg.name) ||
+            std::find(block.names.begin(), block.names.end(), spelled) != block.names.end()) {
+            error(child, "E0616", "duplicate GPU operand '" + spelled + "'");
+            return {};
+        }
+        sem::TypeId type;
+        if (name(arg.label) == "out") {
+            if (output) {
+                error(child, "E0616", "a GPU template has exactly one out operand");
+                return {};
+            }
+            output = child;
+            type = result = info(child).type = resolve_type(arg.operand());
+        } else {
+            type = expression(arg.operand());
+            block.names.push_back(spelled);
+        }
+        if (type && type != builtin(mir::Builtin::I32) && type != builtin(mir::Builtin::U32) &&
+            type != builtin(mir::Builtin::F32) &&
+            sem_.types[type].kind != sem::TypeKind::Parameter) {
+            error(arg.operand(), "E0616",
+                  "a GPU operand must be i32, u32 or f32, not " + type_name(type));
+            return {};
+        }
+    }
+    if (!output) {
+        error(id, "E0616", "a GPU template requires one out operand, such as result: out u32");
+        return {};
+    }
+    block.names.push_back(name(node(output).name));
+    block.template_span = literal.span;
+    block.text = name(literal.name);
+    if (auto problem = cfg::gpu_template(block)) {
+        auto span = literal.span;
+        if (problem->length && block.text.size() <= cfg::asm_template_limit) {
+            auto map = map_string_literal(c_.sources.text(span), span.begin);
+            if (map && map->decoded == block.text) {
+                span.begin = map->source_offset(problem->offset);
+                span.end = map->source_offset(problem->offset + problem->length - 1) + 1;
+            }
+        }
+        c_.diagnostics.error("E0615", span, problem->message);
+        return {};
+    }
+    sem_.gpu_native_blocks[id.value] = std::move(block);
+    return info(id).type = result;
 }
 
 sem::TypeId Collector::asm_expression(NodeId id) {

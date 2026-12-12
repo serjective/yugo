@@ -98,10 +98,10 @@ void check_cycles(Compilation& c) {
 }
 std::span<const std::string_view> standard_module_names() {
     static constexpr std::string_view names[] = {
-        "core",  "raw",  "text",       "unicode", "io",       "system", "sync",  "task",
-        "debug", "test", "gpu",        "math",    "simd",     "tile",   "arm64", "x86_64",
-        "net",   "time", "time_os",    "tzdb",    "encoding", "locale", "dylib", "bare",
-        "bits",  "mmio", "system.jit", "binary",  "digest",   "regexp"};
+        "core",   "raw",  "text", "unicode",    "io",     "system",   "sync",   "task",
+        "debug",  "test", "gpu",  "metal",      "math",   "simd",     "tile",   "arm64",
+        "x86_64", "net",  "time", "time_os",    "tzdb",   "encoding", "locale", "dylib",
+        "bare",   "bits", "mmio", "system.jit", "binary", "digest",   "regexp"};
     return names;
 }
 bool same_package(const Compilation& c, SourceModuleId first, SourceModuleId second) {
@@ -304,12 +304,14 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
                         std::to_string(static_cast<unsigned>(feature.feature));
             }
             text += "\n}";
-            const DeviceTarget* device = c.module.devices.empty() ? nullptr : &c.module.devices[0];
+            const DeviceTarget* device = c.module.device_target();
             DeviceCapabilities none{};
             const auto& caps = device ? device->capabilities : none;
             auto api = [&](DeviceApi kind) { return boolean(device && device->api == kind); };
             text += "\npublic const has_gpu = ";
             text += boolean(device);
+            text += "\npublic const gpu_is_simulator = ";
+            text += boolean(c.module.gpu_is_simulator);
             text += "\npublic const gpu_is_metal = ";
             text += api(DeviceApi::Metal);
             text += "\npublic const gpu_is_cuda = ";

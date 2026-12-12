@@ -1054,6 +1054,7 @@ struct Module {
     Types types;
     std::unordered_map<uint32_t, PatternShape> patterns;
     std::unordered_map<uint32_t, cfg::AsmBlock> asm_blocks;
+    std::unordered_map<uint32_t, cfg::GpuNative> gpu_native_blocks;
     // A structured asm block has no AsmOperand syntax to lower from. Its entries run
     // parallel to its block's operands: the expression a reading operand takes its value
     // from, or the type of a writing one. `discard` drops the value an initialised register

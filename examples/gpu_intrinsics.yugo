@@ -1,0 +1,52 @@
+// The first two subgroups have 32 lanes, the last has three.
+// Run on Metal or use --interpret for the portable fallback.
+import core
+import gpu
+import metal
+import target
+
+func mostar_reverse(_ value: u32) -> u32 {
+    const if target.gpu_is_metal && !target.gpu_is_simulator {
+        unsafe {
+            return gpu.native(.msl, "{result} = metal::reverse_bits({x});",
+                participation: .lane, x: in value, result: out u32)
+        }
+    } else {
+        return core.reverse_bits(value)
+    }
+}
+
+func belgrade_sum(_ value: f32) -> f32 {
+    const if target.gpu_is_metal {
+        return metal.simd_sum(value)
+    } else {
+        return gpu.subgroup_sum(value)
+    }
+}
+
+@kernel
+func sarajevo(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    let original = core.reverse_bits(mostar_reverse(i.value))
+    let sum = belgrade_sum(f32(original))
+    out.write(i, sum)
+}
+
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var sums = device.buffer<f32>(count: 67)?
+    device.run(sarajevo, grid: (67, 1, 1), group: (32, 1, 1), sums.write())?
+    let values = sums.read()
+    assert(values[0] == 496.0 && values[32] == 1520.0 && values[66] == 195.0)
+    print(values[0])
+    print(values[32])
+    print(values[66])
+    return .ok(0)
+}
+
+func main() -> Int {
+    switch izmir() {
+    case .ok(let status): return status
+    case .err(_): return 1
+    }
+}

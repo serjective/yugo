@@ -55,7 +55,7 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
                                 " has none (use --gpu-target, or run them with --interpret)");
         return false;
     }
-    const auto& device = c.module.devices.front();
+    const auto& device = *c.module.device_target();
     const auto* backend = device_backend(device);
     const auto* toolchain = device_toolchain(device.api);
     if (!backend || !toolchain) {
@@ -72,6 +72,7 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
     if (!toolchain->finish(c, mode, device, code)) {
         return false;
     }
+    artifacts.target = device;
     artifacts.api = device.api;
     artifacts.language = device.name;
     artifacts.format = code.format;
@@ -86,7 +87,8 @@ bool links_gpu_runtime(const Compilation& c) {
            uses_gpu(c.module);
 }
 DeviceApi gpu_runtime_api(const Compilation& c) {
-    return c.module.devices.empty() ? DeviceApi::Metal : c.module.devices.front().api;
+    auto target = c.module.device_target();
+    return target ? target->api : DeviceApi::Metal;
 }
 std::vector<std::filesystem::path> runtime_archives(const Compilation& c,
                                                     const BuildOptions& options) {
@@ -148,7 +150,8 @@ std::string record_configuration(const Compilation& c, const BackendOptions& bac
         std::to_string(module.overflow_checked) + std::to_string(module.borrow_checked) +
         std::to_string(backend.instrument_functions) + std::to_string(backend.entry_wrapper) +
         "\n" + std::to_string(static_cast<int>(c.options.profile)) + "\n" +
-        std::to_string(c.options.test) + std::to_string(c.options.asm_references));
+        std::to_string(c.options.test) + std::to_string(c.options.asm_references) +
+        "/gpu=" + c.module.device_identity());
 }
 std::string source_digest(const Compilation& c, SourceModuleId id) {
     const auto& module = c.source_modules[id.value];
@@ -173,7 +176,8 @@ std::string unit_configuration(const Compilation& c, const BackendOptions& backe
     out << "compiler " << *identity << "\n" << YUGO_CODEGEN_IDENTITY << "\n";
     out << "profile " << static_cast<int>(c.options.profile) << " test " << c.options.test
         << " safety " << static_cast<int>(c.options.default_safety) << " checks "
-        << c.module.overflow_checked << c.module.borrow_checked << c.options.asm_references << "\n";
+        << c.module.overflow_checked << c.module.borrow_checked << c.options.asm_references
+        << " gpu " << c.module.device_identity() << "\n";
     out << "backend " << static_cast<int>(backend.kind) << ' ' << backend.optimization << ' '
         << backend.entry_wrapper << ' ' << static_cast<int>(backend.debug_info) << ' '
         << backend.instrument_functions << backend.keep_unreferenced << backend.report_passes

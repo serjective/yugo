@@ -1,3 +1,4 @@
+#include "gpu_intrinsics.h"
 #include "gpu_support.h"
 #include "yugo/driver.h"
 #include "yugo/msl.h"
@@ -469,5 +470,210 @@ TEST_CASE("16-bit floats need the device's support", "[gpu][device][diagnostics]
             metal);
         INFO(moved->diagnostics.render_text(moved->sources));
         CHECK(moved->ok());
+    }
+}
+
+namespace {
+CompileOptions varna_profile(std::string target = "metal3.1", bool simulator = false) {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.devices.emplace_back(std::move(target));
+    options.gpu_is_simulator = simulator;
+    return options;
+}
+const char* ohrid_intrinsics = R"(import core
+import gpu
+import metal
+import target
+
+func mostar<T: core.Integer>(_ x: T) -> T {
+    const if target.gpu_is_metal && !target.gpu_is_simulator {
+        unsafe {
+            return gpu.native(.msl, """
+                uint bridge = {x};
+                {{ {result} = metal::reverse_bits(bridge); }}
+                """, participation: .lane, x: in x, result: out T)
+        }
+    } else {
+        return core.reverse_bits(x)
+    }
+}
+@kernel func vardar(_ t: gpu.ThreadInfo, _ y: gpu.GridWrite<f32>) {
+    let n = f32(core.reverse_bits(mostar(t.global_index.value)))
+    const if target.gpu_is_metal {
+        y.write(t.global_index, metal.simd_sum(n))
+    } else {
+        y.write(t.global_index, n)
+    }
+}
+)";
+} // namespace
+
+TEST_CASE("GPU specialization isolates inline MSL, simulation and checking profiles",
+          "[gpu][gpu-native]") {
+    auto invalid = std::string(ohrid_intrinsics);
+    std::string index = "t.global_index.value";
+    invalid.replace(invalid.find(index), index.size(), "Int(" + index + ")");
+    auto bad = compile_source(invalid, varna_profile());
+    REQUIRE(find(*bad, "E0616"));
+    for (auto profile : {"metal3.1", "sm_80", "vulkan1.3", "metal3.2"}) {
+        for (bool simulator : {false, true}) {
+            INFO(profile << " simulated " << simulator);
+            auto c = compile_source(ohrid_intrinsics, varna_profile(profile, simulator));
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            REQUIRE(c->device);
+            bool apple = std::string_view(profile).starts_with("metal");
+            bool native = false;
+            for (const auto& function : c->module.functions) {
+                native |= !function.gpu_native_blocks.empty();
+            }
+            CHECK(native == (apple && !simulator));
+            if (apple) {
+                auto source = msl::emit(c->module, *c->device, c->sources).source;
+                CHECK(source.find("metal::reverse_bits(") != std::string::npos);
+                CHECK(source.find("metal::simd_sum(") != std::string::npos);
+                CHECK((source.find("uint bridge = yugo_native_0;") != std::string::npos) ==
+                      !simulator);
+                CHECK(source.find("{result}") == std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_CASE("GPU templates explain invalid contracts and source ranges",
+          "[gpu][gpu-native][diagnostics]") {
+    struct Case {
+        std::string args, code;
+    };
+    const Case cases[] = {
+        {R"(.ptx, "{r} = {v};", participation: .lane, v: in n, r: out u32)", "E0617"},
+        {R"(.msl, "{r} = {v};", v: in n, r: out u32)", "E0617"},
+        {R"(.msl, "{r} = {v};", participation: .group, v: in n, r: out u32)", "E0617"},
+        {R"(.msl, "{r} = {v};", participation: .lane, v: in n, r: out Bool)", "E0616"},
+        {R"(.msl, "{r} = {v};", participation: .lane, v: in n, v: out u32)", "E0616"},
+        {R"(.msl, "{v};", participation: .lane, v: in n)", "E0616"},
+        {R"(.msl, "{r} = {v};", participation: .lane, v: in n, r: out u32, s: out f32)", "E0616"},
+        {R"(.msl, "{r} = {missing};", participation: .lane, v: in n, r: out u32)", "E0615"},
+        {R"(.msl, "{r} = {v;", participation: .lane, v: in n, r: out u32)", "E0615"},
+        {R"(.msl, "}} {r} = 67;", participation: .lane, r: out u32)", "E0615"},
+        {R"(.msl, "{r} = metal::simd_sum({v});", participation: .lane, v: in n, r: out u32)",
+         "E0615"},
+        {R"(.msl, "#include <x>\n{r} = 67;", participation: .lane, r: out u32)", "E0615"},
+        {R"(.msl, "return {r};", participation: .lane, r: out u32)", "E0615"},
+        {R"(.msl, "{r} = 67; // {x}", participation: .lane, r: out u32, x: in n)", "E0615"},
+        {R"(.msl, "{r} = 67;", participation: .lane, r: out *u32)", "E0616"},
+        {R"(.msl, "{r} = 67;", participation: .lane, r: inout n)", "E0616"},
+        {".msl, \"" + std::string(16385, ' ') + "\", participation: .lane, r: out u32", "E0615"},
+    };
+    for (const auto& item : cases) {
+        INFO(item.args);
+        auto c = compile_source("import gpu\nfunc edirne(_ n: u32) -> u32 { unsafe { return "
+                                "gpu.native(" +
+                                    item.args + ") } }",
+                                varna_profile());
+        INFO(c->diagnostics.render_text(c->sources));
+        auto d = find(*c, item.code);
+        REQUIRE(d);
+        CHECK(c->diagnostics.render_json(c->sources).find(item.code) != std::string::npos);
+        if (item.args.find("missing") != std::string::npos) {
+            CHECK(c->sources.text(d->span) == "{missing}");
+        }
+    }
+}
+
+TEST_CASE("native GPU use checks the enclosing program and participation",
+          "[gpu][gpu-native][diagnostics]") {
+    auto check = [](std::string source, std::string code,
+                    CompileOptions options = varna_profile()) {
+        auto c = compile_source("import gpu\nimport metal\n" + source, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(find(*c, code));
+    };
+    std::string call = R"(gpu.native(.msl, "{r} = 67u;", participation: .lane, r: out u32))";
+    check("func varna() -> u32 { return " + call + " }", "E0210");
+    check("func main() -> Int { unsafe { return Int(" + call + ") } }", "E0607");
+    auto entry = "@kernel func varna(_ t: gpu.ThreadInfo) { unsafe { _ = " + call + " } }";
+    check(entry, "E0604", varna_profile("sm_90"));
+    check("func main() -> Int { return Int(metal.simd_sum(1.0)) }", "E0607");
+    check(entry, "E0617", varna_profile("metal3.1", true));
+    check(R"(import simd
+struct Drina { @position var clip: simd.Vector<f32, 4> }
+func bursa(_ x: f32) -> f32 {
+    unsafe { return gpu.native(.msl, "{r} = {x};", participation: .lane, x: in x, r: out f32) }
+}
+@kernel func varna(_ t: gpu.ThreadInfo) { _ = bursa(1.0) }
+@fragment func izmir(_ t: gpu.FragmentInfo, _ v: Drina) -> f32 { return bursa(v.clip[0]) })",
+          "E0603");
+    check("@kernel func varna(_ t: gpu.ThreadInfo) { _ = metal.simd_sum(1.0) }", "E0604",
+          varna_profile("sm_80"));
+    check("@kernel func varna(_ t: gpu.ThreadInfo) { if t.subgroup_lane == 0 { "
+          "_ = metal.simd_sum(1.0) } }",
+          "E0609");
+    check(R"(unsafe func izmir(_ x: f32) -> f32 { return metal.simd_sum(x) }
+@kernel func kotor(_ t: gpu.ThreadInfo) {
+    if t.subgroup_lane == 0 { unsafe { _ = izmir(1.0) } }
+})",
+          "E0609");
+    check(R"(unsafe func konya(_ x: f32) -> f32 {
+    return gpu.native(.msl, "{r} = metal::simd_sum({x});",
+                      participation: .subgroup, x: in x, r: out f32)
+}
+@kernel func kotor(_ t: gpu.ThreadInfo) {
+    if t.subgroup_lane == 0 { unsafe { _ = konya(1.0) } }
+})",
+          "E0609");
+}
+
+TEST_CASE("MIR verification rejects invalid GPU native payloads", "[gpu][gpu-native][mir]") {
+    auto c = compile_source(ohrid_intrinsics, varna_profile());
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    for (auto& fn : c->module.functions) {
+        for (auto& block : fn.blocks) {
+            for (auto& in : block.instructions) {
+                if (in.op != mir::Op::GpuNative) {
+                    continue;
+                }
+                auto& payload = fn.gpu_native_blocks.at(in.integer);
+                SECTION("missing payload") {
+                    in.integer = UINT64_MAX;
+                }
+                SECTION("dialect") {
+                    payload.dialect = cfg::GpuDialect::Ptx;
+                }
+                SECTION("participation") {
+                    payload.participation = cfg::GpuParticipation(67);
+                }
+                SECTION("operand count") {
+                    in.operands.clear();
+                }
+                SECTION("unbound name") {
+                    payload.text = "{r} = {oops};";
+                }
+                SECTION("scalar type") {
+                    fn.locals[in.result.value].type = mir::builtin(mir::Builtin::Bool);
+                }
+                Diagnostics diagnostics;
+                CHECK_FALSE(mir::verify(c->module, diagnostics));
+                return;
+            }
+        }
+    }
+    FAIL("no native GPU instruction");
+}
+
+TEST_CASE("the simulator runs fallback branches for every subgroup tail",
+          "[gpu][gpu-native][simulator]") {
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        auto options = varna_profile("metal3.1", true);
+        options.profile = profile;
+        auto c = compile_source(gpu_test::izmir_reductions, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto run = gpu_test::interpret_both(c->module);
+        INFO(run.error);
+        REQUIRE(run.ok());
+        CHECK(run.result == 67);
     }
 }

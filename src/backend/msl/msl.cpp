@@ -1,5 +1,6 @@
 #include "yugo/msl.h"
 #include "yugo/cfg/device_builtins.h"
+#include "yugo/cfg/gpu_native.h"
 #include "yugo/cfg/raw.h"
 #include "yugo/cfg/scalar.h"
 #include "yugo/gpu_runtime.h"
@@ -214,7 +215,8 @@ constexpr const char* subgroup_prelude =
         float other = simd_shuffle_xor(v, o);
         v = v + ((lane ^ o) < present ? other : -0.0f);
     }
-    return v;
+    // For a non-power-of-two tail only the low lanes have the complete tree.
+    return present == 32 ? v : simd_broadcast_first(v);
 }
 // f32 minimum and maximum: NaN if either is NaN; equal values (signed zeros, denormals that
 // compare as zero) are ordered by their bits.
@@ -263,6 +265,10 @@ template <typename T> static T yugo_lane_xor(T v, ushort o) {
 [[maybe_unused]] static bfloat yugo_lane_xor(bfloat v, ushort o) {
     return as_type<bfloat>(simd_shuffle_xor(as_type<ushort>(v), o));
 }
+template <typename T> static T yugo_first(T v) { return simd_broadcast_first(v); }
+[[maybe_unused]] static bfloat yugo_first(bfloat v) {
+    return as_type<bfloat>(simd_broadcast_first(as_type<ushort>(v)));
+}
 template <typename T> static T yugo_subgroup_fchoose(T v, uint lane, uint present, bool maximum) {
     for (ushort o = 16; o > 0; o >>= 1) {
         T other = yugo_lane_xor(v, o);
@@ -270,7 +276,7 @@ template <typename T> static T yugo_subgroup_fchoose(T v, uint lane, uint presen
             v = yugo_choose(v, other, maximum);
         }
     }
-    return v;
+    return present == 32 ? v : yugo_first(v);
 }
 [[maybe_unused]] static long yugo_shuffle_xor(long v, ushort o) {
     int2 parts = as_type<int2>(v);
@@ -287,7 +293,7 @@ template <typename T> static T yugo_subgroup_fchoose(T v, uint lane, uint presen
             v += other;
         }
     }
-    return v;
+    return present == 32 ? v : as_type<long>(simd_broadcast_first(as_type<int2>(v)));
 }
 [[maybe_unused]] static long yugo_subgroup_iprefix(long v, uint lane) {
     for (ushort o = 1; o < 32; o <<= 1) {
@@ -374,7 +380,8 @@ class Emitter {
     const device::Program& program_;
     const Sources& sources_;
     mir::LayoutTable layouts_;
-    std::string types_, functions_;
+    std::string types_, functions_, native_helpers_;
+    std::set<std::pair<uint32_t, uint32_t>> native_sites_;
     std::vector<DeviceTrapSite> sites_;
     std::map<std::pair<std::string, std::string>, uint32_t> site_index_;
     std::map<std::string, std::string> structs_;
@@ -1511,6 +1518,9 @@ class Emitter {
         case GpuSubgroupBallot:
             assign(in.result, "(ulong)(simd_vote::vote_t)simd_ballot(" + operand(0) + ")");
             break;
+        case MetalSimdSum:
+            assign(in.result, "metal::simd_sum(" + operand(0) + ")");
+            break;
         case GpuSubgroup:
             subgroup(in);
             break;
@@ -1633,6 +1643,9 @@ class Emitter {
         case TrailingZeros:
             assign(in.result, "(long)ctz(" + operand(0) + ")");
             break;
+        case ReverseBits:
+            assign(in.result, "metal::reverse_bits(" + operand(0) + ")");
+            break;
         case ByteSwap: {
             auto u = unsigned_scalar(element);
             assign(in.result,
@@ -1660,10 +1673,58 @@ class Emitter {
             break;
         }
     }
+    void native_statement(const mir::Instruction& in) {
+        const auto& native = *cfg::gpu_native(fn(), in);
+        auto function = current_->instance->function.value;
+        auto id = static_cast<uint32_t>(in.integer);
+        auto name = "yugo_native_f" + std::to_string(function) + "_" + std::to_string(id);
+        std::string call = name + "(";
+        for (size_t i = 0; i < in.operands.size(); ++i) {
+            if (i) {
+                call += ", ";
+            }
+            call += local(in.operands[i]);
+        }
+        assign(in.result, call + ")");
+        if (!native_sites_.emplace(function, id).second) {
+            return;
+        }
+        auto result = scalar(type_of(in.result));
+        auto output = "yugo_native_" + std::to_string(in.operands.size());
+        std::ostringstream helper;
+        helper << "static inline " << result << " " << name << "(";
+        for (size_t i = 0; i < in.operands.size(); ++i) {
+            if (i) {
+                helper << ", ";
+            }
+            helper << "const " << scalar(type_of(in.operands[i])) << " yugo_native_" << i;
+        }
+        helper << ") {\n    " << result << " " << output << ";\n";
+        auto span = native.template_span;
+        if (span.file) {
+            auto line = sources_.position(span).line;
+            auto literal = sources_.text(span);
+            auto quote = literal.find('"');
+            if (quote != literal.npos && literal.substr(quote).starts_with("\"\"\"")) {
+                ++line;
+            }
+            helper << "#line " << line << " \"" << escape(sources_.output_name(span.file))
+                   << "\"\n";
+        }
+        std::string body;
+        if (cfg::gpu_template(native, &body)) {
+            body = "#error invalid native GPU template";
+        }
+        helper << body << "\n    return " << output << ";\n}\n";
+        native_helpers_ += helper.str();
+    }
     void instruction(const mir::Instruction& in, uint32_t block, uint32_t index) {
         position(in.span);
         const auto& types = module_.types;
         switch (in.op) {
+        case mir::Op::GpuNative:
+            native_statement(in);
+            break;
         case mir::Op::Constant:
             if (type_of(in.result) != mir::builtin(mir::Builtin::String)) {
                 assign(in.result, constant(in));
@@ -2389,7 +2450,7 @@ class Emitter {
         output.source = std::string(prelude) + (brain_ || matrices_ ? brain_prelude : "") +
                         (subgroups_ || matrices_ ? subgroup_prelude : "") +
                         (matrices_ ? matrix_prelude : "") + "\n" + types_ + "\n";
-        output.source += "\n" + functions_;
+        output.source += native_helpers_ + "\n" + functions_;
         output.sites = std::move(sites_);
         return output;
     }
@@ -2407,9 +2468,8 @@ class MslBackend final : public DeviceBackend {
     }
     DeviceCode emit(const mir::Module& module, const device::Program& program,
                     const Sources& sources) const override {
-        assert(module.devices.empty() || module.devices.front().capabilities.simd_width == 32);
-        assert(module.devices.empty() ||
-               module.devices.front().capabilities.matrix.layout == MatrixLayout::Apple8);
+        assert(module.device_capabilities().simd_width == 32);
+        assert(module.device_capabilities().matrix.layout == MatrixLayout::Apple8);
         auto output = Emitter(module, program, sources).run();
         return {YUGO_GPU_FORMAT_SOURCE, std::move(output.source), std::move(output.sites)};
     }

@@ -829,6 +829,8 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
                                     construct(result.type, {value}, 1).term);
         break;
     }
+    case mir::Op::GpuNative:
+        unsupported(in.span, "inline GPU code has no verification model");
     case mir::Op::Asm:
         result = asm_block(in, state, body);
         break;

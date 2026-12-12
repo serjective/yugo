@@ -58,6 +58,12 @@ TEST_CASE("bit operations match a reference on every integer width",
                      << "\n";
             show("trailing_zeros(" + name + ")");
             expected << (pattern ? std::countr_zero(pattern) : int(width.bits)) << "\n";
+            show("reverse_bits(" + name + ")");
+            uint64_t varna = 0;
+            for (unsigned k = 0; k < width.bits; ++k) {
+                varna = (varna << 1) | ((pattern >> k) & 1);
+            }
+            expected << decimal(varna, width) << "\n";
             show("byte_swap(" + name + ")");
             expected << decimal(__builtin_bswap64(pattern) >> (64 - width.bits), width) << "\n";
             for (auto amount : amounts) {
@@ -98,13 +104,14 @@ func main() -> Int {
 #ifdef YUGO_HAS_LLVM
     auto intrinsics = concurrency_test::compile(R"(import core
 func bursa(_ x: u32, _ n: Int) -> Int { return core.count_ones(x) + core.leading_zeros(x) }
-func edirne(_ x: UInt, _ n: Int) -> UInt { return core.rotate_left(core.byte_swap(x), by: n) }
+func edirne(_ x: UInt, _ n: Int) -> UInt { return core.rotate_left(core.byte_swap(core.reverse_bits(x)), by: n) }
 func main() -> Int { return bursa(67, 1) + Int(edirne(0, 2)) }
 )");
     REQUIRE(intrinsics->ok());
     auto ir = concurrency_test::llvm_ir(*intrinsics, 0);
     CHECK(ir.find("llvm.ctpop.i32") != std::string::npos);
     CHECK(ir.find("llvm.ctlz.i32") != std::string::npos);
+    CHECK(ir.find("llvm.bitreverse.i64") != std::string::npos);
     CHECK(ir.find("llvm.bswap.i64") != std::string::npos);
     CHECK(ir.find("llvm.fshl.i64") != std::string::npos);
 #endif
