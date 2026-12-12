@@ -96,6 +96,12 @@ std::string runner_named(const std::string& name) {
         SKIP("no Metal GPU");                                                                      \
     }
 
+TEST_CASE("Metal and host choose different implementations of shared helpers",
+          "[gpu][gpu-target][metal]") {
+    REQUIRE_METAL();
+    parity(gpu_test::plovdiv_targets, 195);
+}
+
 TEST_CASE("inline MSL and typed reductions handle every subgroup tail",
           "[gpu][gpu-native][metal]") {
     REQUIRE_METAL();

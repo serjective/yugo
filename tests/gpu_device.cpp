@@ -677,3 +677,227 @@ TEST_CASE("the simulator runs fallback branches for every subgroup tail",
         CHECK(run.result == 67);
     }
 }
+
+TEST_CASE("GPU calls select exact architecture, backend or portable implementations",
+          "[gpu][gpu-target]") {
+    struct Case {
+        const char* profile;
+        uint64_t answer;
+    };
+    for (auto choice : {Case{"sm_90", 91}, Case{"metal3.1", 195}, Case{"sm_80", 81},
+                        Case{"sm_86", 8}, Case{"vulkan1.3", 1}, Case{"metal4.0", 195}}) {
+        INFO(choice.profile);
+        auto options = varna_profile(choice.profile, true);
+        auto c = compile_source(gpu_test::plovdiv_targets, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto run = gpu_test::interpret_both(c->module);
+        INFO(run.error);
+        REQUIRE(run.ok());
+        CHECK(run.result == choice.answer);
+    }
+}
+
+TEST_CASE("GPU helper selection precedes body checking and uniformity analysis",
+          "[gpu][gpu-target]") {
+    std::string source = R"(import gpu
+import metal
+@gpu_target(.cuda) func mostar(_ x: f32) -> f32 { return missing(x) }
+@gpu_target(.metal) func mostar(_ x: f32) -> f32 { return metal.simd_sum(x) }
+func mostar(_ x: f32) -> f32 { return x }
+func skopje(_ x: f32) -> f32 { return mostar(x) }
+@kernel func izmir(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<f32>) {
+    out.write(t.global_index, skopje(f32(t.subgroup_lane)))
+}
+)";
+    auto metal = compile_source(source, varna_profile());
+    INFO(metal->diagnostics.render_text(metal->sources));
+    REQUIRE(metal->ok());
+    REQUIRE(metal->device);
+    auto emitted = msl::emit(metal->module, *metal->device, metal->sources).source;
+    CHECK(emitted.find("metal::simd_sum(") != std::string::npos);
+    auto cuda = compile_source(source, varna_profile("sm_86"));
+    REQUIRE_FALSE(cuda->ok());
+    CHECK(cuda->diagnostics.render_text(cuda->sources).find("missing") != std::string::npos);
+    auto gated = source.substr(0, source.find("@kernel")) + R"(
+@kernel func izmir(_ t: gpu.ThreadInfo) {
+    if t.subgroup_lane == 0 { _ = skopje(1.0) }
+}
+)";
+    auto divergent = compile_source(gated, varna_profile());
+    REQUIRE(find(*divergent, "E0609"));
+    auto portable = compile_source(gated, varna_profile("vulkan1.3"));
+    INFO(portable->diagnostics.render_text(portable->sources));
+    CHECK(portable->ok());
+}
+
+TEST_CASE("GPU variants are local to the declaring module and keep host calls portable",
+          "[gpu][gpu-target]") {
+    auto options = varna_profile("metal3.2", true);
+    options.load_module = [](std::string_view name) {
+        if (name == "bosna") {
+            ModuleLoadResult library;
+            library.files = {{"mostar.yugo", R"(
+public func sarajevo(_ value: u32) -> u32 { return value }
+public func travnik(_ x: u32) -> u32 { return sarajevo(x) }
+)"},
+                             {"vitez.yugo", R"(
+@gpu_target(.metal)
+public func sarajevo(_ n: u32) -> u32 { return n + 66 }
+)"}};
+            return library;
+        }
+        return collection_test::library(name);
+    };
+    auto c = compile_for_host({{"izmir.yugo", R"(import gpu
+import bosna
+func sarajevo(_ n: u32) -> u32 { return n }
+@kernel func ankara(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, sarajevo(bosna.travnik(1)))
+}
+func kotor() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var out = device.buffer<u32>(count: 1)?
+    device.run(ankara, grid: (1, 1, 1), group: (1, 1, 1), out.write())?
+    return .ok(Int(out.read()[0]))
+}
+func main() -> Int {
+    assert(bosna.travnik(1) == 1)
+    switch kotor() {
+    case .ok(let n): return n
+    case .err(_): return 1
+    }
+}
+)"}},
+                              options);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    auto run = gpu_test::interpret_both(c->module);
+    INFO(run.error);
+    REQUIRE(run.ok());
+    CHECK(run.result == 67);
+}
+
+TEST_CASE("GPU variants diagnose bad selectors, signatures and availability",
+          "[gpu][gpu-target][diagnostics]") {
+    const std::string helper = "func kotor(_ x: u32) -> u32 { return x }\n";
+    const std::string metal = "@gpu_target(.metal) " + helper;
+    auto check = [](std::string source, std::string code, bool related = false) {
+        INFO(source);
+        auto c = compile_source("import gpu\nimport core\n" + source, varna_profile());
+        INFO(c->diagnostics.render_text(c->sources));
+        auto d = find(*c, code);
+        REQUIRE(d);
+        CHECK(d->span.file);
+        CHECK(d->span.end > d->span.begin);
+        CHECK_FALSE(find(*c, "E0901"));
+        if (related) {
+            REQUIRE_FALSE(d->labels.empty());
+            CHECK(d->labels[0].span.file);
+        }
+        CHECK(c->diagnostics.render_json(c->sources).find(code) != std::string::npos);
+    };
+    for (auto selector :
+         {"()", "(.unknown)", "(.metal, architecture: .sm90)", "(.cuda, architecture: .sm75)",
+          "(.cuda, arch: .sm80)", "(.cuda, .sm80)", "(.metal) @gpu_target(.cuda)"}) {
+        check("@gpu_target" + std::string(selector) + " " + helper, "E0618");
+    }
+    check("@gpu_target(.metal) @kernel func kotor(_ t: gpu.ThreadInfo) {}", "E0618");
+    check("@gpu_target(.metal) func main() {}", "E0618");
+    check("struct Mostar { " + metal + "}", "E0618");
+    check(metal + metal, "E0619", true);
+    check("@gpu_target(.cuda, architecture: .sm80) " + helper +
+              "@gpu_target(.cuda, architecture: .sm_80) " + helper,
+          "E0619", true);
+    for (std::string other : {"func kotor(_ x: i32) -> u32 { return u32(x) }",
+                              "func kotor(_ x: u32) -> i32 { return i32(x) }",
+                              "func kotor(num x: u32) -> u32 { return x }",
+                              "func kotor(_ x: inout u32) -> u32 { return x }",
+                              "unsafe func kotor(_ x: u32) -> u32 { return x }",
+                              "public func kotor(_ x: u32) -> u32 { return x }"}) {
+        check(helper + "@gpu_target(.cuda) " + other, "E0620", true);
+    }
+    check("func mostar<T: core.Integer>(_ x: T) -> T { return x }\n"
+          "@gpu_target(.cuda) func mostar<T: core.Floating>(_ x: T) -> T { return x }",
+          "E0620", true);
+    check("@gpu_target(.cuda) " + helper +
+              "@kernel func izmir(_ t: gpu.ThreadInfo) { _ = kotor(67) }",
+          "E0621", true);
+    check(metal + "func main() -> Int { return Int(kotor(67)) }", "E0607", true);
+    check(helper + helper, "E0202", true);
+}
+
+TEST_CASE("a device-only helper keeps its selected callees through a staged wrapper",
+          "[gpu][gpu-target]") {
+    const auto source = R"(import gpu
+import target
+func ankara(_ n: u32) -> u32 { return n }
+@gpu_target(.metal) func ankara(_ n: u32) -> u32 { return n + 66 }
+@gpu_target(.vulkan) func ankara(_ n: u32) -> u32 { return n + 6 }
+
+@gpu_target(.metal)
+func varna(_ n: u32) -> u32 {
+    const if target.gpu_is_simulator {
+        return ankara(n)
+    } else {
+        let value = ankara(n)
+        unsafe {
+            return gpu.native(.msl, "{r} = {x};", participation: .lane, x: in value, r: out u32)
+        }
+    }
+}
+@gpu_target(.vulkan)
+func varna(_ n: u32) -> u32 { return ankara(n) }
+func burgas(_ n: u32) -> u32 { return varna(n) }
+@kernel func tirana(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, burgas(1))
+}
+func kotor() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var out = device.buffer<u32>(count: 1)?
+    device.run(tirana, grid: (1, 1, 1), group: (1, 1, 1), out.write())?
+    return .ok(Int(out.read()[0]))
+}
+func main() -> Int {
+    switch kotor() {
+    case .ok(let n): return n
+    case .err(_): return 1
+    }
+}
+)";
+    for (auto profile : {"metal3.1", "vulkan1.3"}) {
+        auto c = compile_source(source, varna_profile(profile, true));
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto run = gpu_test::interpret_both(c->module);
+        INFO(run.error);
+        REQUIRE(run.ok());
+        CHECK(run.result == (std::string_view(profile) == "metal3.1" ? 67 : 7));
+    }
+    auto native = compile_source(source, varna_profile());
+    INFO(native->diagnostics.render_text(native->sources));
+    REQUIRE(native->ok());
+    REQUIRE(native->device);
+    auto emitted = msl::emit(native->module, *native->device, native->sources);
+    CHECK(emitted.source.find("yugo_native_f") != std::string::npos);
+}
+
+TEST_CASE("a host-only compilation keeps the portable implementation", "[gpu][gpu-target]") {
+    auto options = varna_profile();
+    options.devices.clear();
+    options.default_devices = false;
+    auto c = compile_source(R"(@gpu_target(.metal)
+func ohrid() -> Int { return unknown_on_other_targets() }
+func ohrid() -> Int { return 67 }
+@gpu_target(.cuda)
+func mostar() -> Int { return unknown_on_other_targets() }
+func main() -> Int { return ohrid() }
+)",
+                            options);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    CHECK_FALSE(c->device);
+    auto result = mir::interpret(c->module);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}

@@ -5271,7 +5271,12 @@ std::vector<bool> analyzed_functions(const Compilation& compilation) {
         auto function = work.back();
         work.pop_back();
         for (auto call : semantics.functions[function].calls) {
-            reach(semantics.info[call.value].target);
+            auto target = semantics.info[call.value].target;
+            reach(target);
+            if (auto impl = semantics.gpu_overrides.find(target);
+                impl != semantics.gpu_overrides.end()) {
+                reach(impl->second.value);
+            }
         }
     }
     return result;

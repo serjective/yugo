@@ -42,6 +42,19 @@ sem::Substitution Collector::owner_substitution(const sem::Function& function, s
 
 void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId requirement) {
     auto syntax = node(id);
+    NodeId gpu_target;
+    for (auto attribute : c_.ast.children(syntax.attributes)) {
+        if (name(node(attribute).name) == "gpu_target") {
+            if (gpu_target) {
+                error(attribute, "E0618", "a function can have only one @gpu_target");
+            }
+            gpu_target = attribute;
+        }
+    }
+    if (gpu_target && (owner || requirement || syntax.modifiers & (Specification | Proof))) {
+        error(gpu_target, "E0618", "@gpu_target requires a module-level GPU helper");
+        gpu_target = {};
+    }
     if (syntax.modifiers & (Specification | Proof)) {
         if (owner || requirement) {
             error(id, "E0400", "logical functions must be module-level declarations");
@@ -179,7 +192,9 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
     if (c_.metaprogramming.declarations.contains(function.qualified_name)) {
         error(id, "E0202", "function conflicts with a constant declaration");
     }
-    function.symbol = declaration_symbol(function.qualified_name);
+    if (!gpu_target) {
+        function.symbol = declaration_symbol(function.qualified_name);
+    }
     function.span = syntax.span;
     if ((syntax.modifiers & Safe) && (syntax.modifiers & Unsafe)) {
         error(id, "E0280", "choose either safe or unsafe");
@@ -557,6 +572,10 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
             function.borrow_contract.lending_sources.push_back(input);
         }
     }
+    size_t variant_index = gpu_variants_.size();
+    if (gpu_target) {
+        gpu_target_attribute(gpu_target, function);
+    }
     for (; indexed_functions_ < sem_.functions.size(); ++indexed_functions_) {
         function_symbols_.emplace(sem_.functions[indexed_functions_].symbol,
                                   static_cast<uint32_t>(indexed_functions_));
@@ -642,6 +661,9 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
                  {"Yugo does not overload methods by argument types or conditions"},
                  {}});
         }
+    } else if (gpu_target) {
+        // The portable declaration owns the ordinary name regardless of source order.
+        gpu_variants_[variant_index].function = sid;
     } else {
         auto [found, inserted] = sem_.names.emplace(qualified_name(id), sid);
         if (!inserted) {
@@ -1321,6 +1343,7 @@ void Collector::run() {
             }
         }
     }
+    resolve_gpu_targets();
     sign_extension_members();
     for (auto [_, type] : records_) {
         if (sem_.types.record(type).repr_c && !sem_.types.record(type).c_layout.opaque &&
@@ -1666,7 +1689,7 @@ void Collector::check_body(sem::FunctionId id) {
                             silenced_ - silenced != eager_silenced_ - eager_silenced ||
                             recovered(function.syntax);
     if (!checked && !function.body_errors && !c_.diagnostics.full()) {
-        bool as_written = !function.staged && !function.has_static_regions &&
+        bool as_written = !function.unbuilt && !function.staged && !function.has_static_regions &&
                           !function.expansion_origin && !function.global_initializer() &&
                           !function.external && !function.requirement &&
                           function.primitive == sem::Primitive::None;
@@ -1689,7 +1712,7 @@ void Collector::check_body_impl(sem::FunctionId id) {
         signature.primitive != sem::Primitive::None) {
         return;
     }
-    // A paired body the target cannot build is served by its reference and never checked.
+    // Inactive GPU implementations and paired assembly without a dialect have headers only.
     if (function.unbuilt) {
         function.body_checked = true;
         return;

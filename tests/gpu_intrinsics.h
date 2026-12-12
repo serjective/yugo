@@ -2,6 +2,45 @@
 #define YUGO_TEST_GPU_INTRINSICS_H
 
 namespace yugo::gpu_test {
+// Both main and the kernel pass through the same generic wrapper. A host call must
+// keep the portable body even when the GPU implementation is arithmetic-only.
+inline constexpr const char* plovdiv_targets = R"(import core
+import gpu
+
+@gpu_target(.cuda, architecture: .sm90)
+func izmir(_ x: u32) -> u32 { return x + 90 }
+@gpu_target(.metal)
+func izmir(_ x: u32) -> u32 { return x + 67 }
+func izmir(_ x: u32) -> u32 { return x }
+@gpu_target(.cuda)
+func izmir(_ x: u32) -> u32 { return x + 7 }
+@gpu_target(.cuda, architecture: .sm80)
+func izmir(_ x: u32) -> u32 { return x + 80 }
+
+func mostar<T: core.Integer>(_ x: T) -> T { return x }
+@gpu_target(.metal)
+func mostar<U: core.Integer>(_ value: U) -> U { return core.reverse_bits(value) }
+
+func edirne<T: core.Integer>(_ x: T) -> u32 {
+    return izmir(u32(mostar(x)))
+}
+@kernel func plovdiv(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    out.write(t.global_index, edirne(u8(1)))
+}
+func sarajevo() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var results = device.buffer<u32>(count: 67)?
+    device.run(plovdiv, grid: (67, 1, 1), group: (32, 1, 1), results.write())?
+    return .ok(Int(results.read()[66]))
+}
+func main() -> Int {
+    assert(edirne(u8(1)) == 1)
+    switch sarajevo() {
+    case .ok(let status): return status
+    case .err(_): return 2
+    }
+}
+)";
 inline constexpr const char* izmir_reductions = R"(import core
 import gpu
 import metal
@@ -80,5 +119,5 @@ func main() -> Int {
     }
 }
 )";
-}
+} // namespace yugo::gpu_test
 #endif

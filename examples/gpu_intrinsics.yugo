@@ -16,12 +16,13 @@ func mostar_reverse(_ value: u32) -> u32 {
     }
 }
 
+@gpu_target(.metal)
 func belgrade_sum(_ value: f32) -> f32 {
-    const if target.gpu_is_metal {
-        return metal.simd_sum(value)
-    } else {
-        return gpu.subgroup_sum(value)
-    }
+    return metal.simd_sum(value)
+}
+
+func belgrade_sum(_ value: f32) -> f32 {
+    return gpu.subgroup_sum(value)
 }
 
 @kernel

@@ -14,6 +14,7 @@ struct Instance {
     SourceSpan requested_at;
     uint32_t parent = 0;
     unsigned depth = 0;
+    bool device = false;
     std::unordered_map<uint32_t, mir::FunctionId> calls;
     std::unordered_map<uint32_t, mir::WitnessId> witnesses;
     std::unordered_map<uint32_t, std::vector<mir::FunctionId>> view_calls;

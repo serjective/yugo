@@ -737,6 +737,8 @@ struct Function {
     bool traced = false;
     bool must_use = false;
     bool gpu_entry = false;
+    // A backend-specific helper. Inactive variants retain their signature only.
+    bool gpu_target = false;
     CpuFeatures cpu_features;
     bool naked = false;
     cfg::Placement placement;
@@ -1068,6 +1070,9 @@ struct Module {
     std::unordered_map<uint32_t, std::vector<GenericLiteral>> generic_literals;
     std::unordered_map<uint32_t, NodeId> interpolations;
     std::deque<Function> functions{Function{}};
+    // The ordinary name resolves to the portable declaration. Only device
+    // instantiation redirects calls to its selected implementation.
+    std::unordered_map<uint32_t, FunctionId> gpu_overrides;
     std::vector<cfg::Global<TypeId>> globals{cfg::Global<TypeId>{}};
     std::vector<NodeId> global_declarations{NodeId{}};
     std::unordered_map<std::string, cfg::GlobalId> global_names;

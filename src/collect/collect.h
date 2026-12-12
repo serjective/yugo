@@ -92,6 +92,17 @@ class Collector {
     std::vector<std::pair<sem::FunctionId, NodeId>> pending_default_handlers_;
     // `@reference(f)` attributes, resolved once every signature exists.
     std::vector<std::pair<sem::FunctionId, NodeId>> pending_references_;
+    struct GpuVariant {
+        NodeId attribute;
+        sem::FunctionId function;
+        std::string selector;
+        unsigned rank = 0;
+    };
+    std::vector<GpuVariant> gpu_variants_;
+    void gpu_target_attribute(NodeId attribute, sem::Function& function);
+    void resolve_gpu_targets();
+    bool gpu_helper(const sem::Function& function, NodeId where);
+    std::string gpu_signature_difference(const sem::Function& first, const sem::Function& other);
     std::unordered_set<uint32_t> checked_dynamic_types_;
     unsigned unsafe_depth_ = 0;
     // Resolving a sym operand: the one place a naked code block may be named.

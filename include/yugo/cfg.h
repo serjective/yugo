@@ -894,6 +894,8 @@ template <class TypeId> struct Function {
     // `@kernel`, `@vertex` or `@fragment`: a GPU entry point, listed in Module::entries;
     // never called directly.
     bool gpu_entry = false;
+    // A selected @gpu_target helper has no host implementation of its own.
+    bool gpu_target = false;
     DeviceBuiltin device_builtin = DeviceBuiltin::None;
     CpuFeatures cpu_features;
     std::vector<AsmBlock> asm_blocks;

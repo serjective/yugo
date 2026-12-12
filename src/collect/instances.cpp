@@ -278,11 +278,43 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
 mir::FunctionId Instances::request(sem::FunctionId declaration,
                                    std::vector<sem::Argument> arguments, SourceSpan origin,
                                    uint32_t parent) {
+    // Device calls can share the same source helper with host calls. When there are
+    // overrides, keep their instance graphs distinct down to the actual variant call.
+    const auto& overrides = c_.semantics.gpu_overrides;
+    const auto& requested = c_.semantics.functions[declaration.value];
+    bool device = !overrides.empty() && (requested.gpu_entry || requested.gpu_target ||
+                                         (parent && instances[parent - 1].device));
+    if (device) {
+        if (auto variant = overrides.find(declaration.value); variant != overrides.end()) {
+            declaration = variant->second;
+        }
+    }
+    const auto& target = c_.semantics.functions[declaration.value];
+    if (target.gpu_target && target.unbuilt) {
+        auto profile = c_.module.device_target();
+        c_.diagnostics.emit(
+            {Severity::Error,
+             "E0621",
+             "no implementation of '" + target.qualified_name + "' for " +
+                 (profile ? profile->name : "this compilation without a GPU target"),
+             origin,
+             {{target.span, "a target-specific implementation is declared here"}},
+             {"provide an unannotated fallback or select a matching --gpu-target"},
+             {}});
+        return {};
+    }
     // A paired function whose reference is active is never built: its reference is.
     if (const auto& paired = c_.semantics.functions[declaration.value]; paired.reference_active) {
         declaration = paired.reference;
     }
+    // Leaf functions cannot reach another variant. Kernel entries and selected
+    // implementations already have a unique, device-only declaration.
+    bool split = device && !target.gpu_entry && !target.gpu_target && !target.external &&
+                 (!target.calls.empty() || target.staged || target.dependent_metadata);
     std::string key = std::to_string(declaration.value);
+    if (split) {
+        key += ":device";
+    }
     for (auto& argument : arguments) {
         // Extent brands cannot distinguish executable instances.
         argument = c_.semantics.types.erase_brands(c_.semantics.types.substitute(argument, {}));
@@ -340,6 +372,7 @@ mir::FunctionId Instances::request(sem::FunctionId declaration,
     instance.requested_at = origin;
     instance.parent = parent;
     instance.depth = depth;
+    instance.device = device;
     if (semantic.generics.size() != instance.arguments.size()) {
         c_.diagnostics.error("E0252", origin, "unbound generic arguments during instantiation");
         return {};
@@ -389,13 +422,20 @@ mir::FunctionId Instances::request(sem::FunctionId declaration,
     mir::Function function;
     function.name = semantic.qualified_name;
     function.symbol = semantic.symbol;
+    function.gpu_target = semantic.gpu_target;
+    if (semantic.gpu_target) {
+        c_.module.device_operations = true;
+    }
+    if (split) {
+        function.symbol = stable_symbol(semantic.qualified_name, "device:" + semantic.symbol);
+    }
     // Builtin witnesses and staged instances belong to every unit that reaches them;
     // assigning them to core would make its object depend on the importing program.
     assign_unit(function, semantic,
-                !instance.arguments.empty() || semantic.expansion_origin ||
+                split || !instance.arguments.empty() || semantic.expansion_origin ||
                     semantic.builtin_witness);
     if (!instance.arguments.empty()) {
-        std::string identity = "instance:" + semantic.symbol;
+        std::string identity = "instance:" + function.symbol;
         for (const auto& argument : instance.arguments) {
             identity += ":" + identities_.argument(argument);
         }
@@ -840,7 +880,7 @@ void Instances::prepare() {
         auto& function = semantics.functions[i];
         if ((lower_all || reached || (i < analyzed.size() && analyzed[i])) &&
             function.generics.empty() && !function.expansion_origin && !function.type_function &&
-            !function.requirement && !function.group_expansion &&
+            !function.requirement && !function.group_expansion && !function.gpu_target &&
             function.primitive == sem::Primitive::None &&
             (!function.builtin_witness || lower_witnesses) && !deferred(i)) {
             auto id = request(sem::FunctionId{i}, {}, function.span);

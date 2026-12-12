@@ -54,6 +54,10 @@ void check_host(const mir::Module& module, Diagnostics& diagnostics) {
     while (!work.empty()) {
         auto function = work.back();
         work.pop_back();
+        if (functions[function].gpu_target) {
+            // Diagnose this boundary once without following the selected implementation.
+            continue;
+        }
         for (const auto& block : functions[function].blocks) {
             for (const auto& in : block.instructions) {
                 if (in.op != mir::Op::Call || !in.callee ||
@@ -71,6 +75,18 @@ void check_host(const mir::Module& module, Diagnostics& diagnostics) {
     size_t reported = 0;
     for (uint32_t f = 1; f < functions.size() && reported < 32; ++f) {
         if (!reach[f].reached) {
+            continue;
+        }
+        if (functions[f].gpu_target) {
+            const auto& function = functions[f];
+            diagnostics.emit({Severity::Error,
+                              "E0607",
+                              "'" + function.name + "' has only GPU implementations",
+                              reach[f].parent ? reach[f].call : function.span,
+                              {{function.span, "this @gpu_target helper is device-only"}},
+                              {"add an unannotated implementation for host calls"},
+                              {}});
+            ++reported;
             continue;
         }
         for (const auto& block : functions[f].blocks) {
