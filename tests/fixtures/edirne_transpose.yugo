@@ -1,0 +1,130 @@
+import core
+import gpu
+import tile
+
+// The right block is stored N x K. Its physical row is the output column.
+@kernel(.group(subgroups: 2))
+func edirne(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
+) {
+    let (row, col) = g.block_origin(16, 32, columns: out.column_count())
+    var sum = tile.Block<f32, 16, 32>.filled(67.0)
+    var k = start
+    while k < a.column_count() {
+        sum += a.block<16, 16>(row, k) @ b.block<32, 16>(col, k).transposed()
+        k += 16
+    }
+    assert(k == start + ((a.column_count() - start + 15) / 16) * 16)
+    out.store(sum)
+}
+
+// A single subgroup holds 4 x 4 fragments. Splitting its loads must not
+// change the 32-element step, even when the tail is exactly 16 elements.
+@kernel(.group(subgroups: 1))
+func ankara(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
+) {
+    let (row, col) = g.block_origin(32, 32, columns: out.column_count())
+    var sum = tile.Block<f32, 32, 32>.filled(67.0)
+    var k = start
+    while k < a.column_count() {
+        let left = a.block<32, 32>(row, k)
+        sum += left @ b.block<32, 32>(col, k).transposed()
+        k += 32
+    }
+    assert(k == start + ((a.column_count() - start + 31) / 32) * 32)
+    out.store(sum)
+}
+
+func bursa(
+    _ device: borrowing gpu.Device,
+    _ m: Int,
+    _ k: Int,
+    _ n: Int,
+    _ stride: Int,
+    _ start: Int,
+    _ deep: Bool
+) -> Result<Bool, gpu.Error> {
+    var a = device.buffer<f32>(count: m * k)?
+    var b = device.buffer<f32>(count: n * stride)?
+    var out = device.buffer<f32>(count: m * n)?
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<m * k {
+        wa[i] = f32((i * 7 + 1) % 31 - 15) / 32.0
+    }
+    for i in 0..<n * stride {
+        wb[i] = f32((i * 11 + 1) % 29 - 14) / 32.0
+    }
+    let args = (
+        tile.Matrix<f32>.of(a.read(), columns: k),
+        tile.Matrix<f32>.of(b.read(), columns: stride),
+        tile.MatrixWrite<f32>.of(out.write(), columns: n),
+        start
+    )
+    if deep {
+        let groups = ((m + 31) / 32) * ((n + 31) / 32)
+        device.run_groups(ankara, groups: (groups, 1, 1), consume args)?
+    } else {
+        let groups = ((m + 15) / 16) * ((n + 31) / 32)
+        device.run_groups(edirne, groups: (groups, 1, 1), consume args)?
+    }
+    let ra = a.read()
+    let rb = b.read()
+    let result = out.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            var expected: f64 = 67
+            for p in start..<k {
+                if p < stride {
+                    expected += f64(ra[i * k + p]) * f64(rb[j * stride + p])
+                }
+            }
+            if f64(result[i * n + j]) != expected {
+                return .ok(false)
+            }
+        }
+    }
+    return .ok(true)
+}
+
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    // Two complete column groups use a padded B stride. Their neighbors stage.
+    if !bursa(device, 17, 32, 65, 40, 0, false)? {
+        return .ok(1)
+    }
+    if !bursa(device, 16, 32, 32, 31, 0, false)? {
+        return .ok(2)
+    }
+    if !bursa(device, 16, 17, 32, 17, 0, false)? {
+        return .ok(3)
+    }
+    if !bursa(device, 16, 32, 32, 32, 1, false)? {
+        return .ok(4)
+    }
+    if !bursa(device, 32, 32, 32, 40, 0, true)? {
+        return .ok(5)
+    }
+    if !bursa(device, 32, 48, 32, 48, 0, true)? {
+        return .ok(6)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch izmir() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

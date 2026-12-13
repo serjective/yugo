@@ -142,6 +142,27 @@ func accumulate_edge<const GR: Int, const GC: Int, const K: Int, const R: Int, c
 public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R: Int, const C: Int>(
     _ a: borrowing Matrix<f32>, _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int,
     _ start: Int, _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
+    return accumulate_panels<GR, GC, K, R, C, K, false>(a, b, row, column, start, t, &sum)
+}
+
+public func accumulate_transposed<const GR: Int, const GC: Int, const K: Int, const R: Int,
+    const C: Int>(_ a: borrowing Matrix<f32>, _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int,
+    _ start: Int, _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
+    // With a 4 x 4 accumulator, load half of each deep panel at a time.
+    // This halves the live input fragments without changing K order.
+    const if R == 4 && C == 4 && K == 4 {
+        return accumulate_panels<GR, GC, K, R, C, 2, true>(a, b, row, column, start, t, &sum)
+    } else {
+        return accumulate_panels<GR, GC, K, R, C, K, true>(a, b, row, column, start, t, &sum)
+    }
+}
+
+// K is the original loop step in fragments. Depth divides K and controls
+// only the number loaded together, never the entry check or exit counter.
+func accumulate_panels<const GR: Int, const GC: Int, const K: Int, const R: Int, const C: Int,
+    const Depth: Int, const Transposed: Bool>(_ a: borrowing Matrix<f32>,
+    _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int, _ start: Int, _ t: gpu.ThreadInfo,
+    _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
     // Bound the constant products used in the rectangle test, even without
     // overflow checks. Group lowering already enforces these limits.
     const if GR < 1 || GC < 1 || GR > 1024 || GC > 1024 || K < 1 || K > 4 ||
@@ -151,16 +172,28 @@ public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R:
     let width = a.columns
     let stride = b.columns
     let step = K * side
-    if start != 0 || row < 0 || column < 0 || width < 1 || stride < 1 || width > b.rows() {
+    if start != 0 || row < 0 || column < 0 || width < 1 || stride < 1 {
         return start
     }
-    if width % step != 0 || row > a.rows() - GR * R * side || column > stride - GC * C * side {
-        // Bound the extra code for edge loads. Larger accumulators keep the
-        // staged fallback, and the full-panel loop needs no per-lane tests.
-        const if R * C <= 4 {
-            return accumulate_edge<GR, GC, K, R, C>(a, b, row, column, t, &sum)
-        } else {
+    const if Transposed {
+        // B stores N rows of K values. Check the entire group before any
+        // subgroup can skip the original loop and its staging barriers.
+        if width % step != 0 || row > a.rows() - GR * R * side ||
+            column > b.rows() - GC * C * side || width > stride {
             return start
+        }
+    } else {
+        if width > b.rows() {
+            return start
+        }
+        if width % step != 0 || row > a.rows() - GR * R * side || column > stride - GC * C * side {
+            // Bound the extra code for edge loads. Larger accumulators keep the
+            // staged fallback, and the full-panel loop needs no per-lane tests.
+            const if R * C <= 4 {
+                return accumulate_edge<GR, GC, K, R, C>(a, b, row, column, t, &sum)
+            } else {
+                return start
+            }
         }
     }
     let s = Int(t.subgroup_index)
@@ -168,12 +201,12 @@ public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R:
     let c = column + (s % GC) * C * side
     var p = 0
     while p < width {
-        var x = RegisterTile<f32, Left, R, K>.zeros()
-        var y = RegisterTile<f32, Right, K, C>.zeros()
+        var x = RegisterTile<f32, Left, R, Depth>.zeros()
+        var y = RegisterTile<f32, Right, Depth, C>.zeros()
         // rows() divides the span length by the positive stride. The entire
         // group rectangle fits, and the reduction ends on a panel boundary.
         unsafe {
-            const for h in 0..<K {
+            const for h in 0..<Depth {
                 let at = p &+ h * side
                 const for i in 0..<R {
                     let offset = (r &+ i * side) &* width &+ at
@@ -183,16 +216,21 @@ public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R:
                         base, width, false)
                 }
                 const for j in 0..<C {
-                    let offset = at &* stride &+ c &+ j * side
+                    var offset = 0
+                    const if Transposed {
+                        offset = (c &+ j * side) &* stride &+ at
+                    } else {
+                        offset = at &* stride &+ c &+ j * side
+                    }
                     let base = builtin.raw_offset_const<f32>(builtin.raw_span_base<f32>(b.span),
                         offset)
                     y.atoms[h][j] = builtin.raw_gpu_matrix_load<Fragment<f32, Right>, f32>(
-                        base, stride, false)
+                        base, stride, Transposed)
                 }
             }
         }
         mma(x, y, &sum)
-        p += step
+        p += Depth * side
     }
     return width
 }

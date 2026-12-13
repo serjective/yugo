@@ -83,9 +83,8 @@ TEST_CASE("Metal f32 products load partial fragments directly and retain the sta
         CHECK(entry.parameters.back().kind == mir::EntryParameter::Kind::GroupTile);
     }
     auto dump = mir::dump(module);
-    auto first = dump.find("tile.accumulate_full -> i64");
-    REQUIRE(first != std::string::npos);
-    CHECK(dump.find("tile.accumulate_full -> i64", first + 1) != std::string::npos);
+    CHECK(dump.find("tile.accumulate_full<2, 2, 4, 2, 2> -> i64") != std::string::npos);
+    CHECK(dump.find("tile.accumulate_full<4, 1, 4, 1, 4> -> i64") != std::string::npos);
     CHECK(dump.find("tile.accumulate_edge -> i64") != std::string::npos);
     CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 2>") !=
@@ -93,6 +92,26 @@ TEST_CASE("Metal f32 products load partial fragments directly and retain the sta
     CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 4>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage") == std::string::npos);
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
+TEST_CASE("Metal transposed panels preserve padded strides and staged edge loads",
+          "[gpu][msl][group-programs][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("edirne_transpose.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    auto dump = mir::dump(module);
+    auto first = dump.find("tile.accumulate_transposed -> i64");
+    REQUIRE(first != std::string::npos);
+    CHECK(dump.find("tile.accumulate_transposed -> i64", first + 1) != std::string::npos);
+    CHECK(dump.find("tile.stage_pair<f32, 16, 16, 24, f32, 32, 16, 24>") != std::string::npos);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
     REQUIRE(result.ok());
@@ -423,6 +442,7 @@ TEST_CASE("Metal f32 products match the simulator across full and partial panels
           "[gpu][metal][tile][panels]") {
     REQUIRE_METAL();
     parity(metal_fixture("varna_panels.yugo"), 67, 100000000);
+    parity(metal_fixture("edirne_transpose.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

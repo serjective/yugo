@@ -189,7 +189,7 @@ TEST_CASE("block group programs compute the GPU kernels' bits", "[group-programs
           std::string::npos);
 }
 
-TEST_CASE("Metal chooses register panels only for small non-transposed f32 products",
+TEST_CASE("Metal standalone products use register panels only for small non-transposed f32 blocks",
           "[group-programs][panels]") {
     auto compilation = compile_source(R"(import gpu
 import tile
@@ -216,6 +216,7 @@ func main() {}
     CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 2, 2>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 16, 24, f32, 32, 16, 24>") != std::string::npos);
+    CHECK(dump.find("tile.accumulate_transposed") == std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 64, 72, f32, 64, 32, 40>") != std::string::npos);
 }
 
@@ -247,6 +248,36 @@ func mostar(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
     check(loop + product + product + step, false);
     check(loop + "sum += a.block<16, 16>(k, k) @ b.block<16, 32>(k, 0)\n" + step, false);
     check(loop + "sum += a.block<16, 16>(0, k) @ b.block<16, 32>(k + 1, 0)\n" + step, false);
+}
+
+TEST_CASE("Metal matches the reduction axis of a transposed right block",
+          "[group-programs][panels]") {
+    const std::string kernel = R"(import gpu
+import tile
+@kernel(.group(subgroups: 2))
+func edirne(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    var sum = tile.Block<f32, 16, 32>.zeros()
+    var k = 0
+    while k < a.column_count() {
+)";
+    auto check = [&](const std::string& indices, int step, bool specialized) {
+        INFO(indices << " step " << step);
+        auto source = kernel + "sum += a.block<16, 16>(0, k) @ b.block<32, 16>(" + indices +
+                      ").transposed()\nk += " + std::to_string(step) +
+                      "\n}\nc.store(sum)\n}\nfunc main() {}\n";
+        auto compilation = compile_source(source);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        auto dump = mir::dump(compilation->module);
+        CHECK((dump.find("tile.accumulate_transposed") != std::string::npos) == specialized);
+        CHECK(dump.find("tile.stage_pair") != std::string::npos);
+    };
+    check("0, k", 16, true);
+    check("k, 0", 16, false);
+    check("k, k", 16, false);
+    check("0, k + 1", 16, false);
+    check("0, k", 32, false);
 }
 
 TEST_CASE("a product that is not accumulated in place is added separately",

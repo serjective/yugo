@@ -93,6 +93,7 @@ constexpr uint64_t local_key(uint32_t local) {
 
 struct PanelLoop {
     NodeId counter, accumulator, a, b, row, column;
+    bool transposed;
 };
 
 // Match only the two statements of a dense reduction, optionally with a local
@@ -144,10 +145,14 @@ std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& w
         }
         left = binding.initializer();
     }
+    auto receiver = [&](NodeId call) { return ast[ast[call].callee()].base(); };
+    bool transposed = calls(right, "tile.Block.transposed");
+    if (transposed) {
+        right = receiver(right);
+    }
     if (!calls(left, "tile.Matrix.block") || !calls(right, "tile.Matrix.block")) {
         return {};
     }
-    auto receiver = [&](NodeId call) { return ast[ast[call].callee()].base(); };
     auto a = receiver(left), b = receiver(right);
     if (!local(a) || !local(b) || !written.locals[local(a)].parameter ||
         !written.locals[local(b)].parameter || local(receiver(test.rhs())) != local(a)) {
@@ -155,17 +160,17 @@ std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& w
     }
     auto x = ast.children(left), y = ast.children(right);
     if (x.size() != 2 || y.size() != 2 || local(ast[x[1]].operand()) != counter ||
-        local(ast[y[0]].operand()) != counter) {
+        local(ast[y[transposed ? 1 : 0]].operand()) != counter) {
         return {};
     }
-    auto row = ast[x[0]].operand(), column = ast[y[1]].operand();
+    auto row = ast[x[0]].operand(), column = ast[y[transposed ? 0 : 1]].operand();
     auto invariant = [&](NodeId id) {
         return ast[id].kind == NodeKind::Integer || (local(id) && local(id) != counter);
     };
     if (!invariant(row) || !invariant(column)) {
         return {};
     }
-    return PanelLoop{test.lhs(), update.lhs(), a, b, row, column};
+    return PanelLoop{test.lhs(), update.lhs(), a, b, row, column, transposed};
 }
 }
 
@@ -660,6 +665,7 @@ void Collector::expand_group_program(sem::Entry& entry) {
     struct Product {
         NodeId product;
         std::vector<Staged> operands; // Empty for direct loads, otherwise left (if staged), right.
+        uint64_t panel_depth = 0;     // Nonzero if a matched reduction can bypass the loop.
     };
     // A panel spans K. The left panel is repeated across each output row,
     // the right panel down each output column. Edge loads can share a slot.
@@ -676,19 +682,24 @@ void Collector::expand_group_program(sem::Entry& entry) {
         auto left = staged_load(node(id).lhs(), transposed);
         auto right = staged_load(node(id).rhs(), transposed);
         auto& product = plan_products.emplace_back(Product{id, {}});
-        // A direct product keeps the entire K panel in each subgroup. Bound
-        // each operand to 4 x 4 fragments. Larger panels still use staging.
+        // Bound each operand to 4 x 4 fragments per subgroup. The logical
+        // right operand has shape K x N even when stored as N x K.
         const auto result = tile_of(id.value, info(id).type);
-        const auto inner = shape_of(info(right).type).first;
-        if (device && device->api == DeviceApi::Metal && !transposed &&
+        const auto inner = shape_of(info(node(id).rhs()).type).first;
+        if (device && device->api == DeviceApi::Metal &&
             element(info(right).type) == sem::builtin(mir::Builtin::F32) &&
             inner <= max_panel_side * side && result.rows <= max_panel_side &&
             result.columns <= max_panel_side) {
-            if (left) {
-                panels[left.value] = {true, result.rows, inner / side, result.grid_columns};
+            product.panel_depth = inner;
+            // The transposed fast path handles complete reductions only. Keep
+            // the original staged loads for partial and unmatched products.
+            if (!transposed) {
+                if (left) {
+                    panels[left.value] = {true, result.rows, inner / side, result.grid_columns};
+                }
+                panels[right.value] = {false, inner / side, result.columns, 1};
+                continue;
             }
-            panels[right.value] = {false, inner / side, result.columns, 1};
-            continue;
         }
         auto stage = [&](NodeId load, bool transpose) {
             auto matrix = parameter_of(node(node(load).callee()).base());
@@ -1179,18 +1190,19 @@ void Collector::expand_group_program(sem::Entry& entry) {
             target = name_node(product_name);
             c_.ast[copied(id)] = node(name_node(product_name));
         }
-        if (product.operands.empty()) {
+        if (product.panel_depth) {
             // Advance the original counter to the exact loop exit on success.
             // Otherwise the unchanged loop still handles edges and K tails.
             auto loop = parent(parent(statement));
-            auto depth = shape_of(info(node(id).rhs()).type).first;
+            auto depth = product.panel_depth;
             if (auto match = panel_loop(c_, written, loop, id, depth);
                 match && parent(loop) && node(parent(loop)).kind == NodeKind::Block) {
                 auto value = [&](NodeId part) {
                     return node(part).kind == NodeKind::Integer ? integer(info(part).integer)
                                                                 : name_node(name(node(part).name));
                 };
-                auto fast = function("tile", "accumulate_full",
+                auto helper = match->transposed ? "accumulate_transposed" : "accumulate_full";
+                auto fast = function("tile", helper,
                                      {integer(result.grid_rows), integer(result.grid_columns),
                                       integer(depth / side), inferred(), inferred()});
                 Node advance{NodeKind::Assign, node(loop).span};
@@ -1201,6 +1213,8 @@ void Collector::expand_group_program(sem::Entry& entry) {
                                             unary(TokenKind::Amp, value(match->accumulator))}));
                 before[loop.value].push_back(add(std::move(advance)));
             }
+        }
+        if (product.operands.empty()) {
             // The ordinary kept-load rewrite supplied both register panels.
             list.push_back(statement_node(
                 call(function("tile", "mma"), {copied(node(id).lhs()), copied(node(id).rhs()),
