@@ -219,6 +219,36 @@ func main() {}
     CHECK(dump.find("tile.stage_pair<f32, 32, 64, 72, f32, 64, 32, 40>") != std::string::npos);
 }
 
+TEST_CASE("Metal only specializes complete matrix reduction loops", "[group-programs][panels]") {
+    const std::string kernel = R"(import gpu
+import tile
+@kernel(.group(subgroups: 2))
+func mostar(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    var sum = tile.Block<f32, 16, 32>.zeros()
+    var k = 0
+)";
+    const std::string product = "sum += a.block<16, 16>(0, k) @ b.block<16, 32>(k, 0)\n";
+    const std::string loop = "    while k < a.column_count() {\n";
+    const std::string step = "        k += 16\n";
+    const std::string end = "    }\n    c.store(sum)\n}\nfunc main() {}\n";
+    auto check = [&](const std::string& body, bool specialized) {
+        INFO(body);
+        auto compilation = compile_source(kernel + body + end);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        auto dump = mir::dump(compilation->module);
+        CHECK((dump.find("tile.accumulate_full") != std::string::npos) == specialized);
+        CHECK(dump.find("tile.kept_load") != std::string::npos);
+    };
+    check(loop + product + step, true);
+    check("    while k < b.column_count() {\n" + product + step, false);
+    check(loop + product + "        k += 8\n", false);
+    check(loop + product + product + step, false);
+    check(loop + "sum += a.block<16, 16>(k, k) @ b.block<16, 32>(k, 0)\n" + step, false);
+    check(loop + "sum += a.block<16, 16>(0, k) @ b.block<16, 32>(k + 1, 0)\n" + step, false);
+}
+
 TEST_CASE("a product that is not accumulated in place is added separately",
           "[group-programs][simulator]") {
     auto root = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";

@@ -90,6 +90,83 @@ struct BlockSets {
 constexpr uint64_t local_key(uint32_t local) {
     return (uint64_t(1) << 32) | local;
 }
+
+struct PanelLoop {
+    NodeId counter, accumulator, a, b, row, column;
+};
+
+// Match only the two statements of a dense reduction, optionally with a local
+// left panel. Nothing else may execute on an iteration skipped by the fast path.
+std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& written, NodeId loop,
+                                    NodeId product, uint64_t depth) {
+    const auto& ast = c.ast;
+    const auto& sem = c.semantics;
+    auto local = [&](NodeId id) -> uint32_t {
+        const auto& value = sem.info[id.value];
+        return ast[id].kind == NodeKind::Name && value.resolution == sem::Resolution::Local
+                   ? value.target
+                   : 0;
+    };
+    auto calls = [&](NodeId id, std::string_view target) {
+        return ast[id].kind == NodeKind::Call && ast[ast[id].callee()].kind == NodeKind::Member &&
+               sem.info[id.value].target &&
+               sem.functions[sem.info[id.value].target].qualified_name == target;
+    };
+    if (!loop || ast[loop].kind != NodeKind::While || ast[loop].contracts.count) {
+        return {};
+    }
+    const auto& test = ast[ast[loop].condition()];
+    if (test.kind != NodeKind::Binary || test.op != TokenKind::Less ||
+        !calls(test.rhs(), "tile.Matrix.column_count") || !ast.children(test.rhs()).empty()) {
+        return {};
+    }
+    auto counter = local(test.lhs());
+    auto body = ast.children(ast[loop].body());
+    if (!counter || written.locals[counter].type != sem::builtin(mir::Builtin::I64) ||
+        (body.size() != 2 && body.size() != 3)) {
+        return {};
+    }
+    const auto& step = ast[body.back()];
+    const auto& update = ast[body[body.size() - 2]];
+    if (step.kind != NodeKind::Assign || step.op != TokenKind::AddAssign ||
+        local(step.lhs()) != counter || ast[step.rhs()].kind != NodeKind::Integer ||
+        sem.info[step.rhs().value].integer != depth || update.kind != NodeKind::Assign ||
+        update.op != TokenKind::AddAssign || update.rhs() != product || !local(update.lhs())) {
+        return {};
+    }
+    auto left = ast[product].lhs();
+    auto right = ast[product].rhs();
+    if (body.size() == 3) {
+        const auto& binding = ast[body.front()];
+        if (binding.kind != NodeKind::Binding || !binding.initializer() || !local(left) ||
+            local(left) != sem.info[body.front().value].target) {
+            return {};
+        }
+        left = binding.initializer();
+    }
+    if (!calls(left, "tile.Matrix.block") || !calls(right, "tile.Matrix.block")) {
+        return {};
+    }
+    auto receiver = [&](NodeId call) { return ast[ast[call].callee()].base(); };
+    auto a = receiver(left), b = receiver(right);
+    if (!local(a) || !local(b) || !written.locals[local(a)].parameter ||
+        !written.locals[local(b)].parameter || local(receiver(test.rhs())) != local(a)) {
+        return {};
+    }
+    auto x = ast.children(left), y = ast.children(right);
+    if (x.size() != 2 || y.size() != 2 || local(ast[x[1]].operand()) != counter ||
+        local(ast[y[0]].operand()) != counter) {
+        return {};
+    }
+    auto row = ast[x[0]].operand(), column = ast[y[1]].operand();
+    auto invariant = [&](NodeId id) {
+        return ast[id].kind == NodeKind::Integer || (local(id) && local(id) != counter);
+    };
+    if (!invariant(row) || !invariant(column)) {
+        return {};
+    }
+    return PanelLoop{test.lhs(), update.lhs(), a, b, row, column};
+}
 }
 
 bool Collector::holds_group_block(sem::TypeId type, unsigned depth) {
@@ -1103,6 +1180,27 @@ void Collector::expand_group_program(sem::Entry& entry) {
             c_.ast[copied(id)] = node(name_node(product_name));
         }
         if (product.operands.empty()) {
+            // Advance the original counter to the exact loop exit on success.
+            // Otherwise the unchanged loop still handles edges and K tails.
+            auto loop = parent(parent(statement));
+            auto depth = shape_of(info(node(id).rhs()).type).first;
+            if (auto match = panel_loop(c_, written, loop, id, depth);
+                match && parent(loop) && node(parent(loop)).kind == NodeKind::Block) {
+                auto value = [&](NodeId part) {
+                    return node(part).kind == NodeKind::Integer ? integer(info(part).integer)
+                                                                : name_node(name(node(part).name));
+                };
+                auto fast = function("tile", "accumulate_full",
+                                     {integer(result.grid_rows), integer(result.grid_columns),
+                                      integer(depth / side), inferred(), inferred()});
+                Node advance{NodeKind::Assign, node(loop).span};
+                advance.op = TokenKind::Equal;
+                advance.set_lhs(value(match->counter));
+                advance.set_rhs(call(fast, {value(match->a), value(match->b), value(match->row),
+                                            value(match->column), value(match->counter), thread(),
+                                            unary(TokenKind::Amp, value(match->accumulator))}));
+                before[loop.value].push_back(add(std::move(advance)));
+            }
             // The ordinary kept-load rewrite supplied both register panels.
             list.push_back(statement_node(
                 call(function("tile", "mma"), {copied(node(id).lhs()), copied(node(id).rhs()),

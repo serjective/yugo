@@ -82,3 +82,56 @@ public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const B
     let read = GroupTileRead<T, BR, BC, S>(base: slot.base)
     return RegisterTile<T, Role, TR, TC>.load(read, row: r, column: c)
 }
+
+// Group lowering inserts this before a dense f32 reduction. Return the original
+// counter on a miss so the ordinary loop handles every partial panel. Success
+// must be uniform across the group, independently of the subgroup's position.
+public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R: Int, const C: Int>(
+    _ a: borrowing Matrix<f32>, _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int,
+    _ start: Int, _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
+    // Bound the constant products used in the rectangle test, even without
+    // overflow checks. Group lowering already enforces these limits.
+    const if GR < 1 || GC < 1 || GR > 1024 || GC > 1024 || K < 1 || K > 4 ||
+        R < 1 || R > 4 || C < 1 || C > 4 {
+        #error("a direct matrix panel needs 1 to 4 fragments per side and a valid subgroup grid")
+    }
+    let width = a.columns
+    let stride = b.columns
+    let step = K * side
+    if start != 0 || row < 0 || column < 0 || width < 1 || stride < 1 || width % step != 0 ||
+        row > a.rows() - GR * R * side || column > stride - GC * C * side || width > b.rows() {
+        return start
+    }
+    let s = Int(t.subgroup_index)
+    let r = row + (s / GC % GR) * R * side
+    let c = column + (s % GC) * C * side
+    var p = 0
+    while p < width {
+        var x = RegisterTile<f32, Left, R, K>.zeros()
+        var y = RegisterTile<f32, Right, K, C>.zeros()
+        // rows() divides the span length by the positive stride. The entire
+        // group rectangle fits, and the reduction ends on a panel boundary.
+        unsafe {
+            const for h in 0..<K {
+                let at = p &+ h * side
+                const for i in 0..<R {
+                    let offset = (r &+ i * side) &* width &+ at
+                    let base = builtin.raw_offset_const<f32>(builtin.raw_span_base<f32>(a.span),
+                        offset)
+                    x.atoms[i][h] = builtin.raw_gpu_matrix_load<Fragment<f32, Left>, f32>(
+                        base, width, false)
+                }
+                const for j in 0..<C {
+                    let offset = at &* stride &+ c &+ j * side
+                    let base = builtin.raw_offset_const<f32>(builtin.raw_span_base<f32>(b.span),
+                        offset)
+                    y.atoms[h][j] = builtin.raw_gpu_matrix_load<Fragment<f32, Right>, f32>(
+                        base, stride, false)
+                }
+            }
+        }
+        mma(x, y, &sum)
+        p += step
+    }
+    return width
+}

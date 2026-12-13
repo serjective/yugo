@@ -2,22 +2,24 @@ import core
 import gpu
 import tile
 
-// Both spellings multiply a full block and then reuse scratch for the K tail.
+// Both spellings must preserve the initial accumulator and the loop counter.
 // The 2 x 2 layout shares A across columns and B across rows.
 @kernel(.group)
 func varna(
     _ g: gpu.GroupInfo,
     _ a: tile.Matrix<f32>,
     _ b: tile.Matrix<f32>,
-    _ out: tile.MatrixWrite<f32>
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
 ) {
     let (row, col) = g.block_origin(32, 32, columns: out.column_count())
-    var sum = tile.Block<f32, 32, 32>.zeros()
-    var k = 0
+    var sum = tile.Block<f32, 32, 32>.filled(67.0)
+    var k = start
     while k < a.column_count() {
         sum += a.block<32, 32>(row, k) @ b.block<32, 32>(k, col)
         k += 32
     }
+    assert(k == start + ((a.column_count() - start + 31) / 32) * 32)
     out.store(sum)
 }
 
@@ -27,26 +29,32 @@ func sofia(
     _ g: gpu.GroupInfo,
     _ a: tile.Matrix<f32>,
     _ b: tile.Matrix<f32>,
-    _ out: tile.MatrixWrite<f32>
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
 ) {
     let (row, col) = g.block_origin(32, 32, columns: out.column_count())
-    var sum = tile.Block<f32, 32, 32>.zeros()
-    var k = 0
+    var sum = tile.Block<f32, 32, 32>.filled(67.0)
+    var k = start
     while k < a.column_count() {
         let left = a.block<32, 32>(row, k)
         sum += left @ b.block<32, 32>(k, col)
         k += 32
     }
+    assert(k == start + ((a.column_count() - start + 31) / 32) * 32)
     out.store(sum)
 }
 
-func plovdiv() -> Result<Int, gpu.Error> {
-    let device = gpu.Device.system()?
-    let m = 35
-    let k = 33
-    let n = 37
+func plovdiv(
+    _ device: borrowing gpu.Device,
+    _ m: Int,
+    _ k: Int,
+    _ n: Int,
+    _ rows: Int,
+    _ start: Int
+) -> Result<Int, gpu.Error> {
+    let groups = ((m + 31) / 32) * ((n + 31) / 32)
     var a = device.buffer<f32>(count: m * k)?
-    var b = device.buffer<f32>(count: k * n)?
+    var b = device.buffer<f32>(count: rows * n)?
     var x = device.buffer<f32>(count: m * n)?
     var y = device.buffer<f32>(count: m * n)?
     let wa = a.write()
@@ -54,25 +62,27 @@ func plovdiv() -> Result<Int, gpu.Error> {
     for i in 0..<m * k {
         wa[i] = f32((i * 7 + 1) % 31 - 15) / 32.0
     }
-    for i in 0..<k * n {
+    for i in 0..<rows * n {
         wb[i] = f32((i * 11 + 1) % 31 - 15) / 32.0
     }
     device.run_groups(
         varna,
-        groups: (4, 1, 1),
+        groups: (groups, 1, 1),
         (
             tile.Matrix<f32>.of(a.read(), columns: k),
             tile.Matrix<f32>.of(b.read(), columns: n),
-            tile.MatrixWrite<f32>.of(x.write(), columns: n)
+            tile.MatrixWrite<f32>.of(x.write(), columns: n),
+            start
         )
     )?
     device.run_groups(
         sofia,
-        groups: (4, 1, 1),
+        groups: (groups, 1, 1),
         (
             tile.Matrix<f32>.of(a.read(), columns: k),
             tile.Matrix<f32>.of(b.read(), columns: n),
-            tile.MatrixWrite<f32>.of(y.write(), columns: n)
+            tile.MatrixWrite<f32>.of(y.write(), columns: n),
+            start
         )
     )?
     let ra = a.read()
@@ -81,8 +91,8 @@ func plovdiv() -> Result<Int, gpu.Error> {
     let ry = y.read()
     for i in 0..<m {
         for j in 0..<n {
-            var expected: f64 = 0
-            for p in 0..<k {
+            var expected: f64 = 67
+            for p in start..<rows {
                 expected += f64(ra[i * k + p]) * f64(rb[p * n + j])
             }
             if f64(rx[i * n + j]) != expected || f64(ry[i * n + j]) != expected {
@@ -93,8 +103,27 @@ func plovdiv() -> Result<Int, gpu.Error> {
     return .ok(67)
 }
 
+func kazan() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    // The first group fits both panels. The three adjacent groups need zero fill.
+    if plovdiv(device, 35, 64, 37, 64, 0)? != 67 {
+        return .ok(3)
+    }
+    if plovdiv(device, 35, 33, 37, 33, 0)? != 67 {
+        return .ok(4)
+    }
+    // The right matrix can end before the left reduction, even when K is aligned.
+    if plovdiv(device, 32, 32, 32, 31, 0)? != 67 {
+        return .ok(5)
+    }
+    if plovdiv(device, 32, 32, 32, 32, 1)? != 67 {
+        return .ok(6)
+    }
+    return plovdiv(device, 32, 32, 32, 32, 32)
+}
+
 func main() -> Int {
-    switch plovdiv() {
+    switch kazan() {
         case .ok(let code):
             return code
         case .err(_):
