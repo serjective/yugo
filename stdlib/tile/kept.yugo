@@ -83,8 +83,61 @@ public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const B
     return RegisterTile<T, Role, TR, TC>.load(read, row: r, column: c)
 }
 
+// Load just this lane's elements of a possibly partial fragment. The caller
+// passes the matrix row count. Each in-bounds offset fits the span because
+// rows is the span length divided by the positive stride.
+func edge_fragment<Role>(_ m: borrowing Matrix<f32>, _ rows: Int, _ row: Int, _ col: Int)
+    -> Fragment<f32, Role> {
+    let stride = m.columns
+    var result = Fragment<f32, Role>.filled(0.0)
+    unsafe {
+        const for k in 0..<lane_elements {
+            let pos = builtin.raw_gpu_matrix_coordinate<Fragment<f32, Role>>(k)
+            let i = row &+ Int(pos >> 16)
+            let j = col &+ Int(pos & 0xffff)
+            if i >= 0 && i < rows && j >= 0 && j < stride {
+                let offset = i &* stride &+ j
+                let ptr = builtin.raw_offset_const<f32>(builtin.raw_span_base<f32>(m.span), offset)
+                result.lanes[k] = builtin.raw_read_copy<f32>(ptr)
+            }
+        }
+    }
+    return result
+}
+
+// The caller has checked zero start and nonnegative origins. Decide for the
+// whole group whether to bypass staging before using any subgroup coordinates.
+func accumulate_edge<const GR: Int, const GC: Int, const K: Int, const R: Int, const C: Int>(
+    _ a: borrowing Matrix<f32>, _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int,
+    _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
+    let width = a.columns
+    let rows = a.rows()
+    if row > rows || column > b.columns || width != b.rows() || width > Int.max_value - K * side {
+        return 0
+    }
+    let s = Int(t.subgroup_index)
+    let r = row + (s / GC % GR) * R * side
+    let c = column + (s % GC) * C * side
+    var p = 0
+    // Walk one fragment at a time in K order. Include the zero padding up to
+    // the original loop exit so both the accumulator and the counter agree.
+    while p < width || p % (K * side) != 0 {
+        var x = RegisterTile<f32, Left, R, 1>.zeros()
+        var y = RegisterTile<f32, Right, 1, C>.zeros()
+        const for i in 0..<R {
+            x.atoms[i][0] = edge_fragment<Left>(a, rows, r &+ i * side, p)
+        }
+        const for j in 0..<C {
+            y.atoms[0][j] = edge_fragment<Right>(b, width, p, c &+ j * side)
+        }
+        mma(x, y, &sum)
+        p += side
+    }
+    return p
+}
+
 // Group lowering inserts this before a dense f32 reduction. Return the original
-// counter on a miss so the ordinary loop handles every partial panel. Success
+// counter on a miss so the ordinary loop handles the remaining cases. Success
 // must be uniform across the group, independently of the subgroup's position.
 public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R: Int, const C: Int>(
     _ a: borrowing Matrix<f32>, _ b: borrowing Matrix<f32>, _ row: Int, _ column: Int,
@@ -98,9 +151,17 @@ public func accumulate_full<const GR: Int, const GC: Int, const K: Int, const R:
     let width = a.columns
     let stride = b.columns
     let step = K * side
-    if start != 0 || row < 0 || column < 0 || width < 1 || stride < 1 || width % step != 0 ||
-        row > a.rows() - GR * R * side || column > stride - GC * C * side || width > b.rows() {
+    if start != 0 || row < 0 || column < 0 || width < 1 || stride < 1 || width > b.rows() {
         return start
+    }
+    if width % step != 0 || row > a.rows() - GR * R * side || column > stride - GC * C * side {
+        // Bound the extra code for edge loads. Larger accumulators keep the
+        // staged fallback, and the full-panel loop needs no per-lane tests.
+        const if R * C <= 4 {
+            return accumulate_edge<GR, GC, K, R, C>(a, b, row, column, t, &sum)
+        } else {
+            return start
+        }
     }
     let s = Int(t.subgroup_index)
     let r = row + (s / GC % GR) * R * side

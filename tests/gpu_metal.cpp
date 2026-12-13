@@ -68,7 +68,7 @@ TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][
     CHECK(simulated.result == 67);
 }
 
-TEST_CASE("Metal f32 products share full panels and reuse scratch for edge loads",
+TEST_CASE("Metal f32 products load partial fragments directly and retain the staged fallback",
           "[gpu][msl][group-programs][panels]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -86,6 +86,8 @@ TEST_CASE("Metal f32 products share full panels and reuse scratch for edge loads
     auto first = dump.find("tile.accumulate_full -> i64");
     REQUIRE(first != std::string::npos);
     CHECK(dump.find("tile.accumulate_full -> i64", first + 1) != std::string::npos);
+    CHECK(dump.find("tile.accumulate_edge -> i64") != std::string::npos);
+    CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 2>") !=
           std::string::npos);
     CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 4, 4>") !=

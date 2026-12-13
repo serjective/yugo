@@ -50,13 +50,16 @@ func plovdiv(
     _ k: Int,
     _ n: Int,
     _ rows: Int,
-    _ start: Int
+    _ start: Int,
+    padding: Int = 0
 ) -> Result<Int, gpu.Error> {
-    let groups = ((m + 31) / 32) * ((n + 31) / 32)
+    let height = m + padding
+    let width = n + padding
+    let groups = ((height + 31) / 32) * ((width + 31) / 32)
     var a = device.buffer<f32>(count: m * k)?
     var b = device.buffer<f32>(count: rows * n)?
-    var x = device.buffer<f32>(count: m * n)?
-    var y = device.buffer<f32>(count: m * n)?
+    var x = device.buffer<f32>(count: height * width)?
+    var y = device.buffer<f32>(count: height * width)?
     let wa = a.write()
     let wb = b.write()
     for i in 0..<m * k {
@@ -71,7 +74,7 @@ func plovdiv(
         (
             tile.Matrix<f32>.of(a.read(), columns: k),
             tile.Matrix<f32>.of(b.read(), columns: n),
-            tile.MatrixWrite<f32>.of(x.write(), columns: n),
+            tile.MatrixWrite<f32>.of(x.write(), columns: width),
             start
         )
     )?
@@ -81,7 +84,7 @@ func plovdiv(
         (
             tile.Matrix<f32>.of(a.read(), columns: k),
             tile.Matrix<f32>.of(b.read(), columns: n),
-            tile.MatrixWrite<f32>.of(y.write(), columns: n),
+            tile.MatrixWrite<f32>.of(y.write(), columns: width),
             start
         )
     )?
@@ -89,13 +92,15 @@ func plovdiv(
     let rb = b.read()
     let rx = x.read()
     let ry = y.read()
-    for i in 0..<m {
-        for j in 0..<n {
+    for i in 0..<height {
+        for j in 0..<width {
             var expected: f64 = 67
-            for p in start..<rows {
-                expected += f64(ra[i * k + p]) * f64(rb[p * n + j])
+            if i < m && j < n {
+                for p in start..<rows {
+                    expected += f64(ra[i * k + p]) * f64(rb[p * n + j])
+                }
             }
-            if f64(rx[i * n + j]) != expected || f64(ry[i * n + j]) != expected {
+            if f64(rx[i * width + j]) != expected || f64(ry[i * width + j]) != expected {
                 return .ok(2)
             }
         }
@@ -118,6 +123,18 @@ func kazan() -> Result<Int, gpu.Error> {
     }
     if plovdiv(device, 32, 32, 32, 32, 1)? != 67 {
         return .ok(6)
+    }
+    // Expose all four subgroups, including the three with a missing input.
+    // The 48-wide reduction must still advance its counter to 64.
+    if plovdiv(device, 16, 48, 16, 48, 0, padding: 16)? != 67 {
+        return .ok(7)
+    }
+    if plovdiv(device, 32, 40, 32, 40, 0)? != 67 {
+        return .ok(8)
+    }
+    // Partial fragments on every axis must leave the padded output at 67.
+    if plovdiv(device, 15, 17, 13, 17, 0, padding: 4)? != 67 {
+        return .ok(9)
     }
     return plovdiv(device, 32, 32, 32, 32, 32)
 }
