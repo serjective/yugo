@@ -414,16 +414,8 @@ spec func sofia(_ balkan_value: Rila) -> MathInt {
 )",
                      true);
     yugo::CompileOptions balkan_options;
-    balkan_options.load_module = [](std::string_view name) -> yugo::ModuleLoadResult {
-        if (name != "core") {
-            return {{}, "unexpected module"};
-        }
-        std::string balkan_error;
-        auto balkan_text = yugo::read_file(
-            std::filesystem::path(YUGO_TEST_STDLIB) / "core/span.yugo", balkan_error);
-        return balkan_text ? yugo::ModuleLoadResult{{{"core/span.yugo", *balkan_text}}, {}}
-                           : yugo::ModuleLoadResult{{}, balkan_error};
-    };
+    // span.yugo uses the Integer protocol's max_value from core/numeric.yugo.
+    balkan_options.load_module = yugo::collection_test::library;
     auto sarajevo = yugo::compile_for_host({{"uskudar.yugo", R"(
 import core
 @verify func uskudar() -> Int ensures result == 67 {

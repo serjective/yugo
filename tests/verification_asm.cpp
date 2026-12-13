@@ -343,7 +343,7 @@ TEST_CASE("paired kernels are proved, tested and built three ways", "[verificati
     INFO(agreed.out + agreed.err);
     CHECK(agreed.exit_code == 0);
     CHECK((agreed.out + agreed.err).find("agreement_of_skaliraj ... ok") != std::string::npos);
-    CHECK((agreed.out + agreed.err).find("agreement_of_izgladi  ... skipped") != std::string::npos);
+    CHECK((agreed.out + agreed.err).find("agreement_of_izgladi  ... ok") != std::string::npos);
     // The off-by-one rounding constant changes one product residue in 64, which 64 samples
     // can miss and the proof cannot. A logical shift in place of the arithmetic one is wrong
     // for every negative product, and sampling finds it.
