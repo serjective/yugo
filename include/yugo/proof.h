@@ -95,7 +95,18 @@ enum class ExprKind {
     // defined only where its condition holds.
     Conditional,
     // Remaining bytes of a FixedRegion, before alignment padding.
-    RegionRemaining
+    RegionRemaining,
+    RawMemory
+};
+enum class RawPredicate : uint32_t {
+    Readable,
+    Writable,
+    Initialized,
+    Bytes,
+    Derived,
+    Disjoint,
+    Aligned,
+    Live
 };
 enum class SequenceOperation : uint32_t {
     Appending,

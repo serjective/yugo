@@ -1181,6 +1181,49 @@ class Collector {
                 triggers_.back().push_back(term);
                 return term;
             }
+            static constexpr std::string_view memory_names[] = {
+                "raw_readable", "raw_writable", "raw_initialized", "raw_bytes",
+                "raw_derived",  "raw_disjoint", "raw_aligned",     "raw_live"};
+            auto raw = std::find(std::begin(memory_names), std::end(memory_names), callee);
+            if (raw != std::end(memory_names)) {
+                if (!function().executable || function().requirement) {
+                    fail(id, "raw memory predicates require a concrete executable contract");
+                }
+                auto kind = static_cast<RawPredicate>(raw - memory_names);
+                unsigned arity = kind == RawPredicate::Live       ? 1
+                                 : kind == RawPredicate::Aligned  ? 2
+                                 : kind == RawPredicate::Disjoint ? 4
+                                                                  : 3;
+                if (arguments.size() != arity) {
+                    fail(id, callee + " requires " + std::to_string(arity) + " arguments");
+                }
+                for (size_t i = 0; i < arguments.size(); ++i) {
+                    auto arg = arguments[i];
+                    auto value = expression(node(arg).operand());
+                    auto type = p_.expressions[value.value].type;
+                    if (i == 0 || (i == 1 && kind == RawPredicate::Derived) ||
+                        (i == 2 && kind == RawPredicate::Disjoint)) {
+                        auto t = native_type(type);
+                        if (!t || c_.semantics.types[t].kind != sem::TypeKind::Pointer) {
+                            fail(arg, callee + " requires a raw pointer here");
+                        }
+                        if (kind == RawPredicate::Writable &&
+                            !c_.semantics.types.pointer(t).writable) {
+                            fail(arg, "raw_writable requires a mutable pointer");
+                        }
+                    } else if (!integer(type)) {
+                        fail(arg, callee + " requires an integer byte offset, count or alignment");
+                    }
+                    result.arguments.push_back(value);
+                }
+                result.kind = ExprKind::RawMemory;
+                result.index = static_cast<uint32_t>(kind);
+                result.type =
+                    kind == RawPredicate::Bytes
+                        ? p_.type({TypeKind::Sequence, {}, native(sem::builtin(mir::Builtin::U8))})
+                        : bool_type;
+                return add(std::move(result));
+            }
             if (callee == "old" || callee == "snapshot" || callee == "MathInt") {
                 if (arguments.size() != 1) {
                     fail(id, callee + " requires one argument");
@@ -3020,6 +3063,16 @@ class Collector {
                         fail(expr, "logical functions cannot modify runtime storage");
                     }
                     auto root = value;
+                    const auto& footprint = p_.expressions[value.value];
+                    bool raw_range = footprint.kind == ExprKind::RawMemory &&
+                                     footprint.index == static_cast<uint32_t>(RawPredicate::Bytes);
+                    if (raw_range) {
+                        root = footprint.arguments.front();
+                        auto pointer = native_type(p_.expressions[root.value].type);
+                        if (!c_.semantics.types.pointer(pointer).writable) {
+                            fail(expr, "modifies raw_bytes requires a mutable pointer");
+                        }
+                    }
                     bool element = false;
                     while (p_.expressions[root.value].kind == ExprKind::Field ||
                            p_.expressions[root.value].kind == ExprKind::Index) {
@@ -3066,7 +3119,7 @@ class Collector {
                         }
                         view = true;
                     }
-                    if (parameter.convention != mir::Convention::Inout && !view) {
+                    if (!raw_range && parameter.convention != mir::Convention::Inout && !view) {
                         fail(expr, "modifies requires an inout input or mutable view");
                     }
                     function().modifies.push_back(value);

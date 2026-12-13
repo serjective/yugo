@@ -369,6 +369,9 @@ SortId Generator::sort(TypeId type) {
         sorts_[type.value] = result;
         return result;
     }
+    if (t.kind == sem::TypeKind::Pointer || t.kind == sem::TypeKind::ManualStorage) {
+        return sort(pointer_model());
+    }
     if (t.kind == sem::TypeKind::Array) {
         auto elem = sort(native(types.array(logical.native).element));
         auto result = logic_.sort("(Array Int " + logic_.sorts[elem.value] + ")");
@@ -542,6 +545,9 @@ TermId Generator::extent_count(sem::TypeId brand) const {
 TermId Generator::valid(Value value) {
     TraversalDepth depth(value_depth_);
     auto type = p_.types[value.type.value];
+    if (pointer_type(value.type)) {
+        return raw_valid(value);
+    }
     if (region_local(type.native) || region_kind(type.native) ||
         local_vector_element(type.native)) {
         unsupported(function().span, "a fresh region value needs proven storage provenance");
@@ -1088,6 +1094,10 @@ Value Generator::snapshot(const Value& value, State& state, SourceSpan span) {
 }
 TermId Generator::equality(const Value& first, const Value& second, State& state, SourceSpan span) {
     auto type = native_type(first.type);
+    if (pointer_type(first.type)) {
+        return logic_.equal(raw_address(unpack_pointer(first)),
+                            raw_address(unpack_pointer(second)));
+    }
     if (region_local(type) || region_kind(type) || local_vector_element(type)) {
         unsupported(span, "comparing region handles has no verification model");
     }
@@ -1233,7 +1243,17 @@ Value Generator::read(const State& state, const std::vector<Target>& targets, So
     }
     auto result = get(state, targets.back(), span);
     for (size_t i = targets.size() - 1; i > 0; --i) {
-        result = merge_value(targets[i - 1].guard, get(state, targets[i - 1], span), result);
+        auto next = get(state, targets[i - 1], span);
+        // A byte view can select a fixed local array or the abstract heap. Both
+        // have the same array sort. The view already carries the checked length.
+        if (heap_ && next.type != result.type && native_type(next.type) &&
+            native_type(result.type) &&
+            c_.semantics.types[native_type(next.type)].kind == sem::TypeKind::Array &&
+            c_.semantics.types[native_type(result.type)].kind == sem::TypeKind::Array &&
+            element_type(next.type) == element_type(result.type)) {
+            next.type = result.type;
+        }
+        result = merge_value(targets[i - 1].guard, next, result);
     }
     return result;
 }

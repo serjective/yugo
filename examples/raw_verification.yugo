@@ -1,0 +1,118 @@
+import raw
+import bits
+
+// Borrowed bytes from an input object. The owner keeps the mapping live.
+struct Ohrid {
+    let base: *u8
+    let count: Int
+    @verify func part(_ at: Int, _ n: Int) -> Ohrid
+        requires 0 <= self.count && raw_readable(self.base, 0, self.count)
+        requires 0 <= at && 0 <= n && at <= self.count - n
+        ensures raw_derived(result.base, self.base, at) && result.count == n
+        ensures raw_readable(result.base, 0, n)
+        ensures raw_bytes(result.base, 0, n) == raw_bytes(self.base, at, n)
+    {
+        unsafe { return Ohrid(base: raw.offset_const(self.base, by: at), count: n) }
+    }
+    @verify func bytes() -> ReadSpan<u8> from self
+        requires raw_readable(self.base, 0, self.count)
+        ensures snapshot(result) == raw_bytes(self.base, 0, self.count)
+    {
+        unsafe { return raw.anchored_read_span<u8, Ohrid>(self.base, anchor: self, count: self.count) }
+    }
+}
+
+// A view over the output image. Each writer names its own byte range.
+struct Danube {
+    let base: *mut u8
+    @verify func put(_ at: Int, _ word: u32)
+        requires 0 <= at && at <= 9223372036854775803
+        requires raw_writable(self.base, at, 4) && raw_initialized(self.base, at, 4)
+        modifies raw_bytes(self.base, at, 4)
+        ensures raw_bytes(self.base, at, 4)[0] == u8(truncating: word)
+        ensures raw_bytes(self.base, at, 4)[1] == u8(truncating: word >> 8)
+        ensures raw_bytes(self.base, at, 4)[2] == u8(truncating: word >> 16)
+        ensures raw_bytes(self.base, at, 4)[3] == u8(truncating: word >> 24)
+    {
+        unsafe {
+            for i in 0..<4 {
+                *raw.offset(self.base, by: at + i) = u8(truncating: word >> u32(i * 8))
+            }
+        }
+    }
+}
+
+// Copy the first four bytes and widen a little-endian field into the next word.
+@verify func mostar(_ input: Ohrid, _ image: Danube) -> u16
+    requires 4 <= input.count && raw_readable(input.base, 0, input.count)
+    requires raw_writable(image.base, 0, 8) && raw_initialized(image.base, 0, 8)
+    requires raw_disjoint(input.base, input.count, image.base, 8)
+    modifies raw_bytes(image.base, 0, 8)
+    ensures raw_bytes(image.base, 0, 4) == old(raw_bytes(input.base, 0, 4))
+    ensures MathInt(result) == MathInt(old(raw_bytes(input.base, 0, 4)[0])) +
+                              MathInt(old(raw_bytes(input.base, 0, 4)[1])) * 256
+    ensures raw_bytes(image.base, 4, 4)[0] == u8(truncating: u32(result))
+    ensures raw_bytes(image.base, 4, 4)[1] == u8(truncating: u32(result) >> 8)
+    ensures raw_bytes(image.base, 4, 4)[2] == 0
+    ensures raw_bytes(image.base, 4, 4)[3] == 0
+    ensures raw_bytes(input.base, 0, 4) == old(raw_bytes(input.base, 0, 4))
+{
+    let part = input.part(0, 4)
+    unsafe { raw.copy_bytes(image.base, from: part.base, count: 4) }
+    let value = kotor(part)
+    image.put(4, u32(value))
+    return value
+}
+
+@verify func kotor(_ saray: Ohrid) -> u16
+    requires 2 <= saray.count && raw_readable(saray.base, 0, saray.count)
+    ensures MathInt(result) == MathInt(raw_bytes(saray.base, 0, 2)[0]) +
+                              MathInt(raw_bytes(saray.base, 0, 2)[1]) * 256
+{
+    return raw.read_value<bits.Le16>(saray.bytes(), at: 0).get()
+}
+
+// Each byte belongs to one four-byte job. The pool supplies distinct indices
+// and waits for every job before letting a reader see the result.
+proof func job_for_byte(_ byte: MathInt, _ jobs: MathInt)
+    requires 0 <= byte && byte < 4 * jobs
+    ensures 0 <= byte / 4 && byte / 4 < jobs
+    ensures 4 * (byte / 4) <= byte && byte < 4 * (byte / 4 + 1)
+{}
+
+@verify func split(_ image: Danube, _ i: Int, _ j: Int, _ a: u32, _ b: u32, _ reverse: Bool)
+    requires 0 <= i && i < j && j <= 2305843009213693950
+    requires raw_writable(image.base, 4 * i, 4) && raw_initialized(image.base, 4 * i, 4)
+    requires raw_writable(image.base, 4 * j, 4) && raw_initialized(image.base, 4 * j, 4)
+    modifies raw_bytes(image.base, 4 * i, 4)
+    modifies raw_bytes(image.base, 4 * j, 4)
+    ensures raw_bytes(image.base, 4 * i, 4)[0] == u8(truncating: a)
+    ensures raw_bytes(image.base, 4 * j, 4)[0] == u8(truncating: b)
+{
+    unsafe {
+        let _nis = raw.offset(image.base, by: 4 * i)
+        let _konya = raw.offset(image.base, by: 4 * j)
+        proof { assert(raw_disjoint(_nis, 4, _konya, 4)) }
+    }
+    if reverse {
+        image.put(4 * j, b)
+        image.put(4 * i, a)
+    } else {
+        image.put(4 * i, a)
+        image.put(4 * j, b)
+    }
+}
+
+// This harness provides the two disjoint arrays required by the contract.
+func main() -> Int {
+    let drina: [u8; 4] = [67, 1, 2, 3]
+    var sava: [u8; 8] = [0; 8]
+    unsafe {
+        let input = Ohrid(base: &drina[0], count: 4)
+        let image = Danube(base: &sava[0])
+        let value = mostar(input, image)
+        if value != 323 || sava[4] != 67 || sava[5] != 1 { return 0 }
+        split(image, 0, 1, 67, 1, true)
+        return Int(sava[0])
+    }
+}

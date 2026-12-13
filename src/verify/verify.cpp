@@ -6,6 +6,7 @@
 #include "engine.h"
 #include "export/refinements.h"
 #include "runs.h"
+#include "subscripts.h"
 #include "yugo/models.h"
 #include <algorithm>
 #include <chrono>
@@ -145,13 +146,22 @@ std::vector<std::vector<FunctionId>> dependency_groups(Compilation& c) {
                     if (in.op != cfg::Op::Call && in.op != cfg::Op::DynamicCall) {
                         continue;
                     }
+                    auto canonical = contract_definition(c, in.callee);
+                    auto original = c.semantics.body_definitions.at(in.callee.value);
+                    if (canonical != original) {
+                        auto call = c.semantics.body_generic_calls.at(in.callee.value);
+                        const auto& actual = c.semantics.info[call.value].arguments;
+                        auto bindings = c.semantics.witness_arguments(
+                            actual.front().type, sem::FunctionId{original.value},
+                            sem::FunctionId{canonical.value}, actual);
+                        p.call_arguments.try_emplace(in.callee.value, std::move(bindings));
+                    }
                     if (auto arguments = p.call_arguments.find(in.callee.value);
                         arguments != p.call_arguments.end()) {
                         for (const auto& argument : arguments->second) {
                             closure_edge(argument.type);
                         }
                     }
-                    auto canonical = c.semantics.body_definitions.at(in.callee.value);
                     if (auto found = p.executables.find(canonical.value);
                         found != p.executables.end()) {
                         f.dependencies.push_back(found->second);

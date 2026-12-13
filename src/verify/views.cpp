@@ -1,8 +1,9 @@
 #include "engine.h"
+#include "subscripts.h"
 
 namespace yugo::proof {
 std::string Generator::summary_problem(cfg::FunctionId signature) {
-    const auto canonical = c_.semantics.body_definitions.at(signature.value);
+    const auto canonical = contract_definition(c_, signature);
     const auto& source = c_.semantics.bodies.at(canonical.value);
     if (source.blocks.size() != 2 || source.blocks[1].instructions.size() > 256 ||
         source.blocks[1].terminator.kind != cfg::TermKind::Return ||
@@ -54,7 +55,7 @@ std::string Generator::summary_problem(cfg::FunctionId signature) {
 }
 Value Generator::view_result(cfg::FunctionId signature, const std::vector<Value>& arguments,
                              State& state, SourceSpan span) {
-    const auto canonical = c_.semantics.body_definitions.at(signature.value);
+    const auto canonical = contract_definition(c_, signature);
     const auto& source = c_.semantics.bodies.at(canonical.value);
     // Descriptors are region/offset/length triples, not arbitrary solver values.
     // Summary extraction supports only bounded straight-line CFGs and call depth.

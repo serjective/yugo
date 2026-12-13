@@ -136,6 +136,7 @@ add_library(yugo_verify src/verify/logic.cpp src/verify/solver.cpp src/verify/ar
     src/verify/export/program.cpp src/verify/export/emit.cpp src/verify/export/projects.cpp
     src/verify/export/check.cpp src/verify/export/refinements.cpp
     src/verify/values.cpp src/verify/expressions.cpp src/verify/memory.cpp src/verify/columns.cpp
+    src/verify/raw.cpp src/verify/raw_access.cpp src/verify/raw_operations.cpp src/verify/raw_storage.cpp
     src/verify/regions.cpp src/verify/local_vectors.cpp
     src/verify/cfg.cpp src/verify/asm.cpp
     src/verify/verify.cpp src/verify/backend.cpp src/verify/artifacts.cpp src/verify/certify.cpp src/verify/sexpr.cpp

@@ -331,6 +331,8 @@ Value Generator::evaluate(ExprId id, State& state, const State& old) {
                           : count(base);
         return result;
     }
+    case ExprKind::RawMemory:
+        return raw_expression(expression,state,old);
     case ExprKind::RegionRemaining:
         result.term = region_remaining(eval(0), state, expression.span);
         return result;

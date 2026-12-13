@@ -38,6 +38,20 @@ Generator::Footprint Generator::footprint(ExprId clause, State& state, const Sta
     return result;
 }
 TermId Generator::frame(const Target& target, State& state) {
+    if (heap_ && target.root == heap_) {
+        if (target.path.size() != 1 || target.path[0].kind != Projection::Kind::Index) {
+            return truth(false);
+        }
+        auto i = target.path[0].index;
+        auto allowed = raw_owned(op("div", i, integer("18446744073709551616")));
+        for (const auto& range : raw_frame_) {
+            auto start = raw_key(range.pointer);
+            allowed =
+                logic_.either(allowed, logic_.both(compare("<=", start, i),
+                                                   compare("<", i, op("+", start, range.count))));
+        }
+        return allowed;
+    }
     auto root = roots_.find(target.root);
     if (root == roots_.end() || !root->second.parameter) {
         return truth(true);
@@ -57,6 +71,9 @@ TermId Generator::frame(const Target& target, State& state) {
         return true;
     };
     for (auto clause : function().modifies) {
+        if (p_.expressions[clause.value].kind == ExprKind::RawMemory) {
+            continue;
+        }
         auto found = entry_footprints_.find(clause.value);
         if (found == entry_footprints_.end()) {
             State at_entry = entry_;
@@ -130,6 +147,25 @@ void Generator::write(State& state, const std::vector<Target>& targets, Value va
         if (check_frame) {
             require(state, logic_.implies(target.guard, frame(target, state)), "frame", span,
                     "write must be within the declared modifies footprint");
+        }
+        if (!bindings_.empty() || !allocations_.empty()) {
+            auto root = roots_.find(target.root);
+            if (root != roots_.end() && root->second.parameter) {
+                raw_public(value, target.guard, state, span);
+            }
+        }
+        // Replacing an owner can change the allocation underneath a raw address.
+        // Element writes through its StorageSpan preserve the owner.
+        for (const auto& binding : bindings_) {
+            const auto& base = binding.location;
+            if (base.root == target.root && base.path.size() > target.path.size() &&
+                std::equal(target.path.begin(), target.path.end(), base.path.begin()) &&
+                std::any_of(base.path.begin(), base.path.end(), [](const auto& projection) {
+                    return projection.kind == Projection::Kind::Elements;
+                })) {
+                unsupported(span,
+                            "a storage owner cannot be replaced after exposing its raw address");
+            }
         }
         auto found = state.values.find(target.root);
         if (found == state.values.end()) {
@@ -264,6 +300,9 @@ TermId Generator::valid_utf8(const Value& bytes, State& state, SourceSpan span) 
 void Generator::raw(const cfg::Instruction& in, State& state,
                     const cfg::Function<sem::TypeId>& body, Value& result) {
     auto operand = [&](size_t index) { return state.values.at(in.operands.at(index).value); };
+    if (raw_primitive(in, state, result)) {
+        return;
+    }
     switch (in.raw) {
     case cfg::RawOp::Prefetch:
     case cfg::RawOp::PrefetchWrite:
@@ -295,8 +334,9 @@ void Generator::raw(const cfg::Instruction& in, State& state,
             unsupported(in.span, "a raw pointer has no verification model");
         }
         auto length = integer_term(operand(cfg::raw_anchored(in.raw) ? 2 : 1));
-        require(state, compare("<=", number(0), length), "bounds", in.span,
-                "a span's count must not be negative");
+        require(state,
+                logic_.both(compare("<=", number(0), length), compare("<=", length, pointer.count)),
+                "bounds", in.span, "a static byte span must fit its original storage");
         result.targets = pointer.targets;
         result.offset = pointer.offset;
         result.count = length;

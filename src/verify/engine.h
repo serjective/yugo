@@ -129,6 +129,72 @@ class Generator {
     sem::Substitution type_substitution_;
     sem::Substitution summary_substitution_;
     std::map<uint32_t, Root> roots_;
+    // The backing store is shared by every copy of a descriptor. Positive identities
+    // denote caller storage. Negative identities are private to a verification root.
+    struct RawPointer {
+        TermId id, at, low, end, base, live, writable;
+    };
+    struct RawBinding {
+        Target location;
+        TypeId element;
+        TermId base;
+        bool scalar;
+    };
+    struct RawRange {
+        RawPointer pointer;
+        TermId count;
+    };
+    TypeId pointer_model_;
+    static constexpr size_t binding_limit = 128;
+    struct RawAllocation {
+        TermId id, size, alignment;
+        bool manual;
+        SourceSpan span;
+    };
+    std::vector<RawAllocation> allocations_;
+    TermId system_allocator_;
+    uint32_t heap_ = 0, initialized_ = 0, active_ = 0;
+    TermId raw_owned(TermId id);
+    TermId raw_alive(RawPointer pointer, const State& state);
+    void raw_mark(uint32_t root, TermId index, TermId flag, State& state);
+    Value raw_allocate(TypeId type, TermId size, TermId alignment, TermId success, State& state,
+                       SourceSpan span, bool manual);
+    void raw_borrows(const std::vector<Value>& arguments, const std::vector<RawRange>& ranges,
+                     State& state, SourceSpan span);
+    void raw_public(const Value& value, TermId guard, State& state, SourceSpan span);
+    void raw_return(const Value& result, State& state, SourceSpan span);
+    void raw_drop(uint32_t root, State& state);
+    void raw_local_only(SourceSpan span);
+    void raw_storage_call(const cfg::Instruction& in, Value& result, State& state, bool bytes,
+                          bool release);
+    std::vector<RawBinding> bindings_;
+    std::vector<RawRange> raw_frame_;
+    bool pointer_type(TypeId type) const;
+    TypeId pointer_model();
+    RawPointer unpack_pointer(const Value& value);
+    Value pack_pointer(TypeId type, RawPointer pointer);
+    Value null_pointer(TypeId type);
+    void raw_inputs(State& state);
+    TermId raw_valid(const Value& value);
+    TermId raw_key(RawPointer pointer);
+    TermId raw_address(RawPointer pointer);
+    TermId raw_bounds(RawPointer pointer, TermId count, const State& state);
+    TermId raw_initialized(RawPointer pointer, TermId count, State& state);
+    TermId raw_separate(RawRange first, RawRange second);
+    RawRange raw_range(const Expression& expression, State& state, const State& old);
+    Value raw_expression(const Expression& expression, State& state, const State& old);
+    void raw_havoc(RawRange range, State& state, SourceSpan span, bool check);
+    Value raw_location(const cfg::Place& source, TypeId type, State& state, SourceSpan span);
+    Value raw_base(const Value& view, TypeId type, State& state, SourceSpan span);
+    TypeId raw_word(TermId count);
+    Value raw_window(RawPointer pointer, TermId count, State& state, SourceSpan span, bool writing,
+                     bool bulk = false);
+    std::optional<Value> raw_deref(const cfg::Place& place, State& state, SourceSpan span);
+    Value raw_access(const Value& pointer, TypeId type, const Value* replacement, State& state,
+                     SourceSpan span, cfg::RawOp operation = cfg::RawOp{});
+    std::optional<Value> raw_call(const sem::Function& target, const cfg::Instruction& in,
+                                  State& state, const cfg::Function<sem::TypeId>& body);
+    bool raw_primitive(const cfg::Instruction& in, State& state, Value& result);
     enum class RegionKind { Fixed, Growable, Sub };
     struct Region {
         RegionKind kind;

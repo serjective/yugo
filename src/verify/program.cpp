@@ -234,6 +234,35 @@ bool validate(const Program& program, sem::Types& types, Diagnostics& diagnostic
         case ExprKind::Capacity:
             arity = 1;
             break;
+        case ExprKind::RawMemory: {
+            auto kind = static_cast<RawPredicate>(e.index);
+            arity = kind == RawPredicate::Live       ? 1
+                    : kind == RawPredicate::Aligned  ? 2
+                    : kind == RawPredicate::Disjoint ? 4
+                                                     : 3;
+            if (kind > RawPredicate::Live ||
+                (kind == RawPredicate::Bytes
+                     ? program.types[e.type.value].kind != TypeKind::Sequence ||
+                           program.types[program.types[e.type.value].element.value].native !=
+                               sem::builtin(mir::Builtin::U8)
+                     : e.type != bool_type)) {
+                return invalid(e.span);
+            }
+            for (size_t i = 0; i < e.arguments.size(); ++i) {
+                auto t = program.expressions[e.arguments[i].value].type;
+                auto native = program.types[t.value].native;
+                if (i == 0 || (kind == RawPredicate::Derived && i == 1) ||
+                    (kind == RawPredicate::Disjoint && i == 2)) {
+                    if (!native || types[native].kind != sem::TypeKind::Pointer ||
+                        (kind == RawPredicate::Writable && !types.pointer(native).writable)) {
+                        return invalid(e.span);
+                    }
+                } else if (t != math_type && (!native || !types.integer(native))) {
+                    return invalid(e.span);
+                }
+            }
+            break;
+        }
         case ExprKind::RegionRemaining:
             if (program.types[e.type.value].native != sem::builtin(mir::Builtin::I64)) {
                 return invalid(e.span);
@@ -540,6 +569,17 @@ bool validate(const Program& program, sem::Types& types, Diagnostics& diagnostic
             for (auto clause : *clauses) {
                 if (!clause || clause.value >= program.expressions.size()) {
                     return invalid(f.span);
+                }
+                const auto& expression = program.expressions[clause.value];
+                if (clauses == &f.modifies && expression.kind == ExprKind::RawMemory) {
+                    if (!f.executable || f.requirement ||
+                        expression.index != static_cast<uint32_t>(RawPredicate::Bytes)) {
+                        return invalid(expression.span);
+                    }
+                    const auto& base = program.expressions[expression.arguments.front().value];
+                    if (!types.pointer(program.types[base.type.value].native).writable) {
+                        return invalid(expression.span);
+                    }
                 }
             }
         }

@@ -26,7 +26,7 @@ std::string digest(std::string_view text) {
     return sha256_hex(text);
 }
 std::string manifest_environment(const Compilation& c) {
-    return digest("yugo-proof-1;primitive-model-15;" + c.module.target.triple + ";" +
+    return digest("yugo-proof-1;primitive-model-16;" + c.module.target.triple + ";" +
                   c.module.target.layout.identity() + ";" +
                   std::to_string(c.module.target.uses_libc()) + ";" +
                   std::to_string(c.module.overflow_checked) +

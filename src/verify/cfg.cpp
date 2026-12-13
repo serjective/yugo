@@ -1,6 +1,7 @@
 #include "collect/column_view.h"
 #include "engine.h"
 #include "portable/printer.h"
+#include "subscripts.h"
 #include "yugo/cfg/availability.h"
 #include <algorithm>
 #include <deque>
@@ -148,6 +149,14 @@ State Generator::inputs() {
                 roots_[i + 1].parameter = i + 1;
             }
         }
+        if (pointer_model_ ||
+            std::any_of(body.locals.begin(), body.locals.end(), [&](const auto& local) {
+                return local.type &&
+                       (c_.semantics.types[local.type].kind == sem::TypeKind::Pointer ||
+                        c_.semantics.types[local.type].kind == sem::TypeKind::ManualStorage);
+            })) {
+            raw_inputs(state);
+        }
         if (function().executable.value < c_.semantics.body_scalar_inputs.size()) {
             for (auto [local, parameter] :
                  c_.semantics.body_scalar_inputs[function().executable.value]) {
@@ -191,6 +200,15 @@ State Generator::initial() {
         require(state, goal.term, "model-domain", p_.expressions[precondition.value].span,
                 "model inputs must satisfy the implementation's requirement");
     }
+    for (auto clause : function().modifies) {
+        auto expression = p_.expressions.at(clause.value);
+        if (expression.kind == ExprKind::RawMemory) {
+            auto range = raw_range(expression, state, before);
+            require(state, raw_bounds(range.pointer, range.count, state), "bounds", expression.span,
+                    "raw modifies range must lie within live storage");
+            raw_frame_.push_back(range);
+        }
+    }
     entry_ = state;
     entry_measure_ = measure(function().decreases, state, entry_);
     entry_ = state;
@@ -199,6 +217,9 @@ State Generator::initial() {
 }
 void Generator::postconditions(State& state, Value result) {
     auto previous = result_;
+    if (heap_ && function().executable) {
+        raw_return(result, state, function().span);
+    }
     result_ = std::move(result);
     for (auto postcondition : function().postconditions) {
         auto value = evaluate(postcondition, state, entry_);
@@ -246,10 +267,13 @@ Value Generator::call(const cfg::Instruction& in, State& state,
     if (!definition) {
         return callable_call(in, state, false);
     }
-    const auto canonical = *definition;
+    const auto canonical = sem::FunctionId{contract_definition(c_, in.callee).value};
     auto found = p_.executables.find(canonical.value);
     const auto& target = c_.semantics.functions[canonical.value];
     if (in.op == cfg::Op::Call) {
+        if (auto result = raw_call(target, in, state, body)) {
+            return std::move(*result);
+        }
         if (auto view = detail::column_view_placeholder(target.qualified_name)) {
             return columns_view(in, view->writes, view->growable(), state, body);
         }
@@ -423,8 +447,14 @@ Value Generator::call(const cfg::Instruction& in, State& state,
         std::vector<Projection> path;
     };
     std::vector<Effect> effects;
+    std::vector<RawRange> ranges;
     for (auto clause : callee.modifies) {
         Contract contract{callee_contract_};
+        auto expression = p_.expressions.at(clause.value);
+        if (expression.kind == ExprKind::RawMemory) {
+            ranges.push_back(raw_range(expression, state, old));
+            continue;
+        }
         auto declared = footprint(clause, state, old);
         auto parameter = declared.parameter - 1;
         auto effect = arguments.at(parameter);
@@ -439,6 +469,42 @@ Value Generator::call(const cfg::Instruction& in, State& state,
             effect = local_overrides_.at(declared.parameter);
         }
         effects.push_back({std::move(effect), std::move(declared.path)});
+    }
+    if (heap_ && !ranges.empty()) {
+        raw_borrows(arguments, ranges, state, in.span);
+    }
+    if (heap_ && !effects.empty() && (!bindings_.empty() || pointer_model_)) {
+        // Safe writes must also preserve the separation used for raw reads.
+        // A raw callee can offset to any byte of its input descriptor.
+        std::vector<RawRange> reads;
+        auto collect = [&](auto&& self, const Value& value) -> void {
+            TraversalDepth depth(value_depth_);
+            auto t = native_type(value.type);
+            if (!t) {
+                return;
+            }
+            auto& types = c_.semantics.types;
+            if (pointer_type(value.type)) {
+                auto p = unpack_pointer(value);
+                p.at = p.low;
+                reads.push_back({p, op("-", p.end, p.low)});
+            } else if (types[t].kind == sem::TypeKind::Record ||
+                       types[t].kind == sem::TypeKind::Tuple) {
+                auto n = types.record(t).fields.size();
+                for (uint32_t i = 0; i < n; ++i) {
+                    self(self, field(value, i, in.span));
+                }
+            }
+        };
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            collect(collect, local_overrides_.at(i + 1));
+        }
+        for (const auto& effect : effects) {
+            raw_borrows({effect.argument}, reads, state, in.span);
+        }
+    }
+    for (auto range : ranges) {
+        raw_havoc(range, state, in.span, true);
     }
     for (const auto& effect : effects) {
         auto locations = effect.argument.targets;
@@ -526,7 +592,9 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
     case Constant: {
         const auto& literal_text = in.blob ? c_.metaprogramming.blobs.get(in.blob) : in.text;
         auto t = native_type(result.type);
-        if (result.type == bool_type) {
+        if (pointer_type(result.type)) {
+            result = null_pointer(result.type);
+        } else if (result.type == bool_type) {
             result.term = truth(in.integer != 0);
         } else if (p_.types[result.type.value].kind == TypeKind::Sequence) {
             auto array = logic_.sort(bits() ? "(Array Int (_ BitVec 8))" : "(Array Int Int)");
@@ -567,6 +635,22 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
             unsupported(in.span, "copying or moving an owning value requires a resource/effect "
                                  "model; constrain opaque value types to BitwiseCopyable");
         }
+        if (in.op == Move && !in.place.base.is_global()) {
+            for (const auto& binding : bindings_) {
+                if (binding.location.root == in.place.base.value &&
+                    std::any_of(binding.location.path.begin(), binding.location.path.end(),
+                                [](auto projection) {
+                                    return projection.kind == Projection::Kind::Elements;
+                                })) {
+                    unsupported(in.span, "moving a storage owner after exposing its address needs "
+                                         "a lifetime invariant");
+                }
+            }
+        }
+        if (auto pointer = raw_deref(in.place, state, in.span)) {
+            result = raw_access(*pointer, result.type, nullptr, state, in.span);
+            break;
+        }
         result = read(state, place(in.place, state, in.span), in.span);
         // Value conversion can erase a span's brand while retaining its descriptor.
         if (c_.semantics.types[type].kind == sem::TypeKind::Span) {
@@ -575,6 +659,11 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
         break;
     }
     case Store:
+        if (auto pointer = raw_deref(in.place, state, in.span)) {
+            auto incoming = operand(0);
+            raw_access(*pointer, incoming.type, &incoming, state, in.span);
+            break;
+        }
         if (!in.place.base.is_global() && in.place.base.value &&
             in.place.base.value <= body.parameters.size() && in.place.projections.empty()) {
             const auto& parameter = body.parameters[in.place.base.value - 1];
@@ -604,9 +693,16 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
         }
         break;
     case Address:
-        result.targets = place(in.place, state, in.span);
+        if (pointer_type(result.type)) {
+            result = raw_location(in.place, result.type, state, in.span);
+        } else {
+            result.targets = place(in.place, state, in.span);
+        }
         break;
     case Drop: {
+        if (heap_ && !in.place.base.is_global() && in.place.projections.empty()) {
+            raw_drop(in.place.base.value, state);
+        }
         auto type = body.locals.at(in.place.base.value).type;
         if (observable_drop(type)) {
             if (!in.place.projections.empty() || in.place.base.is_global()) {
@@ -838,7 +934,10 @@ void Generator::instruction(const cfg::Instruction& in, State& state,
         unsupported(in.span, "this runtime operation has no verification model");
     }
     auto track = [&](cfg::LocalId local) {
-        return local.value < body.locals.size() && observable_drop(body.locals[local.value].type);
+        return local.value < body.locals.size() &&
+               (observable_drop(body.locals[local.value].type) ||
+                (heap_ && c_.semantics.types[body.locals[local.value].type].kind ==
+                              sem::TypeKind::ManualStorage));
     };
     for (auto local :
          cfg::consumed_operands(Bodies{c_.semantics.types, c_.semantics.bodies}, body, in)) {
@@ -1392,6 +1491,82 @@ void Generator::executable(State state) {
         auto maximum = logic_.choose(compare("<", lower, upper), upper, lower);
         return logic_.both(compare("<=", lower, progress), compare("<=", progress, maximum));
     };
+    // A short, straight-line range loop can keep its exact memory updates. Check
+    // the actual branch on every visit, including the exit. Never assume a trip
+    // count from syntax or silently drop a backedge.
+    auto small_raw_loop = [&](const Loop& loop, State& current) {
+        if (!heap_ || !loop.progress || !loop.upper ||
+            !current.values.contains(loop.progress.value) ||
+            !current.values.contains(loop.upper.value) || !loop.invariants.empty() ||
+            !loop.decreases.empty()) {
+            return false;
+        }
+        const auto& header = body.blocks[loop.header.value];
+        if (header.terminator.kind != cfg::TermKind::Branch ||
+            header.terminator.second != loop.exit) {
+            return false;
+        }
+        auto low = region_constant(current.values.at(loop.progress.value).term);
+        auto high = region_constant(current.values.at(loop.upper.value).term);
+        if (!low || !high || *high < *low || *high - *low > 8) {
+            return false;
+        }
+        std::vector<uint32_t> chain{loop.header.value};
+        auto next = header.terminator.first.value;
+        size_t cost = header.instructions.size();
+        bool raw_store = false;
+        while (next != loop.header.value) {
+            const auto& b = body.blocks[next];
+            if (chain.size() >= 8 || b.terminator.kind != cfg::TermKind::Jump ||
+                loops.contains(next)) {
+                return false;
+            }
+            chain.push_back(next);
+            cost += b.instructions.size();
+            for (const auto& in : b.instructions) {
+                raw_store |= in.op == cfg::Op::Store && !in.place.base.is_global() &&
+                             !in.place.projections.empty() &&
+                             c_.semantics.types[body.locals.at(in.place.base.value).type].kind ==
+                                 sem::TypeKind::Pointer;
+            }
+            next = b.terminator.first.value;
+        }
+        if (!raw_store || cost > 64) {
+            return false;
+        }
+        for (const auto& checkpoint : metadata.checkpoints) {
+            if (std::find(chain.begin(), chain.end(), checkpoint.block.value) != chain.end()) {
+                return false;
+            }
+        }
+        for (auto i = *low;; ++i) {
+            auto& counter = current.values.at(loop.progress.value);
+            require(current, logic_.equal(integer_term(counter), number(i)), "range-step",
+                    loop.span, "each raw range iteration must advance the counter once");
+            counter.term = number(i);
+            for (auto member : chain) {
+                for (const auto& in : body.blocks[member].instructions) {
+                    instruction(in, current, body);
+                    if (!current.live) {
+                        return true;
+                    }
+                }
+                if (member == loop.header.value) {
+                    auto test = current.values.at(header.terminator.value.value).term;
+                    require(current, i == *high ? logic_.negate(test) : test, "range-step",
+                            loop.span,
+                            "the raw range loop must take exactly its checked iterations");
+                    if (i == *high) {
+                        auto [found, inserted] = incoming.try_emplace(loop.exit.value, current);
+                        if (!inserted) {
+                            found->second = merge(found->second, current);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+    };
     for (auto block : order) {
         auto incoming_state = incoming.find(block);
         if (incoming_state == incoming.end()) {
@@ -1401,6 +1576,9 @@ void Generator::executable(State state) {
         auto loop_it = loops.find(block);
         if (loop_it != loops.end()) {
             const auto& loop = *loop_it->second;
+            if (small_raw_loop(loop, current)) {
+                continue;
+            }
             if (loop.binding) {
                 current.values[loop.binding.value] = current.values.at(loop.progress.value);
             }
@@ -1417,6 +1595,7 @@ void Generator::executable(State state) {
             std::set<std::pair<uint32_t, std::optional<uint32_t>>> through;
             std::vector<uint32_t> pending{block};
             bool aliases = false;
+            bool raw_writes = false;
             bool region_writes = false;
             // A write through an address operand changes the root it names; an unknown or
             // dereferenced location could be any mutable root.
@@ -1447,6 +1626,18 @@ void Generator::executable(State state) {
                     for (auto output : in.outputs) {
                         changed.insert(output.value);
                         defined.insert(output.value);
+                    }
+                    if (heap_ && in.op == cfg::Op::Address && in.result &&
+                        c_.semantics.types[body.locals[in.result.value].type].kind ==
+                            sem::TypeKind::Pointer) {
+                        unsupported(
+                            in.span,
+                            "a raw address created in a loop needs a storage lifetime invariant");
+                    }
+                    if (heap_ && (in.op == cfg::Op::Call || in.op == cfg::Op::DynamicCall ||
+                                  in.op == cfg::Op::Raw ||
+                                  (in.op == cfg::Op::Store && !in.place.projections.empty()))) {
+                        raw_writes = true;
                     }
                     if (in.op == cfg::Op::Store) {
                         changed.insert(in.place.base.value);
@@ -1588,6 +1779,20 @@ void Generator::executable(State state) {
                     if (meta.parameter ||
                         (root < body.locals.size() && body.locals[root].mutable_local)) {
                         changed.insert(root);
+                    }
+                }
+            }
+            if (raw_writes) {
+                if (!allocations_.empty()) {
+                    unsupported(loop.span,
+                                "a loop with raw allocation effects needs a lifetime invariant");
+                }
+                for (const auto& range : raw_frame_) {
+                    raw_havoc(range, current, loop.span, false);
+                }
+                for (const auto& binding : bindings_) {
+                    if (binding.location.root < detached_base) {
+                        changed.insert(binding.location.root);
                     }
                 }
             }
