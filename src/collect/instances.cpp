@@ -896,19 +896,14 @@ void Instances::prepare() {
         c_.module.initializers.push_back(
             request(initializer, {}, semantics.functions[initializer.value].span));
     }
-    for (const auto& kernel : semantics.entries) {
-        auto i = kernel.function.value;
-        if (kernel.generic || !c_.ok() ||
-            (!lower_all && !reached && (i >= analyzed.size() || !analyzed[i]))) {
-            continue;
+    auto add_entry = [&](const sem::Entry& kernel, mir::FunctionId function) {
+        if (!function) {
+            return;
         }
         mir::Entry entry;
-        entry.name = semantics.functions[i].qualified_name;
-        entry.function = request(kernel.function, {}, kernel.span);
-        if (!entry.function) {
-            continue;
-        }
-        module.functions[entry.function.value].gpu_entry = true;
+        entry.name = semantics.functions[kernel.function.value].qualified_name;
+        entry.function = function;
+        module.functions[function.value].gpu_entry = true;
         entry.span = kernel.span;
         entry.arguments = type(kernel.arguments);
         if (kernel.reference) {
@@ -930,6 +925,20 @@ void Instances::prepare() {
                                         parameter.argument, parameter.count});
         }
         module.entries.push_back(std::move(entry));
+    };
+    // Resolving a callable can reach a trusted body outside the initial analysis scope.
+    // Keep its kernels available for the same on-demand lookup as generic kernels.
+    std::unordered_map<uint32_t, size_t> deferred_kernels;
+    for (size_t index = 0; index < semantics.entries.size() && c_.ok(); ++index) {
+        const auto& kernel = semantics.entries[index];
+        auto i = kernel.function.value;
+        if (kernel.generic || (!lower_all && !reached && (i >= analyzed.size() || !analyzed[i]))) {
+            if (kernel.stage == cfg::EntryStage::Compute) {
+                deferred_kernels.emplace(i, index);
+            }
+            continue;
+        }
+        add_entry(kernel, request(kernel.function, {}, kernel.span));
     }
     for (const auto& test : semantics.tests) {
         if (c_.options.test && test.registered && c_.ok()) {
@@ -1030,13 +1039,17 @@ void Instances::prepare() {
                     arguments = semantics.witness_arguments(self, target, witness, arguments);
                     target = witness;
                 }
-                if (information.resolution == sem::Resolution::KernelReference &&
-                    semantics.functions[target.value].generics.size()) {
+                if (information.resolution == sem::Resolution::KernelReference) {
                     auto function = request(target, arguments, c_.ast[call].span, index + 1);
                     instances[index].calls[call.value] = function;
-                    for (const auto& kernel : semantics.entries) {
-                        if (kernel.function == target && kernel.generic) {
+                    if (auto found = deferred_kernels.find(target.value);
+                        found != deferred_kernels.end()) {
+                        const auto& kernel = semantics.entries[found->second];
+                        if (kernel.generic) {
                             kernel_instance(kernel, arguments, function, c_.ast[call].span);
+                        } else {
+                            add_entry(kernel, function);
+                            deferred_kernels.erase(found);
                         }
                     }
                     continue;

@@ -238,6 +238,63 @@ TEST_CASE("validated modules keep move and borrow errors in the root", "[validat
         check_equivalence({{"edirne.yugo", source}}, options);
     }
 }
+TEST_CASE("validated imports register kernels reached through submitted closures",
+          "[validation][gpu]") {
+    auto ledger = std::make_shared<Ledger>();
+    const auto trakia = R"(
+import gpu
+@kernel
+func ankara(_ t: gpu.ThreadInfo, _ n: Int) {}
+@kernel
+func izmir(_ t: gpu.ThreadInfo, _ n: Int) {}
+func sarajevo(_ batch: inout gpu.Batch, _ n: Int) {
+    batch.run(izmir, grid: (1, 1, 1), group: (1, 1, 1), n)
+    batch.run(izmir, grid: (1, 1, 1), group: (1, 1, 1), n)
+}
+public func mostar() -> Int {
+    guard case .ok(let device) = gpu.Device.system() else { return 1 }
+    let n = 67
+    let work = device.submit { [n] batch in sarajevo(&batch, n) }
+    if case .err(_) = gpu.wait(consume work) { return 1 }
+    return 0
+}
+)";
+    auto options = options_with(ledger, {{"trakia", {{"trakia.yugo", trakia}}}});
+    options.lowering = LoweringScope::Analyzed;
+    const std::vector<SourceInput> inputs{{"sofia.yugo", R"(
+import gpu
+import trakia
+@kernel
+func bursa(_ t: gpu.ThreadInfo, _ n: Int) {}
+func main() -> Int { return trakia.mostar() }
+)"}};
+    auto cold = compile(inputs, options);
+    INFO(cold->diagnostics.render_text(cold->sources));
+    REQUIRE(cold->ok());
+    REQUIRE(cold->module.entries.size() == 3);
+    REQUIRE(ledger->keys.contains(key_of(*cold, "trakia")));
+
+    auto warm = compile(inputs, options);
+    INFO(warm->diagnostics.render_text(warm->sources));
+    REQUIRE(warm->ok());
+    // The root kernel has the same signature. Only the used import should join it.
+    const auto& entries = warm->module.entries;
+    REQUIRE(entries.size() == 2);
+    CHECK(entries.front().name == "Main.bursa");
+    size_t references = 0;
+    for (const auto& function : warm->module.functions) {
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.op == mir::Op::KernelReference) {
+                    REQUIRE(instruction.integer < entries.size());
+                    CHECK(entries[instruction.integer].name == "trakia.izmir");
+                    ++references;
+                }
+            }
+        }
+    }
+    CHECK(references == 2);
+}
 TEST_CASE("trusted modules still analyze coroutines and expansions", "[validation]") {
     auto ledger = std::make_shared<Ledger>();
     Modules extra{{"kervan", {{"kervan.yugo", kervan}}}};
@@ -562,11 +619,20 @@ TEST_CASE("the command line records validated modules in the user cache", "[vali
     REQUIRE(warm.process.exit_code == 0);
     CHECK(warm.trusted == cold.modules);
     CHECK(warm.recorded == 0);
-    auto interpreted = yugoc_cached(cache, {"--interpret", "--system=host", program.string()});
-    CHECK(interpreted.process.exit_code == 0);
-    CHECK(interpreted.process.out == "67\n");
-    CHECK(interpreted.trusted == cold.modules);
 
+    SECTION("the GPU simulator has its own validation markers") {
+        const Strings interpret{"--interpret", "--system=host", program.string()};
+        auto first = yugoc_cached(cache, interpret);
+        REQUIRE(first.process.exit_code == 0);
+        CHECK(first.process.out == "67\n");
+        CHECK(first.trusted == 0);
+        CHECK(first.recorded == cold.modules);
+        auto again = yugoc_cached(cache, interpret);
+        REQUIRE(again.process.exit_code == 0);
+        CHECK(again.process.out == first.process.out);
+        CHECK(again.trusted == first.modules);
+        CHECK(yugoc_cached(cache, {"--check", program.string()}).trusted == cold.modules);
+    }
     SECTION("switched off, nothing is read or written") {
         auto fresh = directory.path() / "fresh";
         auto flag = yugoc_cached(fresh, {"--check", "--validation-cache=off", program.string()});
@@ -710,16 +776,21 @@ func main() -> Int {
 }
 )yugo");
     auto include = "-I" + (directory.path() / "lib").string();
-    auto off =
-        yugoc_cached(cache, {"--interpret", "--system=host", include, program.string()}, "off");
+    const Strings interpret{"--interpret", "--system=host", include, program.string()};
+    auto off = yugoc_cached(cache, interpret, "off");
     REQUIRE(off.process.exit_code == 0);
     CHECK(off.process.out == "67\n");
     auto cold = yugoc_cached(cache, {"--check", include, program.string()});
     REQUIRE(cold.process.exit_code == 0);
     CHECK(cold.recorded >= 3);
-    auto warm = yugoc_cached(cache, {"--interpret", "--system=host", include, program.string()});
+    auto simulated = yugoc_cached(cache, interpret);
+    REQUIRE(simulated.process.exit_code == 0);
+    CHECK(simulated.process.out == off.process.out);
+    CHECK(simulated.recorded == cold.modules);
+    auto warm = yugoc_cached(cache, interpret);
+    REQUIRE(warm.process.exit_code == 0);
     CHECK(warm.process.out == off.process.out);
-    CHECK(warm.trusted == cold.modules);
+    CHECK(warm.trusted == simulated.modules);
     if constexpr (project_test::native_builds) {
         for (auto optimization : {"-O0", "-O2"}) {
             INFO(optimization);

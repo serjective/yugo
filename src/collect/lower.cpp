@@ -3552,14 +3552,16 @@ template <class Context> class Lowerer {
             instruction.span = node(id).span;
             instruction.result = temporary(type(id), node(id).span);
             auto function = context_.callee(id);
-            instruction.integer = function.value;
-            if constexpr (!Context::symbolic) {
+            if constexpr (Context::symbolic) {
+                instruction.integer = function.value;
+            } else {
                 const auto& kernels = context_.program().entries;
-                for (size_t i = 0; i < kernels.size(); ++i) {
-                    if (kernels[i].function == function) {
-                        instruction.integer = i;
-                    }
-                }
+                // A missing entry must fail verification even if the function ID happens
+                // to be a valid index for a different kernel with the same signature.
+                auto entry = std::find_if(kernels.begin(), kernels.end(), [&](const auto& kernel) {
+                    return kernel.function == function;
+                });
+                instruction.integer = entry - kernels.begin();
             }
             return emit(std::move(instruction));
         }
