@@ -87,14 +87,27 @@ int32_t yugo::rt::win::resolve_path(int64_t directory, const char* path,
 }
 
 namespace {
-int64_t open_object(int64_t directory, const char* path, bool folder, bool follow) {
+enum class ObjectKind { Metadata, Directory, Pinned };
+int64_t open_object(int64_t directory, const char* path, ObjectKind kind, bool follow) {
     wchar_t wide[path_limit];
     if (auto error = resolve_path(directory, path, wide)) {
         return -error;
     }
     auto flags = backup_semantics | (follow ? 0 : open_reparse_point);
+    bool folder = kind == ObjectKind::Directory;
+    bool pin = kind == ObjectKind::Pinned;
     auto rights = read_attributes | (folder ? list_directory : 0);
-    auto object = CreateFileW(wide, rights, 7, nullptr, 3, flags, nullptr);
+    // Wine can reopen the old pathname after rename. Keep the original
+    // handle for timestamp changes, with a read-only fallback for pinning.
+    constexpr Word write_attributes = 0x100;
+    auto object =
+        CreateFileW(wide, rights | (pin ? write_attributes : 0), 7, nullptr, 3, flags, nullptr);
+    if (pin && object == invalid()) {
+        auto error = GetLastError();
+        if (error == 5 || error == 19 || error == 32) {
+            object = CreateFileW(wide, rights, 7, nullptr, 3, flags, nullptr);
+        }
+    }
     if (object == invalid()) {
         return -int64_t(GetLastError());
     }
@@ -112,7 +125,7 @@ int64_t open_object(int64_t directory, const char* path, bool folder, bool follo
     return reinterpret_cast<int64_t>(object);
 }
 int32_t path_metadata(int64_t directory, const char* path, bool follow, YugoFileMetadata* output) {
-    auto fd = open_object(directory, path, false, follow);
+    auto fd = open_object(directory, path, ObjectKind::Metadata, follow);
     if (fd < 0) {
         return int32_t(-fd);
     }
@@ -161,16 +174,17 @@ int32_t _yugo_sys_chdir(const char* path) {
     return SetCurrentDirectoryW(wide) ? 0 : int32_t(GetLastError());
 }
 int64_t _yugo_sys_directory_open(int64_t directory, const char* path) {
-    return open_object(directory, path, true, true);
+    return open_object(directory, path, ObjectKind::Directory, true);
 }
 int64_t _yugo_sys_directory_open_entry(int64_t directory, const char* name) {
-    return valid_entry(name) ? open_object(directory, name, true, false) : -invalid_parameter;
+    return valid_entry(name) ? open_object(directory, name, ObjectKind::Directory, false)
+                             : -invalid_parameter;
 }
 int64_t _yugo_sys_entry_open(int64_t directory, const char* name) {
     if (!valid_entry(name)) {
         return -invalid_parameter;
     }
-    auto fd = open_object(directory, name, false, false);
+    auto fd = open_object(directory, name, ObjectKind::Pinned, false);
     if (fd < 0) {
         return fd;
     }
@@ -230,8 +244,34 @@ int32_t _yugo_sys_rename_exclusive(int64_t from, const char* source, int64_t to,
                                    const char* destination) {
     return rename_path(from, source, to, destination, 0);
 }
-int32_t _yugo_sys_filesystem_info(int64_t, YugoFilesystemInfo*) {
-    return unsupported;
+int32_t _yugo_sys_filesystem_info(int64_t directory, YugoFilesystemInfo* output) {
+    if (!output) {
+        return invalid_parameter;
+    }
+    if (directory < 0) {
+        return 6;
+    }
+    wchar_t path[path_limit], root[path_limit];
+    if (auto error = resolve_path(directory, ".", path)) {
+        return error;
+    }
+    Word sectors, bytes, free_clusters, total_clusters, name_max;
+    uint64_t available, total, free_bytes;
+    if (!GetVolumePathNameW(path, root, path_limit) ||
+        !GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &total_clusters) ||
+        !GetDiskFreeSpaceExW(path, &available, &total, &free_bytes) ||
+        !GetVolumeInformationByHandleW(file_handle(directory), nullptr, 0, nullptr, &name_max,
+                                       nullptr, nullptr, 0)) {
+        return int32_t(GetLastError());
+    }
+    // The older API supplies cluster geometry. Use 64-bit byte counts for
+    // capacity. Windows exposes no portable count of available file nodes.
+    uint64_t block = uint64_t(sectors) * bytes;
+    if (!block) {
+        return unsupported;
+    }
+    *output = {block, total / block, free_bytes / block, available / block, 0, 0, name_max};
+    return 0;
 }
 int32_t _yugo_sys_chmod(int64_t, const char*, int32_t) {
     return unsupported;
@@ -326,17 +366,22 @@ int64_t _yugo_sys_directory_entries(int64_t directory) {
         if (error != 5) {
             return -int64_t(error);
         }
-        auto fd = open_object(directory, ".", true, true);
+        auto fd = open_object(directory, ".", ObjectKind::Directory, true);
         if (fd < 0) {
             return fd;
         }
         handle = file_handle(fd);
-        Identity original, reopened;
-        if (file_identity(file_handle(directory), original) || file_identity(handle, reopened) ||
-            original.volume != reopened.volume || original.index != reopened.index) {
-            CloseHandle(handle);
-            return -int64_t(error);
-        }
+    }
+    // Wine may also return a different object from a successful ReOpenFile
+    // when a directory was renamed and its original name was reused.
+    Identity original, reopened;
+    auto error = file_identity(file_handle(directory), original);
+    if (!error) {
+        error = file_identity(handle, reopened);
+    }
+    if (error || original.volume != reopened.volume || original.index != reopened.index) {
+        CloseHandle(handle);
+        return error ? -int64_t(error) : -2;
     }
     auto memory = yugo::rt::allocate(sizeof(DirectoryCursor), alignof(DirectoryCursor));
     if (!memory) {

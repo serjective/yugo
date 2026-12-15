@@ -96,6 +96,13 @@ WIN_API Word GetFileType(Handle);
 WIN_API Handle ReOpenFile(Handle, Word, Word, Word);
 WIN_API Boolean GetFileInformationByHandleEx(Handle, Word, void*, Word);
 WIN_API Boolean SetFileTime(Handle, const FileTime*, const FileTime*, const FileTime*);
+WIN_API Boolean LockFileEx(Handle, Word, Word, Word, Word, Overlapped*);
+WIN_API Boolean UnlockFileEx(Handle, Word, Word, Word, Overlapped*);
+WIN_API Boolean GetDiskFreeSpaceW(const wchar_t*, Word*, Word*, Word*, Word*);
+WIN_API Boolean GetDiskFreeSpaceExW(const wchar_t*, uint64_t*, uint64_t*, uint64_t*);
+WIN_API Boolean GetVolumePathNameW(const wchar_t*, wchar_t*, Word);
+WIN_API Boolean GetVolumeInformationByHandleW(Handle, wchar_t*, Word, Word*, Word*, Word*, wchar_t*,
+                                              Word);
 WIN_API Boolean SetFileInformationByHandle(Handle, Word, void*, Word);
 WIN_API Handle LoadLibraryExW(const wchar_t*, Handle, Word);
 WIN_API void* GetProcAddress(Handle, const char*);

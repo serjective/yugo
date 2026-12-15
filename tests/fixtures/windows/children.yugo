@@ -14,6 +14,18 @@ func nis(_ bytes: ReadSpan<u8>, _ text: StaticString) -> Bool {
 func rumeli(_ args: borrowing core.Array<core.Array<u8>>) -> Result<Int, system.Error>
     uses system.Clock, system.Environment, system.Files, system.Input {
     let sofia = core.allocator()
+    if nis(args[1].span(), "lock") {
+        var ohrid = system.Files.open_with(core.string_bytes("Ohrid.lock"),
+            options: system.OpenOptions(access: .read_write), allocator: sofia)?
+        guard case .err(let bitola) = ohrid.lock_shared()
+            else { assert(false); return .ok(1) }
+        assert(bitola.kind == .would_block)
+        unsafe { assert(system.write(1, core.string_bytes("K"))? == 1) }
+        ohrid.lock_exclusive(blocking: true)?
+        // Closing the final owner must release the lock.
+        ohrid.close()?
+        return .ok(67)
+    }
     if nis(args[1].span(), "sleep") {
         system.Clock.sleep(seconds: 30, nanoseconds: 0)?
         return .ok(5)
@@ -83,6 +95,20 @@ func plovdiv() -> Result<Int, system.Error>
     let kotor = system.Environment.arguments(allocator: sofia)?
     if kotor.count() > 1 { return rumeli(kotor) }
     assert(system.pipes_supported() && !system.native_descriptors_supported())
+    var ohrid = system.Files.open_with(core.string_bytes("Ohrid.lock"),
+        options: system.OpenOptions(access: .read_write, creation: .create), allocator: sofia)?
+    ohrid.lock_exclusive()?
+    var struga = system.command("Mostar\\Rumeli Kapi.exe", arguments: ["lock"], allocator: sofia)?
+    struga.stdout = .pipe
+    var prespa = struga.spawn(allocator: sofia)?
+    var pelister = prespa.take_stdout()?
+    var resen: [u8; 1] = [0]
+    assert(pelister.read(core.write_span(&resen))? == 1 && resen[0] == 75)
+    pelister.close()?
+    ohrid.unlock()?
+    assert(prespa.wait()?.code == 67)
+    ohrid.lock_exclusive()?
+    ohrid.close()?
     var bosna = system.pipe()?
     assert(bosna.writer.write(core.string_bytes("C"))? == 1)
     bosna.writer.close()?

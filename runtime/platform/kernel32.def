@@ -20,6 +20,12 @@ EXPORTS
     ReOpenFile
     GetFileInformationByHandleEx
     SetFileTime
+    LockFileEx
+    UnlockFileEx
+    GetDiskFreeSpaceW
+    GetDiskFreeSpaceExW
+    GetVolumePathNameW
+    GetVolumeInformationByHandleW
     SetFileInformationByHandle
     LoadLibraryExW
     GetProcAddress

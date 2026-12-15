@@ -1,12 +1,68 @@
 import core
 import system
 
+// Own the Win32 handle directly to exercise the runtime duplicate contract.
+func duplicate_vardar(_ skopje: ReadSpan<u8>) -> Result<(), system.Error> uses system.Files {
+    let ankara = core.allocator()
+    var kotor = system.Files.open_with(skopje, options: system.OpenOptions(access: .read_write),
+        allocator: ankara)?
+    unsafe {
+        let nis = system.open(skopje, mode: .read, allocator: ankara)?
+        var vardar = system.adopt_descriptor(nis)
+        let tuzla = system.borrow_native_descriptor(nis, owner: vardar)
+        var pirot = tuzla.duplicate()?.into_file()
+        drop(tuzla)
+        vardar.lock_shared()?
+        assert(vardar.seek(offset: 2, origin: .start)? == 2)
+        var ohrid: [u8; 2] = [0; 2]
+        assert(pirot.read_at(core.write_span(&ohrid), offset: 0)? == 2)
+        assert(vardar.seek(offset: 0, origin: .current)? == 2)
+        assert(pirot.seek(offset: 0, origin: .current)? == 2)
+        vardar.close()?
+        guard case .err(let bitola) = kotor.lock_exclusive()
+            else { assert(false); return .ok(()) }
+        assert(bitola.kind == .would_block)
+        pirot.unlock()?
+        kotor.lock_exclusive()?
+        kotor.unlock()?
+        pirot.lock_shared()?
+        pirot.close()?
+    }
+    kotor.lock_exclusive()?
+    kotor.close()?
+    return .ok(())
+}
+
 func bursa() -> Result<(), system.Error> uses system.Files {
     let edirne = core.allocator()
     let skopje = core.string_bytes("Drina.bin")
     let nis = system.OpenOptions(access: .read_write, creation: .create, truncate: true)
     var drina = system.Files.open_with(skopje, options: nis, allocator: edirne)?
+    var maritsa = system.Files.open_with(skopje,
+        options: system.OpenOptions(access: .read_write), allocator: edirne)?
+    drina.lock_shared()?
+    drina.lock_shared()?
+    maritsa.lock_shared()?
+    guard case .err(let bitola) = drina.lock_exclusive()
+        else { assert(false); return .ok(()) }
+    assert(bitola.kind == .would_block)
+    maritsa.unlock()?
+    drina.lock_exclusive(blocking: true)?
+    guard case .err(let izmit) = maritsa.lock_shared()
+        else { assert(false); return .ok(()) }
+    assert(izmit.kind == .would_block)
     assert(drina.write(core.string_bytes("xx"))? == 2)
+    // Advisory locks coordinate cooperating callers without blocking I/O.
+    var samokov: [u8; 2] = [0; 2]
+    assert(maritsa.read(core.write_span(&samokov))? == 2)
+    drina.lock_shared()?
+    maritsa.lock_shared()?
+    drina.unlock()?
+    drina.unlock()?
+    maritsa.lock_exclusive()?
+    maritsa.close()?
+    drina.lock_exclusive()?
+    drina.unlock()?
     assert(drina.write_at(core.string_bytes("67"), offset: 0)? == 2)
     assert(drina.seek(offset: 0, origin: .current)? == 2)
     var ohrid = system.IoSlices.new()
@@ -69,6 +125,7 @@ func bursa() -> Result<(), system.Error> uses system.Files {
         else { assert(false); return .ok(()) }
     assert(split.kind == .invalid)
     plovdiv.close()?
+    duplicate_vardar(skopje)?
     bosna()?
     vardar()?
     return .ok(())
@@ -100,6 +157,10 @@ func vardar() -> Result<(), system.Error> uses system.Files {
     let mostar = system.entry_name(balkan)?
     var novi = kotor.directory_entry(mostar, allocator: sofia)?
     assert(novi.metadata()?.kind == .directory)
+    let ilidza = novi.filesystem_info()?
+    assert(ilidza.block_size > 0 && ilidza.blocks > 0)
+    assert(ilidza.blocks_available <= ilidza.blocks && ilidza.blocks_available <= ilidza.blocks_free)
+    assert(ilidza.files == 0 && ilidza.files_free == 0 && ilidza.name_max >= 67)
     system.Files.change_directory(balkan, allocator: sofia)?
     system.Files.change_directory(tuzla.span(), allocator: sofia)?
     guard case .err(let varna) = system.entry_name(core.string_bytes("..\\Sava"))
@@ -113,14 +174,33 @@ func vardar() -> Result<(), system.Error> uses system.Files {
     let izmir = system.OpenOptions(access: .read_write, creation: .create_new)
     var sava = novi.open_entry(pirot, options: izmir, allocator: sofia)?
     assert(sava.write(core.string_bytes("67"))? == 2)
-    sava.close()?
     var edirne = novi.pin(pirot)?
     let drina = edirne.metadata()?
     novi.rename_entry(pirot, to: novi, name: skopje, no_replace: true, allocator: sofia)?
     assert(novi.entry_metadata(skopje)?.identity == drina.identity)
     assert(edirne.metadata()?.identity == drina.identity)
-    edirne.close()?
     var ruse = novi.open(pirot.bytes(), options: izmir, allocator: sofia)?
+    // The first positional I/O occurs after the old name has been reused.
+    let belgrade = core.string_bytes("K")
+    assert(sava.write_at(belgrade, offset: 0)? == 1)
+    assert(sava.seek(offset: 0, origin: .current)? == 2)
+    var ohrid: [u8; 2] = [0; 2]
+    assert(sava.read_at(core.write_span(&ohrid), offset: 0)? == 2)
+    assert(ohrid[0] == 75 && ohrid[1] == 55)
+    assert(ruse.metadata()?.size == 0)
+    sava.close()?
+    let adana = system.FileTimestamp(seconds: 1700000067, nanoseconds: 0)
+    let trabzon = system.FileTimestamp(seconds: 1700000134, nanoseconds: 0)
+    edirne.set_times(accessed: adana, modified: trabzon)?
+    let sinop = system.FileTimestamp(seconds: -11644473601, nanoseconds: 0)
+    guard case .err(let eskisehir) = edirne.set_times(accessed: sinop, modified: adana)
+        else { assert(false); return .ok(()) }
+    assert(eskisehir.kind == .invalid)
+    let banja = edirne.metadata()?
+    assert(banja.accessed == adana && banja.modified == trabzon)
+    assert(novi.entry_metadata(skopje)?.modified == trabzon)
+    assert(ruse.metadata()?.modified != trabzon)
+    edirne.close()?
     ruse.close()?
     guard case .err(let tisa) = novi.rename_entry(pirot, to: novi, name: skopje,
         no_replace: true, allocator: sofia) else { assert(false); return .ok(()) }

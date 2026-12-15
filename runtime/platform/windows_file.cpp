@@ -78,6 +78,10 @@ int32_t _yugo_sys_file_metadata(int64_t fd, YugoFileMetadata* output) {
     return 0;
 }
 
+int32_t _yugo_sys_entry_times(int64_t fd, int64_t accessed, int64_t accessed_ns, int64_t modified,
+                              int64_t modified_ns) {
+    return _yugo_sys_file_times(fd, accessed, accessed_ns, modified, modified_ns);
+}
 int32_t _yugo_sys_file_times(int64_t fd, int64_t accessed, int64_t accessed_ns, int64_t modified,
                              int64_t modified_ns) {
     FileTime access, modification;

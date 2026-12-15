@@ -150,11 +150,16 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
                 CHECK(sockets.find(std::string("Symbol: ") + api + " ") != sockets.npos);
             }
         }
-        for (auto api :
-             {"CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "FlushViewOfFile",
-              "ReOpenFile", "GetFileInformationByHandleEx", "SetFileTime", "CreateDirectoryW",
-              "RemoveDirectoryW", "GetFinalPathNameByHandleW", "MoveFileExW",
-              "GetCurrentDirectoryW", "SetCurrentDirectoryW", "DeleteFileW"}) {
+        for (auto api : {"CreateFileMappingW",   "MapViewOfFile",
+                         "UnmapViewOfFile",      "FlushViewOfFile",
+                         "ReOpenFile",           "GetFileInformationByHandleEx",
+                         "SetFileTime",          "CreateDirectoryW",
+                         "LockFileEx",           "UnlockFileEx",
+                         "GetDiskFreeSpaceW",    "GetDiskFreeSpaceExW",
+                         "GetVolumePathNameW",   "GetVolumeInformationByHandleW",
+                         "RemoveDirectoryW",     "GetFinalPathNameByHandleW",
+                         "MoveFileExW",          "GetCurrentDirectoryW",
+                         "SetCurrentDirectoryW", "DeleteFileW"}) {
             CAPTURE(api);
             CHECK(files.find(api) != files.npos);
         }

@@ -19,16 +19,74 @@ constexpr int invalid_handle = 6;
 constexpr Word max_transfer = 0x7ffff000;
 constexpr Word read = 0x80000000, write = 0x40000000, append = 4;
 
-// A synchronous Win32 handle advances its file pointer even if ReadFile is
-// given an explicit OVERLAPPED offset. Lazily reopen the same file object for
-// positional operations. Sequential I/O and seek still use the original
-// handle directly, including the cursor shared by DuplicateHandle.
+// Lock a single byte at INT64_MAX - 1. Cooperating Yugo opens contend on
+// this byte without imposing mandatory Win32 locks on ordinary file data.
+struct AdvisoryLock {
+    SrwLock mutex{};
+    Handle owner = nullptr;
+    int mode = 0;
+
+    int change(Handle file, int requested, bool blocking) {
+        if (requested == mode) {
+            return 0;
+        }
+        if (!owner) {
+            auto process = GetCurrentProcess();
+            Handle duplicate;
+            if (!DuplicateHandle(process, file, process, &duplicate, 0, 0, 2)) {
+                return int(GetLastError());
+            }
+            owner = duplicate;
+        }
+        constexpr uint64_t offset = INT64_MAX - 1;
+        Overlapped position{0, 0, Word(offset), Word(offset >> 32), nullptr};
+        // Like flock, conversion drops the old lock before competing for
+        // the new mode. A failed conversion leaves the file unlocked.
+        if (mode) {
+            if (!UnlockFileEx(owner, 0, 1, 0, &position)) {
+                return int(GetLastError());
+            }
+            mode = 0;
+        }
+        if (requested) {
+            constexpr Word fail_immediately = 1, exclusive = 2;
+            Word flags = (blocking ? 0 : fail_immediately) | (requested == 2 ? exclusive : 0);
+            position.internal = position.transferred = 0;
+            if (!LockFileEx(owner, flags, 0, 1, 0, &position)) {
+                return int(GetLastError());
+            }
+            mode = requested;
+        }
+        return 0;
+    }
+};
+
+// Keep the first handle registration in the same allocation as its open
+// description. DuplicateHandle shares both the file cursor and advisory lock.
+// The description outlives the first handle if a duplicate is still open.
+struct FileDescription;
 struct File {
     Handle original;
     Word rights;
-    Handle positional;
     Identity identity;
+    FileDescription* description;
     File* next;
+};
+struct FileDescription {
+    File first{};
+    yugo::rt::Atomic<Word> references{1};
+    SrwLock cursor{};
+    AdvisoryLock advisory{};
+
+    void release() {
+        if (references.fetch_sub(1, yugo::rt::acq_rel) == 1) {
+            if (advisory.owner) {
+                advisory.change(advisory.owner, 0, false);
+                CloseHandle(advisory.owner);
+            }
+            yugo::rt::deallocate(this);
+        }
+    }
 };
 struct Bucket {
     SrwLock mutex;
@@ -51,16 +109,41 @@ struct LockedFiles {
         return link;
     }
 };
+void track_file(File* entry, Handle file, Word rights, Identity identity,
+                FileDescription* description) {
+    LockedFiles lock(file);
+    *entry = {file, rights, identity, description, lock.bucket.head};
+    lock.bucket.head = entry;
+}
+// Every operation borrows its descriptor for the full call. Never wait on
+// another handle's I/O while holding a registration bucket.
+File* borrowed_file(Handle handle) {
+    LockedFiles lock(handle);
+    return *lock.find(handle);
+}
+struct CursorGuard {
+    FileDescription* description;
+    explicit CursorGuard(File* file) : description(file ? file->description : nullptr) {
+        if (description) {
+            AcquireSRWLockExclusive(&description->cursor);
+        }
+    }
+    ~CursorGuard() {
+        if (description) {
+            ReleaseSRWLockExclusive(&description->cursor);
+        }
+    }
+};
 } // namespace
 
 int64_t yugo::rt::win::register_file(Handle file, Word rights, Identity identity) {
-    auto memory = yugo::rt::allocate(sizeof(File), alignof(File));
+    auto memory = yugo::rt::allocate(sizeof(FileDescription), alignof(FileDescription));
     if (!memory) {
         CloseHandle(file);
-        return -8; // ERROR_NOT_ENOUGH_MEMORY
+        return -8;
     }
-    LockedFiles lock(file);
-    lock.bucket.head = new (memory) File{file, rights, nullptr, identity, lock.bucket.head};
+    auto description = new (memory) FileDescription{};
+    track_file(&description->first, file, rights, identity, description);
     return reinterpret_cast<int64_t>(file);
 }
 // Wine can report a different volume serial on a handle after a rename.
@@ -102,10 +185,11 @@ void forget_file(Handle file) {
         }
         *link = entry->next;
     }
-    if (entry->positional) {
-        CloseHandle(entry->positional);
+    auto description = entry->description;
+    if (entry != &description->first) {
+        yugo::rt::deallocate(entry);
     }
-    yugo::rt::deallocate(entry);
+    description->release();
 }
 int64_t positional_io(int64_t fd, void* destination, const void* source, bool writing,
                       int64_t count, int64_t offset) {
@@ -116,58 +200,37 @@ int64_t positional_io(int64_t fd, void* destination, const void* source, bool wr
         return -invalid_parameter;
     }
     auto handle = file_handle(fd);
-    Handle positional;
-    Word rights;
-    {
-        LockedFiles lock(handle);
-        auto entry = *lock.find(handle);
-        if (!entry) {
-            return -unsupported;
-        }
-        if (writing && (entry->rights & append)) {
-            return -invalid_parameter;
-        }
-        if (!(entry->rights & (writing ? write : read))) {
-            return -5; // ERROR_ACCESS_DENIED
-        }
-        if (!count) {
-            return 0;
-        }
-        positional = entry->positional;
-        rights = entry->rights & (read | write);
+    auto file = borrowed_file(handle);
+    if (!file) {
+        return -unsupported;
     }
-    if (!positional) {
-        // A reopen can block on the filesystem. Avoid holding the bucket
-        // lock during I/O. Concurrent first callers publish only one handle.
-        auto candidate = ReOpenFile(handle, rights, 7, 0);
-        if (candidate == invalid()) {
-            return last_error();
-        }
-        {
-            LockedFiles lock(handle);
-            auto entry = *lock.find(handle);
-            if (entry && !entry->positional) {
-                entry->positional = candidate;
-            }
-            positional = entry ? entry->positional : nullptr;
-        }
-        if (candidate != positional) {
-            CloseHandle(candidate);
-        }
-        if (!positional) {
-            return -invalid_handle;
-        }
+    if (writing && (file->rights & append)) {
+        return -invalid_parameter;
     }
-    // The caller holds the descriptor borrow for the entire operation.
+    if (!(file->rights & (writing ? write : read))) {
+        return -5; // ERROR_ACCESS_DENIED
+    }
+    if (!count) {
+        return 0;
+    }
+    // On Wine, ReOpenFile can select a replacement at the old pathname.
+    // Use the actual handle. Synchronous Win32 I/O advances the cursor even
+    // with an explicit OVERLAPPED offset, so restore it under the shared lock.
+    CursorGuard guard(file);
+    int64_t saved;
+    if (!SetFilePointerEx(handle, 0, &saved, 1)) {
+        return last_error();
+    }
     Overlapped position{0, 0, Word(offset), Word(uint64_t(offset) >> 32), nullptr};
     Word done = 0;
     auto bytes = count > max_transfer ? max_transfer : Word(count);
-    if (writing ? WriteFile(positional, source, bytes, &done, &position)
-                : ReadFile(positional, destination, bytes, &done, &position)) {
-        return done;
+    auto ok = writing ? WriteFile(handle, source, bytes, &done, &position)
+                      : ReadFile(handle, destination, bytes, &done, &position);
+    auto error = ok ? 0 : GetLastError();
+    if (!SetFilePointerEx(handle, saved, nullptr, 0)) {
+        return last_error();
     }
-    auto error = GetLastError();
-    return !writing && error == 38 ? 0 : -int64_t(error); // ERROR_HANDLE_EOF
+    return error && (writing || error != 38) ? -int64_t(error) : int64_t(done);
 }
 } // namespace
 
@@ -176,6 +239,7 @@ int32_t _yugo_sys_error_kind(int32_t code) {
     switch (code) {
     case 10013: // WSAEACCES
     case 5:
+    case 19: // ERROR_WRITE_PROTECT
     case 32:
         return 1;
     case 2:
@@ -214,6 +278,7 @@ int32_t _yugo_sys_error_kind(int32_t code) {
     case 10035: // WSAEWOULDBLOCK
     case 10036: // WSAEINPROGRESS
     case 10037: // WSAEALREADY
+    case 33:    // ERROR_LOCK_VIOLATION
     case 231:
     case 232:
         return 7;
@@ -332,8 +397,10 @@ int64_t _yugo_sys_read(int64_t fd, void* buffer, int64_t count) {
     if (count < 0 || (!buffer && count)) {
         return -invalid_parameter;
     }
+    auto handle = file_handle(fd);
+    CursorGuard guard(borrowed_file(handle));
     Word done = 0;
-    if (!ReadFile(file_handle(fd), buffer, count > max_transfer ? max_transfer : Word(count), &done,
+    if (!ReadFile(handle, buffer, count > max_transfer ? max_transfer : Word(count), &done,
                   nullptr)) {
         auto error = GetLastError();
         return error == 109 || error == 38 ? 0 : -int64_t(error);
@@ -344,9 +411,11 @@ int64_t _yugo_sys_write(int64_t fd, const void* buffer, int64_t count) {
     if (count < 0 || (!buffer && count)) {
         return -invalid_parameter;
     }
+    auto handle = file_handle(fd);
+    CursorGuard guard(borrowed_file(handle));
     Word done = 0;
-    if (!WriteFile(file_handle(fd), buffer, count > max_transfer ? max_transfer : Word(count),
-                   &done, nullptr)) {
+    if (!WriteFile(handle, buffer, count > max_transfer ? max_transfer : Word(count), &done,
+                   nullptr)) {
         auto error = GetLastError();
         // ERROR_NO_DATA on a writer means the peer is closing the pipe.
         return error == 232 ? -109 : -int64_t(error);
@@ -358,9 +427,10 @@ int64_t _yugo_sys_seek(int64_t fd, int64_t offset, int32_t origin) {
     if (origin < 0 || origin > 2) {
         return -invalid_parameter;
     }
+    auto handle = file_handle(fd);
+    CursorGuard guard(borrowed_file(handle));
     int64_t position;
-    return SetFilePointerEx(file_handle(fd), offset, &position, Word(origin)) ? position
-                                                                              : last_error();
+    return SetFilePointerEx(handle, offset, &position, Word(origin)) ? position : last_error();
 }
 int32_t _yugo_sys_sync(int64_t fd) {
     return FlushFileBuffers(file_handle(fd)) ? 0 : int32_t(GetLastError());
@@ -377,15 +447,25 @@ int64_t _yugo_sys_descriptor_duplicate(int64_t fd) {
     auto original = file_handle(fd);
     Word rights = 0;
     Identity identity{};
+    FileDescription* description = nullptr;
     {
         LockedFiles lock(original);
         if (auto file = *lock.find(original)) {
             rights = file->rights;
             identity = file->identity;
+            description = file->description;
         }
     }
-    return rights ? register_file(duplicate, rights, identity)
-                  : reinterpret_cast<int64_t>(duplicate);
+    if (description) {
+        auto memory = yugo::rt::allocate(sizeof(File), alignof(File));
+        if (!memory) {
+            CloseHandle(duplicate);
+            return -8;
+        }
+        description->references.fetch_add(1, yugo::rt::relaxed);
+        track_file(new (memory) File{}, duplicate, rights, identity, description);
+    }
+    return reinterpret_cast<int64_t>(duplicate);
 }
 int64_t _yugo_sys_standard_file(int32_t stream) {
     return stream >= 0 && stream <= 2 ? _yugo_sys_descriptor_duplicate(stream) : -invalid_parameter;
@@ -472,16 +552,32 @@ int64_t _yugo_sys_socket_receive_descriptor(int64_t, void*, int64_t, YugoDescrip
 int32_t _yugo_sys_file_space(int64_t, int32_t, int64_t, int64_t, int32_t) {
     return unsupported;
 }
-int32_t _yugo_sys_file_lock(int64_t, int32_t, int32_t) {
-    return unsupported;
+int32_t _yugo_sys_file_lock(int64_t fd, int32_t operation, int32_t blocking) {
+    if (fd < 0 || socket_descriptor(fd)) {
+        return invalid_handle;
+    }
+    if (operation < 0 || operation > 2 || blocking < 0 || blocking > 1) {
+        return invalid_parameter;
+    }
+    auto handle = file_handle(fd);
+    auto file = borrowed_file(handle);
+    if (!file || !(file->rights & (read | write | append))) {
+        return unsupported;
+    }
+    auto state = &file->description->advisory;
+    if (blocking) {
+        AcquireSRWLockExclusive(&state->mutex);
+    } else if (!TryAcquireSRWLockExclusive(&state->mutex)) {
+        return 33;
+    }
+    auto error = state->change(handle, operation, blocking);
+    ReleaseSRWLockExclusive(&state->mutex);
+    return error;
 }
 int32_t _yugo_sys_file_permissions(int64_t, int32_t) {
     return unsupported;
 }
 int32_t _yugo_sys_entry_permissions(int64_t, int32_t) {
-    return unsupported;
-}
-int32_t _yugo_sys_entry_times(int64_t, int64_t, int64_t, int64_t, int64_t) {
     return unsupported;
 }
 int32_t _yugo_sys_terminal_size(int64_t, YugoTerminalSize*) {
