@@ -9,6 +9,7 @@ struct SocketStorage {
     uint32_t length = 0;
 };
 template <class Platform> struct SocketOperations {
+    static constexpr int invalid = Platform::invalid;
     static int family(uint32_t kind) {
         return kind == 1 ? Platform::ipv4 : kind == 2 ? Platform::ipv6 : Platform::unix_family;
     }

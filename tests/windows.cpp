@@ -67,6 +67,9 @@ void build_pair(const fs::path& root, bool release) {
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "files.yugo", "-o", "bursa.exe"});
     checked(root,
             {YUGO_TEST_COMPILER, target, profile, level, "children.yugo", "-o", "plovdiv.exe"});
+    checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
+    checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
+                   "-o", "travnik.exe"});
 }
 #endif
 } // namespace
@@ -135,6 +138,18 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
         CHECK(exports.find("Name: _yugo") == exports.npos);
         CHECK(inspect(root, "ankara.exe").find("Name: edirne.dll") != std::string::npos);
         auto files = inspect(root, "bursa.exe");
+        CHECK(files.find("ws2_32.dll") == files.npos);
+        for (bool hosted : {false, true}) {
+            CAPTURE(hosted);
+            auto sockets = inspect(root, hosted ? "travnik.exe" : "ohrid.exe", hosted);
+            CHECK(sockets.find("Name: ws2_32.dll") != sockets.npos);
+            for (auto api : {"WSAStartup", "WSACleanup", "WSASocketW", "closesocket", "ioctlsocket",
+                             "connect", "accept", "select", "getsockopt", "WSASend", "WSARecv",
+                             "WSASendTo", "WSARecvFrom"}) {
+                CAPTURE(api);
+                CHECK(sockets.find(std::string("Symbol: ") + api + " ") != sockets.npos);
+            }
+        }
         for (auto api :
              {"CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "FlushViewOfFile",
               "ReOpenFile", "GetFileInformationByHandleEx", "SetFileTime", "CreateDirectoryW",
@@ -280,6 +295,13 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         auto ankara = invoke(root, {executable, "ankara.exe"}, wine);
         INFO(ankara.error << ankara.out << ankara.err);
         REQUIRE(ankara.exit_code == 67);
+        for (auto name : {"ohrid.exe", "travnik.exe"}) {
+            CAPTURE(name);
+            auto ohrid = invoke(root, {executable, name}, wine);
+            INFO(ohrid.error << ohrid.out << ohrid.err);
+            REQUIRE(ohrid.exit_code == 67);
+            CHECK(ohrid.out.find("Bosphorus 67") != ohrid.out.npos);
+        }
         auto hosted = root / "ucrt";
         build_ucrt(hosted, release);
         auto sofia_client = invoke(hosted, {executable, "varna.exe"}, wine);

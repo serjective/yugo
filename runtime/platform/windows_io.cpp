@@ -1,6 +1,8 @@
 #include "../platform.h"
 #include "windows_abi.h"
+#include "windows_socket.h"
 #include "yugo/system_io.h"
+#include "yugo/system_ipc.h"
 #include "yugo/system_options.h"
 #include "yugo/system_process.h"
 #include "yugo/system_terminal.h"
@@ -172,6 +174,7 @@ int64_t positional_io(int64_t fd, void* destination, const void* source, bool wr
 extern "C" {
 int32_t _yugo_sys_error_kind(int32_t code) {
     switch (code) {
+    case 10013: // WSAEACCES
     case 5:
     case 32:
         return 1;
@@ -181,33 +184,70 @@ int32_t _yugo_sys_error_kind(int32_t code) {
     case 80:
     case 183:
         return 3;
+    case 10014: // WSAEFAULT
+    case 10022: // WSAEINVAL
+    case 10039: // WSAEDESTADDRREQ
     case 87:
     case 123:
     case 1113:
         return 4;
+    case 10009: // WSAEBADF
+    case 10038: // WSAENOTSOCK
     case 6:
         return 5;
+    case 10004: // WSAEINTR
+        return 6;
     case 8:
     case 14:
         return 8;
+    case 10041: // WSAEPROTOTYPE
+    case 10042: // WSAENOPROTOOPT
+    case 10043: // WSAEPROTONOSUPPORT
+    case 10044: // WSAESOCKTNOSUPPORT
+    case 10045: // WSAEOPNOTSUPP
+    case 10046: // WSAEPFNOSUPPORT
+    case 10047: // WSAEAFNOSUPPORT
     case 1:
     case 50:
     case 120:
         return 9;
+    case 10035: // WSAEWOULDBLOCK
+    case 10036: // WSAEINPROGRESS
+    case 10037: // WSAEALREADY
     case 231:
     case 232:
         return 7;
+    case 10058: // WSAESHUTDOWN
     case 109:
     case 233:
         return 10;
+    case 10040: // WSAEMSGSIZE
     case 122:
     case 206:
     case 534:
         return 11;
+    case 10060: // WSAETIMEDOUT
     case 1460:
         return 13;
     case 995:
         return 14;
+    case 10061: // WSAECONNREFUSED
+        return 15;
+    case 10052: // WSAENETRESET
+    case 10053: // WSAECONNABORTED
+    case 10054: // WSAECONNRESET
+        return 16;
+    case 10057: // WSAENOTCONN
+        return 17;
+    case 10048: // WSAEADDRINUSE
+        return 18;
+    case 10050: // WSAENETDOWN
+    case 10051: // WSAENETUNREACH
+    case 10064: // WSAEHOSTDOWN
+    case 10065: // WSAEHOSTUNREACH
+        return 19;
+    case 10024: // WSAEMFILE
+    case 10055: // WSAENOBUFS
     case 4:
     case 112:
         return 20;
@@ -279,6 +319,10 @@ int64_t _yugo_sys_open(const char* path, int32_t mode) {
 int64_t _yugo_sys_close(int64_t fd) {
     if (fd < 0) {
         return -invalid_handle;
+    }
+    if (socket_descriptor(fd)) {
+        auto close = socket_closer.load(yugo::rt::acquire);
+        return close ? close(int(fd)) : -invalid_handle;
     }
     auto file = file_handle(fd);
     forget_file(file);
@@ -414,6 +458,14 @@ int64_t _yugo_sys_read_at(int64_t fd, void* bytes, int64_t count, int64_t offset
 }
 int64_t _yugo_sys_write_at(int64_t fd, const void* bytes, int64_t count, int64_t offset) {
     return positional_io(fd, nullptr, bytes, true, count, offset);
+}
+
+// The socket method table includes Unix descriptor passing.
+int64_t _yugo_sys_socket_send_descriptor(int64_t, int64_t, const void*, int64_t) {
+    return -unsupported;
+}
+int64_t _yugo_sys_socket_receive_descriptor(int64_t, void*, int64_t, YugoDescriptorReceive*) {
+    return -unsupported;
 }
 
 // The File protocol's method table references these even for sequential files.

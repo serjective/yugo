@@ -13,7 +13,7 @@ endif()
 set(win_root "${CMAKE_CURRENT_BINARY_DIR}/runtime/x86_64-windows")
 set(win_objects "${win_root}/objects")
 set(imports)
-foreach(library kernel32 shell32 bcrypt api-ms-win-core-synch-l1-2-0 ucrtbase)
+foreach(library kernel32 shell32 bcrypt ws2_32 api-ms-win-core-synch-l1-2-0 ucrtbase)
     set(definition "${CMAKE_CURRENT_SOURCE_DIR}/runtime/platform/${library}.def")
     set(import_lib "${win_objects}/${library}.lib")
     add_custom_command(OUTPUT "${import_lib}"
@@ -39,8 +39,9 @@ foreach(flavor native instrumented)
     set(freestanding_objects)
     set(hosted_objects)
     foreach(source runtime/math.cpp runtime/io.cpp runtime/runtime.cpp runtime/memory.cpp
-            runtime/process.cpp runtime/format.cpp runtime/crash.cpp runtime/trace.cpp
-            runtime/platform/bytes.cpp runtime/platform/windows.cpp runtime/platform/windows_init.cpp
+            runtime/network.cpp runtime/process.cpp runtime/format.cpp runtime/crash.cpp
+            runtime/trace.cpp runtime/platform/bytes.cpp runtime/platform/windows.cpp
+            runtime/platform/windows_init.cpp
             runtime/platform/windows_start.cpp runtime/platform/windows_io.cpp
             runtime/platform/windows_mapping.cpp runtime/platform/windows_file.cpp
             runtime/platform/windows_directory.cpp runtime/platform/windows_child.cpp

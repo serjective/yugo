@@ -176,8 +176,14 @@ int64_t register_file(Handle file, Word rights, Identity identity = {});
 int32_t file_identity(Handle file, Identity& out);
 bool valid_leaf(const char* path);
 int32_t resolve_path(int64_t directory, const char* path, wchar_t (&wide)[path_limit]);
+// Real file handles are aligned. Reserve a tagged range of positive i32
+// descriptors for sockets and never pass those tokens to a Win32 file API.
+constexpr int socket_tag = 0x40000001;
+inline bool socket_descriptor(int64_t fd) {
+    return fd >= socket_tag && fd <= INT32_MAX && (fd & 3) == 1;
+}
 inline Handle file_handle(int64_t descriptor) {
-    if (descriptor < 0) {
+    if (descriptor < 0 || socket_descriptor(descriptor)) {
         return invalid();
     }
     return descriptor <= 2 ? GetStdHandle(Word(-10 - descriptor))

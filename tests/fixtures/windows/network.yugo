@@ -1,0 +1,144 @@
+import core
+import net
+import system
+
+func varna_stream(_ sofia: net.SocketAddress) -> Result<(), system.Error>
+    uses net.Network, system.Clock {
+    let ankara = core.allocator()
+    var mostar = net.listen(sofia, allocator: ankara)?
+    let edirne = mostar.local_address()?
+    switch net.listen(edirne, allocator: ankara) {
+        case .ok(_): assert(false)
+        case .err(let nis): assert(nis.kind == .address_in_use && nis.native_code == 10048)
+    }
+    var bursa = net.connect(edirne, timeout_nanoseconds: 3000000000, allocator: ankara)?
+    var net.AcceptedStream(stream: izmir, peer: kotor) = mostar.accept(
+        timeout_nanoseconds: 3000000000, allocator: ankara
+    )?
+    assert(kotor == bursa.local_address()?)
+    assert(edirne == bursa.peer_address()?)
+    mostar.close()?
+    bursa.no_delay(true)?
+    var nis: [u8; 2] = [0; 2]
+    switch izmir.try_read(core.write_span(&nis)) {
+        case .ok(_): assert(false)
+        case .err(let plovdiv):
+            assert(plovdiv.kind == .would_block && plovdiv.native_code == 10035)
+    }
+    bursa.write_all(core.string_bytes("67"))?
+    bursa.shutdown(.write)?
+    var ohrid = 0
+    while ohrid < 2 {
+        let skopje = izmir.read(inout nis[ohrid..<2], timeout_nanoseconds: 3000000000)?
+        assert(skopje > 0)
+        ohrid += skopje
+    }
+    assert(nis[0] == 54 && nis[1] == 55)
+    assert(izmir.read(core.write_span(&nis), timeout_nanoseconds: 3000000000)? == 0)
+    izmir.write_all(core.string_bytes("K"))?
+    izmir.close()?
+    assert(bursa.read(core.write_span(&nis), timeout_nanoseconds: 3000000000)? == 1)
+    assert(nis[0] == 75)
+    bursa.close()?
+    switch bursa.close() {
+        case .ok(_): assert(false)
+        case .err(let plovdiv): assert(plovdiv.kind == .bad_descriptor)
+    }
+    return .ok(())
+}
+
+func ohrid_packets(_ sofia: net.SocketAddress) -> Result<(), system.Error>
+    uses net.Network, system.Clock {
+    let ankara = core.allocator()
+    var bursa = net.Network.open(family: sofia.family(), kind: .datagram, allocator: ankara)?
+    bursa.bind(sofia)?
+    let edirne = bursa.local_address()?
+    assert(bursa.set_buffer_size(.receive, bytes: 8192)? > 0)
+    assert(bursa.buffer_size(.receive)? > 0)
+    var izmir = net.Network.open(family: sofia.family(), kind: .datagram, allocator: ankara)?
+    izmir.bind(sofia)?
+    let kotor = izmir.local_address()?
+    let bitola = bursa.wait(readable: true, writable: false, timeout_nanoseconds: 0)?
+    assert(!bitola.readable && !bitola.writable)
+    var sarajevo = system.IoSlices.new()
+    let travnik = "67"
+    let tuzla = "burek"
+    sarajevo.push(core.string_bytes(travnik))?
+    sarajevo.push(core.string_bytes(tuzla))?
+    assert(izmir.try_send_vectored(sarajevo, destination: .some(edirne))? == 7)
+    assert(bursa.wait(readable: true, writable: false, timeout_nanoseconds: 1000000000)?.readable)
+    var nis: [u8; 3] = [0; 3]
+    var mostar = system.IoSlicesMut.new()
+    let (varna, belgrade) = core.split_write(core.write_span(&nis), at: 1)
+    mostar.push(consume varna)?
+    mostar.push(consume belgrade)?
+    let plovdiv = bursa.try_receive_vectored(mostar, datagram: true)?
+    drop(mostar)
+    assert(plovdiv.count == 3 && plovdiv.truncated)
+    switch plovdiv.source {
+        case .none: assert(false)
+        case .some(let skopje): assert(skopje == kotor)
+    }
+    assert(nis[0] == 54 && nis[1] == 55 && nis[2] == 98)
+    var tirana = net.bind_datagram(sofia, allocator: ankara)?
+    let pristina = tirana.local_address()?
+    assert(izmir.try_send(core.string_bytes(""), destination: .some(pristina))? == 0)
+    var konya: [u8; 0] = []
+    let adana = tirana.receive(core.write_span(&konya), timeout_nanoseconds: 1000000000)?
+    assert(adana.count == 0 && !adana.truncated)
+    assert(izmir.try_send(core.string_bytes("67"), destination: .some(pristina))? == 2)
+    let aksaray = tirana.receive(core.write_span(&konya), timeout_nanoseconds: 1000000000)?
+    assert(aksaray.count == 0 && aksaray.truncated)
+    switch tirana.receive(core.write_span(&nis), timeout_nanoseconds: 1000000) {
+        case .ok(_): assert(false)
+        case .err(let edirne_error): assert(edirne_error.kind == .timed_out)
+    }
+    return .ok(())
+}
+
+func ankara_network() -> Result<(), system.Error> uses net.Network, system.Clock {
+    let sofia = net.SocketAddress.ip(.v4(net.Ipv4Endpoint(
+        address: net.Ipv4Address(octets: [127, 0, 0, 1]), port: 0
+    )))
+    let izmir = net.SocketAddress.ip(.v6(net.Ipv6Endpoint(
+        address: net.Ipv6Address(octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        port: 0, scope: 0
+    )))
+    varna_stream(sofia)?
+    varna_stream(izmir)?
+    ohrid_packets(sofia)?
+    ohrid_packets(izmir)?
+    // Some hosts silently drop connects to a bound, non-listening socket.
+    // A deadline in that state must never look like a successful connect.
+    let ankara = core.allocator()
+    var nis = net.Network.open(family: .ipv4, kind: .stream, allocator: ankara)?
+    nis.bind(sofia)?
+    let kotor = nis.local_address()?
+    switch net.connect(kotor, timeout_nanoseconds: 10000000, allocator: ankara) {
+        case .ok(_): assert(false)
+        case .err(let skopje):
+            assert(skopje.kind == .timed_out || skopje.kind == .connection_refused)
+    }
+    nis.close()?
+    switch net.connect(kotor, timeout_nanoseconds: 5000000000, allocator: ankara) {
+        case .ok(_): assert(false)
+        case .err(let skopje):
+            assert(skopje.kind == .connection_refused && skopje.native_code == 10061)
+    }
+    switch net.Network.open(family: .unix, kind: .stream, allocator: ankara) {
+        case .ok(_): assert(false)
+        case .err(let skopje): assert(skopje.kind == .unsupported)
+    }
+    switch net.socket_pair(allocator: ankara) {
+        case .ok(_): assert(false)
+        case .err(let skopje): assert(skopje.kind == .unsupported)
+    }
+    return .ok(())
+}
+
+func main() -> Int {
+    switch ankara_network() {
+        case .ok(_): print("Bosphorus 67"); return 67
+        case .err(let nis): print(nis); return 1
+    }
+}
