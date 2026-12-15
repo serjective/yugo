@@ -267,6 +267,8 @@ void load_sources(Compilation& compilation, std::vector<SourceInput> inputs);
 ModuleLoadResult builtin_module();
 std::span<const std::string_view> standard_module_names();
 bool standard_module_name(std::string_view name);
+// Empty for unrestricted names or a matching target. Used by imports and completion.
+std::string_view standard_module_target_problem(std::string_view name, const TargetInfo& target);
 bool same_package(const Compilation& compilation, SourceModuleId first, SourceModuleId second);
 bool test_source_name(std::string_view name);
 bool valid_module_key(std::string_view key);

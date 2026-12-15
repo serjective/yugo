@@ -1,0 +1,48 @@
+import raw
+import win32
+
+func main() -> Int {
+    assert(raw.size_of<win32.BOOL>() == 4 && raw.size_of<win32.LONG>() == 4)
+    assert(raw.size_of<win32.WCHAR>() == 2 && raw.size_of<win32.HANDLE>() == 8)
+    assert(raw.size_of<win32.SIZE_T>() == 8 && raw.size_of<win32.GUID>() == 16)
+    assert(raw.alignment_of<win32.GUID>() == 4 && raw.size_of<win32.FILETIME>() == 8)
+    assert(raw.size_of<win32.LARGE_INTEGER>() == 8 && raw.alignment_of<win32.LARGE_INTEGER>() == 8)
+    assert(raw.size_of<win32.SYSTEM_INFO>() == 48)
+    unsafe {
+        assert(raw.offset_of<win32.GUID>("Data4") == 8)
+        assert(raw.offset_of<win32.SYSTEM_INFO>("dwNumberOfProcessors") == 32)
+        assert(win32.GetCurrentProcess() != nil && win32.GetCurrentProcessId() != 0)
+        assert(win32.GetCurrentThreadId() != 0)
+        win32.SetLastError(67)
+        assert(win32.GetLastError() == 67)
+
+        var ankara = raw.zero_value<win32.SYSTEM_INFO>()
+        win32.GetSystemInfo(&ankara)
+        assert(ankara.dwPageSize > 0 && ankara.dwNumberOfProcessors > 0)
+        var sofia = raw.zero_value<win32.FILETIME>()
+        win32.GetSystemTimePreciseAsFileTime(&sofia)
+        assert(sofia.dwHighDateTime > 0)
+        var nis = raw.zero_value<win32.LARGE_INTEGER>()
+        assert(win32.QueryPerformanceFrequency(&nis) != win32.FALSE && nis.QuadPart > 0)
+        let edirne = win32.GetTickCount64()
+        assert(win32.QueryPerformanceCounter(&nis) != win32.FALSE)
+        assert(win32.GetTickCount64() >= edirne)
+
+        let izmir = win32.GetProcessHeap()
+        let varna = win32.HeapAlloc(izmir, win32.HEAP_ZERO_MEMORY, 67)
+        assert(varna != nil && raw.from_void<u8>(varna).pointee == 0)
+        raw.from_void<u8>(varna).pointee = 67
+        assert(win32.HeapFree(izmir, 0, varna) != win32.FALSE)
+
+        let kotor = UInt(ankara.dwPageSize)
+        let sarajevo = win32.VirtualAlloc(nil, kotor, win32.MEM_RESERVE | win32.MEM_COMMIT,
+                                           win32.PAGE_READWRITE)
+        assert(sarajevo != nil)
+        raw.from_void<u8>(sarajevo).pointee = 67
+        var ohrid: win32.DWORD = 0
+        assert(win32.VirtualProtect(sarajevo, kotor, win32.PAGE_READONLY, &ohrid) != win32.FALSE)
+        assert(ohrid == win32.PAGE_READWRITE && raw.from_void<u8>(sarajevo).pointee == 67)
+        assert(win32.VirtualFree(sarajevo, 0, win32.MEM_RELEASE) != win32.FALSE)
+    }
+    return 67
+}

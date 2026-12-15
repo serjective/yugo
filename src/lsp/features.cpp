@@ -924,7 +924,9 @@ json::Value completion(Server::State& state, const Request& request) {
         auto partial = c.sources.text(found.prefix);
         for (const auto& name :
              importable_modules(state, target.analysis->unit, found.import_parent)) {
-            if (name.starts_with(partial)) {
+            if (name.starts_with(partial) &&
+                (!found.import_parent.empty() ||
+                 standard_module_target_problem(name, c.module.target).empty())) {
                 add(name, 9, "", '0', nullptr);
             }
         }

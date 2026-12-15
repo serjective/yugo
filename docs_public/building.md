@@ -10,6 +10,7 @@ The supported hosted native targets are **macOS on Apple Silicon** and **Linux o
 arm64 or x86-64**. A frontend-only build can check and interpret Yugo without LLVM.
 An LLVM-enabled compiler on either host can also cross-compile experimental
 Windows x64 executables and DLLs for testing under 64-bit Wine.
+The `win32`, `linux` and `darwin` modules provide target-specific bindings.
 
 ## GitHub release downloads
 

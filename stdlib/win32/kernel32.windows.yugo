@@ -1,0 +1,37 @@
+// Kernel32 binds directly through the target import library, with or without the UCRT.
+// GetCurrentProcess returns a pseudo-handle. Do not close it.
+@extern("C") public unsafe func GetCurrentProcess() -> HANDLE
+@extern("C") public unsafe func GetCurrentProcessId() -> DWORD
+@extern("C") public unsafe func GetCurrentThreadId() -> DWORD
+@extern("C") public unsafe func GetSystemInfo(_ info: *mut SYSTEM_INFO)
+@extern("C") public unsafe func GetLastError() -> DWORD
+@extern("C") public unsafe func SetLastError(_ code: DWORD)
+
+@extern("C") public unsafe func GetTickCount64() -> u64
+@extern("C") public unsafe func QueryPerformanceCounter(_ value: *mut LARGE_INTEGER) -> BOOL
+@extern("C") public unsafe func QueryPerformanceFrequency(_ value: *mut LARGE_INTEGER) -> BOOL
+@extern("C") public unsafe func GetSystemTimePreciseAsFileTime(_ value: *mut FILETIME)
+@extern("C") public unsafe func Sleep(_ milliseconds: DWORD)
+@extern("C") public unsafe func SwitchToThread() -> BOOL
+
+// GetProcessHeap returns a borrowed handle. Free each allocation on its originating heap.
+public const HEAP_ZERO_MEMORY: DWORD = 0x00000008
+@extern("C") public unsafe func GetProcessHeap() -> HANDLE
+@extern("C") public unsafe func HeapAlloc(_ heap: HANDLE, _ flags: DWORD,
+    _ bytes: SIZE_T) -> *mut Void
+@extern("C") public unsafe func HeapFree(_ heap: HANDLE, _ flags: DWORD,
+    _ memory: *mut Void) -> BOOL
+
+public const MEM_COMMIT: DWORD = 0x00001000
+public const MEM_RESERVE: DWORD = 0x00002000
+public const MEM_DECOMMIT: DWORD = 0x00004000
+public const MEM_RELEASE: DWORD = 0x00008000
+public const PAGE_NOACCESS: DWORD = 0x01
+public const PAGE_READONLY: DWORD = 0x02
+public const PAGE_READWRITE: DWORD = 0x04
+@extern("C") public unsafe func VirtualAlloc(_ address: *mut Void, _ bytes: SIZE_T,
+    _ allocation_type: DWORD, _ protect: DWORD) -> *mut Void
+@extern("C") public unsafe func VirtualFree(_ address: *mut Void, _ bytes: SIZE_T,
+    _ free_type: DWORD) -> BOOL
+@extern("C") public unsafe func VirtualProtect(_ address: *mut Void, _ bytes: SIZE_T,
+    _ protect: DWORD, _ old_protect: *mut DWORD) -> BOOL

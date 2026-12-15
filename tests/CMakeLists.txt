@@ -277,6 +277,15 @@ add_dependencies(yugo_build_cli_tests yugoc)
 add_test(NAME yugo_build_cli_tests COMMAND yugo_build_cli_tests)
 set_tests_properties(yugo_build_cli_tests PROPERTIES TIMEOUT 600)
 
+add_executable(yugo_platform_tests platform.cpp)
+target_link_libraries(yugo_platform_tests PRIVATE yugo_driver yugo_lsp Catch2::Catch2WithMain yugo_options)
+target_compile_definitions(yugo_platform_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"
+    YUGO_TEST_PLATFORM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/platform")
+add_dependencies(yugo_platform_tests yugoc)
+add_test(NAME yugo_platform_tests COMMAND yugo_platform_tests)
+set_tests_properties(yugo_platform_tests PROPERTIES TIMEOUT 240)
+
 add_executable(yugo_windows_tests windows.cpp)
 target_link_libraries(yugo_windows_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_windows_tests PRIVATE CATCH_CONFIG_NO_COUNTER
@@ -291,7 +300,8 @@ if(TARGET yugo_windows_runtime AND YUGO_COFF_LINKER)
             YUGO_TEST_COFF="${YUGO_COFF_LINKER}" YUGO_TEST_CLANG="${YUGO_TARGET_CLANG}"
             YUGO_TEST_READOBJ="${YUGO_READOBJ}"
             YUGO_TEST_WINDOWS_RUNTIME="${win_root}/freestanding/yugo_runtime.lib"
-            YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows")
+            YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows"
+            YUGO_TEST_PLATFORM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/platform")
         if(TARGET yugo-bindgen)
             add_dependencies(yugo_windows_tests yugo-bindgen)
             target_compile_definitions(yugo_windows_tests PRIVATE YUGO_TEST_WINDOWS_FFI=1)

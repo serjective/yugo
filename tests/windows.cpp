@@ -67,6 +67,12 @@ void build_pair(const fs::path& root, bool release) {
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "files.yugo", "-o", "bursa.exe"});
     checked(root,
             {YUGO_TEST_COMPILER, target, profile, level, "children.yugo", "-o", "plovdiv.exe"});
+    for (bool hosted : {false, true}) {
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level,
+                       hosted ? "--link-libc=on" : "--link-libc=off",
+                       YUGO_TEST_PLATFORM_FIXTURE "/uskudar.yugo", "-o",
+                       hosted ? "uskudar-ucrt.exe" : "uskudar.exe"});
+    }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
                    "-o", "travnik.exe"});
@@ -139,8 +145,13 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
         CHECK(inspect(root, "ankara.exe").find("Name: edirne.dll") != std::string::npos);
         auto files = inspect(root, "bursa.exe");
         CHECK(files.find("ws2_32.dll") == files.npos);
+        CHECK(files.find("Symbol: SetLastError ") == files.npos);
+        CHECK(files.find("Symbol: GetTickCount64 ") == files.npos);
         for (bool hosted : {false, true}) {
             CAPTURE(hosted);
+            auto uskudar = inspect(root, hosted ? "uskudar-ucrt.exe" : "uskudar.exe", hosted);
+            CHECK(uskudar.find("Symbol: SetLastError ") != uskudar.npos);
+            CHECK(uskudar.find("Symbol: GetTickCount64 ") != uskudar.npos);
             auto sockets = inspect(root, hosted ? "travnik.exe" : "ohrid.exe", hosted);
             CHECK(sockets.find("Name: ws2_32.dll") != sockets.npos);
             for (auto api : {"WSAStartup", "WSACleanup", "WSASocketW", "closesocket", "ioctlsocket",
@@ -277,6 +288,12 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     for (bool release : {false, true}) {
         CAPTURE(release);
         build_pair(root, release);
+        for (auto name : {"uskudar.exe", "uskudar-ucrt.exe"}) {
+            CAPTURE(name);
+            auto uskudar = invoke(root, {executable, name}, wine);
+            INFO(uskudar.error << uskudar.out << uskudar.err);
+            REQUIRE(uskudar.exit_code == 67);
+        }
         auto path = "Z:" + (root / "edirne.dll").generic_string();
         auto varna = invoke(root, {executable, "varna.exe", "İzmir", path}, wine);
         INFO(varna.error << varna.out << varna.err);

@@ -1,0 +1,18 @@
+import darwin
+import raw
+
+func main() -> Int {
+    assert(raw.size_of<darwin.pid_t>() == 4 && raw.size_of<darwin.kern_return_t>() == 4)
+    assert(raw.size_of<darwin.mach_timebase_info_data_t>() == 8)
+    unsafe {
+        assert(raw.offset_of<darwin.mach_timebase_info_data_t>("denom") == 4)
+        let edirne: darwin.pid_t = darwin.getpid()
+        assert(edirne > 0 && darwin.getppid() > 0 && darwin.getpagesize() > 0)
+        let kotor = darwin.mach_absolute_time()
+        var ankara = raw.zero_value<darwin.mach_timebase_info_data_t>()
+        assert(darwin.mach_timebase_info(&ankara) == darwin.KERN_SUCCESS)
+        assert(ankara.numer > 0 && ankara.denom > 0)
+        assert(darwin.mach_absolute_time() >= kotor)
+    }
+    return 67
+}

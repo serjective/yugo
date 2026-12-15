@@ -111,6 +111,13 @@ jobs:
           cd build/artifacts
           cmake -E sha256sum "$YUGO_PACKAGE_NAME.tar.gz" > "$YUGO_PACKAGE_NAME.tar.gz.sha256"
 
+      - name: Test target-specific standard library modules
+        run: |
+          # Keep test dependencies out of the release archive assembled above.
+          cmake -S . -B build/release -DYUGO_BUILD_TESTS=ON
+          cmake --build build/release --target yugo_platform_tests --parallel 2
+          ctest --test-dir build/release -R '^yugo_platform_tests$' --output-on-failure --no-tests=error
+
       - name: Test Windows x64 cross-compilation and execution under Wine
         if: matrix.target == 'linux-x64'
         run: |
@@ -122,9 +129,7 @@ jobs:
             test -f "$runtime/yugo_runtime.lib"
             test -f "$runtime/yugo_runtime_instrumented.lib"
           done
-          # Keep test dependencies out of the release archive assembled above.
-          cmake -S . -B build/release -DYUGO_BUILD_TESTS=ON \
-            -DYUGO_WINE_EXECUTABLE=/usr/lib/wine/wine64
+          cmake -S . -B build/release -DYUGO_WINE_EXECUTABLE=/usr/lib/wine/wine64
           cmake --build build/release --target yugo_windows_tests --parallel 2
           ctest --test-dir build/release -R '^yugo_(windows|wine)_tests$' --output-on-failure
 

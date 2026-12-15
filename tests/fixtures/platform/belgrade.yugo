@@ -1,0 +1,20 @@
+import linux
+import raw
+
+func main() -> Int {
+    assert(raw.size_of<linux.pid_t>() == 4 && raw.size_of<linux.clockid_t>() == 4)
+    assert(raw.size_of<linux.timespec>() == 16 && raw.alignment_of<linux.timespec>() == 8)
+    unsafe {
+        assert(raw.offset_of<linux.timespec>("tv_nsec") == 8)
+        let izmir: linux.pid_t = linux.getpid()
+        assert(izmir > 0 && linux.gettid() == izmir)
+        var kotor = raw.zero_value<linux.timespec>()
+        assert(linux.clock_gettime(linux.CLOCK_MONOTONIC, &kotor) == 0)
+        assert(kotor.tv_sec >= 0 && kotor.tv_nsec >= 0 && kotor.tv_nsec < 1000000000)
+        assert(linux.clock_gettime(linux.CLOCK_REALTIME, &kotor) == 0)
+        assert(kotor.tv_sec > 0 && kotor.tv_nsec >= 0 && kotor.tv_nsec < 1000000000)
+        // An invalid clock returns -EINVAL directly, even on a libc-linked target.
+        assert(linux.clock_gettime(67, &kotor) == -22)
+    }
+    return 67
+}

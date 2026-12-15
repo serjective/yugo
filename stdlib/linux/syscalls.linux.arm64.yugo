@@ -1,0 +1,16 @@
+// Linux arm64 syscall numbers and register assignments.
+public unsafe func getpid() -> pid_t {
+    let value = asm("svc #0", number: in("x8") 172, result: lateout("x0") Int)
+    return i32(value)
+}
+
+public unsafe func gettid() -> pid_t {
+    let value = asm("svc #0", number: in("x8") 178, result: lateout("x0") Int)
+    return i32(value)
+}
+
+// Kernel convention: zero on success or a negative errno. No libc dependency.
+public unsafe func clock_gettime(_ clock: clockid_t, _ value: *mut timespec) -> Int {
+    return asm("svc #0", number: in("x8") 113, id: in("x0") Int(clock), buffer: in("x1") value,
+               result: lateout("x0") Int)
+}

@@ -1,0 +1,13 @@
+// LP64 Linux userspace ABI.
+public typealias pid_t = i32
+public typealias time_t = i64
+public typealias clockid_t = i32
+
+public const CLOCK_REALTIME: clockid_t = 0
+public const CLOCK_MONOTONIC: clockid_t = 1
+
+@repr("C")
+public struct timespec {
+    public var tv_sec: time_t
+    public var tv_nsec: Int
+}

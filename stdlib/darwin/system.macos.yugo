@@ -1,0 +1,17 @@
+// Native libSystem interfaces. The timebase converts ticks to nanoseconds by numer / denom.
+public typealias pid_t = i32
+public typealias kern_return_t = i32
+public const KERN_SUCCESS: kern_return_t = 0
+
+@repr("C")
+public struct mach_timebase_info_data_t {
+    public var numer: u32
+    public var denom: u32
+}
+public typealias mach_timebase_info_t = *mut mach_timebase_info_data_t
+
+@extern("C") public unsafe func getpid() -> pid_t
+@extern("C") public unsafe func getppid() -> pid_t
+@extern("C") public unsafe func getpagesize() -> i32
+@extern("C") public unsafe func mach_absolute_time() -> u64
+@extern("C") public unsafe func mach_timebase_info(_ info: mach_timebase_info_t) -> kern_return_t

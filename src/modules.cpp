@@ -99,10 +99,11 @@ void check_cycles(Compilation& c) {
 }
 std::span<const std::string_view> standard_module_names() {
     static constexpr std::string_view names[] = {
-        "core",   "raw",  "text", "unicode",    "io",     "system",   "sync",   "task",
-        "debug",  "test", "gpu",  "metal",      "math",   "simd",     "tile",   "arm64",
-        "x86_64", "net",  "time", "time_os",    "tzdb",   "encoding", "locale", "dylib",
-        "bare",   "bits", "mmio", "system.jit", "binary", "digest",   "regexp"};
+        "core",     "raw",    "text",   "unicode", "io",    "system",  "sync",
+        "task",     "debug",  "test",   "gpu",     "metal", "math",    "simd",
+        "tile",     "arm64",  "x86_64", "net",     "time",  "time_os", "tzdb",
+        "encoding", "locale", "dylib",  "bare",    "bits",  "mmio",    "system.jit",
+        "binary",   "digest", "regexp", "win32",   "linux", "darwin"};
     return names;
 }
 bool same_package(const Compilation& c, SourceModuleId first, SourceModuleId second) {
@@ -118,6 +119,20 @@ bool same_package(const Compilation& c, SourceModuleId first, SourceModuleId sec
 bool standard_module_name(std::string_view name) {
     auto names = standard_module_names();
     return std::find(names.begin(), names.end(), name) != names.end();
+}
+std::string_view standard_module_target_problem(std::string_view name, const TargetInfo& target) {
+    if (name == "win32" && target.os != OperatingSystem::Windows) {
+        return "requires x86_64-windows";
+    }
+    if (name == "darwin" && target.os != OperatingSystem::MacOS) {
+        return "requires a macOS target";
+    }
+    if (name == "linux" &&
+        (target.os != OperatingSystem::Linux || (target.architecture != Architecture::Arm64 &&
+                                                 target.architecture != Architecture::X86_64))) {
+        return "requires arm64-linux or x86_64-linux userspace";
+    }
+    return {};
 }
 bool test_source_name(std::string_view name) {
     auto slash = name.find_last_of('/');
@@ -263,6 +278,12 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
             c.source_modules.back().authority = restricted->second;
         }
         loaded.emplace(key, target);
+        if (auto problem = standard_module_target_problem(key, c.module.target); !problem.empty()) {
+            c.diagnostics.error("E0240", origin,
+                                "module '" + name + "' " + std::string(problem) +
+                                    " (current target is " + c.module.target.triple + ")");
+            return target;
+        }
         ModuleLoadResult result;
         if (name == "builtin") {
             result = builtin_module();

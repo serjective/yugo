@@ -13,6 +13,8 @@ EXPORTS
     FlushViewOfFile
     UnmapViewOfFile
     GetLastError
+    SetLastError
+    GetTickCount64
     GetCurrentProcess
     DuplicateHandle
     GetConsoleMode

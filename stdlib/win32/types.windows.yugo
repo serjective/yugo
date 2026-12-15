@@ -1,0 +1,54 @@
+// Win64 uses LLP64. In particular, LONG and BOOL are signed 32-bit integers.
+public typealias BOOL = i32
+public typealias BYTE = u8
+public typealias WORD = u16
+public typealias DWORD = u32
+public typealias UINT = u32
+public typealias LONG = i32
+public typealias ULONG = u32
+public typealias WCHAR = u16
+public typealias HRESULT = i32
+public typealias ULONG_PTR = UInt
+public typealias LONG_PTR = Int
+public typealias DWORD_PTR = ULONG_PTR
+public typealias SIZE_T = UInt
+public typealias HANDLE = *mut Void
+public typealias HMODULE = HANDLE
+
+public const FALSE: BOOL = 0
+public const TRUE: BOOL = 1
+
+@repr("C")
+public struct GUID {
+    public var Data1: DWORD
+    public var Data2: WORD
+    public var Data3: WORD
+    public var Data4: [BYTE; 8]
+}
+
+@repr("C")
+public struct FILETIME {
+    public var dwLowDateTime: DWORD
+    public var dwHighDateTime: DWORD
+}
+
+// Expose the full-width member of the native union.
+@repr("C")
+public struct LARGE_INTEGER {
+    public var QuadPart: i64
+}
+
+@repr("C")
+public struct SYSTEM_INFO {
+    public var wProcessorArchitecture: WORD
+    public var wReserved: WORD
+    public var dwPageSize: DWORD
+    public var lpMinimumApplicationAddress: *mut Void
+    public var lpMaximumApplicationAddress: *mut Void
+    public var dwActiveProcessorMask: DWORD_PTR
+    public var dwNumberOfProcessors: DWORD
+    public var dwProcessorType: DWORD
+    public var dwAllocationGranularity: DWORD
+    public var wProcessorLevel: WORD
+    public var wProcessorRevision: WORD
+}

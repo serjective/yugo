@@ -52,6 +52,7 @@
 <li><a href="#mmio">mmio — device register access</a></li>
 <li><a href="#dylib">dylib — native shared libraries</a></li>
 <li><a href="#system-jit">system.jit — executable code ownership</a></li>
+<li><a href="#platform-modules">win32, linux and darwin — native OS calls</a></li>
 <li><a href="#arm64">arm64 — CPU features and instructions</a></li>
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
 </ul>
@@ -97,6 +98,7 @@
 <li><a href="#mmio">mmio — device register access</a></li>
 <li><a href="#dylib">dylib — native shared libraries</a></li>
 <li><a href="#system-jit">system.jit — executable code ownership</a></li>
+<li><a href="#platform-modules">win32, linux and darwin — native OS calls</a></li>
 <li><a href="#arm64">arm64 — CPU features and instructions</a></li>
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
 </ul>
@@ -255,6 +257,11 @@
 <td><a href="#system-jit"><code>system.jit</code></a></td>
 <td>Native executable-code allocation</td>
 <td><code>CodeArena</code>, <code>Code</code></td>
+</tr>
+<tr>
+<td><a href="#platform-modules"><code>win32</code>, <code>linux</code>, <code>darwin</code></a></td>
+<td>Native OS bindings selected by the compilation target</td>
+<td><code>GetSystemInfo</code>, <code>clock_gettime</code>, <code>mach_absolute_time</code></td>
 </tr>
 <tr>
 <td><a href="#arm64"><code>arm64</code></a></td>
@@ -6728,6 +6735,15 @@
 <pre tabindex="0" class="signature"><code><span class="kw">public</span> <span class="kw">func</span> <span class="fn">synchronize</span>()</code></pre></div>
 </details>
 </div>
+</section>
+<section id="platform-modules" class="level2">
+<h2>win32, linux and darwin — native OS calls<a class="anchor" href="#platform-modules" aria-label="Link to section">#</a></h2>
+<p>Use <code>system</code> and <code>io</code> for portable code. For native APIs, place the import and calls together in an OS-specific source file. Every native call requires an unsafe context.</p>
+<ul>
+<li><code>*.windows.yugo</code> on Windows x64 can import <code>win32</code> for Kernel32 process, time, system information, heap and virtual memory calls. Both CRT modes use the same Win64 layouts.</li>
+<li><code>*.linux.yugo</code> on Arm64 and x86-64 Linux userspace can import <code>linux</code> for <code>getpid</code>, <code>gettid</code> and <code>clock_gettime</code>. Clock failures return a negative kernel error number.</li>
+<li><code>*.macos.yugo</code> on macOS can import <code>darwin</code> for process IDs, page size and the Mach clock through libSystem.</li>
+</ul>
 </section>
 <section id="arm64" class="level2">
 <h2>arm64 — CPU features and instructions<a class="anchor" href="#arm64" aria-label="Link to section">#</a></h2>
