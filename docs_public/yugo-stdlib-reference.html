@@ -3,242 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#abc3f7">
 <meta name="description" content="Yugo standard library reference: module guides, examples, ownership contracts and public API signatures.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#c2d7e3">
 <title>Yugo Standard Library Reference</title>
-<style>
-:root {
-    color-scheme: light;
-    font-family: system-ui, "Times New Roman", serif;
-    color: #202c43;
-    background: #abc3f7;
-    --sidebar-width: 250px;
-    --background-pattern: url("data:image/png;base64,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");
-}
-
-* { box-sizing: border-box; }
-html { scroll-padding-top: 24px; }
-body {
-    margin: 0;
-    min-height: 100vh;
-    min-height: 100svh;
-    font-size: 16px;
-    line-height: 1.6;
-    background: #abc3f7 var(--background-pattern) repeat;
-    background-size: 54px 20px;
-    overflow-wrap: break-word;
-}
-
-a { color: #244fa3; text-underline-offset: .15em; }
-a:visited { color: #715080; }
-a:hover { color: #17356e; }
-a:focus-visible, summary:focus-visible, pre:focus-visible, .table-wrap:focus-visible {
-    outline: 2px solid #244fa3;
-    outline-offset: 3px;
-}
-.skip {
-    position: fixed;
-    top: -6rem;
-    left: 1rem;
-    z-index: 10;
-    padding: 8px 12px;
-    border: 1px solid #a4b7d8;
-    background: #fcfdff;
-}
-.skip:focus { top: 1rem; }
-
-.sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: var(--sidebar-width);
-    padding: 24px 16px 32px;
-    overflow-y: auto;
-    scrollbar-color: #7b99ce #dfe8fc;
-    font-size: 14px;
-}
-.sidebar .brand {
-    display: block;
-    margin: 0 8px 20px;
-    text-decoration: none;
-}
-.sidebar .brand img {
-    display: block;
-    width: 100%;
-    height: auto;
-}
-.edition { margin: 4px 8px 20px; font-size: 12px; color: #344f79; }
-.sidebar nav { margin: 0; padding: 0; border: 0; background: transparent; }
-.sidebar .toc-heading { margin: 24px 8px 8px; font-size: 19px; border: 0; padding: 0; }
-.sidebar ul, .mobile-toc ul { list-style: none; margin: 0; padding: 0; background: #dfe8fc; }
-.sidebar ul ul, .mobile-toc ul ul {
-    margin: 0 0 5px 12px;
-    padding-left: 5px;
-    border-left: 1px solid #b9cbee;
-    font-size: .94em;
-}
-.sidebar li, .mobile-toc li { margin: 0; }
-.sidebar li a, .mobile-toc li a {
-    display: block;
-    padding: 5px 8px;
-    line-height: 1.4;
-    text-decoration: none;
-}
-.sidebar a:hover, .mobile-toc a:hover { background: #edf2ff; text-decoration: underline; }
-.sidebar a[aria-current="page"] { font-weight: 650; background: #edf2ff; }
-
-main {
-    min-width: 0;
-    min-height: 100vh;
-    min-height: 100svh;
-    margin-left: var(--sidebar-width);
-    padding: 20px 32px 32px;
-    background: #fcfdff;
-}
-header, footer { text-align: center; }
-header {
-    margin: 0 auto 28px;
-    padding: 0 0 24px;
-    border-bottom: 1px solid #a4b7d8;
-    box-shadow: 0 1px 0 #e8eef9;
-}
-h1 { margin: 12px 0; font-size: 32px; line-height: 1.2; }
-h1, h2, h3 { color: #294775; }
-.subtitle { margin: 10px 0 0; font-size: 14px; color: #566579; }
-.documentation-notice { max-width: 860px; margin: 16px auto; padding: 12px 16px; border: 1px solid #c5d3ee; background: #edf2ff; font-size: 15px; text-align: left; }
-article { max-width: 860px; margin: 0 auto; }
-h2 { margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 1px solid #c5d3ee; font-size: 24px; line-height: 1.35; }
-h3 { margin: 28px 0 12px; font-size: 19px; line-height: 1.4; }
-section, h2, h3 { scroll-margin-top: 24px; }
-article > section:first-child > h2 { margin-top: 0; }
-section:target > h2, section:target > h3 { background: #edf2ff; }
-.anchor { margin-left: .5em; font-size: .8em; font-weight: 400; text-decoration: none; color: #607aa2; }
-p { margin: .85em 0; }
-article ul, article ol { margin: .6em 0 1.1em; padding-left: 1.4em; }
-article li { margin: .35em 0; }
-.note { margin: 14px 0; padding: 10px 14px; border-left: 3px solid #7b99ce; background: #f2f6ff; font-size: 15px; }
-strong { font-weight: 650; }
-
-code, pre { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
-code {
-    font-size: .9em;
-    background: #edf2ff;
-    padding: .12em .3em;
-    border-radius: 3px;
-    color: #202c43;
-    overflow-wrap: anywhere;
-}
-pre {
-    max-width: 100%;
-    margin: 16px 0 22px;
-    overflow-x: auto;
-    padding: 16px;
-    background: #edf2ff;
-    border: 1px solid #c5d3ee;
-    border-radius: 4px;
-    font-size: 14px;
-    line-height: 1.5;
-    tab-size: 4;
-    white-space: pre;
-    overflow-wrap: normal;
-}
-pre > code { padding: 0; border-radius: 0; font-size: 1em; overflow-wrap: normal; }
-.kw { color: #713b91; font-weight: 600; }
-.str { color: #28632c; }
-.num { color: #99400e; }
-.com { color: #566579; font-style: italic; }
-
-.table-wrap { max-width: 100%; overflow-x: auto; margin: 18px 0 24px; }
-table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.5; }
-th, td { padding: 9px 12px; border: 1px solid #c5d3ee; text-align: left; vertical-align: top; }
-th { color: #294775; background: #dfe8fc; font-weight: 650; }
-tbody tr:nth-child(even) { background: #f2f6ff; }
-th code, td code { padding: 0; background: transparent; }
-.mobile-toc { display: none; }
-footer { margin: 36px 0 4px; padding-top: 16px; border-top: 1px solid #a4b7d8; font-size: 14px; }
-footer p { margin: 8px 0; }
-
-@media (max-width: 1050px) {
-    :root { --sidebar-width: 220px; }
-    .sidebar { padding: 20px 12px; }
-    main { padding: 20px 24px 32px; }
-}
-@media (max-width: 800px) {
-    .sidebar { display: none; }
-    main { margin: 0; padding: 20px; }
-    .mobile-toc {
-        display: block;
-        margin: 0 -20px 28px;
-        padding: 16px 12px;
-        background: #abc3f7 var(--background-pattern) repeat;
-        background-size: 54px 20px;
-        font-size: 15px;
-    }
-    .mobile-toc summary { padding: 10px 12px; border: 1px solid #c5d3ee; background: #edf2ff; color: #294775; font-weight: 600; cursor: pointer; }
-    .mobile-toc nav { padding: 8px; margin: 0; background: #dfe8fc; }
-    .mobile-toc li a { padding: 8px; }
-}
-@media (max-width: 600px) {
-    h1 { font-size: 28px; }
-    h2 { font-size: 22px; }
-    .subtitle { font-size: 12px; }
-    pre { padding: 12px; font-size: 12px; }
-    table { font-size: 13px; }
-    th, td { padding: 7px 8px; }
-}
-@media (max-width: 360px) {
-    main { padding: 12px 16px 24px; }
-    h1 { font-size: 26px; }
-    .mobile-toc { margin-right: -16px; margin-left: -16px; }
-}
-@media print {
-    :root, body, main { background: white; color: black; }
-    .sidebar, .mobile-toc, .skip, .anchor { display: none; }
-    main { margin: 0; padding: 0; font-size: 10pt; }
-    article { max-width: none; }
-    header { padding-bottom: 12px; box-shadow: none; }
-    h1 { font-size: 22pt; }
-    h2 { font-size: 17pt; break-after: avoid; }
-    h3 { font-size: 13pt; break-after: avoid; }
-    pre { font-size: 9pt; white-space: pre-wrap; overflow: visible; break-inside: avoid; }
-    .table-wrap { overflow: visible; }
-    table { font-size: 9pt; }
-    tr { break-inside: avoid; }
-    a, a:visited { color: black; text-decoration: none; }
-}
-
-.api { margin: 12px 0; border: 1px solid #c5d3ee; border-radius: 4px; }
-.api summary { padding: 10px 14px; background: #edf2ff; color: #294775; cursor: pointer; font-weight: 600; }
-.api summary span { font-weight: 400; }
-.api-entry { margin: 18px 14px; scroll-margin-top: 24px; }
-.api-entry:target { outline: 2px solid #7b99ce; outline-offset: 5px; }
-.source { margin: 8px 14px; color: #566579; font-size: 12px; }
-.api-entry .source { margin: 0 0 6px; }
-.signature { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.signature code { white-space: inherit; overflow-wrap: inherit; }
-.type { color: #086477; }
-.fn { color: #244fa3; }
-.attr { color: #874272; }
-.constant { color: #99400e; }
-.home-links { margin: 0 8px 16px !important; }
-@media print {
-    .api > * { display: block !important; }
-    .api { border: 0; }
-    .signature { break-inside: auto; font-size: 8pt; }
-    .api-entry { margin: 12px 0; }
-}
-</style>
+<link rel="stylesheet" href="yugo.css">
 </head>
-<body>
+<body id="top">
 <a class="skip" href="#main">Skip to reference</a>
 <aside class="sidebar">
-<a class="brand" href="#top"><img src="../assets/yugolang.png" alt="Yugo" width="720" height="165"></a>
+<div class="desktop-menu">
+<a class="brand" href="#top">
+    <img src="assets/yugolang2.png" alt="Yugolang" width="806" height="233">
+</a>
 <nav class="home-links" aria-label="Reference pages"><ul>
 <li><a href="yugo-reference.html">Language Reference</a></li>
 <li><a href="#top" aria-current="page">Standard Library</a></li>
 <li><a href="yugo-build-system.html">Build System</a></li>
 </ul></nav>
-<nav aria-label="Table of contents"><h2 class="toc-heading">Contents</h2>
+<nav aria-label="Table of contents">
+<h2 class="toc-heading">Table of contents</h2>
 <ul>
 <li><a href="#module-index">Module index</a></li>
 <li><a href="#conventions">Conventions</a></li>
@@ -272,14 +56,18 @@ footer p { margin: 8px 0; }
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
 </ul>
 </nav>
-</aside>
-<main id="main">
-<header id="top">
-<h1>Yugo Standard Library Reference</h1>
-<p class="documentation-notice">This documentation was AI-generated and human-reviewed. I will release human-written documentation as time allows.</p>
-<nav aria-label="Documentation pages"><p><a href="yugo-reference.html">Language Reference</a> · <a href="#top" aria-current="page">Standard Library</a> · <a href="yugo-build-system.html">Build System</a></p></nav>
-</header>
-<details class="mobile-toc"><summary>Table of contents</summary><nav aria-label="Mobile table of contents">
+</div>
+<details class="mobile-toc">
+<summary aria-label="Yugo documentation menu">
+    <img src="assets/yugolang2.png" alt="Yugolang" width="806" height="233">
+</summary>
+<nav class="home-links" aria-label="Reference pages"><ul>
+<li><a href="yugo-reference.html">Language Reference</a></li>
+<li><a href="#top" aria-current="page">Standard Library</a></li>
+<li><a href="yugo-build-system.html">Build System</a></li>
+</ul></nav>
+<nav aria-label="Mobile table of contents">
+<h2 class="toc-heading">Table of contents</h2>
 <ul>
 <li><a href="#module-index">Module index</a></li>
 <li><a href="#conventions">Conventions</a></li>
@@ -312,7 +100,15 @@ footer p { margin: 8px 0; }
 <li><a href="#arm64">arm64 — CPU features and instructions</a></li>
 <li><a href="#x86-64">x86_64 — CPU features and instructions</a></li>
 </ul>
-</nav></details>
+</nav>
+</details>
+</aside>
+<main id="main">
+<header>
+<h1>Yugo Standard Library Reference</h1>
+<p class="documentation-notice">This documentation was AI-generated and human-reviewed. I will release human-written documentation as time allows.</p>
+<nav aria-label="Documentation pages"><p><a href="yugo-reference.html">Language Reference</a> · <a href="#top" aria-current="page">Standard Library</a> · <a href="yugo-build-system.html">Build System</a></p></nav>
+</header>
 <article aria-label="Standard library reference">
 <section id="module-index" class="level2">
 <h2>Module index<a class="anchor" href="#module-index" aria-label="Link to section">#</a></h2>
