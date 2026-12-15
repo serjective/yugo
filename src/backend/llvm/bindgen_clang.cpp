@@ -793,7 +793,14 @@ Module import_clang(const Request& request) {
                                        "-Werror=unknown-attributes",
                                        "-Werror=ignored-attributes"};
     if (!request.target.empty()) {
-        arguments.push_back("--target=" + request.target);
+        if (request.target == "x86_64-windows" || request.target == "amd64-windows" ||
+            request.target == "x86_64-pc-windows-msvc" ||
+            request.target == "amd64-pc-windows-msvc") {
+            arguments.push_back("--target=x86_64-pc-windows-msvc");
+            arguments.push_back("-ffreestanding");
+        } else {
+            arguments.push_back("--target=" + request.target);
+        }
     }
     arguments.insert(arguments.end(), request.arguments.begin(), request.arguments.end());
     Diagnostics diagnostics(result);

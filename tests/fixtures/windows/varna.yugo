@@ -1,0 +1,69 @@
+import core
+import dylib
+import raw
+import sync
+import io
+import system
+import target
+import text
+
+@extern("C") unsafe func GetCurrentProcessId() -> u32
+
+func belgrade(_ skopje: sync.Shared<Int>) -> Int {
+    let sarajevo = sync.lock(skopje.pointee)
+    return sarajevo.with({ [] consuming (nis: inout Int) -> Int in
+        nis += 1
+        return nis
+    })
+}
+func varna() -> Result<(), system.Error> uses system.Clock, system.Entropy, system.Environment {
+    let edirne = core.allocator()
+    let izmir = system.Environment.arguments(allocator: edirne)?
+    assert(izmir.count() == 3)
+    assert(izmir[1].count() == 6)
+    assert(izmir[1][0] == u8(196) && izmir[1][1] == u8(176))
+    for _ in 0..<2 {
+        unsafe {
+            guard case .ok(let plovdiv) = dylib.open(izmir[2].span(), allocator: edirne)
+                else { assert(false); return .ok(()) }
+            guard case .ok(let kotor) = plovdiv.symbol(core.string_bytes("skopje"))
+                else { assert(false); return .ok(()) }
+            let bursa = kotor.address()
+            let drina = raw.read_copy<unsafe (Int) -> Int>(
+                raw.cast_const<*mut Void, unsafe (Int) -> Int>(&bursa))
+            assert(drina(66) == 67)
+        }
+    }
+    let sofia = system.Environment.variables(allocator: edirne)?
+    assert(sofia.count() > 0)
+    let novi = system.Clock.monotonic()?
+    assert(novi.seconds >= 0)
+    // A number of committed pages. A single large stack decrement skips the guard page.
+    var sarajevo = [u8(0); 32768]
+    system.Entropy.fill(core.write_span(&sarajevo))?
+    return .ok(())
+}
+func nis() -> Result<(), io.Error> uses system.Files {
+    let tirana = text.literal("İzmir.txt")
+    let bursa = core.system_allocator()
+    io.write_file(tirana, core.string_bytes("Balkan"), mode: .truncate, allocator: bursa)?
+    let drina = io.read_file(tirana, max_bytes: 1024, allocator: bursa)?
+    assert(drina.count() == 6)
+    assert(drina[0] == u8(66))
+    return .ok(())
+}
+func main() -> Int {
+    assert(target.is_windows && !target.is_linux && !target.is_macos)
+    switch varna() { case .ok(_): {} case .err(let kotor): print(kotor); return 1 }
+    switch nis() { case .ok(_): {} case .err(let kotor): print(kotor); return 2 }
+    print("Vardar")
+    unsafe { assert(GetCurrentProcessId() != 0) }
+    let ohrid = sync.shared(66)
+    let kotor = sync.downgrade(ohrid)
+    let budva = core.join(core.spawn(belgrade, ohrid))
+    drop(ohrid)
+    switch sync.upgrade(kotor) {
+        case .some(_): return 3
+        case .none: return budva
+    }
+}

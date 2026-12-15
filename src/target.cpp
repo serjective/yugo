@@ -14,7 +14,9 @@ struct EnvironmentSpelling {
     OperatingSystem os;
     Environment environment;
 };
-constexpr std::array<EnvironmentSpelling, 12> environment_spellings{{
+constexpr std::array<EnvironmentSpelling, 14> environment_spellings{{
+    {"windows", OperatingSystem::Windows, Environment::Process},
+    {"pc-windows-msvc", OperatingSystem::Windows, Environment::Process},
     {"apple-macosx", OperatingSystem::MacOS, Environment::Process},
     {"apple-darwin", OperatingSystem::MacOS, Environment::Process},
     {"macos", OperatingSystem::MacOS, Environment::Process},
@@ -40,6 +42,9 @@ std::string canonical_triple(Architecture architecture, OperatingSystem os,
         return std::string(architecture == Architecture::Arm64 ? info.name : info.triple_prefix) +
                "-apple-macosx";
     }
+    if (os == OperatingSystem::Windows) {
+        return "x86_64-pc-windows-msvc";
+    }
     return std::string(info.triple_prefix) + "-unknown-linux-gnu";
 }
 const EnvironmentSpelling* environment_spelled(std::string_view rest) {
@@ -56,6 +61,8 @@ std::string_view os_name(OperatingSystem os) {
         return "macos";
     case OperatingSystem::Linux:
         return "linux";
+    case OperatingSystem::Windows:
+        return "windows";
     case OperatingSystem::None:
         return "none";
     }
@@ -355,6 +362,7 @@ std::string resolve_target(TargetInfo& target) {
             ? nullptr
             : environment_spelled(std::string_view(target.triple).substr(separator + 1));
     if (!architecture || !spelling ||
+        (spelling->os == OperatingSystem::Windows && *architecture != Architecture::X86_64) ||
         (*architecture == Architecture::RiscV64 && spelling->os == OperatingSystem::MacOS)) {
         std::string environments;
         for (size_t i = 1; i < environment_table().size(); ++i) {
@@ -363,7 +371,8 @@ std::string resolve_target(TargetInfo& target) {
                             " (" + std::string(row.name) + ")";
         }
         return "unsupported target '" + target.triple +
-               "'; use arm64-macos, arm64-linux, x86_64-macos, x86_64-linux or riscv64-linux, "
+               "'; use arm64-macos, arm64-linux, x86_64-macos, x86_64-linux, x86_64-windows or "
+               "riscv64-linux, "
                "or an architecture with " +
                environments;
     }
@@ -378,6 +387,9 @@ std::string resolve_target(TargetInfo& target) {
     }
     target.architecture = *architecture;
     target.link_libc = target.uses_libc();
+    if (target.os == OperatingSystem::Windows && target.uses_libc()) {
+        return "Windows uses the Win32 runtime directly; use --link-libc=off";
+    }
     if (target.os == OperatingSystem::MacOS && !target.uses_libc()) {
         return "macOS requires libc/libSystem; use --link-libc=on";
     }
@@ -458,9 +470,9 @@ bool source_matches_target(std::string_view name, const TargetInfo& target) {
             if (*architecture != target.architecture) {
                 return false;
             }
-        } else if (tag == "linux" || tag == "macos" || tag == "none") {
+        } else if (tag == "linux" || tag == "macos" || tag == "windows" || tag == "none") {
             return tag == os_name(target.os);
-        } else if (tag == "windows" || tag == "freebsd") {
+        } else if (tag == "freebsd") {
             // Known selectors remain excluded even before their support exists.
             return false;
         } else {
@@ -480,14 +492,14 @@ CAbi target_c_abi(const TargetInfo& target) {
     case Architecture::Arm64:
         return target.os == OperatingSystem::MacOS ? CAbi::DarwinAapcs64 : CAbi::Aapcs64;
     case Architecture::X86_64:
-        return CAbi::SysV64;
+        return target.os == OperatingSystem::Windows ? CAbi::Win64 : CAbi::SysV64;
     case Architecture::RiscV64:
         return CAbi::RiscVLp64d;
     }
     return CAbi::Aapcs64;
 }
 uint32_t target_page_size(const TargetInfo& target) {
-    // Apple silicon uses 16 KiB pages; the Linux kernels and Intel Macs Yugo targets use 4 KiB.
+    // Apple silicon uses 16 KiB pages. Other supported targets use 4 KiB.
     return target.os == OperatingSystem::MacOS && target.architecture == Architecture::Arm64 ? 16384
                                                                                              : 4096;
 }

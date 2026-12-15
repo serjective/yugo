@@ -1,0 +1,9 @@
+import build
+func plan(_ b: inout build.Builder) {
+    let sofia = b.add(build.yugo_object("sofia", "src/main.yugo"))
+    let edirne = b.add(build.shared_library("edirne").link_file(sofia))
+    let ankara = b.add(build.native_program("ankara").source("ankara.c").link(edirne))
+    b.install(edirne, to: "bin/edirne.dll")
+    b.install(edirne.output(1), to: "lib/edirne.lib")
+    b.install(ankara, to: "bin/ankara.exe")
+}

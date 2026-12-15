@@ -754,6 +754,17 @@ public struct Builder {
         return target
     }
     func default_outputs(_ p: borrowing Properties, _ kind: borrowing text.String, _ name: borrowing text.String) -> Properties {
+        let triple = if has(p, "target") { unquoted(scalar(p, "target")) } else { self.target_triple() }
+        if same(triple, "x86_64-pc-windows-msvc") || same(triple, "x86_64-windows") ||
+           same(triple, "amd64-windows") || same(triple, "amd64-pc-windows-msvc") {
+            if same(kind, "yugo-executable") || same(kind, "native-executable") { return with_text_item(p, "outputs", concat(name, string(".exe"))) }
+            if same(kind, "yugo-object") || same(kind, "native-object") { return with_text_item(p, "outputs", concat(name, string(".obj"))) }
+            if same(kind, "native-library") || same(kind, "archive") { return with_text_item(p, "outputs", concat(name, string(".lib"))) }
+            if same(kind, "shared-library") {
+                return with_text_item(with_text_item(p, "outputs", concat(name, string(".dll"))),
+                                      "outputs", concat(name, string(".lib")))
+            }
+        }
         if same(kind, "yugo-executable") || same(kind, "native-executable") { return with_text_item(p, "outputs", name) }
         if same(kind, "yugo-object") || same(kind, "native-object") { return with_text_item(p, "outputs", concat(name, string(".o"))) }
         if same(kind, "metallib") { return with_text_item(p, "outputs", concat(name, string(".metallib"))) }

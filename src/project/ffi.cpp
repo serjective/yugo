@@ -111,6 +111,8 @@ std::string default_clang() {
 std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& options,
                                         Sources& sources, Diagnostics& diagnostics) {
     FfiArtifacts result;
+    const bool windows = options.target.os == OperatingSystem::Windows;
+    const auto platform_flag = windows ? "-ffreestanding" : "-fPIC";
     if (graph.packages.empty()) {
         return result;
     }
@@ -155,7 +157,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                 generator,   "--json",           "--directory", package.root.string(),
                 "--out-dir", directory.string(), "--target",    options.target.triple,
                 "--std",     unit.standard,      "--clang",     clang};
-            command.insert(command.end(), {"--c-arg", "-fPIC", "--c-arg",
+            command.insert(command.end(), {"--c-arg", platform_flag, "--c-arg",
                                            "-O" + std::to_string(options.optimization), "--c-arg",
                                            "-I" + package.root.string()});
             for (const auto& header : unit.headers) {
@@ -231,7 +233,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     "--clang",       clang,
                     "--scan-source", path.string(),
                     "--allow",       "__yugo_dependency_scan_no_exports",
-                    "--c-arg",       "-fPIC",
+                    "--c-arg",       platform_flag,
                     "--c-arg",       "-O" + std::to_string(options.optimization),
                     "--c-arg",       "-I" + package.root.string()};
                 for (const auto& argument : unit.arguments) {
@@ -268,7 +270,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     identity += "\n" + argument;
                 }
                 auto configuration = sha256_hex(identity);
-                auto object = directory / (configuration + ".o");
+                auto object = directory / (configuration + (windows ? ".obj" : ".o"));
                 auto metadata_path = directory / (configuration + ".json");
                 auto metadata = read_json(metadata_path);
                 if (!metadata || !current_object(object, *metadata, configuration)) {
@@ -281,8 +283,11 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                                                      "c",
                                                      "-std=" + unit.standard,
                                                      "-O" + std::to_string(options.optimization),
-                                                     "-fPIC",
+                                                     platform_flag,
                                                      "-I" + package.root.string()};
+                    if (windows) {
+                        compile.push_back("-fno-stack-protector");
+                    }
                     compile.insert(compile.end(), unit.arguments.begin(), unit.arguments.end());
                     compile.insert(compile.end(), {"-c", path.string(), "-o", output.string()});
                     process.directory = package.root;
@@ -318,7 +323,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                 result.objects.push_back((package.root / link).string());
             }
             for (const auto& library : unit.libraries) {
-                result.objects.push_back("-l" + library);
+                result.objects.push_back(windows ? library + ".lib" : "-l" + library);
             }
         }
     }

@@ -161,7 +161,7 @@ TEST_CASE("embedding loaders and constants use the selected target", "[target][m
 TEST_CASE("unsupported targets empty selections and reserved target modules diagnose",
           "[target][diagnostics]") {
     CompileOptions ankara;
-    for (auto edirne : {"sparc64-linux", "riscv64-macos", "x86_64-windows", "arm64"}) {
+    for (auto edirne : {"sparc64-linux", "riscv64-macos", "arm64-windows", "arm64"}) {
         ankara.target = {};
         ankara.target.triple = edirne;
         auto skopje = compile({{"nis.yugo", "func main() {}"}}, ankara);

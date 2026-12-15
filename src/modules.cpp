@@ -272,6 +272,8 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
             text += boolean(c.module.target.os == OperatingSystem::Linux);
             text += "\npublic const is_macos = ";
             text += boolean(c.module.target.os == OperatingSystem::MacOS);
+            text += "\npublic const is_windows = ";
+            text += boolean(c.module.target.os == OperatingSystem::Windows);
             const auto& target = c.module.target;
             text += "\npublic const is_arm64 = ";
             text += boolean(target.architecture == Architecture::Arm64);

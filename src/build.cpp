@@ -1,3 +1,4 @@
+#include "build/windows_link.h"
 #include "build_progress.h"
 #include "codegen_identity.h"
 #include "device_toolchain.h"
@@ -28,6 +29,16 @@ template <class Action> auto timed(Compilation& c, std::string name, Action acti
                                               .count()});
     return result;
 }
+}
+// Binary distributions can move away from the original LLVM installation.
+std::string default_coff_linker() {
+#ifdef YUGO_DEFAULT_COFF_LINKER
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(YUGO_DEFAULT_COFF_LINKER, ec)) {
+        return YUGO_DEFAULT_COFF_LINKER;
+    }
+#endif
+    return "lld-link";
 }
 bool uses_gpu(const mir::Module& module) {
     for (const auto& function : module.functions) {
@@ -138,6 +149,19 @@ std::filesystem::path default_runtime(const TargetInfo& target, const std::strin
         return !ec && std::filesystem::is_regular_file(path) ? path : std::filesystem::path{};
     };
     bool instrumented = target.runtime == RuntimeFlavor::Instrumented;
+    if (target.os == OperatingSystem::Windows) {
+        std::string archive = instrumented ? "yugo_runtime_instrumented.lib" : "yugo_runtime.lib";
+        if (auto path =
+                installed(YUGO_INSTALL_LIBDIR "/yugo/x86_64-windows/freestanding/" + archive);
+            !path.empty()) {
+            return path;
+        }
+#ifdef YUGO_BUILD_WINDOWS_RUNTIME
+        return std::filesystem::path(YUGO_BUILD_WINDOWS_RUNTIME) / archive;
+#else
+        return {};
+#endif
+    }
     std::string archive = instrumented ? "libyugo_runtime_instrumented.a" : "libyugo_runtime.a";
     if (target.os == OperatingSystem::Linux && !target.uses_libc()) {
         auto architecture = std::string(architecture_info(target.architecture).name);
@@ -300,6 +324,19 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
 #ifdef YUGO_HAS_LLVM
     auto backend = options.backend;
     backend.kind = OutputKind::Object;
+    if (options.emit_dll) {
+        auto exported = [](const auto& item) { return item.exported; };
+        if (c.module.target.os != OperatingSystem::Windows || c.module.main ||
+            options.output.extension() != ".dll" ||
+            (!std::ranges::any_of(c.module.functions, exported) &&
+             !std::ranges::any_of(c.module.globals, exported))) {
+            c.diagnostics.error("E0300", {},
+                                "a Windows DLL needs a .dll output, at least one "
+                                "@export and no main function");
+            return result;
+        }
+        backend.entry_wrapper = false;
+    }
     std::vector<std::string> gpu_link;
     if (links_gpu_runtime(c)) {
         if (c.module.target.os != OperatingSystem::MacOS) {
@@ -433,8 +470,12 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         runtime =
             options.runtime.empty() ? default_runtime(target, options.compiler) : options.runtime;
         if (!std::filesystem::is_regular_file(runtime)) {
-            c.diagnostics.error("E0301", {},
-                                "runtime archive was not found; supply --runtime PATH");
+            c.diagnostics.error(
+                "E0301", {},
+                target.os == OperatingSystem::Windows
+                    ? "Windows runtime archive was not found; build yugo_windows_runtime with "
+                      "llvm-dlltool available or supply --runtime PATH"
+                    : "runtime archive was not found; supply --runtime PATH");
             return result;
         }
     }
@@ -451,7 +492,14 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         }
         library_objects.push_back(path.string());
     }
-    if (!target.has_runtime()) {
+    auto import_library = binary;
+    import_library.replace_extension(".lib");
+    if (target.os == OperatingSystem::Windows) {
+        command =
+            build::windows_link(options.linker.empty() ? default_coff_linker() : options.linker,
+                                binary.string(), options.emit_dll ? import_library.string() : "");
+        command.push_back(object.string());
+    } else if (!target.has_runtime()) {
         command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,
                    "-m",
                    std::string(architecture_info(target.architecture).elf_emulation),
@@ -502,7 +550,9 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     if (target.has_runtime() && target.uses_libc() && target.os == OperatingSystem::Linux) {
         command.push_back("-ldl");
     }
-    command.insert(command.end(), {"-o", binary.string()});
+    if (target.os != OperatingSystem::Windows) {
+        command.insert(command.end(), {"-o", binary.string()});
+    }
     if (progress) {
         progress->phase("Linking", project_name);
     }
@@ -511,6 +561,14 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         std::vector<std::string> notes;
         if (!linked.error.empty()) {
             notes.push_back(linked.error);
+        }
+        if (target.os == OperatingSystem::Windows) {
+            if (linked.err.find("undefined symbol: _yugo_sys_") != std::string::npos) {
+                notes.emplace_back(
+                    "This system operation may be unavailable in the Windows runtime.");
+            }
+            notes.emplace_back("Windows links use lld-link and AMD64 COFF objects or import "
+                               "libraries. Use --linker PATH to select lld-link.");
         }
         std::string_view report = linked.err;
         while (!report.empty() && notes.size() < 12) {
@@ -549,7 +607,17 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     std::error_code ec;
     std::filesystem::copy_file(binary, options.output,
                                std::filesystem::copy_options::overwrite_existing, ec);
-    if (!ec) {
+    if (!ec && options.emit_dll) {
+        auto destination = options.output;
+        destination.replace_extension(".lib");
+        std::filesystem::copy_file(import_library, destination,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            c.diagnostics.error("E0002", {}, "cannot write import library: " + ec.message());
+            return result;
+        }
+    }
+    if (!ec && target.os != OperatingSystem::Windows) {
         std::filesystem::permissions(options.output,
                                      std::filesystem::perms::owner_exec |
                                          std::filesystem::perms::group_exec |

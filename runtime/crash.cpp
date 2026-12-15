@@ -20,6 +20,10 @@ uint64_t code_address(uint64_t address) {
 #endif
 }
 unsigned walk(uint64_t fp, uint64_t* frames, unsigned limit) {
+#if defined(_WIN32)
+    // RBP may point into a Win64 stack frame, not at a frame record.
+    fp = 0;
+#endif
     unsigned count = 0;
     while (count < limit && fp && (fp & 15) == 0) {
         auto record = reinterpret_cast<const uint64_t*>(fp);

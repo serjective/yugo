@@ -34,6 +34,9 @@ bool Collector::placement_attribute(NodeId attribute, cfg::Placement& placement,
         if (!cfg::valid_section_name(section)) {
             error(operand, "E0844",
                   "a section name is 1 to 255 of the characters A-Z a-z 0-9 _ . $ -");
+        } else if (c_.module.target.os == OperatingSystem::Windows) {
+            error(attribute, "E0844",
+                  "@section supports ELF targets; COFF sections are unsupported");
         } else if (c_.module.target.os == OperatingSystem::MacOS) {
             error(attribute, "E0844",
                   "@section supports ELF targets; Mach-O section specifiers are unsupported");

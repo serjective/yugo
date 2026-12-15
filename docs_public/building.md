@@ -8,7 +8,8 @@ presets. Run them from the checkout's root directory, where `CMakeLists.txt` and
 
 The supported hosted native targets are **macOS on Apple Silicon** and **Linux on
 arm64 or x86-64**. A frontend-only build can check and interpret Yugo without LLVM.
-These instructions do not describe a native Windows build.
+An LLVM-enabled compiler on either host can also cross-compile experimental
+Windows x64 executables and DLLs for testing under 64-bit Wine.
 
 ## GitHub release downloads
 
@@ -48,7 +49,8 @@ includes this guide as `BUILDING.md` and records its commit in `BUILD-INFO.txt`.
 | CMake **3.28 or newer** | Every build. |
 | Ninja | All checked-in presets use the Ninja generator. |
 | LLVM **22.x** development package | Native code generation. Yugo rejects other LLVM major versions. Include the AArch64 and X86 backends and `LLVMConfig.cmake`. |
-| Clang **22.x**, Clang development libraries, and `ClangConfig.cmake` | The default `yugo-bindgen` C binding generator. LLVM-enabled builds also use Clang and `llvm-ar` to build their Linux runtime archives. |
+| Clang **22.x**, Clang development libraries, and `ClangConfig.cmake` | The default `yugo-bindgen` C binding generator. LLVM-enabled builds also use Clang and `llvm-ar` to build Linux and Windows runtime archives. |
+| `llvm-dlltool` and `lld-link` | Generating Windows runtime imports and linking Windows x64 executables and DLLs. No Windows SDK or MinGW installation is required. |
 | LLD (`ld.lld`) | Linking Linux ELF executables, including Linux cross-compilation from macOS. |
 | Catch2 **3.8.1** | Compiler tests. CMake downloads this version automatically unless you supply an offline source tree. |
 

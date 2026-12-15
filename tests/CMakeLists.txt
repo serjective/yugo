@@ -276,3 +276,31 @@ endif()
 add_dependencies(yugo_build_cli_tests yugoc)
 add_test(NAME yugo_build_cli_tests COMMAND yugo_build_cli_tests)
 set_tests_properties(yugo_build_cli_tests PROPERTIES TIMEOUT 600)
+
+add_executable(yugo_windows_tests windows.cpp)
+target_link_libraries(yugo_windows_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
+target_compile_definitions(yugo_windows_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>")
+add_dependencies(yugo_windows_tests yugoc)
+add_test(NAME yugo_windows_tests COMMAND yugo_windows_tests "~[wine]")
+set_tests_properties(yugo_windows_tests PROPERTIES TIMEOUT 300)
+if(TARGET yugo_windows_runtime AND YUGO_COFF_LINKER)
+    find_program(YUGO_READOBJ NAMES llvm-readobj-22 llvm-readobj HINTS ${LLVM_TOOLS_BINARY_DIR})
+    if(YUGO_READOBJ)
+        target_compile_definitions(yugo_windows_tests PRIVATE
+            YUGO_TEST_COFF="${YUGO_COFF_LINKER}" YUGO_TEST_CLANG="${YUGO_TARGET_CLANG}"
+            YUGO_TEST_READOBJ="${YUGO_READOBJ}"
+            YUGO_TEST_WINDOWS_RUNTIME="${win_dir}/yugo_runtime.lib"
+            YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows")
+        if(TARGET yugo-bindgen)
+            add_dependencies(yugo_windows_tests yugo-bindgen)
+            target_compile_definitions(yugo_windows_tests PRIVATE YUGO_TEST_WINDOWS_FFI=1)
+        endif()
+        find_program(YUGO_WINE_EXECUTABLE NAMES wine64 wine)
+        if(YUGO_WINE_EXECUTABLE)
+            target_compile_definitions(yugo_windows_tests PRIVATE YUGO_TEST_WINE="${YUGO_WINE_EXECUTABLE}")
+        endif()
+        add_test(NAME yugo_wine_tests COMMAND yugo_windows_tests "[wine]")
+        set_tests_properties(yugo_wine_tests PROPERTIES TIMEOUT 480 SKIP_REGULAR_EXPRESSION "SKIPPED|test cases: 1 . 1 skipped|Set YUGO_WINE_EXECUTABLE")
+    endif()
+endif()

@@ -117,7 +117,7 @@ Options:
                           dispatched, or precompiled (an error without the toolchain)
   --emit-llvm             Write LLVM IR (-o file or stdout)
   -S                      Write assembly (-o file or stdout)
-  -c                      Write an object file (default: output.o)
+  -c                      Write an object file (default: output.obj on Windows, output.o elsewhere)
   -o PATH                 Write the selected output
   --run                   Build and run in an isolated temporary directory
   --interpret             Run the MIR test interpreter (no FFI)
@@ -134,7 +134,7 @@ Options:
   --steps N               With --interpret: the step budget (default: 1000000)
   --leaks=warn|fail       With --test --interpret: unreleased owners warn or fail
   --profile=debug|release  Defaults: O0/checked or O2/wrapping arithmetic
-  --target TARGET         arm64-macos, arm64-linux or x86_64-linux (default: host);
+  --target TARGET         arm64-macos, arm64-linux, x86_64-linux or x86_64-windows (default: host);
                           x86_64-macos and riscv64-linux are checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86-64
@@ -142,7 +142,7 @@ Options:
                           (metal defaults to 3.1 on arm64 macOS), or none.
                           sm_80, sm_86, sm_90 and vulkan1.3 support checks and simulation.
                           The first profile supplies host constants and --interpret.
-  --link-libc=on|off       Default: on for macOS, off for Linux
+  --link-libc=on|off       Default: on for macOS, off for Linux and Windows
   -O0|-O1|-O2|-O3         Override optimization independently of profile
   -g, -g=none|lines|full  Debug information (default: full for debug builds, lines for
                           debug --run, none for release); -g0 disables it
@@ -201,7 +201,8 @@ Options:
                           functions' IR sizes on stderr
   --link-object PATH      Add an object or archive to native linking
   --runtime PATH          Select the Yugo runtime archive
-  --linker PATH           Linux freestanding ELF linker (default: ld.lld)
+  --emit-dll              Link a Windows DLL and its sibling .lib import library
+  --linker PATH           Override ld.lld (ELF) or lld-link (Windows)
   --linker-script FILE    Link a bare-metal image (--target=<arch>-none) with this script
   --branch-protection=MODE  none, pac-ret, bti or pac-ret+bti (builds without the runtime)
   --strict-align          Check every access's alignment (builds without the runtime)
@@ -483,6 +484,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             options.action = Action::LLVM;
         } else if (arg == "-S") {
             options.action = Action::Assembly;
+        } else if (arg == "--emit-dll") {
+            options.emit_dll = true;
         } else if (arg == "-c") {
             options.action = Action::Object;
         } else if (arg == "--run") {
@@ -1191,6 +1194,9 @@ bool save_dependencies(const Compilation& c, const Options& options, const std::
         std::vector<std::string> outputs;
         if (!output.empty()) {
             outputs.push_back(output);
+            if (options.emit_dll) {
+                outputs.push_back(std::filesystem::path(output).replace_extension(".lib").string());
+            }
         }
         if (!save_if_changed(options.dependency_record, dependency_record(dependencies, outputs),
                              diagnostics)) {
@@ -1562,7 +1568,7 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     if (!target.macos_deployment_target.empty()) {
         add("macos:" + target.macos_deployment_target);
     }
-    add(std::to_string(int(target.runtime)) + (target.link_libc ? "libc" : "nolibc"));
+    add(std::to_string(int(target.runtime)) + (target.uses_libc() ? "libc" : "nolibc"));
     add(target.cpu + "/" + std::to_string(target.cpu_features.bits) +
         (target.simd ? "" : "/no-simd"));
     add("gpu-library:" + std::to_string(int(build.gpu_library)));
@@ -1676,6 +1682,23 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         diagnostics.error("E0300", {}, error);
         render(diagnostics, sources, options.json, err);
         return 1;
+    }
+    bool windows = options.compile.target.os == OperatingSystem::Windows;
+    if (options.emit_dll && (!windows || options.action != Action::Executable || options.test ||
+                             (!options.output.empty() &&
+                              std::filesystem::path(options.output).extension() != ".dll"))) {
+        diagnostics.error("E0001", {},
+                          "--emit-dll requires --target=x86_64-windows, a .dll output and no "
+                          "other output mode");
+        render(diagnostics, sources, options.json, err);
+        return 1;
+    }
+    if (windows && options.output.empty() && !options.test) {
+        if (options.action == Action::Object) {
+            options.output = "output.obj";
+        } else if (options.action == Action::Executable) {
+            options.output = options.emit_dll ? "output.dll" : "a.exe";
+        }
     }
     if (!apply_deployment_target(options.compile.target, process_environment, diagnostics)) {
         render(diagnostics, sources, options.json, err);
@@ -1804,8 +1827,21 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         std::error_code ec;
         auto output = std::filesystem::weakly_canonical(options.output, ec);
         if (!ec) {
+            auto conflicts = [&](const std::string& path) {
+                auto input = std::filesystem::weakly_canonical(path, ec);
+                if (ec || input == output || !options.emit_dll) {
+                    return !ec && input == output;
+                }
+                auto imports = std::filesystem::path(options.output).replace_extension(".lib");
+                return input == std::filesystem::weakly_canonical(imports, ec) && !ec;
+            };
+            if (options.emit_dll &&
+                std::any_of(options.objects.begin(), options.objects.end(), conflicts)) {
+                diagnostics.error("E0001", {},
+                                  "DLL or import library would overwrite a link input");
+            }
             for (auto& input : options.inputs) {
-                if (std::filesystem::weakly_canonical(input, ec) == output && !ec) {
+                if (conflicts(input)) {
                     diagnostics.error("E0001", {}, "output path would overwrite an input file");
                 }
             }
@@ -1947,7 +1983,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     options.compile.gpu_is_simulator = options.action == Action::Interpret;
     // A bare-metal image starts at its linker script's ENTRY, not at main.
     options.compile.require_main =
-        options.compile.target.has_runtime() && !options.test &&
+        options.compile.target.has_runtime() && !options.test && !options.emit_dll &&
         (options.action == Action::Executable || options.action == Action::Run ||
          options.action == Action::Interpret);
     if (!options.compile.load_resource) {
@@ -2465,6 +2501,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         build.runtime = options.runtime;
         build.compiler = executable;
         build.linker = options.linker;
+        build.emit_dll = options.emit_dll;
         build.linker_script = options.linker_script;
         build.cc = options.cc;
         build.gpu_library = options.gpu_library;

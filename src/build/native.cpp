@@ -1,3 +1,4 @@
+#include "windows_link.h"
 #include "yugo/build/graph.h"
 #include "yugo/target.h"
 #include <algorithm>
@@ -29,6 +30,14 @@ std::string sysroot_identity(const std::string& sysroot) {
     auto settings = std::filesystem::path(sysroot) / "SDKSettings.json";
     std::error_code ec;
     return std::filesystem::is_regular_file(settings, ec) ? settings.string() : sysroot;
+}
+bool windows_target(const std::string& triple) {
+    if (triple.find("windows") == triple.npos) {
+        return false;
+    }
+    TargetInfo target;
+    target.triple = triple;
+    return resolve_target(target).empty() && target.os == OperatingSystem::Windows;
 }
 bool macos_target(const std::string& target) {
     if (target.empty()) {
@@ -123,7 +132,9 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             object.kind = "native-object";
             object.default_target = false;
             object.generated = true;
-            object.outputs = {std::filesystem::path(sources[n]).stem().string() + ".o"};
+            auto extension =
+                windows_target(field(object.properties, "target", context.target)) ? ".obj" : ".o";
+            object.outputs = {std::filesystem::path(sources[n]).stem().string() + extension};
             object.properties.set("kind", "native-object");
             auto single = json::Value::array();
             single.push(sources[n]);
@@ -142,7 +153,8 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             continue;
         }
         auto sources = list(link.properties, "sources");
-        bool direct = field(link.properties, "link-driver") == "linker";
+        bool direct = field(link.properties, "link-driver") == "linker" ||
+                      windows_target(field(link.properties, "target", context.target));
         if (sources.size() < 2 && !(direct && !sources.empty())) {
             continue;
         }
@@ -163,7 +175,9 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             object.kind = "native-object";
             object.default_target = false;
             object.generated = true;
-            object.outputs = {std::filesystem::path(sources[n]).stem().string() + ".o"};
+            auto extension =
+                windows_target(field(object.properties, "target", context.target)) ? ".obj" : ".o";
+            object.outputs = {std::filesystem::path(sources[n]).stem().string() + extension};
             auto properties = json::Value::object();
             for (const auto& [key, value] : graph.actions[i].properties.members()) {
                 static const std::set<std::string_view> link_only{
@@ -245,6 +259,10 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                 }
                 action.inputs.push_back("{artifact:" + name + ":2}");
             } else if (!dependency.outputs.empty() && links) {
+                if (dependency.kind == "shared-library" &&
+                    windows_target(field(dependency.properties, "target", context.target))) {
+                    reference = "{artifact:" + name + ":1}";
+                }
                 append_property("links", {reference});
             }
             auto runtime = field(dependency.properties, "runtime");
@@ -277,6 +295,7 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             continue;
         }
         auto target = field(p, "target", context.target);
+        bool windows = windows_target(target);
         auto sources = list(p, "sources");
         auto flags = list(p, "flags");
         auto links = list(p, "links");
@@ -364,7 +383,8 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                                    {"--link-object", "-framework", "--link-object", framework});
             }
             for (const auto& library : list(p, "libraries")) {
-                a.arguments.insert(a.arguments.end(), {"--link-object", "-l" + library});
+                a.arguments.insert(a.arguments.end(),
+                                   {"--link-object", windows ? library + ".lib" : "-l" + library});
             }
             append(a.arguments, context.compiler_flags);
             append(a.arguments, flags);
@@ -408,6 +428,48 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                                   "link-driver must be \"compiler\" (the C driver, the default) "
                                   "or \"linker\" (the linker itself, such as ld.lld)");
             }
+            if (windows && a.kind != "native-object") {
+                std::string imports;
+                if (a.kind == "shared-library") {
+                    auto sibling =
+                        std::filesystem::path(a.outputs.front()).replace_extension(".lib");
+                    if (a.outputs.size() == 1) {
+                        a.outputs.push_back(sibling.string());
+                    }
+                    if (a.outputs.size() != 2 ||
+                        std::filesystem::path(a.outputs.front()).extension() != ".dll" ||
+                        std::filesystem::path(a.outputs[1]).extension() != ".lib") {
+                        diagnostics.error(
+                            "E0561", a.span,
+                            "a Windows shared library needs a .dll and a .lib output");
+                        continue;
+                    }
+                    imports = "{out}/" + a.outputs[1];
+                }
+                if (!field(p, "install-name").empty() || !field(p, "linker-script").empty() ||
+                    !list(p, "rpaths").empty() || !list(p, "frameworks").empty()) {
+                    diagnostics.error("E0561", a.span,
+                                      "Windows links do not support install names, linker scripts, "
+                                      "frameworks or rpaths");
+                }
+                a.arguments = windows_link(field(p, "tool", context.windows_linker), output,
+                                           imports, field(p, "entry"));
+                if (auto exports = field(p, "exports"); !exports.empty()) {
+                    a.arguments.push_back("/def:" + exports);
+                    a.inputs.push_back(exports);
+                }
+                append(a.arguments, list(p, "link-flags"));
+                append(a.arguments, links);
+                for (const auto& library : list(p, "libraries")) {
+                    a.arguments.push_back(library + ".lib");
+                }
+                auto runtime = field(p, "runtime", context.windows_runtime);
+                if (!runtime.empty()) {
+                    a.arguments.push_back(runtime);
+                    a.inputs.push_back(runtime);
+                }
+                continue;
+            }
             if (a.kind != "native-object" && field(p, "link-driver") == "linker") {
                 a.arguments = {field(p, "tool", "ld.lld")};
                 if (auto entry = field(p, "entry"); !entry.empty()) {
@@ -425,7 +487,10 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                 a.arguments.insert(a.arguments.end(), {"-o", output});
                 continue;
             }
-            a.arguments = {field(p, "compiler", cpp ? context.cxx : context.cc)};
+            a.arguments = {field(p, "compiler",
+                                 windows && !context.clang.empty() ? context.clang
+                                 : cpp                             ? context.cxx
+                                                                   : context.cc)};
             if (!target.empty()) {
                 TargetInfo t;
                 t.triple = target;
@@ -460,7 +525,13 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                         "E0561", a.span,
                         "native-object needs exactly one source; register one object per source");
                 }
-                a.arguments.insert(a.arguments.end(), {"-x", language, "-c", "-fPIC"});
+                a.arguments.insert(a.arguments.end(), {"-x", language, "-c"});
+                if (windows) {
+                    a.arguments.insert(a.arguments.end(),
+                                       {"-ffreestanding", "-fno-stack-protector"});
+                } else {
+                    a.arguments.push_back("-fPIC");
+                }
                 a.depfile = "inputs.d";
                 a.arguments.insert(a.arguments.end(), {"-MD", "-MF", "{out}/inputs.d"});
             } else if (a.kind == "shared-library") {
@@ -512,7 +583,8 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             }
             a.arguments.insert(a.arguments.end(), {"-o", output});
         } else if (a.kind == "archive") {
-            a.arguments = {field(p, "tool", context.ar), "rcs", output};
+            a.arguments = {field(p, "tool", windows ? context.windows_ar : context.ar), "rcs",
+                           output};
             append(a.arguments, sources);
             append(a.arguments, links);
         } else if (a.kind == "copy") {

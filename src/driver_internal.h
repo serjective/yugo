@@ -9,9 +9,7 @@
 
 namespace yugo {
 class BuildProgress;
-#ifndef YUGO_DEFAULT_ELF_LINKER
-#define YUGO_DEFAULT_ELF_LINKER "ld.lld"
-#endif
+std::string default_coff_linker();
 enum class Action {
     Executable,
     Check,
@@ -32,12 +30,13 @@ enum class Action {
 struct Options {
     CompileOptions compile;
     Action action = Action::Executable;
+    bool emit_dll = false;
     std::optional<unsigned> optimization;
     std::vector<std::string> inputs, objects;
     std::vector<std::filesystem::path> module_roots;
     std::vector<ModuleAlias> module_aliases;
     std::vector<std::filesystem::path> package_roots;
-    std::string output, runtime, linker = YUGO_DEFAULT_ELF_LINKER, cc = "/usr/bin/cc";
+    std::string output, runtime, linker, cc = "/usr/bin/cc";
     std::string linker_script;
     std::string bindgen, clang;
     VerificationOptions verification;

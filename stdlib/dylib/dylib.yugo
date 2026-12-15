@@ -1,6 +1,7 @@
 import core
 import raw
 import sync
+import target
 
 public enum ErrorKind: core.Equatable, core.Format {
     case unsupported; case invalid; case allocation; case load; case symbol
@@ -62,7 +63,14 @@ public struct Symbol {
 public unsafe func open(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<Library, Error> {
     if !supported() { return .err(empty_error(.unsupported)) }
     if path.count <= 0 || path.count > 4095 { return .err(empty_error(.invalid)) }
-    if path[0] != 47 { return .err(empty_error(.invalid)) }
+    const if target.is_windows {
+        // An absolute drive path, e.g. C:/Balkan/varna.dll. Reject drive-relative paths.
+        if path.count < 3 || path[1] != 58 || (path[2] != 47 && path[2] != 92) {
+            return .err(empty_error(.invalid))
+        }
+    } else {
+        if path[0] != 47 { return .err(empty_error(.invalid)) }
+    }
     for byte in path { if byte == 0 { return .err(empty_error(.invalid)) } }
     // Allocate the owner before executing any foreign initializer.
     guard case .ok(var owner) = core.try_unique(LibraryState(handle: nil), allocator: allocator)

@@ -155,9 +155,9 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
     }
     const auto& options = command.options;
     bool interpret = options.action == Action::Interpret;
-    if (options.action != action &&
-        !(interpret && (command.name == "run" || command.name == "test")) &&
-        !(command.name == "verify" && options.action == Action::Verify)) {
+    if (options.emit_dll || (options.action != action &&
+                             !(interpret && (command.name == "run" || command.name == "test")) &&
+                             !(command.name == "verify" && options.action == Action::Verify))) {
         diagnostics.error("E0001", {},
                           "output selection flags (--check, --emit-*, -S, -c, --run, --verify...) "
                           "do not apply to yugoc " +
@@ -1117,6 +1117,9 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
     bool library = project.manifest.kind == project::PackageKind::Library;
     auto profile = options.compile.profile == Profile::Release ? "release" : "debug";
     auto output = project.manifest.root / "build" / profile / project.manifest.name;
+    if (options.compile.target.os == OperatingSystem::Windows && !library) {
+        output += ".exe";
+    }
     if (command.name == "proof") {
         options.action = Action::Proof;
         options.proof_action = command.positional[0];

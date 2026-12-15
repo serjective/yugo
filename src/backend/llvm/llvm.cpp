@@ -5748,6 +5748,23 @@ class Emitter {
             }
             return value;
         }
+        if (target_c_abi(source_.target) == CAbi::Win64) {
+            // Win64 uses a single integer slot for a 1/2/4/8-byte C record.
+            // All other records use caller-owned storage (no SysV byval).
+            auto passed = llvm_backend::c_abi_type(source_.types, source);
+            if (source_.types[passed].kind != mir::TypeKind::Record) {
+                value.machine = type(passed);
+                return value;
+            }
+            auto size = layouts_.layout(passed)->size;
+            if (size == 1 || size == 2 || size == 4 || size == 8) {
+                value.machine = builder_.getIntNTy(static_cast<unsigned>(size * 8));
+            } else {
+                value.indirect = true;
+                value.machine = builder_.getPtrTy();
+            }
+            return value;
+        }
         if (target_c_abi(source_.target) == CAbi::SysV64) {
             auto passed = llvm_backend::c_abi_type(source_.types, source);
             if (source_.types[passed].kind != mir::TypeKind::Record) {
@@ -6220,6 +6237,11 @@ class Emitter {
                 arguments.push_back(values[i]);
             } else if (parameter.indirect) {
                 auto temporary = abi_scratch(type(parameter.source), type(parameter.source));
+                if (source_.target.os == OperatingSystem::Windows) {
+                    auto alignment = layouts_.layout(parameter.source)->alignment;
+                    llvm::cast<llvm::AllocaInst>(temporary)->setAlignment(
+                        llvm::Align(std::max(16u, alignment)));
+                }
                 builder_.CreateStore(values[i], temporary);
                 arguments.push_back(temporary);
             } else {
@@ -6686,6 +6708,10 @@ class Emitter {
         auto output = function->getArg(3);
         auto entry = llvm::BasicBlock::Create(context_, "entry", function);
         builder_.SetInsertPoint(entry);
+        if (source_.target.os == OperatingSystem::Windows && function_->exported && !source_.main) {
+            // DLL globals must initialize outside the loader lock, even on a foreign thread.
+            runtime("_yugo_rt_windows_initialize", builder_.getVoidTy(), {});
+        }
         begin_locals();
         out_slots();
         // Debuggers find resident locals relative to this spilled frame address.
@@ -6923,6 +6949,10 @@ class Emitter {
         }
         auto entry = llvm::BasicBlock::Create(context_, "entry", function);
         builder_.SetInsertPoint(entry);
+        if (source_.target.os == OperatingSystem::Windows && function_->exported && !source_.main) {
+            // DLL globals must initialize outside the loader lock, even on a foreign thread.
+            runtime("_yugo_rt_windows_initialize", builder_.getVoidTy(), {});
+        }
         begin_locals();
         out_slots();
         // Parameter setup is compiler-generated (line 0), so the prologue ends at the
@@ -7579,6 +7609,9 @@ class Emitter {
         }
         if (emission(fn) != Emission::Declare && emission(fn) != Emission::Available) {
             place(*functions_[i], fn.placement);
+            if (fn.exported && source_.target.os == OperatingSystem::Windows && !source_.main) {
+                functions_[i]->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+            }
         }
         if (fn.placement.alignment) {
             functions_[i]->setAlignment(llvm::Align(fn.placement.alignment));
@@ -7684,9 +7717,10 @@ class Emitter {
             LLVMInitializeX86AsmParser();
         });
         const auto& architecture = architecture_info(source_.target.architecture);
-        if (!architecture.native_codegen ||
-            (source_.target.architecture == Architecture::X86_64 &&
-             (source_.target.os != OperatingSystem::Linux || !source_.target.has_runtime()))) {
+        if (!architecture.native_codegen || (source_.target.architecture == Architecture::X86_64 &&
+                                             ((source_.target.os != OperatingSystem::Linux &&
+                                               source_.target.os != OperatingSystem::Windows) ||
+                                              !source_.target.has_runtime()))) {
             diagnostics_.error("E0300", {},
                                std::string(architecture.name) +
                                    " is recognized for checking, but native code generation "
@@ -7695,10 +7729,12 @@ class Emitter {
         }
         llvm::Triple triple(llvm::Triple::normalize(target_llvm_triple(source_.target)));
         if ((!triple.isAArch64() && !triple.isX86()) ||
-            (source_.target.has_runtime() && !triple.isOSDarwin() && !triple.isOSLinux())) {
-            diagnostics_.error("E0300", {},
-                               "this backend supports x86-64 Linux and arm64 macOS, Linux and "
-                               "environments without the Yugo runtime");
+            (source_.target.has_runtime() && !triple.isOSDarwin() && !triple.isOSLinux() &&
+             !triple.isOSWindows())) {
+            diagnostics_.error(
+                "E0300", {},
+                "this backend supports x86-64 Linux/Windows and arm64 macOS, Linux and "
+                "environments without the Yugo runtime");
             return {};
         }
         std::string error;
@@ -7817,6 +7853,10 @@ class Emitter {
                 globals_[g]->setAlignment(
                     llvm::Align(std::max<uint64_t>(natural, global.placement.alignment)));
                 place(*globals_[g], global.placement);
+                if (global.exported && source_.target.os == OperatingSystem::Windows &&
+                    !source_.main) {
+                    globals_[g]->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+                }
             } else {
                 globals_[g] = new llvm::GlobalVariable(
                     module_, storage_type, false, llvm::GlobalValue::InternalLinkage,

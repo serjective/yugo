@@ -95,6 +95,8 @@ struct Context {
     std::string target, profile = "debug", runtime, sysroot, optimization;
     std::vector<std::string> compiler_flags;
     std::map<std::string, std::string> paths;
+    // A graph can contain Windows products even on a host-target invocation.
+    std::string windows_runtime, windows_linker = "lld-link", windows_ar = "llvm-ar";
 };
 class DigestCache;
 struct ExecutionOptions {

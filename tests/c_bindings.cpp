@@ -359,3 +359,33 @@ TEST_CASE("C has_include tracks existing probes even when their contents are not
     REQUIRE(module.declarations.size() == 1);
     CHECK(module.declarations[0].value == "7");
 }
+
+TEST_CASE("Windows C bindings preserve the LLP64 layout without an SDK", "[ffi][windows]") {
+    TempDirectory belgrade;
+    auto header = belgrade.path() / "varna.h";
+    std::string error;
+    REQUIRE(write_file(header,
+                       "struct Varna { long nis; __WCHAR_TYPE__ izmir; void *ankara; };\n"
+                       "extern unsigned long sofia(struct Varna);\n",
+                       error));
+    Request request;
+    request.headers = {header.string()};
+    request.allow = {"*"};
+    request.arguments = {"-nostdinc"};
+    request.target = "x86_64-windows";
+    auto module = import_clang(request);
+    INFO(describe(module));
+    REQUIRE(module.ok());
+    auto result = generate(module, request);
+    REQUIRE(result.ok());
+    INFO(result.source);
+    CHECK(result.source.find("@c_target(\"x86_64-windows\")") != std::string::npos);
+    CHECK(result.source.find("nis: i32") != std::string::npos);
+    CHECK(result.source.find("izmir: u16") != std::string::npos);
+    CHECK(result.source.find("-> u32") != std::string::npos);
+    CompileOptions edirne;
+    edirne.target.triple = request.target;
+    auto compiled = compile({{"varna.yugo", result.source}}, edirne);
+    INFO(compiled->diagnostics.render_text(compiled->sources));
+    CHECK(compiled->ok());
+}

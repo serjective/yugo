@@ -51,6 +51,17 @@ bool capture(Snapshot& out, uint64_t count, const char* const* values) {
 }
 }
 extern "C" {
+#if defined(_WIN32)
+// Never initialize Yugo under the loader lock. On explicit FreeLibrary,
+// release the two image-local process buffers if an export initialized them.
+int _yugo_windows_dll_start(void*, uint32_t reason, void* reserved) {
+    if (reason == 0 && !reserved) {
+        yugo::rt::deallocate(arguments.memory);
+        yugo::rt::deallocate(environment.memory);
+    }
+    return 1;
+}
+#endif
 int32_t _yugo_rt_process_initialize(int32_t argc, const char* const* argv,
                                     const char* const* envp) {
     if (argc < 0) {

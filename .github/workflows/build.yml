@@ -82,6 +82,8 @@ jobs:
             -DClang_DIR="$YUGO_LLVM_PREFIX/lib/cmake/clang" \
             -DYUGO_BINDGEN_CLANG="$YUGO_LLVM_PREFIX/bin/clang" \
             -DYUGO_TARGET_CLANG="$YUGO_LLVM_PREFIX/bin/clang" \
+            -DYUGO_COFF_LINKER="$YUGO_LLD_PREFIX/bin/lld-link" \
+            -DYUGO_DLLTOOL="$YUGO_LLVM_PREFIX/bin/llvm-dlltool" \
             -DYUGO_ELF_LINKER="$YUGO_LLD_PREFIX/bin/ld.lld" \
             -DYUGO_DSYMUTIL="$YUGO_LLVM_PREFIX/bin/dsymutil" \
             -DCMAKE_INSTALL_LIBDIR=lib \
@@ -108,6 +110,19 @@ jobs:
             -C build/stage "$YUGO_PACKAGE_NAME"
           cd build/artifacts
           cmake -E sha256sum "$YUGO_PACKAGE_NAME.tar.gz" > "$YUGO_PACKAGE_NAME.tar.gz.sha256"
+
+      - name: Test Windows x64 cross-compilation and execution under Wine
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get install -y --no-install-recommends wine64
+          test -x /usr/lib/wine/wine64
+          test -x "$YUGO_LLVM_PREFIX/bin/llvm-readobj"
+          test -f "build/stage/$YUGO_PACKAGE_NAME/lib/yugo/x86_64-windows/freestanding/yugo_runtime.lib"
+          # Keep test dependencies out of the release archive assembled above.
+          cmake -S . -B build/release -DYUGO_BUILD_TESTS=ON \
+            -DYUGO_WINE_EXECUTABLE=/usr/lib/wine/wine64
+          cmake --build build/release --target yugo_windows_tests --parallel 2
+          ctest --test-dir build/release -R '^yugo_(windows|wine)_tests$' --output-on-failure
 
       - name: Upload executable archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

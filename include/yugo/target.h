@@ -11,12 +11,12 @@
 #include <vector>
 
 namespace yugo {
-enum class OperatingSystem { MacOS, Linux, None };
+enum class OperatingSystem { MacOS, Linux, None, Windows };
 enum class Environment { Process, BareMetal, LinuxKernel };
 enum class Architecture { Arm64, X86_64, RiscV64 };
 // C calling conventions with distinct classification rules. Darwin arm64 differs from
 // AAPCS64 in that callers extend small integer arguments and results.
-enum class CAbi { Aapcs64, DarwinAapcs64, SysV64, RiscVLp64d };
+enum class CAbi { Aapcs64, DarwinAapcs64, SysV64, RiscVLp64d, Win64 };
 enum class RuntimeFlavor { Native, Instrumented };
 enum class CpuFeature : uint8_t {
 #define YUGO_CPU_FEATURE(id, ...) id,

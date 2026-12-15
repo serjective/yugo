@@ -1,0 +1,34 @@
+unsafe module
+import core
+@repr("C") struct Sofia { var nis: i32; var varna: i32 }
+@repr("C") struct Edirne { var bursa: Int; var izmir: Int }
+
+@export("C", name: "plovdiv") static let plovdiv: i32 = 67
+
+@export("C", name: "skopje")
+func skopje(_ mostar: Int) -> Int { return mostar + 1 }
+
+// A foreign thread starts with an empty Yugo context.
+@export("C", name: "mostar")
+func mostar() -> i32 {
+    let nis = core.Alloc.swap(core.system_allocator())
+    switch nis {
+        case .some(_): return 1
+        case .none: {}
+    }
+    core.Alloc.restore(.none)
+    return 67
+}
+
+@export("C", name: "sofia")
+func sofia(_ skopje: Sofia) -> Sofia {
+    return Sofia(nis: skopje.varna, varna: skopje.nis)
+}
+
+@export("C", name: "edirne")
+func edirne(_ istanbul: i32, _ ankara: f64, _ ohrid: Edirne, _ belgrade: i32,
+            _ sarajevo: unsafe (Edirne) -> Edirne) -> Edirne {
+    assert(istanbul == 67 && ankara == 3.5 && belgrade == 19)
+    let kotor = sarajevo(ohrid)
+    return Edirne(bursa: kotor.bursa + 1, izmir: kotor.izmir)
+}

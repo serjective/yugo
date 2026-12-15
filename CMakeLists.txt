@@ -284,7 +284,7 @@ if(YUGO_ENABLE_LLVM)
     if(YUGO_DSYMUTIL)
         target_compile_definitions(yugo_driver PRIVATE YUGO_DEFAULT_DSYMUTIL="${YUGO_DSYMUTIL}")
     endif()
-    file(GLOB YUGO_RUNTIME_HEADERS CONFIGURE_DEPENDS runtime/*.h runtime/platform/*.h include/yugo/detail/*.h include/yugo/runtime.h include/yugo/system.h include/yugo/system_options.h include/yugo/system_process.h include/yugo/system_network.h include/yugo/system_reactor.h include/yugo/system_dylib.h include/yugo/system_jit.h include/yugo/system_terminal.h include/yugo/system_signals.h include/yugo/unicode.h include/yugo/cpu_features.def)
+    file(GLOB YUGO_RUNTIME_HEADERS CONFIGURE_DEPENDS runtime/*.h runtime/platform/*.h include/yugo/detail/*.h include/yugo/runtime.h include/yugo/system.h include/yugo/system_io.h include/yugo/system_options.h include/yugo/system_process.h include/yugo/system_network.h include/yugo/system_reactor.h include/yugo/system_dylib.h include/yugo/system_jit.h include/yugo/system_terminal.h include/yugo/system_signals.h include/yugo/unicode.h include/yugo/cpu_features.def)
     foreach(architecture arm64 x86_64)
         set(runtime_triple x86_64-unknown-linux-gnu)
         set(architecture_flags "")
@@ -303,7 +303,7 @@ if(YUGO_ENABLE_LLVM)
             endif()
             set(objects)
             foreach(source runtime/math.cpp runtime/io.cpp runtime/runtime.cpp runtime/memory.cpp runtime/process.cpp runtime/child.cpp runtime/vectored.cpp runtime/ipc.cpp runtime/network.cpp runtime/jit.cpp runtime/reactor.cpp runtime/dylib.cpp runtime/terminal.cpp runtime/signals.cpp runtime/format.cpp
-                    runtime/crash.cpp runtime/trace.cpp runtime/platform/linux.cpp runtime/platform/freestanding.cpp runtime/platform/start.cpp
+                    runtime/crash.cpp runtime/trace.cpp runtime/platform/linux.cpp runtime/platform/bytes.cpp runtime/platform/freestanding.cpp runtime/platform/start.cpp
                     runtime/platform/linux_thread.cpp runtime/platform/linux_${architecture}.S)
                 get_filename_component(stem "${source}" NAME_WE)
                 set(object "${YUGO_LINUX_RUNTIME_DIR}/${stem}${suffix}.o")
@@ -329,6 +329,7 @@ if(YUGO_ENABLE_LLVM)
             "${YUGO_LINUX_RUNTIME_DIR}/libyugo_runtime_instrumented.a"
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/yugo/${architecture}-linux/freestanding)
     endforeach()
+    include(cmake/WindowsRuntime.cmake)
     add_custom_target(yugo_linux_runtime DEPENDS ${YUGO_LINUX_ARCHIVES})
     add_dependencies(yugo_driver yugo_linux_runtime)
     target_compile_definitions(yugo_driver PRIVATE

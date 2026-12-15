@@ -604,6 +604,21 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             return fail(diagnostics, sources, command.options.json, err);
         }
         context.target = target.triple;
+        TargetInfo windows;
+        windows.triple = "x86_64-windows";
+        windows.runtime = target.runtime;
+        resolve_target(windows);
+        context.windows_runtime =
+            context.runtime.empty() ? default_runtime(windows, compiler).string() : context.runtime;
+        context.windows_linker = default_coff_linker();
+#ifdef YUGO_WINDOWS_AR
+        if (std::error_code ec; std::filesystem::is_regular_file(YUGO_WINDOWS_AR, ec)) {
+            context.windows_ar = YUGO_WINDOWS_AR;
+        }
+#endif
+        if (!command.options.linker.empty()) {
+            context.windows_linker = command.options.linker;
+        }
         context.paths["runtime"] =
             (context.runtime.empty() ? default_runtime(target, compiler)
                                      : std::filesystem::path(context.runtime))
@@ -823,6 +838,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                 if (auto own = action.properties.string_field("target");
                     own && !own->empty() && *own != context.target) {
                     action_target.triple = std::string(*own);
+                    action_target.link_libc = command.options.compile.target.link_libc;
                     if (!resolve_target(action_target).empty()) {
                         action_target = target;
                     }

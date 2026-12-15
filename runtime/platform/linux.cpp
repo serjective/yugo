@@ -1,6 +1,5 @@
 #if defined(__x86_64__)
-#include "x86_cpu_features.h"
-#include <cpuid.h>
+#include "x86_detect.h"
 #endif
 #include "../crash.h"
 #include "../platform.h"
@@ -1083,27 +1082,7 @@ int64_t _yugo_rt_monotonic_nanoseconds() {
 }
 uint64_t _yugo_rt_cpu_features() {
 #if defined(__x86_64__)
-    static uint64_t cached = 0;
-    if (auto value = __atomic_load_n(&cached, __ATOMIC_RELAXED)) {
-        return value & ~(uint64_t(1) << 63);
-    }
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    __get_cpuid(1, &a, &b, &c, &d);
-    unsigned ecx = c, edx = d;
-    uint64_t xcr0 = 0;
-    if (yugo::rt::x86_can_read_xcr0(ecx)) {
-        unsigned low, high;
-        __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
-        xcr0 = uint64_t(low) | (uint64_t(high) << 32);
-    }
-    b = 0;
-    __get_cpuid_count(7, 0, &a, &b, &c, &d);
-    unsigned ebx7 = b;
-    c = d = 0;
-    __get_cpuid(0x80000001u, &a, &b, &c, &d);
-    auto features = yugo::rt::x86_cpu_features(ecx, edx, ebx7, c, d, xcr0);
-    __atomic_store_n(&cached, features | (uint64_t(1) << 63), __ATOMIC_RELAXED);
-    return features;
+    return yugo::rt::detect_x86_features();
 #else
 #if !defined(YUGO_FREESTANDING)
     uint64_t hwcap = getauxval(AT_HWCAP), hwcap2 = getauxval(AT_HWCAP2);

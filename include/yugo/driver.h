@@ -34,7 +34,7 @@ struct BuildOptions {
     // Empty selects the installed runtime next to `compiler`, else the build tree's.
     std::filesystem::path runtime;
     std::string compiler;
-    // Empty selects the configured freestanding ELF linker.
+    // Empty selects the configured ELF or COFF linker.
     std::string linker;
     std::filesystem::path linker_script;
     std::string cc = "/usr/bin/cc";
@@ -56,6 +56,8 @@ struct BuildOptions {
     std::shared_ptr<LibraryObjectCache> module_cache = {};
     std::filesystem::path module_records;
     bool check_records = false;
+    // Link a Windows library with no main and publish its sibling .lib import library.
+    bool emit_dll = false;
 };
 struct BuildResult {
     bool success = false;
