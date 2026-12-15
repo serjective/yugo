@@ -111,41 +111,6 @@ void _yugo_sys_exit(int32_t code) {
 int64_t _yugo_sys_pid() {
     return GetCurrentProcessId();
 }
-int32_t _yugo_sys_map(uint64_t size, int32_t protection, void** output) {
-    if (!output || !size || size % 4096 || protection < 0 || protection > 2) {
-        return 87;
-    }
-    // PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE.
-    auto pointer = VirtualAlloc(nullptr, size, 0x3000, 1u << protection);
-    if (!pointer) {
-        return int32_t(GetLastError());
-    }
-    *output = pointer;
-    return 0;
-}
-int32_t _yugo_sys_protect(void* pointer, uint64_t size, int32_t protection) {
-    if (!pointer || uintptr_t(pointer) % 4096 || !size || size % 4096 || protection < 0 ||
-        protection > 2) {
-        return 87;
-    }
-    Word previous;
-    return VirtualProtect(pointer, size, 1u << protection, &previous) ? 0 : int32_t(GetLastError());
-}
-int32_t _yugo_sys_unmap(void* pointer, uint64_t size) {
-    if (!pointer || uintptr_t(pointer) % 4096 || !size || size % 4096) {
-        return 87;
-    }
-    return VirtualFree(pointer, 0, 0x8000) ? 0 : int32_t(GetLastError());
-}
-int32_t _yugo_sys_map_reset(void*, uint64_t, int32_t) {
-    return 50;
-}
-int32_t _yugo_sys_map_advise(void*, uint64_t, int32_t) {
-    return 50;
-}
-int32_t _yugo_sys_remap(void*, uint64_t, uint64_t, int32_t, void**) {
-    return 50;
-}
 int32_t _yugo_sys_random(void* output, uint64_t size) {
     if (size && !output) {
         return 87;

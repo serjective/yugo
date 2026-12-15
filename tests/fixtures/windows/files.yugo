@@ -1,0 +1,178 @@
+import core
+import system
+
+func bursa() -> Result<(), system.Error> uses system.Files {
+    let edirne = core.allocator()
+    let skopje = core.string_bytes("Drina.bin")
+    let nis = system.OpenOptions(access: .read_write, creation: .create, truncate: true)
+    var drina = system.Files.open_with(skopje, options: nis, allocator: edirne)?
+    assert(drina.write(core.string_bytes("xx"))? == 2)
+    assert(drina.write_at(core.string_bytes("67"), offset: 0)? == 2)
+    assert(drina.seek(offset: 0, origin: .current)? == 2)
+    var ohrid = system.IoSlices.new()
+    let prilep = "bu"
+    let dubrovnik = "rek"
+    ohrid.push(core.string_bytes(prilep))?
+    ohrid.push(core.string_bytes(dubrovnik))?
+    assert(drina.write_vectored_at(ohrid, offset: 2)? == 5)
+    var tisa: [u8; 3] = [0; 3]
+    var sava: [u8; 6] = [67; 6]
+    var kotor = system.IoSlicesMut.new()
+    kotor.push(core.write_span(&tisa))?
+    kotor.push(core.write_span(&sava))?
+    assert(drina.read_vectored_at(kotor, offset: 0)? == 7)
+    drop(kotor)
+    assert(tisa[0] == 54 && tisa[2] == 98 && sava[0] == 117 && sava[3] == 107 && sava[4] == 67)
+    assert(drina.read_at(core.write_span(&sava), offset: 7)? == 0)
+    assert(drina.seek(offset: 0, origin: .current)? == 2)
+    assert(drina.read(core.write_span(&tisa))? == 3 && tisa[0] == 98)
+    let page = system.page_size()
+    drina.resize(size: page + 67)?
+    assert(drina.seek(offset: 0, origin: .current)? == 5)
+    let sarajevo = drina.metadata()?
+    assert(sarajevo.size == page + 67 && sarajevo.link_count > 0)
+    assert(system.capabilities().file_mapping)
+    guard case .err(let izmir) = drina.map(offset: page, size: 68, mode: .shared,
+        protection: .read) else { assert(false); return .ok(()) }
+    assert(izmir.kind == .invalid)
+    var varna = drina.map(offset: page, size: 67, mode: .shared, protection: .read_write)?
+    var konya = drina.map(offset: page, size: 67, mode: .private_copy, protection: .read_write)?
+    unsafe {
+        varna.data().pointee = 67
+        varna.flush()?
+        konya.data().pointee = 89
+        assert(varna.data().pointee == 67 && konya.data().pointee == 89)
+    }
+    drina.close()?
+    unsafe {
+        assert(varna.data().pointee == 67 && konya.data().pointee == 89)
+        varna.unmap()?
+        konya.unmap()?
+    }
+    var mostar = system.Files.open_with(skopje, options: system.OpenOptions(access: .read_write),
+        allocator: edirne)?
+    assert(mostar.read_at(core.write_span(&sava), offset: page)? == 6 && sava[0] == 67)
+    let sofia = system.FileTimestamp(seconds: 1700000067, nanoseconds: 0)
+    mostar.set_times(accessed: sofia, modified: sofia)?
+    mostar.close()?
+    var ankara = system.Files.open_with(skopje, options: system.OpenOptions(), allocator: edirne)?
+    let belgrade = ankara.metadata()?
+    assert(belgrade.identity == sarajevo.identity)
+    assert(belgrade.modified == sofia)
+    guard case .err(let rijeka) = ankara.write_at(core.string_bytes("x"), offset: 0)
+        else { assert(false); return .ok(()) }
+    assert(rijeka.kind == .permission)
+    ankara.close()?
+    var plovdiv = system.Files.open_with(skopje,
+        options: system.OpenOptions(access: .write, append: true), allocator: edirne)?
+    guard case .err(let split) = plovdiv.write_at(core.string_bytes("x"), offset: 0)
+        else { assert(false); return .ok(()) }
+    assert(split.kind == .invalid)
+    plovdiv.close()?
+    bosna()?
+    vardar()?
+    return .ok(())
+}
+
+func bosna() -> Result<(), system.Error> {
+    let page = system.page_size()
+    var timok = system.map_anonymous(size: page * 3, protection: .read_write, alignment: page * 4)?
+    unsafe {
+        timok.data()[0] = 67
+        timok.data()[page] = 67
+        timok.data()[page * 2] = 67
+        timok.protect_range(offset: page, size: page, protection: .none)?
+        timok.reset_zeroed(offset: page, size: page, protection: .read)?
+        assert(timok.data()[0] == 67 && timok.data()[page] == 0 && timok.data()[page * 2] == 67)
+        timok.reset_zeroed(offset: 0, size: page * 3)?
+        assert(timok.data()[0] == 0 && timok.data()[page * 2] == 0)
+        timok.unmap()?
+    }
+    return .ok(())
+}
+
+func vardar() -> Result<(), system.Error> uses system.Files {
+    let sofia = core.allocator()
+    let tuzla = system.Files.current_directory(allocator: sofia)?
+    var kotor = system.Files.directory(tuzla.span(), allocator: sofia)?
+    let balkan = core.string_bytes("Balkan")
+    kotor.create_directory(balkan, allocator: sofia)?
+    let mostar = system.entry_name(balkan)?
+    var novi = kotor.directory_entry(mostar, allocator: sofia)?
+    assert(novi.metadata()?.kind == .directory)
+    system.Files.change_directory(balkan, allocator: sofia)?
+    system.Files.change_directory(tuzla.span(), allocator: sofia)?
+    guard case .err(let varna) = system.entry_name(core.string_bytes("..\\Sava"))
+        else { assert(false); return .ok(()) }
+    assert(varna.kind == .invalid)
+    guard case .err(let nis) = system.entry_name(core.string_bytes("Sava:Drina"))
+        else { assert(false); return .ok(()) }
+    assert(nis.kind == .invalid)
+    let pirot = system.entry_name(core.string_bytes("Pirot"))?
+    let skopje = system.entry_name(core.string_bytes("Ниш"))?
+    let izmir = system.OpenOptions(access: .read_write, creation: .create_new)
+    var sava = novi.open_entry(pirot, options: izmir, allocator: sofia)?
+    assert(sava.write(core.string_bytes("67"))? == 2)
+    sava.close()?
+    var edirne = novi.pin(pirot)?
+    let drina = edirne.metadata()?
+    novi.rename_entry(pirot, to: novi, name: skopje, no_replace: true, allocator: sofia)?
+    assert(novi.entry_metadata(skopje)?.identity == drina.identity)
+    assert(edirne.metadata()?.identity == drina.identity)
+    edirne.close()?
+    var ruse = novi.open(pirot.bytes(), options: izmir, allocator: sofia)?
+    ruse.close()?
+    guard case .err(let tisa) = novi.rename_entry(pirot, to: novi, name: skopje,
+        no_replace: true, allocator: sofia) else { assert(false); return .ok(()) }
+    assert(tisa.kind == .exists)
+    assert(novi.info(skopje.bytes(), allocator: sofia)?.size == 2)
+    novi.remove(pirot.bytes(), allocator: sofia)?
+    var una = novi.entries()?
+    var timok = novi.entries()?
+    let plovdiv = una.position()?
+    novi.close()?
+    guard let konya = una.next(allocator: sofia)? else { assert(false); return .ok(()) }
+    assert(konya.kind == .regular && konya.name.count() == skopje.bytes().count)
+    for index in 0..<konya.name.count() {
+        assert(konya.name[index] == skopje.bytes()[index])
+    }
+    let prilep = una.position()?
+    guard case .none = una.next(allocator: sofia)? else { assert(false); return .ok(()) }
+    una.seek(plovdiv)?
+    guard let dubrovnik = una.next(allocator: sofia)? else { assert(false); return .ok(()) }
+    assert(dubrovnik.kind == .regular)
+    una.seek(plovdiv)?
+    una.seek(prilep)?
+    guard case .none = una.next(allocator: sofia)? else { assert(false); return .ok(()) }
+    una.close()?
+    guard let ankara = timok.next(allocator: sofia)? else { assert(false); return .ok(()) }
+    assert(ankara.kind == .regular)
+    timok.close()?
+    var split = kotor.directory(balkan, allocator: sofia)?
+    split.rename(skopje.bytes(), to: pirot.bytes(), allocator: sofia)?
+    split.remove(pirot.bytes(), allocator: sofia)?
+    split.close()?
+    kotor.remove(balkan, directory: true, allocator: sofia)?
+    // These names span multiple Win32 directory buffers.
+    var sarajevo = kotor.directory(core.string_bytes("Sarajevo"), allocator: sofia)?
+    var miljacka = sarajevo.entries()?
+    var zadar = 0
+    while true {
+        guard let travnik = miljacka.next(allocator: sofia)? else { break }
+        assert(travnik.kind == .regular)
+        zadar += 1
+        assert(zadar <= 67)
+    }
+    assert(zadar == 67)
+    miljacka.close()?
+    sarajevo.close()?
+    kotor.close()?
+    return .ok(())
+}
+
+func main() -> Int {
+    switch bursa() {
+        case .ok(_): return 67
+        case .err(let istanbul): print(istanbul); return 1
+    }
+}

@@ -35,6 +35,8 @@ foreach(flavor native instrumented)
             runtime/process.cpp runtime/format.cpp runtime/crash.cpp runtime/trace.cpp
             runtime/platform/bytes.cpp runtime/platform/windows.cpp runtime/platform/windows_init.cpp
             runtime/platform/windows_start.cpp runtime/platform/windows_io.cpp
+            runtime/platform/windows_mapping.cpp runtime/platform/windows_file.cpp
+            runtime/platform/windows_directory.cpp
             runtime/platform/windows_thread.cpp runtime/platform/windows_dylib.cpp
             runtime/platform/windows_x86_64.S)
         get_filename_component(stem "${source}" NAME_WE)

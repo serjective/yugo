@@ -1,4 +1,5 @@
 import core
+import target
 
 public struct EntryName {
     private let bytes_: [u8; 256]
@@ -19,6 +20,13 @@ public func entry_name(_ bytes: ReadSpan<u8>) -> Result<EntryName, Error> {
     for index in 0..<bytes.count {
         if bytes[index] == 0 || bytes[index] == 47 {
             return .err(invalid())
+        }
+        const if target.is_windows {
+            // A Win32 entry cannot select another directory, drive or stream.
+            if bytes[index] == 92 || bytes[index] == 58 ||
+                (index == bytes.count - 1 && (bytes[index] == 32 || bytes[index] == 46)) {
+                return .err(invalid())
+            }
         }
         name[index] = bytes[index]
     }

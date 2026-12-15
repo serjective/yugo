@@ -6,11 +6,20 @@ EXPORTS
     VirtualAlloc
     VirtualFree
     VirtualProtect
+    GetSystemInfo
+    VirtualQuery
+    CreateFileMappingW
+    MapViewOfFile
+    FlushViewOfFile
+    UnmapViewOfFile
     GetLastError
     GetCurrentProcess
     DuplicateHandle
     GetConsoleMode
     GetFileType
+    ReOpenFile
+    GetFileInformationByHandleEx
+    SetFileTime
     SetFileInformationByHandle
     LoadLibraryExW
     GetProcAddress
@@ -33,6 +42,13 @@ EXPORTS
     ReadFile
     WriteFile
     CreateFileW
+    GetFinalPathNameByHandleW
+    GetCurrentDirectoryW
+    SetCurrentDirectoryW
+    CreateDirectoryW
+    RemoveDirectoryW
+    DeleteFileW
+    MoveFileExW
     SetFilePointerEx
     GetFileInformationByHandle
     FlushFileBuffers

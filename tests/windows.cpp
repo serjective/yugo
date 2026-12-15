@@ -50,6 +50,7 @@ void build_pair(const fs::path& root, bool release) {
             {YUGO_TEST_COFF, "/entry:_yugo_windows_start", "/subsystem:console", "/nodefaultlib",
              "/out:ankara.exe", "ankara.obj", "edirne.lib", YUGO_TEST_WINDOWS_RUNTIME});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "varna.yugo", "-o", "varna.exe"});
+    checked(root, {YUGO_TEST_COMPILER, target, profile, level, "files.yugo", "-o", "bursa.exe"});
 }
 #endif
 } // namespace
@@ -113,6 +114,15 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
         CHECK(exports.find("Name: edirne") != exports.npos);
         CHECK(exports.find("Name: _yugo") == exports.npos);
         CHECK(inspect(root, "ankara.exe").find("Name: edirne.dll") != std::string::npos);
+        auto files = inspect(root, "bursa.exe");
+        for (auto api :
+             {"CreateFileMappingW", "MapViewOfFile", "UnmapViewOfFile", "FlushViewOfFile",
+              "ReOpenFile", "GetFileInformationByHandleEx", "SetFileTime", "CreateDirectoryW",
+              "RemoveDirectoryW", "GetFinalPathNameByHandleW", "MoveFileExW",
+              "GetCurrentDirectoryW", "SetCurrentDirectoryW", "DeleteFileW"}) {
+            CAPTURE(api);
+            CHECK(files.find(api) != files.npos);
+        }
         auto runtime = inspect(root, "varna.exe");
         for (auto api :
              {"LoadLibraryExW", "GetProcAddress", "FreeLibrary", "CreateThread", "BCryptGenRandom",
@@ -162,6 +172,12 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     TempDirectory sofia;
     auto root = sofia.path();
     fs::copy(YUGO_TEST_WINDOWS_FIXTURE, root, fs::copy_options::recursive);
+    fs::create_directory(root / "Sarajevo");
+    std::string error;
+    for (int i = 0; i < 67; ++i) {
+        REQUIRE(write_file(root / "Sarajevo" / ("Bascarsija-" + std::to_string(i) + ".txt"), "67",
+                           error));
+    }
     EnvironmentOverrides wine{{"WINEPREFIX", (root / "prefix").string()},
                               {"WINEDEBUG", "-all"},
                               {"WINEDLLOVERRIDES", "mscoree,mshtml="}};
@@ -173,6 +189,15 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         INFO(varna.error << varna.out << varna.err);
         REQUIRE(varna.exit_code == 67);
         CHECK(varna.out.find("Vardar") != varna.out.npos);
+        auto bursa = invoke(root, {executable, "bursa.exe"}, wine);
+        INFO(bursa.error << bursa.out << bursa.err);
+        REQUIRE(bursa.exit_code == 67);
+        auto drina = read_file(root / "Drina.bin", error);
+        REQUIRE(drina);
+        REQUIRE(drina->size() == 4096 + 67);
+        CHECK(drina->substr(0, 7) == "67burek");
+        CHECK((*drina)[4096] == 67);
+        CHECK_FALSE(fs::exists(root / "Balkan"));
         auto ankara = invoke(root, {executable, "ankara.exe"}, wine);
         INFO(ankara.error << ankara.out << ankara.err);
         REQUIRE(ankara.exit_code == 67);

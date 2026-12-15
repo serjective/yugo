@@ -3,6 +3,7 @@
 
 // Minimal Win32 x64 declarations. Keep the corresponding module definitions
 // beside the runtime. LONG and DWORD are 32 bits even on 64-bit Windows.
+#include "yugo/system.h"
 #include <stdint.h>
 namespace yugo::rt::win {
 using Handle = void*;
@@ -20,6 +21,38 @@ struct FileInfo {
     FileTime created, accessed, modified;
     Word volume, high, low, links, index_high, index_low;
 };
+struct Overlapped {
+    uintptr_t internal, transferred;
+    Word offset, offset_high;
+    Handle event;
+};
+struct SystemInfo {
+    Word processor, page_size;
+    void* lowest;
+    void* highest;
+    uintptr_t processor_mask;
+    Word processor_count, processor_type, allocation_granularity;
+    uint16_t processor_level, processor_revision;
+};
+struct MemoryInfo {
+    void* base;
+    void* allocation;
+    Word allocation_protection;
+    uint16_t partition;
+    uint64_t size;
+    Word state, protection, type;
+};
+struct BasicInfo {
+    int64_t created, accessed, modified, changed;
+    Word attributes;
+};
+struct StandardInfo {
+    int64_t allocated, size;
+    Word links;
+    uint8_t delete_pending, directory;
+};
+static_assert(sizeof(Overlapped) == 32 && sizeof(SystemInfo) == 48 && sizeof(MemoryInfo) == 48);
+static_assert(sizeof(BasicInfo) == 40 && sizeof(StandardInfo) == 24 && sizeof(FileInfo) == 52);
 inline Handle invalid() {
     return reinterpret_cast<Handle>(~uintptr_t(0));
 }
@@ -31,11 +64,20 @@ WIN_API Boolean HeapFree(Handle, Word, void*);
 WIN_API void* VirtualAlloc(void*, uint64_t, Word, Word);
 WIN_API Boolean VirtualFree(void*, uint64_t, Word);
 WIN_API Boolean VirtualProtect(void*, uint64_t, Word, Word*);
+WIN_API void GetSystemInfo(SystemInfo*);
+WIN_API uint64_t VirtualQuery(const void*, MemoryInfo*, uint64_t);
+WIN_API Handle CreateFileMappingW(Handle, void*, Word, Word, Word, const wchar_t*);
+WIN_API void* MapViewOfFile(Handle, Word, Word, Word, uint64_t);
+WIN_API Boolean FlushViewOfFile(const void*, uint64_t);
+WIN_API Boolean UnmapViewOfFile(const void*);
 WIN_API Word GetLastError();
 WIN_API Handle GetCurrentProcess();
 WIN_API Boolean DuplicateHandle(Handle, Handle, Handle, Handle*, Word, Boolean, Word);
 WIN_API Boolean GetConsoleMode(Handle, Word*);
 WIN_API Word GetFileType(Handle);
+WIN_API Handle ReOpenFile(Handle, Word, Word, Word);
+WIN_API Boolean GetFileInformationByHandleEx(Handle, Word, void*, Word);
+WIN_API Boolean SetFileTime(Handle, const FileTime*, const FileTime*, const FileTime*);
 WIN_API Boolean SetFileInformationByHandle(Handle, Word, void*, Word);
 WIN_API Handle LoadLibraryExW(const wchar_t*, Handle, Word);
 WIN_API void* GetProcAddress(Handle, const char*);
@@ -58,9 +100,16 @@ WIN_API Boolean WaitOnAddress(const volatile void*, const void*, uint64_t, Word)
 WIN_API void WakeByAddressSingle(const void*);
 WIN_API void WakeByAddressAll(const void*);
 WIN_API Handle GetStdHandle(Word);
-WIN_API Boolean ReadFile(Handle, void*, Word, Word*, void*);
-WIN_API Boolean WriteFile(Handle, const void*, Word, Word*, void*);
+WIN_API Boolean ReadFile(Handle, void*, Word, Word*, Overlapped*);
+WIN_API Boolean WriteFile(Handle, const void*, Word, Word*, Overlapped*);
 WIN_API Handle CreateFileW(const wchar_t*, Word, Word, void*, Word, Word, Handle);
+WIN_API Word GetFinalPathNameByHandleW(Handle, wchar_t*, Word, Word);
+WIN_API Word GetCurrentDirectoryW(Word, wchar_t*);
+WIN_API Boolean SetCurrentDirectoryW(const wchar_t*);
+WIN_API Boolean CreateDirectoryW(const wchar_t*, void*);
+WIN_API Boolean RemoveDirectoryW(const wchar_t*);
+WIN_API Boolean DeleteFileW(const wchar_t*);
+WIN_API Boolean MoveFileExW(const wchar_t*, const wchar_t*, Word);
 WIN_API Boolean SetFilePointerEx(Handle, int64_t, int64_t*, Word);
 WIN_API Boolean GetFileInformationByHandle(Handle, FileInfo*);
 WIN_API Boolean FlushFileBuffers(Handle);
@@ -74,6 +123,29 @@ WIN_API Boolean FreeEnvironmentStringsW(wchar_t*);
 WIN_API int32_t BCryptGenRandom(Handle, void*, Word, Word);
 WIN_API __declspec(noreturn) void ExitProcess(Word);
 #undef WIN_API
+}
+constexpr Word open_reparse_point = 0x00200000, reparse_attribute = 0x400;
+constexpr Word path_limit = 4096;
+inline int file_kind(Word attributes) {
+    return attributes & reparse_attribute ? YUGO_FILE_SYMLINK
+           : attributes & 16              ? YUGO_FILE_DIRECTORY
+                                          : YUGO_FILE_REGULAR;
+}
+struct Identity {
+    uint64_t index;
+    Word volume;
+    bool known;
+};
+int64_t register_file(Handle file, Word rights, Identity identity = {});
+int32_t file_identity(Handle file, Identity& out);
+bool valid_leaf(const char* path);
+int32_t resolve_path(int64_t directory, const char* path, wchar_t (&wide)[path_limit]);
+inline Handle file_handle(int64_t descriptor) {
+    if (descriptor < 0) {
+        return invalid();
+    }
+    return descriptor <= 2 ? GetStdHandle(Word(-10 - descriptor))
+                           : reinterpret_cast<Handle>(descriptor);
 }
 } // namespace yugo::rt::win
 #endif
