@@ -1,0 +1,10 @@
+import build
+
+func plan(_ b: inout build.Builder) {
+    let sofia = b.add(build.yugo_object("sofia", "src/main.yugo"))
+    let izmir = b.add(build.shared_library("izmir").link_file(sofia))
+    let bursa = b.add(build.native_program("bursa").source("bursa.c").link(izmir))
+    b.install(izmir, to: "bin/izmir.dll")
+    b.install(izmir.output(1), to: "lib/izmir.lib")
+    b.install(bursa, to: "bin/bursa.exe")
+}

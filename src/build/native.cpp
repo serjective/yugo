@@ -298,6 +298,9 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
         bool windows = windows_target(target);
         auto sources = list(p, "sources");
         auto flags = list(p, "flags");
+        if (windows && context.windows_ucrt && (a.kind == "native-object" || a.kind == "bindgen")) {
+            flags.insert(flags.begin(), {"-D_MT=1", "-D_DLL=1"});
+        }
         auto links = list(p, "links");
         auto modules = list(p, "modules");
         auto output = a.outputs.empty() ? std::string{} : "{out}/" + a.outputs.front();

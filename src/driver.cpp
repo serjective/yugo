@@ -143,6 +143,7 @@ Options:
                           sm_80, sm_86, sm_90 and vulkan1.3 support checks and simulation.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
+                          Windows builds can opt into the dynamic UCRT with on.
   -O0|-O1|-O2|-O3         Override optimization independently of profile
   -g, -g=none|lines|full  Debug information (default: full for debug builds, lines for
                           debug --run, none for release); -g0 disables it

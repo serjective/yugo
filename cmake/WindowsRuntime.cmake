@@ -10,16 +10,21 @@ if(NOT YUGO_DLLTOOL)
     return()
 endif()
 
-set(win_dir "${CMAKE_CURRENT_BINARY_DIR}/runtime/x86_64-windows/freestanding")
+set(win_root "${CMAKE_CURRENT_BINARY_DIR}/runtime/x86_64-windows")
+set(win_objects "${win_root}/objects")
 set(imports)
-foreach(library kernel32 shell32 bcrypt api-ms-win-core-synch-l1-2-0)
+foreach(library kernel32 shell32 bcrypt api-ms-win-core-synch-l1-2-0 ucrtbase)
     set(definition "${CMAKE_CURRENT_SOURCE_DIR}/runtime/platform/${library}.def")
-    set(import_lib "${win_dir}/${library}.lib")
+    set(import_lib "${win_objects}/${library}.lib")
     add_custom_command(OUTPUT "${import_lib}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${win_dir}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${win_objects}"
         COMMAND "${YUGO_DLLTOOL}" -m i386:x86-64 -d "${definition}" -l "${import_lib}"
         DEPENDS "${definition}" VERBATIM)
-    list(APPEND imports "${import_lib}")
+    if(library STREQUAL "ucrtbase")
+        set(ucrt_imports "${import_lib}")
+    else()
+        list(APPEND imports "${import_lib}")
+    endif()
 endforeach()
 
 set(windows_archives)
@@ -31,6 +36,8 @@ foreach(flavor native instrumented)
         set(definitions "-DYUGO_INSTRUMENTED=1")
     endif()
     set(objects)
+    set(freestanding_objects)
+    set(hosted_objects)
     foreach(source runtime/math.cpp runtime/io.cpp runtime/runtime.cpp runtime/memory.cpp
             runtime/process.cpp runtime/format.cpp runtime/crash.cpp runtime/trace.cpp
             runtime/platform/bytes.cpp runtime/platform/windows.cpp runtime/platform/windows_init.cpp
@@ -39,11 +46,12 @@ foreach(flavor native instrumented)
             runtime/platform/windows_directory.cpp runtime/platform/windows_child.cpp
             runtime/platform/windows_command.cpp
             runtime/platform/windows_thread.cpp runtime/platform/windows_dylib.cpp
-            runtime/platform/windows_x86_64.S)
+            runtime/platform/windows_x86_64.S runtime/platform/windows_freestanding.cpp
+            runtime/platform/windows_ucrt.cpp runtime/platform/windows_stdio.cpp)
         get_filename_component(stem "${source}" NAME_WE)
-        set(object "${win_dir}/${stem}${suffix}.obj")
+        set(object "${win_objects}/${stem}${suffix}.obj")
         add_custom_command(OUTPUT "${object}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${win_dir}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${win_objects}"
             COMMAND "${YUGO_TARGET_CLANG}" --no-default-config --target=x86_64-pc-windows-msvc
                 -O2 -ffreestanding -fno-builtin -nostdinc++ -fno-exceptions -fno-rtti
                 -fno-stack-protector -funwind-tables -ffunction-sections -fdata-sections
@@ -51,17 +59,31 @@ foreach(flavor native instrumented)
                 "-I${CMAKE_CURRENT_SOURCE_DIR}/include" -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
                 -o "${object}"
             DEPENDS "${source}" ${YUGO_RUNTIME_HEADERS} VERBATIM)
-        list(APPEND objects "${object}")
+        # Share the Win32 backend and ownership code across the two ABIs.
+        if(stem STREQUAL "bytes" OR stem STREQUAL "windows_freestanding")
+            list(APPEND freestanding_objects "${object}")
+        elseif(stem STREQUAL "windows_ucrt" OR stem STREQUAL "windows_stdio")
+            list(APPEND hosted_objects "${object}")
+        else()
+            list(APPEND objects "${object}")
+        endif()
     endforeach()
-    set(archive "${win_dir}/yugo_runtime${suffix}.lib")
-    add_custom_command(OUTPUT "${archive}"
-        COMMAND ${CMAKE_COMMAND} -E rm -f "${archive}"
-        COMMAND "${YUGO_TARGET_AR}" qcsL "${archive}" ${objects} ${imports}
-        DEPENDS ${objects} ${imports} VERBATIM)
-    list(APPEND windows_archives "${archive}")
+    foreach(mode freestanding hosted)
+        set(archive "${win_root}/${mode}/yugo_runtime${suffix}.lib")
+        set(members ${objects} ${${mode}_objects} ${imports})
+        if(mode STREQUAL "hosted")
+            list(APPEND members "${ucrt_imports}")
+        endif()
+        add_custom_command(OUTPUT "${archive}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${win_root}/${mode}"
+            COMMAND ${CMAKE_COMMAND} -E rm -f "${archive}"
+            COMMAND "${YUGO_TARGET_AR}" qcsL "${archive}" ${members}
+            DEPENDS ${members} VERBATIM)
+        list(APPEND windows_archives "${archive}")
+        install(FILES "${archive}" DESTINATION ${CMAKE_INSTALL_LIBDIR}/yugo/x86_64-windows/${mode})
+    endforeach()
 endforeach()
 add_custom_target(yugo_windows_runtime DEPENDS ${windows_archives})
 add_dependencies(yugo_driver yugo_windows_runtime)
-target_compile_definitions(yugo_driver PRIVATE YUGO_BUILD_WINDOWS_RUNTIME="${win_dir}"
+target_compile_definitions(yugo_driver PRIVATE YUGO_BUILD_WINDOWS_RUNTIME="${win_root}"
     YUGO_WINDOWS_AR="${YUGO_TARGET_AR}")
-install(FILES ${windows_archives} DESTINATION ${CMAKE_INSTALL_LIBDIR}/yugo/x86_64-windows/freestanding)

@@ -599,6 +599,8 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         if (!target.link_libc) {
             target.link_libc = project.manifest.build.link_libc;
         }
+        // Preserve the requested setting before resolve_target applies the host default.
+        const auto link_libc = target.link_libc;
         if (auto problem = resolve_target(target); !problem.empty()) {
             diagnostics.error("E0300", {}, problem);
             return fail(diagnostics, sources, command.options.json, err);
@@ -607,7 +609,9 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         TargetInfo windows;
         windows.triple = "x86_64-windows";
         windows.runtime = target.runtime;
+        windows.link_libc = link_libc;
         resolve_target(windows);
+        context.windows_ucrt = windows.uses_libc();
         context.windows_runtime =
             context.runtime.empty() ? default_runtime(windows, compiler).string() : context.runtime;
         context.windows_linker = default_coff_linker();
@@ -838,7 +842,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                 if (auto own = action.properties.string_field("target");
                     own && !own->empty() && *own != context.target) {
                     action_target.triple = std::string(*own);
-                    action_target.link_libc = command.options.compile.target.link_libc;
+                    action_target.link_libc = link_libc;
                     if (!resolve_target(action_target).empty()) {
                         action_target = target;
                     }

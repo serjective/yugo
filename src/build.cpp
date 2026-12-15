@@ -151,13 +151,13 @@ std::filesystem::path default_runtime(const TargetInfo& target, const std::strin
     bool instrumented = target.runtime == RuntimeFlavor::Instrumented;
     if (target.os == OperatingSystem::Windows) {
         std::string archive = instrumented ? "yugo_runtime_instrumented.lib" : "yugo_runtime.lib";
-        if (auto path =
-                installed(YUGO_INSTALL_LIBDIR "/yugo/x86_64-windows/freestanding/" + archive);
+        auto relative = (target.uses_libc() ? "hosted/" : "freestanding/") + archive;
+        if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/x86_64-windows/" + relative);
             !path.empty()) {
             return path;
         }
 #ifdef YUGO_BUILD_WINDOWS_RUNTIME
-        return std::filesystem::path(YUGO_BUILD_WINDOWS_RUNTIME) / archive;
+        return std::filesystem::path(YUGO_BUILD_WINDOWS_RUNTIME) / relative;
 #else
         return {};
 #endif
@@ -442,7 +442,7 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         return result;
     }
     const auto& target = c.module.target;
-    if (target.uses_libc() && !target_is_host(target)) {
+    if (target.uses_libc() && target.os != OperatingSystem::Windows && !target_is_host(target)) {
         c.diagnostics.error("E0301", {},
                             "hosted executables must be linked on their target OS; emit an "
                             "object with -c or use Linux --link-libc=off");
@@ -566,6 +566,13 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             if (linked.err.find("undefined symbol: _yugo_sys_") != std::string::npos) {
                 notes.emplace_back(
                     "This system operation may be unavailable in the Windows runtime.");
+            }
+            if (linked.err.find("_yugo_rt_abi_") != std::string::npos) {
+                notes.emplace_back("Use matching --link-libc settings for every Yugo object and "
+                                   "the Windows runtime archive.");
+            } else if (linked.err.find("undefined symbol:") != std::string::npos &&
+                       !target.uses_libc() && linked.err.find("_yugo_") == std::string::npos) {
+                notes.emplace_back("For Windows C runtime functions, try --link-libc=on.");
             }
             notes.emplace_back("Windows links use lld-link and AMD64 COFF objects or import "
                                "libraries. Use --linker PATH to select lld-link.");

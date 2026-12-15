@@ -144,6 +144,12 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
             return {};
         }
         for (const auto& unit : package.ffi) {
+            // Header generation, dependency scanning and C compilation must
+            // agree on the CRT model, including when reusing cached objects.
+            auto c_arguments = unit.arguments;
+            if (windows && options.target.uses_libc()) {
+                c_arguments.insert(c_arguments.begin(), {"-D_MT=1", "-D_DLL=1"});
+            }
             if (std::any_of(package.sources.modules.begin(), package.sources.modules.end(),
                             [&](const auto& module) { return module.name == unit.name; })) {
                 error(unit.span,
@@ -166,7 +172,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
             for (const auto& allow : unit.allow) {
                 command.insert(command.end(), {"--allow", allow});
             }
-            for (const auto& argument : unit.arguments) {
+            for (const auto& argument : c_arguments) {
                 command.insert(command.end(), {"--c-arg", argument});
             }
             ProcessOptions process;
@@ -236,7 +242,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     "--c-arg",       platform_flag,
                     "--c-arg",       "-O" + std::to_string(options.optimization),
                     "--c-arg",       "-I" + package.root.string()};
-                for (const auto& argument : unit.arguments) {
+                for (const auto& argument : c_arguments) {
                     scan.insert(scan.end(), {"--c-arg", argument});
                 }
                 auto scanned = run_process(scan, process);
@@ -266,7 +272,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                                 toolchain.out + "\n" + clang + "\n" + unit.standard + "\n" +
                                 options.target.triple + "\n" + std::to_string(options.optimization);
                 identity += "\n" + scan_publication->dump();
-                for (const auto& argument : unit.arguments) {
+                for (const auto& argument : c_arguments) {
                     identity += "\n" + argument;
                 }
                 auto configuration = sha256_hex(identity);
@@ -288,7 +294,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     if (windows) {
                         compile.push_back("-fno-stack-protector");
                     }
-                    compile.insert(compile.end(), unit.arguments.begin(), unit.arguments.end());
+                    compile.insert(compile.end(), c_arguments.begin(), c_arguments.end());
                     compile.insert(compile.end(), {"-c", path.string(), "-o", output.string()});
                     process.directory = package.root;
                     auto built = run_process(compile, process);

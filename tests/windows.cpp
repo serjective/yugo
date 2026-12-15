@@ -23,7 +23,7 @@ std::string checked(const fs::path& edirne, const std::vector<std::string>& anka
     return result.out;
 }
 #ifdef YUGO_TEST_COFF
-std::string inspect(const fs::path& edirne, const std::string& name) {
+std::string inspect(const fs::path& edirne, const std::string& name, bool ucrt = false) {
     auto report = checked(edirne, {YUGO_TEST_READOBJ, "--file-headers", "--coff-imports",
                                    "--coff-exports", "--coff-tls-directory", "--sections", name});
     CHECK(report.find("IMAGE_FILE_MACHINE_AMD64") != report.npos);
@@ -31,9 +31,23 @@ std::string inspect(const fs::path& edirne, const std::string& name) {
     CHECK(report.find(".pdata") != report.npos);
     CHECK(report.find("Name: kernel32.dll") != report.npos);
     CHECK(report.find("msvcrt") == report.npos);
-    CHECK(report.find("ucrt") == report.npos);
+    CHECK((report.find("Name: ucrtbase.dll") != report.npos) == ucrt);
+    CHECK(report.find("api-ms-win-crt-") == report.npos);
     CHECK(report.find("vcruntime") == report.npos);
     return report;
+}
+
+void build_ucrt(const fs::path& root, bool release) {
+    auto profile = release ? "--profile=release" : "--profile=debug";
+    auto level = release ? "-O2" : "-O0";
+    auto target = "--target=x86_64-windows";
+    checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "--emit-dll",
+                   "src/main.yugo", "-o", "sofia.dll"});
+    checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "varna.yugo",
+                   "--link-object", "sofia.lib", "-o", "varna.exe"});
+    // The scripted client and DLL opt in through the manifest alone.
+    checked(root, {YUGO_TEST_COMPILER, "install", target, profile, "--prefix",
+                   (root / "stage").string()});
 }
 
 void build_pair(const fs::path& root, bool release) {
@@ -77,7 +91,10 @@ TEST_CASE("Windows selects Win64 without the host runtime", "[windows][target]")
     CHECK_FALSE(resolve_target(plovdiv).empty());
     plovdiv.triple = "x86_64-windows";
     plovdiv.link_libc = true;
-    CHECK_FALSE(resolve_target(plovdiv).empty());
+    REQUIRE(resolve_target(plovdiv).empty());
+    CHECK(plovdiv.uses_libc());
+    CHECK(target_c_abi(plovdiv) == CAbi::Win64);
+    CHECK(runtime_abi_symbol(plovdiv) == "_yugo_rt_abi_6_windows_x86_64_hosted");
 }
 
 TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[windows]") {
@@ -90,6 +107,7 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
                        error));
     auto target = "--target=x86_64-windows";
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "nis.yugo"});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", "--link-libc=on", "nis.yugo"});
     for (auto flag : {"-c", "--test", "--run", "--check", "--target=x86_64-linux", "-S"}) {
         auto result = invoke(root, {YUGO_TEST_COMPILER, target, flag, "--emit-dll",
                                     "--diagnostics=json", "nis.yugo"});
@@ -169,6 +187,50 @@ TEST_CASE("build.yugo links the import library and installs both DLL outputs", "
     CHECK(fs::is_regular_file(prefix / "lib/edirne.lib"));
     CHECK(inspect(prefix / "bin", "ankara.exe").find("Name: edirne.dll") != std::string::npos);
     CHECK(inspect(prefix / "bin", "edirne.dll").find("Name: sofia") != std::string::npos);
+    checked(root, {YUGO_TEST_COMPILER, "install", "--target=x86_64-windows", "--link-libc=on",
+                   "--prefix", prefix.string()});
+    inspect(prefix / "bin", "ankara.exe", true);
+    inspect(prefix / "bin", "edirne.dll", true);
+}
+
+TEST_CASE("Optional UCRT selects the matching Win64 ABI for EXEs and DLLs", "[windows][ucrt]") {
+    TempDirectory edirne;
+    auto root = edirne.path();
+    fs::copy(fs::path(YUGO_TEST_WINDOWS_FIXTURE) / "ucrt", root, fs::copy_options::recursive);
+    for (bool release : {false, true}) {
+        CAPTURE(release);
+        build_ucrt(root, release);
+        auto varna = inspect(root, "varna.exe", true);
+        CHECK(varna.find("Name: sofia.dll") != varna.npos);
+        for (auto symbol : {"malloc", "free", "strlen", "puts", "exit"}) {
+            CAPTURE(symbol);
+            CHECK(varna.find(std::string("Symbol: ") + symbol + " ") != varna.npos);
+        }
+        CHECK(inspect(root, "sofia.dll", true).find("Symbol: atoi ") != varna.npos);
+        auto bin = root / "stage/bin";
+        CHECK(inspect(bin, "izmir.dll", true).find("Symbol: atoi ") != varna.npos);
+        auto bursa = inspect(bin, "bursa.exe", true);
+        CHECK(bursa.find("Name: izmir.dll") != bursa.npos);
+        CHECK(bursa.find("__stdio_common_vfprintf") != bursa.npos);
+        CHECK(bursa.find("__stdio_common_vsprintf") != bursa.npos);
+    }
+    auto target = "--target=x86_64-windows";
+    checked(root, {YUGO_TEST_COMPILER, target, "--link-libc=on", "--instrument=all", "varna.yugo",
+                   "--link-object", "sofia.lib", "-o", "nis.exe"});
+    inspect(root, "nis.exe", true);
+    auto missing = invoke(root, {YUGO_TEST_COMPILER, target, "--link-libc=off", "varna.yugo",
+                                 "--link-object", "sofia.lib", "--diagnostics=json"});
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.err.find("E0301") != missing.err.npos);
+    CHECK(missing.err.find("--link-libc=on") != missing.err.npos);
+    auto mismatch = invoke(root, {YUGO_TEST_COMPILER, target, "--link-libc=on", "--runtime",
+                                  YUGO_TEST_WINDOWS_RUNTIME, "--emit-dll", "src/main.yugo", "-o",
+                                  "kotor.dll", "--diagnostics=json"});
+    REQUIRE_FALSE(mismatch.ok());
+    CHECK(mismatch.err.find("E0301") != mismatch.err.npos);
+    CHECK(mismatch.err.find("_yugo_rt_abi_6_windows_x86_64_hosted") != mismatch.err.npos);
+    CHECK(mismatch.err.find("matching --link-libc") != mismatch.err.npos);
+    CHECK_FALSE(fs::exists(root / "kotor.dll"));
 }
 
 TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[windows][wine]") {
@@ -218,6 +280,16 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         auto ankara = invoke(root, {executable, "ankara.exe"}, wine);
         INFO(ankara.error << ankara.out << ankara.err);
         REQUIRE(ankara.exit_code == 67);
+        auto hosted = root / "ucrt";
+        build_ucrt(hosted, release);
+        auto sofia_client = invoke(hosted, {executable, "varna.exe"}, wine);
+        INFO(sofia_client.error << sofia_client.out << sofia_client.err);
+        REQUIRE(sofia_client.exit_code == 67);
+        CHECK(sofia_client.out.find("Vardar UCRT") != sofia_client.out.npos);
+        auto izmir_client = invoke(hosted / "stage/bin", {executable, "bursa.exe"}, wine);
+        INFO(izmir_client.error << izmir_client.out << izmir_client.err);
+        REQUIRE(izmir_client.exit_code == 67);
+        CHECK(izmir_client.out == "Rumeli 67");
     }
 }
 #endif
@@ -238,16 +310,48 @@ sources = ["nis.c"]
 allow = ["nis_value"]
 )",
                        error));
-    REQUIRE(write_file(root / "nis.h", "#include <stdint.h>\nint32_t nis_value(long);\n", error));
-    REQUIRE(write_file(root / "nis.c",
-                       "#include \"nis.h\"\n"
-                       "int32_t nis_value(long sofia) { return sofia + 1; }\n",
+    // Reuse the same sources and build directory across modes. Changing the
+    // signature checks binding generation as well as native object caching.
+    REQUIRE(write_file(root / "nis.h", R"(
+#include <stdint.h>
+#if defined(_MT) && defined(_DLL)
+int32_t nis_value(long, long);
+#else
+int32_t nis_value(long);
+#endif
+)",
                        error));
-    REQUIRE(write_file(root / "src/main.yugo",
-                       "import ankara\nfunc main() -> Int { "
-                       "unsafe { return Int(ankara.nis_value(66)) } }\n",
+    REQUIRE(write_file(root / "nis.c", R"(
+#include "nis.h"
+#if defined(_MT) && defined(_DLL)
+int atoi(const char*);
+int32_t nis_value(long sofia, long varna) { return sofia + varna + atoi("1"); }
+#else
+int32_t nis_value(long sofia) { return sofia + 1; }
+#endif
+)",
                        error));
-    checked(root, {YUGO_TEST_COMPILER, "build", "--target=x86_64-windows"});
+    REQUIRE(write_file(root / "src/main.yugo", R"(
+import ankara
+import target
+func main() -> Int {
+    unsafe {
+        const if target.link_libc {
+            return Int(ankara.nis_value(60, 6))
+        } else {
+            return Int(ankara.nis_value(66))
+        }
+    }
+}
+)",
+                       error));
+    auto target = "--target=x86_64-windows";
+    checked(root, {YUGO_TEST_COMPILER, "build", target});
+    inspect(root, "build/debug/varna.exe");
+    checked(root, {YUGO_TEST_COMPILER, "build", target, "--link-libc=on"});
+    auto hosted = inspect(root, "build/debug/varna.exe", true);
+    CHECK(hosted.find("Symbol: atoi ") != hosted.npos);
+    checked(root, {YUGO_TEST_COMPILER, "build", target, "--link-libc=off"});
     inspect(root, "build/debug/varna.exe");
 }
 #endif

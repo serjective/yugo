@@ -104,10 +104,6 @@ void platform_release_alternate_stack(void*) {}
 
 extern "C" {
 int _fltused = 0;
-void _yugo_rt_abi_6_windows_x86_64_freestanding() {}
-void _yugo_sys_exit(int32_t code) {
-    ExitProcess(static_cast<Word>(code));
-}
 int64_t _yugo_sys_pid() {
     return GetCurrentProcessId();
 }

@@ -290,7 +290,7 @@ if(TARGET yugo_windows_runtime AND YUGO_COFF_LINKER)
         target_compile_definitions(yugo_windows_tests PRIVATE
             YUGO_TEST_COFF="${YUGO_COFF_LINKER}" YUGO_TEST_CLANG="${YUGO_TARGET_CLANG}"
             YUGO_TEST_READOBJ="${YUGO_READOBJ}"
-            YUGO_TEST_WINDOWS_RUNTIME="${win_dir}/yugo_runtime.lib"
+            YUGO_TEST_WINDOWS_RUNTIME="${win_root}/freestanding/yugo_runtime.lib"
             YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows")
         if(TARGET yugo-bindgen)
             add_dependencies(yugo_windows_tests yugo-bindgen)

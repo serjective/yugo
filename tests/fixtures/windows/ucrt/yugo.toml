@@ -1,0 +1,7 @@
+[package]
+name = "rumeli"
+version = "0.1.0"
+
+[build]
+script = "build.yugo"
+link-libc = true

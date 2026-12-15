@@ -117,7 +117,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends wine64
           test -x /usr/lib/wine/wine64
           test -x "$YUGO_LLVM_PREFIX/bin/llvm-readobj"
-          test -f "build/stage/$YUGO_PACKAGE_NAME/lib/yugo/x86_64-windows/freestanding/yugo_runtime.lib"
+          for mode in freestanding hosted; do
+            runtime="build/stage/$YUGO_PACKAGE_NAME/lib/yugo/x86_64-windows/$mode"
+            test -f "$runtime/yugo_runtime.lib"
+            test -f "$runtime/yugo_runtime_instrumented.lib"
+          done
           # Keep test dependencies out of the release archive assembled above.
           cmake -S . -B build/release -DYUGO_BUILD_TESTS=ON \
             -DYUGO_WINE_EXECUTABLE=/usr/lib/wine/wine64

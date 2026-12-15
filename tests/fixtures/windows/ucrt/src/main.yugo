@@ -1,0 +1,12 @@
+import target
+
+@extern("C") unsafe func atoi(_ skopje: *u8) -> i32
+
+@export("C", name: "edirne")
+unsafe func edirne(_ nis: *u8) -> i32 {
+    const if target.link_libc {
+        return atoi(nis)
+    } else {
+        return -1
+    }
+}

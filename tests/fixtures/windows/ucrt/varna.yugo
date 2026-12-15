@@ -1,0 +1,26 @@
+import raw
+import target
+
+@extern("C") unsafe func edirne(_ skopje: *u8) -> i32
+@extern("C") unsafe func malloc(_ count: UInt) -> *mut Void
+@extern("C") unsafe func free(_ bytes: *mut Void)
+@extern("C") unsafe func strlen(_ text: *u8) -> UInt
+@extern("C") unsafe func puts(_ text: *u8) -> i32
+
+func main() -> Int {
+    assert(target.link_libc)
+    unsafe {
+        let sofia = malloc(3)
+        assert(sofia != nil)
+        let varna = raw.from_void<u8>(sofia)
+        varna[0] = 54
+        varna[1] = 55
+        varna[2] = 0
+        assert(strlen(raw.as_const(varna)) == 2)
+        let bursa = edirne(raw.as_const(varna))
+        free(sofia)
+        assert(bursa == 67)
+        assert(puts(raw.c_string("Vardar UCRT")) >= 0)
+        return Int(bursa)
+    }
+}

@@ -387,9 +387,6 @@ std::string resolve_target(TargetInfo& target) {
     }
     target.architecture = *architecture;
     target.link_libc = target.uses_libc();
-    if (target.os == OperatingSystem::Windows && target.uses_libc()) {
-        return "Windows uses the Win32 runtime directly; use --link-libc=off";
-    }
     if (target.os == OperatingSystem::MacOS && !target.uses_libc()) {
         return "macOS requires libc/libSystem; use --link-libc=on";
     }
