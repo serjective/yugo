@@ -354,6 +354,7 @@ int main(void) {
 <pre tabindex="0" id="native-commands" class="sh"><code>yugoc build mostar_probe
 yugoc test native</code></pre>
 <ul>
+<li>For Windows GUI executables, add <code>.windows_gui()</code> to <code>build.program</code> or <code>build.native_program</code>. Console executables remain the default.</li>
 <li><strong>Flags &amp; interfaces:</strong> Use <code>.includes</code>, <code>.defines</code>, <code>.flags</code>, and <code>.link_flags</code> for private settings; use <code>.interface_includes</code>, <code>.interface_flags</code>, <code>.interface_libraries</code>, and <code>.interface_frameworks</code> to propagate settings to consumers.</li>
 <li><strong>C bindings:</strong> Register <code>build.bindings("ankara", header: "native/ankara.h").allow(["ankara_*"])</code>, attach it to a Yugo target with <code>.bindings(gen)</code>, and link the C library separately.</li>
 <li><strong>System &amp; upstream libs:</strong> Use <code>build.pkg_config("zstd", package: "libzstd").minimum("1.5")</code> for installed libraries, or declare an upstream source tree in <code>[source-dependencies.NAME]</code> and build it with <code>build.cmake(...)</code> / <code>build.autotools(...)</code>.</li>

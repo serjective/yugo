@@ -289,7 +289,9 @@ set_tests_properties(yugo_platform_tests PROPERTIES TIMEOUT 240)
 add_executable(yugo_windows_tests windows.cpp)
 target_link_libraries(yugo_windows_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_windows_tests PRIVATE CATCH_CONFIG_NO_COUNTER
-    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>")
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"
+    YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows"
+    YUGO_TEST_WINDOWS_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/windows/izmir.yugo")
 add_dependencies(yugo_windows_tests yugoc)
 add_test(NAME yugo_windows_tests COMMAND yugo_windows_tests "~[wine]")
 set_tests_properties(yugo_windows_tests PROPERTIES TIMEOUT 300)
@@ -300,7 +302,6 @@ if(TARGET yugo_windows_runtime AND YUGO_COFF_LINKER)
             YUGO_TEST_COFF="${YUGO_COFF_LINKER}" YUGO_TEST_CLANG="${YUGO_TARGET_CLANG}"
             YUGO_TEST_READOBJ="${YUGO_READOBJ}"
             YUGO_TEST_WINDOWS_RUNTIME="${win_root}/freestanding/yugo_runtime.lib"
-            YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows"
             YUGO_TEST_PLATFORM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/platform")
         if(TARGET yugo-bindgen)
             add_dependencies(yugo_windows_tests yugo-bindgen)

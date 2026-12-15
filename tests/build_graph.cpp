@@ -61,6 +61,25 @@ TEST_CASE("build graphs reject cycles missing producers and escaping outputs", "
         CHECK(diagnostics.all().front().code == "E0561");
     }
 }
+TEST_CASE("Windows GUI mode only applies to Windows executables", "[build][windows]") {
+    for (auto text : {
+             R"({"version":1,"actions":[{"name":"edirne","kind":"shared-library",
+            "target":"x86_64-windows","outputs":["edirne.dll"],"windows-gui":true}]})",
+             R"({"version":1,"actions":[{"name":"izmir","kind":"yugo-object",
+            "target":"x86_64-windows","outputs":["izmir.obj"],"windows-gui":true}]})",
+             R"({"version":1,"actions":[{"name":"mostar","kind":"native-executable",
+            "target":"arm64-linux","outputs":["mostar"],"windows-gui":true}]})"}) {
+        Sources sources;
+        Diagnostics diagnostics;
+        auto plan = build::parse_graph(sources, sources.add("graph.json", text), diagnostics);
+        REQUIRE(plan);
+        CHECK_FALSE(build::lower(*plan, {}, diagnostics));
+        REQUIRE(diagnostics.all().size() == 1);
+        CHECK(diagnostics.all().front().code == "E0561");
+        CHECK(diagnostics.all().front().message.find(".windows_gui()") != std::string::npos);
+    }
+}
+
 TEST_CASE("build graph parser rejects malformed and oversized scalar fields", "[build]") {
     for (auto text : {"{}", "[]", "{", R"({"version":2,"actions":[]})",
                       R"({"version":1,"actions":[{"name":"edirne","arguments":67}]})",

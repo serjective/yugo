@@ -31,6 +31,7 @@ struct Options {
     CompileOptions compile;
     Action action = Action::Executable;
     bool emit_dll = false;
+    bool windows_gui = false;
     std::optional<unsigned> optimization;
     std::vector<std::string> inputs, objects;
     std::vector<std::filesystem::path> module_roots;

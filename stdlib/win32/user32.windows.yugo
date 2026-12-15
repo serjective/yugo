@@ -1,0 +1,128 @@
+import core
+import raw
+
+public typealias ATOM = WORD
+public typealias HINSTANCE = HMODULE
+public typealias HWND = HANDLE
+public typealias HMENU = HANDLE
+public typealias HICON = HANDLE
+public typealias HCURSOR = HANDLE
+public typealias HBRUSH = HANDLE
+public typealias WPARAM = UInt
+public typealias LPARAM = LONG_PTR
+public typealias LRESULT = LONG_PTR
+public typealias WNDPROC = unsafe (HWND, UINT, WPARAM, LPARAM) -> LRESULT
+
+@repr("C")
+public struct POINT {
+    public var x: LONG
+    public var y: LONG
+}
+
+@repr("C")
+public struct RECT {
+    public var left: LONG
+    public var top: LONG
+    public var right: LONG
+    public var bottom: LONG
+}
+
+@repr("C")
+public struct MSG {
+    public var hwnd: HWND
+    public var message: UINT
+    public var wParam: WPARAM
+    public var lParam: LPARAM
+    public var time: DWORD
+    public var pt: POINT
+    public var lPrivate: DWORD
+}
+
+@repr("C")
+public struct WNDCLASSEXW {
+    public var cbSize: UINT
+    public var style: UINT
+    public var lpfnWndProc: WNDPROC
+    public var cbClsExtra: i32
+    public var cbWndExtra: i32
+    public var hInstance: HINSTANCE
+    public var hIcon: HICON
+    public var hCursor: HCURSOR
+    public var hbrBackground: HBRUSH
+    public var lpszMenuName: *WCHAR
+    public var lpszClassName: *WCHAR
+    public var hIconSm: HICON
+}
+
+// A window procedure is required even when every optional field is null.
+public unsafe func window_class(_ name: *WCHAR, instance: HINSTANCE,
+                                procedure: WNDPROC) -> WNDCLASSEXW {
+    return WNDCLASSEXW(cbSize: u32(raw.size_of<WNDCLASSEXW>()), style: 0,
+        lpfnWndProc: procedure, cbClsExtra: 0, cbWndExtra: 0, hInstance: instance,
+        hIcon: nil, hCursor: nil, hbrBackground: nil, lpszMenuName: nil,
+        lpszClassName: name, hIconSm: nil)
+}
+
+public const WS_OVERLAPPEDWINDOW: DWORD = 0x00cf0000
+public const WS_CHILD: DWORD = 0x40000000
+public const WS_VISIBLE: DWORD = 0x10000000
+public const CW_USEDEFAULT: i32 = i32.min_value
+public const SW_HIDE: i32 = 0
+public const SW_SHOW: i32 = 5
+public const COLOR_WINDOW: i32 = 5
+public const IDC_ARROW: WORD = 32512
+public const GWLP_USERDATA: i32 = -21
+public const WM_CREATE: UINT = 0x0001
+public const WM_DESTROY: UINT = 0x0002
+public const WM_SIZE: UINT = 0x0005
+public const WM_PAINT: UINT = 0x000f
+public const WM_CLOSE: UINT = 0x0010
+public const WM_QUIT: UINT = 0x0012
+public const WM_NCDESTROY: UINT = 0x0082
+public const WM_COMMAND: UINT = 0x0111
+public const WM_USER: UINT = 0x0400
+public const WM_APP: UINT = 0x8000
+public const PM_NOREMOVE: UINT = 0
+public const PM_REMOVE: UINT = 1
+
+// Win32 encodes these values in pointer slots. Never dereference them.
+public unsafe func HWND_MESSAGE() -> HWND {
+    return raw.erase<u8>(raw.from_address<u8>(UInt.max_value - 2))
+}
+public unsafe func MAKEINTRESOURCEW(_ id: WORD) -> *WCHAR {
+    return raw.as_const<WCHAR>(raw.from_address<WCHAR>(UInt(id)))
+}
+
+@extern("C") public unsafe func LoadCursorW(_ instance: HINSTANCE, _ name: *WCHAR) -> HCURSOR
+@extern("C") public unsafe func GetSysColorBrush(_ index: i32) -> HBRUSH
+@extern("C") public unsafe func RegisterClassExW(_ window_class: *WNDCLASSEXW) -> ATOM
+@extern("C") public unsafe func UnregisterClassW(_ name: *WCHAR, _ instance: HINSTANCE) -> BOOL
+@extern("C") public unsafe func CreateWindowExW(_ extended_style: DWORD, _ class_name: *WCHAR,
+    _ title: *WCHAR, _ style: DWORD, _ x: i32, _ y: i32, _ width: i32, _ height: i32,
+    _ parent: HWND, _ menu: HMENU, _ instance: HINSTANCE, _ parameter: *mut Void) -> HWND
+@extern("C") public unsafe func DestroyWindow(_ window: HWND) -> BOOL
+@extern("C") public unsafe func IsWindow(_ window: HWND) -> BOOL
+@extern("C") public unsafe func ShowWindow(_ window: HWND, _ command: i32) -> BOOL
+@extern("C") public unsafe func UpdateWindow(_ window: HWND) -> BOOL
+@extern("C") public unsafe func GetClientRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
+@extern("C") public unsafe func GetWindowTextW(_ window: HWND, _ text: *mut WCHAR,
+    _ capacity: i32) -> i32
+@extern("C") public unsafe func SetWindowTextW(_ window: HWND, _ text: *WCHAR) -> BOOL
+@extern("C") public unsafe func GetWindowLongPtrW(_ window: HWND, _ index: i32) -> LONG_PTR
+@extern("C") public unsafe func SetWindowLongPtrW(_ window: HWND, _ index: i32,
+    _ value: LONG_PTR) -> LONG_PTR
+
+@extern("C") public unsafe func DefWindowProcW(_ window: HWND, _ message: UINT,
+    _ w_param: WPARAM, _ l_param: LPARAM) -> LRESULT
+@extern("C") public unsafe func SendMessageW(_ window: HWND, _ message: UINT,
+    _ w_param: WPARAM, _ l_param: LPARAM) -> LRESULT
+@extern("C") public unsafe func PostMessageW(_ window: HWND, _ message: UINT,
+    _ w_param: WPARAM, _ l_param: LPARAM) -> BOOL
+@extern("C") public unsafe func PeekMessageW(_ message: *mut MSG, _ window: HWND,
+    _ first: UINT, _ last: UINT, _ remove: UINT) -> BOOL
+// Returns positive for a message, zero for WM_QUIT and -1 on failure.
+@extern("C") public unsafe func GetMessageW(_ message: *mut MSG, _ window: HWND,
+    _ first: UINT, _ last: UINT) -> BOOL
+@extern("C") public unsafe func TranslateMessage(_ message: *MSG) -> BOOL
+@extern("C") public unsafe func DispatchMessageW(_ message: *MSG) -> LRESULT
+@extern("C") public unsafe func PostQuitMessage(_ exit_code: i32)

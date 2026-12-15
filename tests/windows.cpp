@@ -72,6 +72,10 @@ void build_pair(const fs::path& root, bool release) {
                        hosted ? "--link-libc=on" : "--link-libc=off",
                        YUGO_TEST_PLATFORM_FIXTURE "/uskudar.yugo", "-o",
                        hosted ? "uskudar-ucrt.exe" : "uskudar.exe"});
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--windows-gui",
+                       release ? "--incremental=off" : "--incremental=on",
+                       hosted ? "--link-libc=on" : "--link-libc=off", "window.yugo", "-o",
+                       hosted ? "izmir-ucrt.exe" : "izmir.exe"});
     }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
@@ -117,6 +121,16 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     auto target = "--target=x86_64-windows";
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "nis.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "--link-libc=on", "nis.yugo"});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_EXAMPLE});
+    checked(root,
+            {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/window.yugo"});
+    for (auto flag : {"-c", "--test", "--check", "--target=x86_64-linux", "--emit-dll", "-S"}) {
+        auto result = invoke(root, {YUGO_TEST_COMPILER, target, flag, "--windows-gui",
+                                    "--diagnostics=json", "nis.yugo"});
+        CHECK_FALSE(result.ok());
+        CHECK(result.err.find("E0001") != result.err.npos);
+        CHECK(result.err.find("--windows-gui") != result.err.npos);
+    }
     for (auto flag : {"-c", "--test", "--run", "--check", "--target=x86_64-linux", "-S"}) {
         auto result = invoke(root, {YUGO_TEST_COMPILER, target, flag, "--emit-dll",
                                     "--diagnostics=json", "nis.yugo"});
@@ -150,6 +164,16 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
         for (bool hosted : {false, true}) {
             CAPTURE(hosted);
             auto uskudar = inspect(root, hosted ? "uskudar-ucrt.exe" : "uskudar.exe", hosted);
+            CHECK(uskudar.find("IMAGE_SUBSYSTEM_WINDOWS_CUI") != uskudar.npos);
+            CHECK(uskudar.find("Name: user32.dll") == uskudar.npos);
+            auto izmir = inspect(root, hosted ? "izmir-ucrt.exe" : "izmir.exe", hosted);
+            CHECK(izmir.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != izmir.npos);
+            CHECK(izmir.find("Name: user32.dll") != izmir.npos);
+            for (auto symbol : {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW",
+                                "GetMessageW", "UnregisterClassW", "GetModuleHandleW"}) {
+                CAPTURE(symbol);
+                CHECK(izmir.find(std::string("Symbol: ") + symbol + " ") != izmir.npos);
+            }
             CHECK(uskudar.find("Symbol: SetLastError ") != uskudar.npos);
             CHECK(uskudar.find("Symbol: GetTickCount64 ") != uskudar.npos);
             auto sockets = inspect(root, hosted ? "travnik.exe" : "ohrid.exe", hosted);
@@ -216,12 +240,43 @@ TEST_CASE("build.yugo links the import library and installs both DLL outputs", "
     checked(root, {YUGO_TEST_COMPILER, "install", "--target=x86_64-windows", "--prefix",
                    prefix.string()});
     CHECK(fs::is_regular_file(prefix / "lib/edirne.lib"));
-    CHECK(inspect(prefix / "bin", "ankara.exe").find("Name: edirne.dll") != std::string::npos);
+    auto ankara = inspect(prefix / "bin", "ankara.exe");
+    CHECK(ankara.find("Name: edirne.dll") != ankara.npos);
+    CHECK(ankara.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != ankara.npos);
+    auto kotor = inspect(prefix / "bin", "kotor.exe");
+    CHECK(kotor.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != kotor.npos);
+    CHECK(kotor.find("Name: user32.dll") != kotor.npos);
     CHECK(inspect(prefix / "bin", "edirne.dll").find("Name: sofia") != std::string::npos);
     checked(root, {YUGO_TEST_COMPILER, "install", "--target=x86_64-windows", "--link-libc=on",
                    "--prefix", prefix.string()});
     inspect(prefix / "bin", "ankara.exe", true);
+    inspect(prefix / "bin", "kotor.exe", true);
     inspect(prefix / "bin", "edirne.dll", true);
+}
+
+TEST_CASE("Windows project relinks when only its executable subsystem changes", "[windows]") {
+    TempDirectory edirne;
+    auto root = edirne.path();
+    std::string error;
+    REQUIRE(write_file(root / "yugo.toml", "[package]\nname = \"izmir\"\nversion = \"0.1.0\"\n",
+                       error));
+    fs::create_directory(root / "src");
+    // Both the application and win32 instantiate raw pointer helpers, so separate
+    // debug objects exercise COFF coalescing as well as the executable fingerprint.
+    fs::copy_file(YUGO_TEST_WINDOWS_EXAMPLE, root / "src/main.yugo");
+    for (bool gui : {false, true, false}) {
+        CAPTURE(gui);
+        std::vector<std::string> args{YUGO_TEST_COMPILER, "build", "--target=x86_64-windows",
+                                      "--incremental=on"};
+        if (gui) {
+            args.push_back("--windows-gui");
+        }
+        checked(root, args);
+        auto izmir = inspect(root, "build/debug/izmir.exe");
+        CHECK(izmir.find(gui ? "IMAGE_SUBSYSTEM_WINDOWS_GUI" : "IMAGE_SUBSYSTEM_WINDOWS_CUI") !=
+              izmir.npos);
+        CHECK(izmir.find("Name: user32.dll") != izmir.npos);
+    }
 }
 
 TEST_CASE("Optional UCRT selects the matching Win64 ABI for EXEs and DLLs", "[windows][ucrt]") {
@@ -288,11 +343,11 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     for (bool release : {false, true}) {
         CAPTURE(release);
         build_pair(root, release);
-        for (auto name : {"uskudar.exe", "uskudar-ucrt.exe"}) {
+        for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe"}) {
             CAPTURE(name);
-            auto uskudar = invoke(root, {executable, name}, wine);
-            INFO(uskudar.error << uskudar.out << uskudar.err);
-            REQUIRE(uskudar.exit_code == 67);
+            auto program = invoke(root, {executable, name}, wine);
+            INFO(program.error << program.out << program.err);
+            REQUIRE(program.exit_code == 67);
         }
         auto path = "Z:" + (root / "edirne.dll").generic_string();
         auto varna = invoke(root, {executable, "varna.exe", "İzmir", path}, wine);

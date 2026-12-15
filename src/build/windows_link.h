@@ -8,7 +8,8 @@ namespace yugo::build {
 // A nonempty import path selects DLL mode. Keep flag-style and scripted
 // builds on the same startup, subsystem and runtime policy.
 inline std::vector<std::string> windows_link(std::string linker, const std::string& output,
-                                             const std::string& imports, std::string entry = {}) {
+                                             const std::string& imports, bool gui,
+                                             std::string entry = {}) {
     std::vector<std::string> command{std::move(linker), "/machine:x64", "/nodefaultlib",
                                      "/opt:ref",        "/timestamp:0", "/out:" + output};
     if (!imports.empty()) {
@@ -17,7 +18,8 @@ inline std::vector<std::string> windows_link(std::string linker, const std::stri
             entry = "_yugo_windows_dll_start";
         }
     } else {
-        command.insert(command.end(), {"/subsystem:console", "/stack:8388608", "/noimplib"});
+        command.insert(command.end(), {gui ? "/subsystem:windows" : "/subsystem:console",
+                                       "/stack:8388608", "/noimplib"});
         if (entry.empty()) {
             entry = "_yugo_windows_start";
         }

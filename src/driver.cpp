@@ -203,6 +203,7 @@ Options:
   --link-object PATH      Add an object or archive to native linking
   --runtime PATH          Select the Yugo runtime archive
   --emit-dll              Link a Windows DLL and its sibling .lib import library
+  --windows-gui           Link a Windows GUI application using the regular Yugo main
   --linker PATH           Override ld.lld (ELF) or lld-link (Windows)
   --linker-script FILE    Link a bare-metal image (--target=<arch>-none) with this script
   --branch-protection=MODE  none, pac-ret, bti or pac-ret+bti (builds without the runtime)
@@ -485,6 +486,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             options.action = Action::LLVM;
         } else if (arg == "-S") {
             options.action = Action::Assembly;
+        } else if (arg == "--windows-gui") {
+            options.windows_gui = true;
         } else if (arg == "--emit-dll") {
             options.emit_dll = true;
         } else if (arg == "-c") {
@@ -1602,6 +1605,9 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     std::error_code ec;
     auto compiler = std::filesystem::canonical(executable, ec);
     add_file(ec ? std::filesystem::path(executable) : compiler);
+    if (build.windows_gui) {
+        add("windows-gui");
+    }
     add(build.linker + "\n" + build.cc + "\n" + build.dsymutil);
     return hex_digest(hasher.finish());
 }
@@ -1685,6 +1691,15 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         return 1;
     }
     bool windows = options.compile.target.os == OperatingSystem::Windows;
+    if (options.windows_gui &&
+        (!windows || options.emit_dll || options.test ||
+         (options.action != Action::Executable && options.action != Action::Run))) {
+        diagnostics.error(
+            "E0001", {},
+            "--windows-gui requires an x86_64-windows executable with a main function");
+        render(diagnostics, sources, options.json, err);
+        return 1;
+    }
     if (options.emit_dll && (!windows || options.action != Action::Executable || options.test ||
                              (!options.output.empty() &&
                               std::filesystem::path(options.output).extension() != ".dll"))) {
@@ -2503,6 +2518,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         build.compiler = executable;
         build.linker = options.linker;
         build.emit_dll = options.emit_dll;
+        build.windows_gui = options.windows_gui;
         build.linker_script = options.linker_script;
         build.cc = options.cc;
         build.gpu_library = options.gpu_library;

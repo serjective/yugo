@@ -7451,8 +7451,14 @@ class Emitter {
             for (size_t i = 1; i < functions_.size(); ++i) {
                 if (functions_[i] && !functions_[i]->isDeclaration() &&
                     emission(source_.functions[i]) == Emission::Shared && !optimizing_) {
-                    functions_[i]->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-                    functions_[i]->setVisibility(llvm::GlobalValue::HiddenVisibility);
+                    auto* shared = functions_[i];
+                    shared->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+                    shared->setVisibility(llvm::GlobalValue::HiddenVisibility);
+                    // COFF needs a named COMDAT to coalesce the same specialization
+                    // emitted by several module objects. Linkage alone is insufficient.
+                    if (source_.target.os == OperatingSystem::Windows) {
+                        shared->setComdat(module_.getOrInsertComdat(shared->getName()));
+                    }
                 }
                 // Another module's inlinable body: this object never defines it.
                 if (functions_[i] && !functions_[i]->isDeclaration() &&

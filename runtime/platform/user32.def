@@ -1,0 +1,24 @@
+LIBRARY user32.dll
+EXPORTS
+    LoadCursorW
+    GetSysColorBrush
+    RegisterClassExW
+    UnregisterClassW
+    CreateWindowExW
+    DestroyWindow
+    IsWindow
+    ShowWindow
+    UpdateWindow
+    GetClientRect
+    GetWindowTextW
+    SetWindowTextW
+    GetWindowLongPtrW
+    SetWindowLongPtrW
+    DefWindowProcW
+    SendMessageW
+    PostMessageW
+    PeekMessageW
+    GetMessageW
+    TranslateMessage
+    DispatchMessageW
+    PostQuitMessage

@@ -264,16 +264,17 @@ const Schema* action_schema(std::string_view kind) {
                                                       {"libraries", L},
                                                       {"entitlements", S},
                                                       {"package-manifest", S},
+                                                      {"windows-gui", B},
                                                       {"build-script", B}});
     static const Schema native = [] {
         auto schema = with(
             action_common(),
-            {{"target", S},      {"optimization", S}, {"language", S},          {"link-driver", S},
-             {"tool", S},        {"entry", S},        {"linker-script", S},     {"link-flags", L},
-             {"compiler", S},    {"sysroot", S},      {"deployment-target", S}, {"debug-info", B},
-             {"exports", S},     {"install-name", S}, {"includes", L},          {"defines", L},
-             {"standard", S},    {"frameworks", L},   {"libraries", L},         {"rpaths", L},
-             {"entitlements", S}});
+            {{"target", S},       {"optimization", S}, {"language", S},          {"link-driver", S},
+             {"tool", S},         {"entry", S},        {"linker-script", S},     {"link-flags", L},
+             {"compiler", S},     {"sysroot", S},      {"deployment-target", S}, {"debug-info", B},
+             {"exports", S},      {"install-name", S}, {"includes", L},          {"defines", L},
+             {"standard", S},     {"frameworks", L},   {"libraries", L},         {"rpaths", L},
+             {"entitlements", S}, {"windows-gui", B}});
         schema.insert(interface_keys().begin(), interface_keys().end());
         return schema;
     }();

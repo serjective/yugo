@@ -58,6 +58,8 @@ struct BuildOptions {
     bool check_records = false;
     // Link a Windows library with no main and publish its sibling .lib import library.
     bool emit_dll = false;
+    // Select the Windows GUI subsystem for an executable. The Yugo main ABI stays the same.
+    bool windows_gui = false;
 };
 struct BuildResult {
     bool success = false;

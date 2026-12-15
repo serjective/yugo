@@ -1,0 +1,86 @@
+import core
+import raw
+import win32
+
+// The callback must preserve both signed and unsigned pointer-sized values.
+unsafe func skopje(_ izmir: win32.HWND, _ nis: win32.UINT, _ kotor: win32.WPARAM,
+                   _ varna: win32.LPARAM) -> win32.LRESULT {
+    if nis == win32.WM_APP {
+        assert(kotor == 4294967363 && varna == -4294967363)
+        return win32.GetWindowLongPtrW(izmir, win32.GWLP_USERDATA)
+    }
+    if nis == win32.WM_DESTROY {
+        win32.PostQuitMessage(67)
+        return 0
+    }
+    return win32.DefWindowProcW(izmir, nis, kotor, varna)
+}
+
+func edirne() {
+    var drina = [u16(67); 4]
+    let tuzla: [u8; 3] = [65, 0, 66]
+    let pirot: [u8; 2] = [0xc0, 0x80]
+    guard case .none = win32.utf16_z(core.read_span(tuzla), into: core.write_span(&drina))
+        else { assert(false); return }
+    assert(drina[0] == 0)
+    guard case .none = win32.utf16_z(core.read_span(pirot), into: core.write_span(&drina))
+        else { assert(false); return }
+    guard case .none = win32.utf16_z(core.string_bytes("Novi"), into: core.write_span(&drina))
+        else { assert(false); return }
+    assert(drina[0] == 0)
+    let edirne = core.string_bytes("")
+    guard case .some(let split) = win32.utf16_z(edirne, into: core.write_span(&drina))
+        else { assert(false); return }
+    assert(split == 0 && drina[0] == 0)
+    let travnik = core.string_bytes("İ🌉")
+    guard case .some(let mostar) = win32.utf16_z(travnik, into: core.write_span(&drina))
+        else { assert(false); return }
+    assert(mostar == 3 && drina[0] == 0x0130 && drina[1] == 0xd83c)
+    assert(drina[2] == 0xdf09 && drina[3] == 0)
+}
+
+func main() -> Int {
+    edirne()
+    assert(raw.size_of<win32.WNDCLASSEXW>() == 80 && raw.size_of<win32.MSG>() == 48)
+    assert(raw.size_of<win32.RECT>() == 16 && raw.size_of<win32.POINT>() == 8)
+    var sofia = [u16(0); 32]
+    guard case .some(let sliven) = win32.utf16_z(core.string_bytes("İzmir🌉"),
+                                                 into: core.write_span(&sofia)) else { return 1 }
+    assert(sliven == 7)
+    unsafe {
+        assert(raw.offset_of<win32.WNDCLASSEXW>("lpfnWndProc") == 8)
+        assert(raw.offset_of<win32.WNDCLASSEXW>("lpszClassName") == 64)
+        assert(raw.offset_of<win32.MSG>("wParam") == 16)
+        assert(raw.offset_of<win32.MSG>("pt") == 36)
+        let ankara = win32.GetModuleHandleW(nil)
+        assert(ankara != nil)
+        let bursa = raw.as_const<u16>(&sofia[0])
+        let belgrade = win32.window_class(bursa, instance: ankara, procedure: skopje)
+        assert(win32.RegisterClassExW(&belgrade) != 0)
+        let izmir = win32.CreateWindowExW(0, bursa, bursa, 0, 0, 0, 0, 0,
+                                           win32.HWND_MESSAGE(), nil, ankara, nil)
+        assert(izmir != nil && win32.IsWindow(izmir) != 0)
+        var leskovac = raw.zero_value<win32.RECT>()
+        assert(win32.GetClientRect(izmir, &leskovac) != 0)
+        assert(win32.SetWindowTextW(izmir, bursa) != 0)
+        var plovdiv = [u16(0); 32]
+        assert(win32.GetWindowTextW(izmir, &plovdiv[0], 32) == i32(sliven))
+        for i in 0..<(sliven + 1) { assert(plovdiv[i] == sofia[i]) }
+        assert(win32.SetWindowLongPtrW(izmir, win32.GWLP_USERDATA, -4294967363) == 0)
+        assert(win32.SendMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) == -4294967363)
+
+        var sarajevo = raw.zero_value<win32.MSG>()
+        assert(win32.PostMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) != 0)
+        assert(win32.PeekMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP,
+                                  win32.PM_NOREMOVE) != 0)
+        assert(win32.GetMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP) > 0)
+        assert(sarajevo.hwnd == izmir && sarajevo.message == win32.WM_APP)
+        win32.TranslateMessage(raw.as_const(&sarajevo))
+        assert(win32.DispatchMessageW(raw.as_const(&sarajevo)) == -4294967363)
+        assert(win32.DestroyWindow(izmir) != 0 && win32.IsWindow(izmir) == 0)
+        assert(win32.GetMessageW(&sarajevo, nil, win32.WM_QUIT, win32.WM_QUIT) == 0)
+        assert(sarajevo.message == win32.WM_QUIT && sarajevo.wParam == 67)
+        assert(win32.UnregisterClassW(bursa, ankara) != 0)
+        return Int(sarajevo.wParam)
+    }
+}

@@ -183,7 +183,7 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                 static const std::set<std::string_view> link_only{
                     "links",   "frameworks",   "libraries",   "rpaths",
                     "exports", "install-name", "link-driver", "linker-script",
-                    "entry",   "tool",         "link-flags"};
+                    "entry",   "tool",         "link-flags",  "windows-gui"};
                 if (!link_only.contains(key)) {
                     properties.set(key, value);
                 }
@@ -296,6 +296,11 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
         }
         auto target = field(p, "target", context.target);
         bool windows = windows_target(target);
+        bool gui = p.bool_field("windows-gui").value_or(false);
+        if (gui && (!windows || (a.kind != "yugo-executable" && a.kind != "native-executable"))) {
+            diagnostics.error("E0561", a.span, ".windows_gui() requires a Windows executable");
+            continue;
+        }
         auto sources = list(p, "sources");
         auto flags = list(p, "flags");
         if (windows && context.windows_ucrt && (a.kind == "native-object" || a.kind == "bindgen")) {
@@ -343,6 +348,9 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             }
             if (!target.empty()) {
                 a.arguments.push_back("--target=" + target);
+            }
+            if (gui) {
+                a.arguments.push_back("--windows-gui");
             }
             if (a.kind == "yugo-object") {
                 a.arguments.push_back("-c");
@@ -456,7 +464,7 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                                       "frameworks or rpaths");
                 }
                 a.arguments = windows_link(field(p, "tool", context.windows_linker), output,
-                                           imports, field(p, "entry"));
+                                           imports, gui, field(p, "entry"));
                 if (auto exports = field(p, "exports"); !exports.empty()) {
                     a.arguments.push_back("/def:" + exports);
                     a.inputs.push_back(exports);

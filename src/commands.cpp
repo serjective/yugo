@@ -155,6 +155,9 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
     }
     const auto& options = command.options;
     bool interpret = options.action == Action::Interpret;
+    if (options.windows_gui && command.name != "build" && command.name != "run") {
+        diagnostics.error("E0001", {}, "--windows-gui applies to yugoc build or run");
+    }
     if (options.emit_dll || (options.action != action &&
                              !(interpret && (command.name == "run" || command.name == "test")) &&
                              !(command.name == "verify" && options.action == Action::Verify))) {
@@ -1049,6 +1052,12 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
     if (project.manifest.build.script &&
         (command.name == "build" || command.name == "run" || command.name == "test" ||
          command.name == "install" || command.name == "package")) {
+        if (command.options.windows_gui) {
+            diagnostics.error("E0001", {},
+                              "use .windows_gui() on the executable in build.yugo "
+                              "instead of --windows-gui on a scripted project");
+            return fail(diagnostics, sources, json, err);
+        }
         if (command.name == "run" && command.positional.size() > 1) {
             diagnostics.error("E0001", {},
                               "yugoc run takes one target, not '" + command.positional[1] +

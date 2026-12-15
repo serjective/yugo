@@ -333,6 +333,9 @@ public protocol Action: Spec {
     func console() -> Self { return self.with(with_scalar(self.properties(), "console", boolean_text(true))) }
 }
 public protocol Compiled: Spec {
+    func windows_gui() -> Self {
+        return self.with(with_scalar(self.properties(), "windows-gui", boolean_text(true)))
+    }
     func flag<F: ?Owned & core.Format>(_ value: borrowing F) -> Self { return self.with(with_text_item(self.properties(), "flags", text_of(value))) }
     func flags<F: core.Format, const N: Int>(_ values: [F; N]) -> Self {
         var result = self

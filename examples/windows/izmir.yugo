@@ -1,0 +1,68 @@
+// Build with yugoc --target=x86_64-windows --windows-gui examples/windows/izmir.yugo -o izmir.exe
+import core
+import raw
+import win32
+
+unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
+                        _ w_param: win32.WPARAM, _ l_param: win32.LPARAM) -> win32.LRESULT {
+    if message == win32.WM_COMMAND && l_param != 0 && w_param == 0 {
+        // This window has a single button with control ID zero. BN_CLICKED is zero.
+        win32.DestroyWindow(window)
+        return 0
+    }
+    if message == win32.WM_DESTROY {
+        win32.PostQuitMessage(0)
+        return 0
+    }
+    return win32.DefWindowProcW(window, message, w_param, l_param)
+}
+
+unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16,
+                        _ button: *u16, _ caption: *u16) -> Int {
+    let window = win32.CreateWindowExW(0, name, name, win32.WS_OVERLAPPEDWINDOW,
+        win32.CW_USEDEFAULT, win32.CW_USEDEFAULT, 420, 190, nil, nil, instance, nil)
+    if window == nil { return 1 }
+    if win32.CreateWindowExW(0, button, caption, win32.WS_VISIBLE | win32.WS_CHILD,
+                              24, 24, 140, 36, window, nil, instance, nil) == nil {
+        win32.DestroyWindow(window)
+        return 1
+    }
+    win32.ShowWindow(window, win32.SW_SHOW)
+    win32.UpdateWindow(window)
+    var message = raw.zero_value<win32.MSG>()
+    while true {
+        let status = win32.GetMessageW(&message, nil, 0, 0)
+        if status == 0 { return Int(message.wParam) }
+        if status < 0 {
+            win32.DestroyWindow(window)
+            return 1
+        }
+        win32.TranslateMessage(raw.as_const(&message))
+        win32.DispatchMessageW(raw.as_const(&message))
+    }
+}
+
+func main() -> Int {
+    var title = [u16(0); 64]
+    var button = [u16(0); 16]
+    var caption = [u16(0); 16]
+    guard case .some(_) = win32.utf16_z(core.string_bytes("Yugo · İzmir"),
+                                        into: core.write_span(&title)) else { return 1 }
+    guard case .some(_) = win32.utf16_z(core.string_bytes("BUTTON"),
+                                        into: core.write_span(&button)) else { return 1 }
+    guard case .some(_) = win32.utf16_z(core.string_bytes("Close"),
+                                        into: core.write_span(&caption)) else { return 1 }
+    unsafe {
+        let instance = win32.GetModuleHandleW(nil)
+        if instance == nil { return 1 }
+        let name = raw.as_const(&title[0])
+        var klass = win32.window_class(name, instance: instance, procedure: window_proc)
+        klass.hCursor = win32.LoadCursorW(nil, win32.MAKEINTRESOURCEW(win32.IDC_ARROW))
+        klass.hbrBackground = win32.GetSysColorBrush(win32.COLOR_WINDOW)
+        if win32.RegisterClassExW(raw.as_const(&klass)) == 0 { return 1 }
+        let result = show_window(instance, name, raw.as_const(&button[0]),
+                                 raw.as_const(&caption[0]))
+        if win32.UnregisterClassW(name, instance) == 0 { return 1 }
+        return result
+    }
+}

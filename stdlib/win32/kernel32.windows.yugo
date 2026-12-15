@@ -1,6 +1,7 @@
 // Kernel32 binds directly through the target import library, with or without the UCRT.
 // GetCurrentProcess returns a pseudo-handle. Do not close it.
 @extern("C") public unsafe func GetCurrentProcess() -> HANDLE
+@extern("C") public unsafe func GetModuleHandleW(_ name: *WCHAR) -> HMODULE
 @extern("C") public unsafe func GetCurrentProcessId() -> DWORD
 @extern("C") public unsafe func GetCurrentThreadId() -> DWORD
 @extern("C") public unsafe func GetSystemInfo(_ info: *mut SYSTEM_INFO)

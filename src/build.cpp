@@ -324,6 +324,11 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
 #ifdef YUGO_HAS_LLVM
     auto backend = options.backend;
     backend.kind = OutputKind::Object;
+    if (options.windows_gui &&
+        (options.emit_dll || c.module.target.os != OperatingSystem::Windows)) {
+        c.diagnostics.error("E0300", {}, "the GUI subsystem requires a Windows executable");
+        return result;
+    }
     if (options.emit_dll) {
         auto exported = [](const auto& item) { return item.exported; };
         if (c.module.target.os != OperatingSystem::Windows || c.module.main ||
@@ -495,9 +500,9 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     auto import_library = binary;
     import_library.replace_extension(".lib");
     if (target.os == OperatingSystem::Windows) {
-        command =
-            build::windows_link(options.linker.empty() ? default_coff_linker() : options.linker,
-                                binary.string(), options.emit_dll ? import_library.string() : "");
+        command = build::windows_link(
+            options.linker.empty() ? default_coff_linker() : options.linker, binary.string(),
+            options.emit_dll ? import_library.string() : "", options.windows_gui);
         command.push_back(object.string());
     } else if (!target.has_runtime()) {
         command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,

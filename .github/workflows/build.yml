@@ -98,6 +98,8 @@ jobs:
           cmake --install build/release --prefix "$yugo_stage"
           cp LICENSE LICENSE-MIT LICENSE-APACHE "$yugo_stage/"
           cp docs_public/building.md "$yugo_stage/BUILDING.md"
+          mkdir -p "$yugo_stage/examples/windows"
+          cp examples/windows/izmir.yugo "$yugo_stage/examples/windows/"
           {
             echo "Package: $YUGO_PACKAGE_NAME"
             echo "Commit: $(git rev-parse HEAD)"
