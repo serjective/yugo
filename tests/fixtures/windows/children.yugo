@@ -1,0 +1,172 @@
+import core
+import sync
+import system
+
+func nis(_ bytes: ReadSpan<u8>, _ text: StaticString) -> Bool {
+    let match = core.string_bytes(text)
+    if bytes.count != match.count { return false }
+    for index in 0..<match.count {
+        if bytes[index] != match[index] { return false }
+    }
+    return true
+}
+
+func rumeli(_ args: borrowing core.Array<core.Array<u8>>) -> Result<Int, system.Error>
+    uses system.Clock, system.Environment, system.Files, system.Input {
+    let sofia = core.allocator()
+    if nis(args[1].span(), "sleep") {
+        system.Clock.sleep(seconds: 30, nanoseconds: 0)?
+        return .ok(5)
+    }
+    if nis(args[1].span(), "echo") {
+        let trabzon = system.Environment.variables(allocator: sofia)?
+        var inherited = false
+        for entry in borrow trabzon {
+            if nis(entry.pointee.span(), "YUGO_VARNA=parent") { inherited = true }
+        }
+        assert(inherited)
+        var tisa: [u8; 4] = [0; 4]
+        let count = system.Input.read(core.write_span(&tisa))?
+        assert(count == 2 && tisa[0] == 54 && tisa[1] == 55)
+        unsafe { assert(system.write(1, core.string_bytes("Balkan"))? == 6) }
+        return .ok(259)
+    }
+    assert(args.count() == 6)
+    assert(nis(args[0].span(), "Rumeli Kapi.exe"))
+    assert(nis(args[1].span(), "İzmir bridge"))
+    assert(args[2].count() == 0)
+    assert(nis(args[3].span(), "Niš\\"))
+    assert(nis(args[4].span(), "a\\\"b & c"))
+    assert(nis(args[5].span(), "two\\\\"))
+    let drina = system.Files.current_directory(allocator: sofia)?
+    let dubrovnik = drina.span()
+    assert(nis(dubrovnik[drina.count() - 6..<drina.count()], "Mostar"))
+    let ohrid = system.Environment.variables(allocator: sofia)?
+    var found = false
+    for entry in borrow ohrid {
+        if nis(entry.pointee.span(), "B=İ") { found = true }
+        assert(!nis(entry.pointee.span(), "YUGO_VARNA=parent"))
+    }
+    assert(found)
+    // Fill each output pipe before reading a larger-than-pipe input.
+    var edirne: [u8; 4096] = [67; 4096]
+    for _ in 0..<20 {
+        unsafe {
+            assert(system.write(1, core.read_span(edirne))? == 4096)
+            assert(system.write(2, core.read_span(edirne))? == 4096)
+        }
+    }
+    var total = 0
+    while true {
+        let count = system.Input.read(core.write_span(&edirne))?
+        if count == 0 { break }
+        assert(edirne[0] == 89 && edirne[count - 1] == 89)
+        total += count
+    }
+    assert(total == 131072)
+    unsafe {
+        assert(system.write(1, core.string_bytes("Sava"))? == 4)
+        assert(system.write(2, core.string_bytes("Tisa"))? == 4)
+    }
+    return .ok(67)
+}
+
+func denizli(_ count: Int, _ byte: u8) -> sync.Array<u8> {
+    var konak = core.buffer<u8>(capacity: count)
+    for _ in 0..<count { konak.append(byte) }
+    return sync.freeze(consume konak)
+}
+
+func plovdiv() -> Result<Int, system.Error>
+    uses system.Process, system.Clock, system.Environment, system.Files, system.Input {
+    let sofia = core.allocator()
+    let kotor = system.Environment.arguments(allocator: sofia)?
+    if kotor.count() > 1 { return rumeli(kotor) }
+    assert(system.pipes_supported() && !system.native_descriptors_supported())
+    var bosna = system.pipe()?
+    assert(bosna.writer.write(core.string_bytes("C"))? == 1)
+    bosna.writer.close()?
+    var morava: [u8; 8] = [0; 8]
+    assert(bosna.reader.read(core.write_span(&morava))? == 1 && morava[0] == 67)
+    assert(bosna.reader.read(core.write_span(&morava))? == 0)
+    bosna.reader.close()?
+    var dalaman = system.pipe()?
+    dalaman.reader.close()?
+    guard case .err(let bodrum) = dalaman.writer.write(core.string_bytes("X"))
+        else { assert(false); return .ok(1) }
+    assert(bodrum.kind == .broken_pipe)
+    dalaman.writer.close()?
+    let bitola = system.command("Bitola-missing.exe", arguments: ["67"], allocator: sofia)?
+    guard case .err(let prilep) = bitola.spawn(allocator: sofia)
+        else { assert(false); return .ok(1) }
+    assert(prilep.kind == .not_found)
+    var sivas = bitola
+    sivas.environment = sync.array_from([sync.array_from([u8(67)])])
+    guard case .err(let mugla) = sivas.spawn(allocator: sofia)
+        else { assert(false); return .ok(1) }
+    assert(mugla.kind == .invalid)
+    let mersin = denizli(32767, 67)
+    let antalya = system.Command(program: bitola.program, arguments: sync.array_from([mersin]),
+        environment: bitola.environment, directory: .none, search_directories: .none)
+    guard case .err(let izmit) = antalya.spawn(allocator: sofia)
+        else { assert(false); return .ok(1) }
+    assert(izmit.kind == .overflow)
+    var varna = system.command("Rumeli Kapi.exe", arguments: ["İzmir bridge", "", "Niš\\",
+        "a\\\"b & c", "two\\\\"], allocator: sofia)?
+    varna.directory = .some(sync.array_from([u8(77), 111, 115, 116, 97, 114]))
+    let zenica = sync.array_from([u8(90), 61, 67])
+    let banja = sync.array_from([u8(66), 61, 196, 176])
+    varna.environment = sync.array_from([zenica, banja])
+    let konya = denizli(131072, 89)
+    let split = varna.output(input: konya.span(), timeout_nanoseconds: 15000000000,
+        allocator: sofia)?
+    assert(split.status.kind == .exited && split.status.code == 67)
+    assert(split.stdout.count() == 81924 && split.stderr.count() == 81924)
+    let rijeka = split.stdout.span()
+    let kutahya = split.stderr.span()
+    assert(nis(rijeka[81920..<81924], "Sava"))
+    assert(nis(kutahya[81920..<81924], "Tisa"))
+    var ankara = system.command("Mostar\\Rumeli Kapi.exe", arguments: ["echo"], allocator: sofia)?
+    ankara.inherit_environment(allocator: sofia)?
+    // An explicit Windows path must bypass a supplied search list.
+    ankara.search_directories = .some(sync.array_from([sync.array_from([u8(88)])]))
+    ankara.stdin = .pipe
+    ankara.stdout = .pipe
+    ankara.stderr = .null
+    var skadar = ankara.spawn(allocator: sofia)?
+    var miljacka = skadar.take_stdin()?
+    var zadar = skadar.take_stdout()?
+    assert(miljacka.write(core.string_bytes("67"))? == 2)
+    miljacka.close()?
+    assert(zadar.read(core.write_span(&morava))? == 6)
+    let vardar = core.read_span(morava)
+    assert(nis(vardar[0..<6], "Balkan"))
+    assert(zadar.read(core.write_span(&morava))? == 0)
+    zadar.close()?
+    let izmir = skadar.wait()?
+    assert(izmir.kind == .exited && izmir.code == 259)
+    guard let bursa = skadar.try_wait()? else { assert(false); return .ok(1) }
+    assert(bursa == izmir)
+    var belgrade = system.command("Mostar/Rumeli Kapi.exe", arguments: ["sleep"], allocator: sofia)?
+    belgrade.new_process_group = true
+    var sarajevo = belgrade.spawn(allocator: sofia)?
+    guard case .none = sarajevo.try_wait()? else { assert(false); return .ok(1) }
+    sarajevo.terminate_group(force: true)?
+    assert(sarajevo.wait()?.code == 1)
+    belgrade.new_process_group = false
+    guard case .err(let timok) = belgrade.output(input: core.string_bytes(""),
+        timeout_nanoseconds: 30000000, allocator: sofia) else { assert(false); return .ok(1) }
+    assert(timok.kind == .timed_out)
+    guard case .err(let una) = varna.output(input: konya.span(), max_bytes: 67,
+        allocator: sofia) else { assert(false); return .ok(1) }
+    assert(una.kind == .resource_exhausted)
+    print("Vitosha")
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch plovdiv() {
+        case .ok(let nis): return nis
+        case .err(let edirne): print(edirne); return 1
+    }
+}

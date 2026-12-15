@@ -13,7 +13,7 @@ int64_t _yugo_sys_page_size() {
     return page_size;
 }
 uint64_t _yugo_sys_capabilities() {
-    return 1; // file mappings
+    return 1 | 4; // file mappings and owned pipes
 }
 int32_t _yugo_sys_map(uint64_t size, int32_t protection, void** output) {
     if (!output || !size || size % page_size || protection < 0 || protection > 2) {

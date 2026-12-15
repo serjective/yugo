@@ -103,6 +103,7 @@ int32_t _yugo_sys_file_info(int64_t, YugoFileInfo*);
 int32_t _yugo_sys_sync(int64_t);
 int64_t _yugo_sys_page_size(void);
 // Runtime capability bits: bit 0 = native file mappings, bit 1 = native descriptors.
+// Bit 2 enables owned pipes on targets without native descriptor interoperability.
 // Interpreter: 0 (virtual handles must never be handed to foreign code).
 uint64_t _yugo_sys_capabilities(void);
 // File offsets are page-aligned; size is the requested byte range, not rounded.

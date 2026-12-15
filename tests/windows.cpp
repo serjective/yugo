@@ -51,6 +51,8 @@ void build_pair(const fs::path& root, bool release) {
              "/out:ankara.exe", "ankara.obj", "edirne.lib", YUGO_TEST_WINDOWS_RUNTIME});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "varna.yugo", "-o", "varna.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "files.yugo", "-o", "bursa.exe"});
+    checked(root,
+            {YUGO_TEST_COMPILER, target, profile, level, "children.yugo", "-o", "plovdiv.exe"});
 }
 #endif
 } // namespace
@@ -123,6 +125,13 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             CAPTURE(api);
             CHECK(files.find(api) != files.npos);
         }
+        auto processes = inspect(root, "plovdiv.exe");
+        for (auto api : {"CreateProcessW", "UpdateProcThreadAttribute", "CreatePipe",
+                         "SetNamedPipeHandleState", "GetExitCodeProcess", "TerminateProcess",
+                         "AssignProcessToJobObject", "TerminateJobObject"}) {
+            CAPTURE(api);
+            CHECK(processes.find(api) != processes.npos);
+        }
         auto runtime = inspect(root, "varna.exe");
         for (auto api :
              {"LoadLibraryExW", "GetProcAddress", "FreeLibrary", "CreateThread", "BCryptGenRandom",
@@ -172,6 +181,7 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     TempDirectory sofia;
     auto root = sofia.path();
     fs::copy(YUGO_TEST_WINDOWS_FIXTURE, root, fs::copy_options::recursive);
+    fs::create_directory(root / "Mostar");
     fs::create_directory(root / "Sarajevo");
     std::string error;
     for (int i = 0; i < 67; ++i) {
@@ -180,6 +190,7 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     }
     EnvironmentOverrides wine{{"WINEPREFIX", (root / "prefix").string()},
                               {"WINEDEBUG", "-all"},
+                              {"YUGO_VARNA", "parent"},
                               {"WINEDLLOVERRIDES", "mscoree,mshtml="}};
     for (bool release : {false, true}) {
         CAPTURE(release);
@@ -198,6 +209,12 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         CHECK(drina->substr(0, 7) == "67burek");
         CHECK((*drina)[4096] == 67);
         CHECK_FALSE(fs::exists(root / "Balkan"));
+        fs::copy_file(root / "plovdiv.exe", root / "Mostar" / "Rumeli Kapi.exe",
+                      fs::copy_options::overwrite_existing);
+        auto plovdiv = invoke(root, {executable, "plovdiv.exe"}, wine);
+        INFO(plovdiv.error << plovdiv.out << plovdiv.err);
+        REQUIRE(plovdiv.exit_code == 67);
+        CHECK(plovdiv.out.find("Vitosha") != plovdiv.out.npos);
         auto ankara = invoke(root, {executable, "ankara.exe"}, wine);
         INFO(ankara.error << ankara.out << ankara.err);
         REQUIRE(ankara.exit_code == 67);

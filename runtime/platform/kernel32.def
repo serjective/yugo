@@ -32,6 +32,22 @@ EXPORTS
     GetSystemTimePreciseAsFileTime
     Sleep
     SwitchToThread
+    CreateProcessW
+    GetExitCodeProcess
+    TerminateProcess
+    CreateJobObjectW
+    AssignProcessToJobObject
+    TerminateJobObject
+    ResumeThread
+    GetFullPathNameW
+    CompareStringOrdinal
+    CreatePipe
+    SetHandleInformation
+    SetNamedPipeHandleState
+    PeekNamedPipe
+    InitializeProcThreadAttributeList
+    UpdateProcThreadAttribute
+    DeleteProcThreadAttributeList
     CreateThread
     WaitForSingleObject
     CloseHandle

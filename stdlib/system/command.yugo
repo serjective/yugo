@@ -1,4 +1,5 @@
 import core
+import target
 import sync
 
 public enum Stdio: core.Equatable { case inherit; case null; case pipe }
@@ -103,7 +104,12 @@ public struct Command {
     public func spawn(allocator: borrowing Allocator) -> Result<Child, Error> uses Process {
         validate_command(self)?
         var direct = false
-        for byte in self.program.span() { if byte == 47 { direct = true } }
+        for byte in self.program.span() {
+            if byte == 47 { direct = true }
+            const if target.is_windows {
+                if byte == 92 || byte == 58 { direct = true }
+            }
+        }
         if !direct {
             switch self.search_directories {
                 case .none: {}

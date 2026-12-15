@@ -4,7 +4,7 @@ import target
 import test
 
 @test func skopje_pipe_reports_data_eof_and_a_closed_reader() -> Result<(), system.Error> {
-    if !system.native_descriptors_supported() {
+    if !system.pipes_supported() {
         test.expect_equal(test.expect_err(system.pipe()).kind, system.ErrorKind.unsupported)
         return .ok(())
     }

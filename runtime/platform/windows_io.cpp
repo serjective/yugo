@@ -194,8 +194,11 @@ int32_t _yugo_sys_error_kind(int32_t code) {
     case 50:
     case 120:
         return 9;
-    case 109:
+    case 231:
     case 232:
+        return 7;
+    case 109:
+    case 233:
         return 10;
     case 122:
     case 206:
@@ -298,10 +301,14 @@ int64_t _yugo_sys_write(int64_t fd, const void* buffer, int64_t count) {
         return -invalid_parameter;
     }
     Word done = 0;
-    return WriteFile(file_handle(fd), buffer, count > max_transfer ? max_transfer : Word(count),
-                     &done, nullptr)
-               ? int64_t(done)
-               : last_error();
+    if (!WriteFile(file_handle(fd), buffer, count > max_transfer ? max_transfer : Word(count),
+                   &done, nullptr)) {
+        auto error = GetLastError();
+        // ERROR_NO_DATA on a writer means the peer is closing the pipe.
+        return error == 232 ? -109 : -int64_t(error);
+    }
+    // A full byte-mode PIPE_NOWAIT can report success with no progress.
+    return !done && count ? -231 : int64_t(done);
 }
 int64_t _yugo_sys_seek(int64_t fd, int64_t offset, int32_t origin) {
     if (origin < 0 || origin > 2) {
@@ -410,9 +417,6 @@ int64_t _yugo_sys_write_at(int64_t fd, const void* bytes, int64_t count, int64_t
 }
 
 // The File protocol's method table references these even for sequential files.
-int32_t _yugo_sys_pipe_nonblocking(int64_t) {
-    return unsupported;
-}
 int32_t _yugo_sys_file_space(int64_t, int32_t, int64_t, int64_t, int32_t) {
     return unsupported;
 }

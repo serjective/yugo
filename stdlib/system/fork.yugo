@@ -12,8 +12,13 @@ public func pipe() -> Result<Pipe, Error> uses Files {
 
 @extern("C") unsafe func _yugo_sys_pipe(_ reader: *mut Int, _ writer: *mut Int) -> i32
 
+// A target may provide owned pipes without exposing POSIX file descriptors.
+public func pipes_supported() -> Bool {
+    unsafe { return (_yugo_sys_capabilities() & 6) != 0 }
+}
+
 func native_pipe() -> Result<Pipe, Error> {
-    if !native_descriptors_supported() { return .err(unsupported()) }
+    if !pipes_supported() { return .err(unsupported()) }
     var reader = file_owner(pipe: true)?
     var writer = file_owner(pipe: true)?
     var read_end = -1

@@ -13,6 +13,24 @@ static_assert(sizeof(void*) == 8 && sizeof(wchar_t) == 2 && sizeof(long) == 4);
 struct FileTime {
     Word low, high;
 };
+struct StartupInfo {
+    Word size;
+    wchar_t *reserved, *desktop, *title;
+    Word x, y, width, height, columns, rows, fill, flags;
+    uint16_t show, reserved_size;
+    uint8_t* reserved_data;
+    Handle streams[3];
+};
+struct StartupInfoEx {
+    StartupInfo info;
+    void* attributes;
+};
+struct ProcessInfo {
+    Handle process, thread;
+    Word pid, tid;
+};
+static_assert(sizeof(StartupInfo) == 104 && sizeof(StartupInfoEx) == 112 &&
+              sizeof(ProcessInfo) == 24);
 struct SrwLock {
     void* state;
 };
@@ -90,6 +108,24 @@ WIN_API Boolean QueryPerformanceFrequency(int64_t*);
 WIN_API void GetSystemTimePreciseAsFileTime(FileTime*);
 WIN_API void Sleep(Word);
 WIN_API Boolean SwitchToThread();
+WIN_API Boolean CreateProcessW(const wchar_t*, wchar_t*, void*, void*, Boolean, Word, void*,
+                               const wchar_t*, StartupInfo*, ProcessInfo*);
+WIN_API Boolean GetExitCodeProcess(Handle, Word*);
+WIN_API Boolean TerminateProcess(Handle, Word);
+WIN_API Handle CreateJobObjectW(void*, const wchar_t*);
+WIN_API Boolean AssignProcessToJobObject(Handle, Handle);
+WIN_API Boolean TerminateJobObject(Handle, Word);
+WIN_API Word ResumeThread(Handle);
+WIN_API Word GetFullPathNameW(const wchar_t*, Word, wchar_t*, wchar_t**);
+WIN_API int CompareStringOrdinal(const wchar_t*, int, const wchar_t*, int, Boolean);
+WIN_API Boolean CreatePipe(Handle*, Handle*, void*, Word);
+WIN_API Boolean SetHandleInformation(Handle, Word, Word);
+WIN_API Boolean SetNamedPipeHandleState(Handle, Word*, Word*, Word*);
+WIN_API Boolean PeekNamedPipe(Handle, void*, Word, Word*, Word*, Word*);
+WIN_API Boolean InitializeProcThreadAttributeList(void*, Word, Word, uint64_t*);
+WIN_API Boolean UpdateProcThreadAttribute(void*, Word, uintptr_t, void*, uint64_t, void*,
+                                          uint64_t*);
+WIN_API void DeleteProcThreadAttributeList(void*);
 WIN_API Handle CreateThread(void*, uint64_t, Word (*)(void*), void*, Word, Word*);
 WIN_API Word WaitForSingleObject(Handle, Word);
 WIN_API Boolean CloseHandle(Handle);
