@@ -1,29 +1,134 @@
+import core
+import raw
+
 public const CP_UTF8: UINT = 65001
 public const MB_ERR_INVALID_CHARS: DWORD = 0x00000008
+public const WC_ERR_INVALID_CHARS: DWORD = 0x00000080
 @extern("C") public unsafe func MultiByteToWideChar(_ code_page: UINT, _ flags: DWORD,
     _ input: *u8, _ bytes: i32, _ output: *mut WCHAR, _ capacity: i32) -> i32
+@extern("C") public unsafe func WideCharToMultiByte(_ code_page: UINT, _ flags: DWORD,
+    _ input: *WCHAR, _ units: i32, _ output: *mut u8, _ capacity: i32,
+    _ default_char: *u8, _ used_default: *mut BOOL) -> i32
 
-// Return the number of UTF-16 units excluding the terminator. Reject embedded NULs,
-// malformed UTF-8, and outputs too small for both the text and its terminator.
-public func utf16_z(_ text: ReadSpan<u8>, into output: WriteSpan<WCHAR>) -> Optional<Int> {
-    if output.count == 0 { return .none }
-    output[0] = 0
-    if text.count == 0 { return .some(0) }
-    if text.count > 2147483647 || output.count == 1 { return .none }
-    for i in 0..<text.count {
-        if text[i] == 0 { return .none }
+// Counted conversions preserve embedded zeros. The Z forms reserve one unit
+// for the terminator and leave an empty string on failure if there is room.
+private func to_wide(_ text: ReadSpan<u8>, _ output: WriteSpan<WCHAR>, _ terminated: Bool)
+    -> Result<Int, DWORD> {
+    if terminated {
+        if output.count == 0 { return .err(ERROR_INSUFFICIENT_BUFFER) }
+        output[0] = 0
     }
-    // A UTF-8 byte never produces more than one UTF-16 unit.
-    let capacity = if output.count - 1 < text.count { output.count - 1 }
-                   else { text.count }
+    if text.count == 0 { return .ok(0) }
+    if text.count > Int(i32.max_value) { return .err(ERROR_INVALID_PARAMETER) }
+    if terminated {
+        for byte in text {
+            if byte == 0 { return .err(ERROR_INVALID_PARAMETER) }
+        }
+    }
+    let space = if terminated { output.count - 1 } else { output.count }
+    if space == 0 { return .err(ERROR_INSUFFICIENT_BUFFER) }
+    let capacity = i32(core.min(space, text.count))
     unsafe {
         let count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, &text[0], i32(text.count),
-                                        &output[0], i32(capacity))
+                                        &output[0], capacity)
         if count == 0 {
-            output[0] = 0
-            return .none
+            let error = GetLastError()
+            if terminated { output[0] = 0 }
+            return .err(error)
         }
-        output[Int(count)] = 0
-        return .some(Int(count))
+        if terminated { output[Int(count)] = 0 }
+        return .ok(Int(count))
     }
+}
+
+private func to_utf8(_ text: ReadSpan<WCHAR>, _ output: WriteSpan<u8>, _ terminated: Bool)
+    -> Result<Int, DWORD> {
+    if terminated {
+        if output.count == 0 { return .err(ERROR_INSUFFICIENT_BUFFER) }
+        output[0] = 0
+    }
+    if text.count == 0 { return .ok(0) }
+    if text.count > Int(i32.max_value) { return .err(ERROR_INVALID_PARAMETER) }
+    if terminated {
+        for unit in text {
+            if unit == 0 { return .err(ERROR_INVALID_PARAMETER) }
+        }
+    }
+    let space = if terminated { output.count - 1 } else { output.count }
+    if space == 0 { return .err(ERROR_INSUFFICIENT_BUFFER) }
+    let capacity = i32(core.min(space, Int(i32.max_value)))
+    unsafe {
+        let count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, &text[0], i32(text.count),
+                                       &output[0], capacity, nil, nil)
+        if count == 0 {
+            let error = GetLastError()
+            if terminated { output[0] = 0 }
+            return .err(error)
+        }
+        if terminated { output[Int(count)] = 0 }
+        return .ok(Int(count))
+    }
+}
+
+public func utf16_from_utf8(_ text: ReadSpan<u8>, into output: WriteSpan<WCHAR>)
+    -> Result<Int, DWORD> {
+    return to_wide(text, consume output, false)
+}
+
+public func utf8_from_utf16(_ text: ReadSpan<WCHAR>, into output: WriteSpan<u8>)
+    -> Result<Int, DWORD> {
+    return to_utf8(text, consume output, false)
+}
+
+public func utf16_z(_ text: ReadSpan<u8>, into output: WriteSpan<WCHAR>) -> Optional<Int> {
+    guard case .ok(let count) = to_wide(text, consume output, true) else { return .none }
+    return .some(count)
+}
+
+public func utf8_z(_ text: ReadSpan<WCHAR>, into output: WriteSpan<u8>) -> Optional<Int> {
+    guard case .ok(let count) = to_utf8(text, consume output, true) else { return .none }
+    return .some(count)
+}
+
+// The pointer is valid only inside the callback. Keep the 64 KiB scratch
+// frame out of ordinary calls and bound both conversion work and stack use.
+unsafe func with_wide_z<R, F: ?Owned & CallOnce<(*WCHAR) -> Result<R, DWORD>>>(
+    _ text: ReadSpan<u8>, _ body: F) -> Result<R, DWORD> {
+    if text.count >= 512 {
+        if text.count > 32767 * 3 { return .err(ERROR_INSUFFICIENT_BUFFER) }
+        return with_long_wide_z<R, F>(text, consume body)
+    }
+    var wide = [WCHAR(0); 512]
+    _ = to_wide(text, core.write_span(&wide), true)?
+    return (consume body)(raw.as_const(&wide[0]))
+}
+
+@inline(.never)
+private unsafe func with_long_wide_z<R, F: ?Owned & CallOnce<(*WCHAR) -> Result<R, DWORD>>>(
+    _ text: ReadSpan<u8>, _ body: F) -> Result<R, DWORD> {
+    var wide = [WCHAR(0); 32768]
+    _ = to_wide(text, core.write_span(&wide), true)?
+    return (consume body)(raw.as_const(&wide[0]))
+}
+
+// A query reports units excluding NUL, or ERROR_INSUFFICIENT_BUFFER. Only
+// retry the native query once. Never expose the contents of a short buffer.
+unsafe func read_wide<F: Call<(*mut WCHAR, DWORD) -> Result<DWORD, DWORD>>>(
+    _ output: WriteSpan<u8>, _ query: F) -> Result<Int, DWORD> {
+    var wide = [WCHAR(0); 512]
+    switch query(&wide[0], 512) {
+    case .ok(let count):
+        return utf8_from_utf16(wide[0..<Int(count)], into: consume output)
+    case .err(let error):
+        if error != ERROR_INSUFFICIENT_BUFFER { return .err(error) }
+        return read_long_wide(consume output, consume query)
+    }
+}
+
+@inline(.never)
+private unsafe func read_long_wide<F: Call<(*mut WCHAR, DWORD) -> Result<DWORD, DWORD>>>(
+    _ output: WriteSpan<u8>, _ query: F) -> Result<Int, DWORD> {
+    var wide = [WCHAR(0); 32768]
+    let count = query(&wide[0], 32768)?
+    return utf8_from_utf16(wide[0..<Int(count)], into: consume output)
 }

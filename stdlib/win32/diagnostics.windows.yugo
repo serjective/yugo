@@ -1,0 +1,42 @@
+import core
+import raw
+
+public const FORMAT_MESSAGE_IGNORE_INSERTS: DWORD = 0x00000200
+public const FORMAT_MESSAGE_FROM_SYSTEM: DWORD = 0x00001000
+@extern("C") public unsafe func FormatMessageW(_ flags: DWORD, _ source: *Void,
+    _ code: DWORD, _ language: DWORD, _ buffer: *mut WCHAR, _ capacity: DWORD,
+    _ arguments: *mut Void) -> DWORD
+@extern("C") public unsafe func OutputDebugStringW(_ text: *WCHAR)
+
+// System messages can contain argument placeholders. Leave them literal and
+// strip trailing line endings so the caller controls diagnostic formatting.
+public func error_message(_ code: DWORD, into output: WriteSpan<u8>) -> Result<Int, DWORD> {
+    unsafe {
+        return read_wide(consume output, { [code] (text: *mut WCHAR, size: DWORD)
+            -> Result<DWORD, DWORD> in
+            unsafe {
+                let flags = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS
+                var count = FormatMessageW(flags, nil, code, 0, text, size, nil)
+                if count == 0 { return .err(GetLastError()) }
+                if count >= size { return .err(ERROR_INSUFFICIENT_BUFFER) }
+                while count > 0 {
+                    let last = raw.offset(text, by: Int(count) - 1).pointee
+                    if last != 10 && last != 13 { break }
+                    count -= 1
+                }
+                return .ok(count)
+            }
+        })
+    }
+}
+
+// A successful result means the call was made. Windows does not report
+// whether a debugger was attached.
+public func debug_output(_ text: ReadSpan<u8>) -> Result<(), DWORD> {
+    unsafe {
+        return with_wide_z(text, { [] consuming (wide: *WCHAR) -> Result<(), DWORD> in
+            unsafe { OutputDebugStringW(wide) }
+            return .ok(())
+        })
+    }
+}

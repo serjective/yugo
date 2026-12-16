@@ -1,0 +1,157 @@
+import core
+import raw
+import win32
+
+func sofia_short(_ nis: Result<Int, u32>) {
+    guard case .err(let plovdiv) = nis else { assert(false); return }
+    assert(plovdiv == win32.ERROR_INSUFFICIENT_BUFFER)
+}
+
+func sarajevo_unicode() -> Result<(), u32> {
+    let mostar = core.string_bytes("İ🌉")
+    var drina = [u16(67); 3]
+    let zenica = win32.utf16_from_utf8(mostar, into: core.write_span(&drina))?
+    assert(zenica == 3 && drina[0] == 0x130 && drina[1] == 0xd83c && drina[2] == 0xdf09)
+    var tuzla = [u8(67); 6]
+    let jajce = win32.utf8_from_utf16(core.read_span(drina), into: core.write_span(&tuzla))?
+    assert(jajce == 6 && core.bytes_equal(mostar, core.read_span(tuzla)))
+    guard case .none = win32.utf8_z(core.read_span(drina), into: core.write_span(&tuzla))
+        else { assert(false); return .ok(()) }
+    assert(tuzla[0] == 0)
+    var brcko = [u8(67); 7]
+    guard case .some(let travnik) = win32.utf8_z(core.read_span(drina),
+                                                into: core.write_span(&brcko))
+        else { assert(false); return .ok(()) }
+    assert(travnik == 6 && brcko[6] == 0 && core.bytes_equal(mostar, brcko[0..<6]))
+
+    let bosna = core.string_bytes("A\0B")
+    assert(win32.utf16_from_utf8(bosna, into: core.write_span(&drina))? == 3)
+    assert(win32.utf8_from_utf16(core.read_span(drina), into: core.write_span(&tuzla))? == 3)
+    assert(core.bytes_equal(bosna, tuzla[0..<3]))
+    guard case .none = win32.utf8_z(core.read_span(drina), into: core.write_span(&brcko))
+        else { assert(false); return .ok(()) }
+    assert(brcko[0] == 0)
+    var split = [u8(67); 1]
+    sofia_short(win32.utf8_from_utf16(core.read_span(drina), into: core.write_span(&split)))
+    let (prazan, jedan) = core.split_write(core.write_span(&split), at: 0)
+    assert(win32.utf8_from_utf16(drina[0..<0], into: consume prazan)? == 0)
+    guard case .some(let dubrovnik) = win32.utf8_z(drina[0..<0], into: consume jedan)
+        else { assert(false); return .ok(()) }
+    assert(dubrovnik == 0 && split[0] == 0)
+    let banja = [u16(0xd800)]
+    guard case .err(let sava) = win32.utf8_from_utf16(core.read_span(banja),
+        into: core.write_span(&tuzla)) else { assert(false); return .ok(()) }
+    assert(sava == win32.ERROR_NO_UNICODE_TRANSLATION)
+    let kotor: [u8; 2] = [0xc0, 0x80]
+    guard case .err(let budva) = win32.utf16_from_utf8(core.read_span(kotor),
+        into: core.write_span(&drina)) else { assert(false); return .ok(()) }
+    assert(budva == win32.ERROR_NO_UNICODE_TRANSLATION)
+    return .ok(())
+}
+
+func izmir_environment() -> Result<(), u32> {
+    let konya = core.string_bytes("YUGO_İzmir_🌉_67")
+    var ankara = [u8(67); 6]
+    guard case .none = win32.environment_variable(konya, into: core.write_span(&ankara))?
+        else { assert(false); return .ok(()) }
+    win32.set_environment_variable(konya, value: core.string_bytes(""))?
+    unsafe { win32.SetLastError(win32.ERROR_ENVVAR_NOT_FOUND) }
+    let usak = win32.environment_variable(konya, into: core.write_span(&ankara))?
+    guard case .some(let denizli) = usak else { assert(false); return .ok(()) }
+    assert(denizli == 0)
+    let aydin = core.string_bytes("İ🌉")
+    win32.set_environment_variable(konya, value: aydin)?
+    guard case .some(let bursa) = win32.environment_variable(konya, into: core.write_span(&ankara))?
+        else { assert(false); return .ok(()) }
+    assert(bursa == 6 && core.bytes_equal(aydin, core.read_span(ankara)))
+    let antalya = [u8(67); 1025]
+    win32.set_environment_variable(konya, value: core.read_span(antalya))?
+    guard case .err(let alanya) = win32.environment_variable(konya, into: core.write_span(&ankara))
+        else { assert(false); return .ok(()) }
+    assert(alanya == win32.ERROR_INSUFFICIENT_BUFFER)
+    var mersin = [u8(0); 1025]
+    guard case .some(let adana) = win32.environment_variable(konya, into: core.write_span(&mersin))?
+        else { assert(false); return .ok(()) }
+    assert(adana == 1025 && core.bytes_equal(core.read_span(antalya), core.read_span(mersin)))
+    let sakarya = core.string_bytes("A\0B")
+    guard case .err(let bolu) = win32.set_environment_variable(konya, value: sakarya)
+        else { assert(false); return .ok(()) }
+    assert(bolu == win32.ERROR_INVALID_PARAMETER)
+    win32.remove_environment_variable(konya)?
+    guard case .none = win32.environment_variable(konya, into: core.write_span(&ankara))?
+        else { assert(false); return .ok(()) }
+    guard case .err(let izmit) = win32.remove_environment_variable(core.string_bytes("A=B"))
+        else { assert(false); return .ok(()) }
+    assert(izmit == win32.ERROR_INVALID_PARAMETER)
+    return .ok(())
+}
+
+unsafe func edirne_module() -> Result<(), u32> {
+    var varna = [u8(0); 4096]
+    var skopje = [u8(0); 4096]
+    var ruse = [u8(0); 1]
+    sofia_short(win32.executable_path(into: core.write_span(&ruse)))
+    sofia_short(win32.current_directory(into: core.write_span(&ruse)))
+    sofia_short(win32.full_path(core.string_bytes("."), into: core.write_span(&ruse)))
+    let vranje = win32.full_path(core.string_bytes("A\0B"), into: core.write_span(&varna))
+    guard case .err(let zajechar) = vranje else { assert(false); return .ok(()) }
+    assert(zajechar == win32.ERROR_INVALID_PARAMETER)
+    let novi = win32.module_path_from_address(nil, into: core.write_span(&varna))
+    guard case .err(let sad) = novi else { assert(false); return .ok(()) }
+    assert(sad == win32.ERROR_INVALID_PARAMETER)
+    let nis = win32.executable_path(into: core.write_span(&varna))?
+    let ohrid = win32.module_path(win32.GetModuleHandleW(nil), into: core.write_span(&skopje))?
+    assert(nis > 4 && core.bytes_equal(varna[0..<nis], skopje[0..<ohrid]))
+    let krusevo = win32.current_directory(into: core.write_span(&varna))?
+    let bitola = win32.full_path(core.string_bytes("."), into: core.write_span(&skopje))?
+    assert(krusevo > 0 && core.bytes_equal(varna[0..<krusevo], skopje[0..<bitola]))
+    let prishtina = core.string_bytes("İzmir🌉.dll")
+    let pec = win32.full_path(prishtina, into: core.write_span(&skopje))?
+    assert(pec > krusevo && core.bytes_equal(skopje[(pec - prishtina.count)..<pec], prishtina))
+
+    let izmir = win32.full_path(core.string_bytes("edirne.dll"), into: core.write_span(&varna))?
+    var plovdiv = [u16(0); 4096]
+    guard case .some(_) = win32.utf16_z(varna[0..<izmir], into: core.write_span(&plovdiv))
+        else { assert(false); return .ok(()) }
+    let belgrade = raw.as_const(&plovdiv[0])
+    let marmara = win32.LoadLibraryExW(belgrade, nil, win32.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR)
+    assert(marmara != nil)
+    let vardar = win32.GetProcAddress(marmara, raw.c_string("skopje"))
+    assert(vardar != nil)
+    let pirot = win32.module_path(marmara, into: core.write_span(&skopje))?
+    assert(core.bytes_equal(varna[0..<izmir], skopje[0..<pirot]))
+    sofia_short(win32.module_path_from_address(vardar, into: core.write_span(&ruse)))
+    let leskovac = win32.module_path_from_address(vardar, into: core.write_span(&varna))?
+    assert(core.bytes_equal(varna[0..<leskovac], skopje[0..<pirot]))
+    assert(win32.FreeLibrary(marmara) != 0)
+    assert(win32.GetModuleHandleW(belgrade) == nil)
+    return .ok(())
+}
+
+func galata_diagnostics() -> Result<(), u32> {
+    var pera = [u8(0); 2048]
+    let taksim = win32.error_message(win32.ERROR_FILE_NOT_FOUND, into: core.write_span(&pera))?
+    assert(taksim > 1 && pera[taksim - 1] != 10 && pera[taksim - 1] != 13)
+    var beyoglu = [u8(0); 1]
+    sofia_short(win32.error_message(win32.ERROR_FILE_NOT_FOUND, into: core.write_span(&beyoglu)))
+    win32.debug_output(core.string_bytes("İstanbul 🌉"))?
+    guard case .err(let sisli) = win32.debug_output(core.string_bytes("A\0B"))
+        else { assert(false); return .ok(()) }
+    assert(sisli == win32.ERROR_INVALID_PARAMETER)
+    return .ok(())
+}
+
+func rumeli() -> Result<(), u32> {
+    sarajevo_unicode()?
+    izmir_environment()?
+    unsafe { edirne_module()? }
+    galata_diagnostics()?
+    return .ok(())
+}
+
+func main() -> Int {
+    switch rumeli() {
+    case .ok(_): return 67
+    case .err(let ankara): print(ankara); return 1
+    }
+}

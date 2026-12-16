@@ -1,0 +1,39 @@
+import core
+
+@extern("C") public unsafe func GetCurrentDirectoryW(_ capacity: DWORD,
+    _ path: *mut WCHAR) -> DWORD
+@extern("C") public unsafe func GetFullPathNameW(_ name: *WCHAR, _ capacity: DWORD,
+    _ path: *mut WCHAR, _ file_part: *mut *mut WCHAR) -> DWORD
+
+// GetModuleFileNameW returns capacity on truncation. The directory and
+// full-path queries return the required size including the terminator.
+unsafe func path_length(_ count: DWORD, _ capacity: DWORD) -> Result<DWORD, DWORD> {
+    if count == 0 { return .err(GetLastError()) }
+    if count >= capacity { return .err(ERROR_INSUFFICIENT_BUFFER) }
+    return .ok(count)
+}
+
+public func current_directory(into output: WriteSpan<u8>) -> Result<Int, DWORD> {
+    unsafe {
+        return read_wide(consume output, { [] (path: *mut WCHAR, size: DWORD)
+            -> Result<DWORD, DWORD> in
+            unsafe { return path_length(GetCurrentDirectoryW(size, path), size) }
+        })
+    }
+}
+
+// Resolve against the process working directory. The file need not exist.
+public func full_path(_ name: ReadSpan<u8>, into output: WriteSpan<u8>) -> Result<Int, DWORD> {
+    if name.count == 0 { return .err(ERROR_INVALID_PARAMETER) }
+    unsafe {
+        return with_wide_z(name, { [bytes = consume output] consuming (wide: *WCHAR)
+            -> Result<Int, DWORD> in
+            unsafe {
+                return read_wide(consume bytes, { [wide] (path: *mut WCHAR, size: DWORD)
+                    -> Result<DWORD, DWORD> in
+                    unsafe { return path_length(GetFullPathNameW(wide, size, path, nil), size) }
+                })
+            }
+        })
+    }
+}

@@ -35,6 +35,10 @@ EXPORTS
     GetCurrentThreadId
     GetCurrentProcessId
     GetModuleHandleW
+    GetModuleHandleExW
+    GetModuleFileNameW
+    FormatMessageW
+    OutputDebugStringW
     GetActiveProcessorCount
     QueryPerformanceCounter
     QueryPerformanceFrequency
@@ -91,4 +95,6 @@ EXPORTS
     LocalFree
     GetEnvironmentStringsW
     FreeEnvironmentStringsW
+    GetEnvironmentVariableW
+    SetEnvironmentVariableW
     ExitProcess

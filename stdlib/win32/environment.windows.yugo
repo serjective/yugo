@@ -1,0 +1,77 @@
+import core
+
+@extern("C") public unsafe func GetEnvironmentVariableW(_ name: *WCHAR,
+    _ value: *mut WCHAR, _ capacity: DWORD) -> DWORD
+@extern("C") public unsafe func SetEnvironmentVariableW(_ name: *WCHAR, _ value: *WCHAR) -> BOOL
+
+private func valid_environment_name(_ name: ReadSpan<u8>) -> Bool {
+    if name.count == 0 || name.count > 32767 * 3 { return false }
+    for byte in name {
+        if byte == b'=' { return false }
+    }
+    return true
+}
+
+// Read the live process environment. Zero can mean either an empty value
+// or failure, so clear stale last-error state immediately before the call.
+private unsafe func read_variable(_ name: *WCHAR, _ output: WriteSpan<u8>)
+    -> Result<Int, DWORD> {
+    return read_wide(consume output, { [name] (value: *mut WCHAR, size: DWORD)
+        -> Result<DWORD, DWORD> in
+        unsafe {
+            SetLastError(ERROR_SUCCESS)
+            let count = GetEnvironmentVariableW(name, value, size)
+            if count == 0 {
+                let error = GetLastError()
+                if error != ERROR_SUCCESS { return .err(error) }
+            }
+            if count >= size { return .err(ERROR_INSUFFICIENT_BUFFER) }
+            return .ok(count)
+        }
+    })
+}
+
+public func environment_variable(_ name: ReadSpan<u8>, into output: WriteSpan<u8>)
+    -> Result<Optional<Int>, DWORD> {
+    if !valid_environment_name(name) { return .err(ERROR_INVALID_PARAMETER) }
+    unsafe {
+        let result = with_wide_z(name, { [bytes = consume output] consuming (wide: *WCHAR)
+            -> Result<Int, DWORD> in
+            unsafe { return read_variable(wide, consume bytes) }
+        })
+        switch result {
+        case .ok(let count): return .ok(.some(count))
+        case .err(let error):
+            if error == ERROR_ENVVAR_NOT_FOUND { return .ok(.none) }
+            return .err(error)
+        }
+    }
+}
+
+private unsafe func change_variable(_ name: *WCHAR, _ value: *WCHAR) -> Result<(), DWORD> {
+    if SetEnvironmentVariableW(name, value) == 0 { return .err(GetLastError()) }
+    return .ok(())
+}
+
+public func set_environment_variable(_ name: ReadSpan<u8>, value: ReadSpan<u8>)
+    -> Result<(), DWORD> {
+    if !valid_environment_name(name) { return .err(ERROR_INVALID_PARAMETER) }
+    unsafe {
+        return with_wide_z(name, { [value] consuming (key: *WCHAR) -> Result<(), DWORD> in
+            unsafe {
+                return with_wide_z(value, { [key] consuming (text: *WCHAR) -> Result<(), DWORD> in
+                    unsafe { return change_variable(key, text) }
+                })
+            }
+        })
+    }
+}
+
+public func remove_environment_variable(_ name: ReadSpan<u8>) -> Result<(), DWORD> {
+    if !valid_environment_name(name) { return .err(ERROR_INVALID_PARAMETER) }
+    unsafe {
+        return with_wide_z(name, { [] consuming (key: *WCHAR) -> Result<(), DWORD> in
+            unsafe { return change_variable(key, nil) }
+        })
+    }
+}

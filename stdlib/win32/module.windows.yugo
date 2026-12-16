@@ -1,0 +1,38 @@
+import core
+import raw
+
+public const GET_MODULE_HANDLE_EX_FLAG_PIN: DWORD = 0x00000001
+public const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: DWORD = 0x00000002
+public const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: DWORD = 0x00000004
+@extern("C") public unsafe func GetModuleHandleExW(_ flags: DWORD, _ name: *WCHAR,
+    _ result: *mut HMODULE) -> BOOL
+@extern("C") public unsafe func GetModuleFileNameW(_ module: HMODULE, _ path: *mut WCHAR,
+    _ capacity: DWORD) -> DWORD
+
+// The caller keeps the module loaded during the call. Nil selects the EXE.
+public unsafe func module_path(_ module: HMODULE, into output: WriteSpan<u8>)
+    -> Result<Int, DWORD> {
+    return read_wide(consume output, { [module] (path: *mut WCHAR, size: DWORD)
+        -> Result<DWORD, DWORD> in
+        unsafe {
+            return path_length(GetModuleFileNameW(module, path, size), size)
+        }
+    })
+}
+
+public func executable_path(into output: WriteSpan<u8>) -> Result<Int, DWORD> {
+    unsafe { return module_path(nil, into: consume output) }
+}
+
+// Hold a temporary reference even if querying the path needs a second call.
+public unsafe func module_path_from_address(_ address: *mut Void, into output: WriteSpan<u8>)
+    -> Result<Int, DWORD> {
+    if address == nil { return .err(ERROR_INVALID_PARAMETER) }
+    var module: HMODULE = nil
+    let location = raw.cast_const<Void, WCHAR>(raw.as_const(address))
+    if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, location, &module) == 0 {
+        return .err(GetLastError())
+    }
+    defer { FreeLibrary(module) }
+    return module_path(module, into: consume output)
+}

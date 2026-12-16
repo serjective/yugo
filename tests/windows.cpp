@@ -87,6 +87,8 @@ void build_pair(const fs::path& root, bool release) {
         checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "sync.yugo",
                        "-o", hosted ? "rumeli-ucrt.exe" : "rumeli.exe"});
         checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt,
+                       "utilities.yugo", "-o", hosted ? "sofia-ucrt.exe" : "sofia.exe"});
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt,
                        YUGO_TEST_COM_EXAMPLE, "-o", hosted ? "galata-ucrt.exe" : "galata.exe"});
     }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
@@ -139,6 +141,8 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/com.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/sync.yugo"});
     checked(root,
+            {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/utilities.yugo"});
+    checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/display.yugo"});
     checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/painting.yugo"});
@@ -168,10 +172,13 @@ TEST_CASE("Win32 procedure lookup, COM dispatch and handle operations require un
     for (auto call : {"win32.procedure<Sofia>(nil, core.string_bytes(\"GetCurrentProcessId\"))",
                       "win32.query_interface<win32.IUnknown>(nil, win32.IID_IUnknown)",
                       "win32.create_event(manual_reset: true, initially_signaled: false)",
-                      "win32.wait_one(nil, timeout_ms: 0)", "win32.CloseHandle(nil)"}) {
+                      "win32.wait_one(nil, timeout_ms: 0)", "win32.CloseHandle(nil)",
+                      "win32.module_path(nil, into: core.write_span(&nis))",
+                      "win32.module_path_from_address(nil, into: core.write_span(&nis))",
+                      "win32.GetEnvironmentVariableW(nil, nil, 0)"}) {
         CAPTURE(call);
         std::string source = "import core\nimport win32\ntypealias Sofia = unsafe () -> u32\n"
-                             "func main() { _ = ";
+                             "func main() { var nis = [u8(0); 67]; _ = ";
         source += call;
         source += " }\n";
         REQUIRE(write_file(root / "varna.yugo", source, error));
@@ -222,6 +229,16 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             }
             auto belgrade = inspect(root, hosted ? "belgrade-ucrt.exe" : "belgrade.exe", hosted);
             CHECK(belgrade.find("Symbol: CoCreateInstance ") != belgrade.npos);
+            auto sofia = inspect(root, hosted ? "sofia-ucrt.exe" : "sofia.exe", hosted);
+            CHECK(sofia.find("Name: user32.dll") == sofia.npos);
+            CHECK(sofia.find("Name: edirne.dll") == sofia.npos);
+            for (auto symbol : {"GetModuleHandleExW", "GetModuleFileNameW", "GetFullPathNameW",
+                                "GetCurrentDirectoryW", "GetEnvironmentVariableW",
+                                "SetEnvironmentVariableW", "WideCharToMultiByte",
+                                "MultiByteToWideChar", "FormatMessageW", "OutputDebugStringW"}) {
+                CAPTURE(symbol);
+                CHECK(sofia.find(std::string("Symbol: ") + symbol + " ") != sofia.npos);
+            }
             auto rumeli = inspect(root, hosted ? "rumeli-ucrt.exe" : "rumeli.exe", hosted);
             CHECK(rumeli.find("Name: user32.dll") == rumeli.npos);
             for (auto symbol :
@@ -443,7 +460,7 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         build_pair(root, release);
         for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe",
                           "edirne.exe", "edirne-ucrt.exe", "belgrade.exe", "belgrade-ucrt.exe",
-                          "rumeli.exe", "rumeli-ucrt.exe"}) {
+                          "rumeli.exe", "rumeli-ucrt.exe", "sofia.exe", "sofia-ucrt.exe"}) {
             CAPTURE(name);
             auto program = invoke(root, {executable, name}, wine);
             INFO(program.error << program.out << program.err);
