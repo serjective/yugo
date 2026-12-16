@@ -1,0 +1,47 @@
+public const IID_IStream: IID = GUID(Data1: 0x0c, Data2: 0, Data3: 0,
+    Data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+public const STREAM_SEEK_SET: DWORD = 0
+public const STREAM_SEEK_CUR: DWORD = 1
+public const STREAM_SEEK_END: DWORD = 2
+public const STATFLAG_DEFAULT: DWORD = 0
+public const STATFLAG_NONAME: DWORD = 1
+public const STGTY_STREAM: DWORD = 2
+
+// With STATFLAG_DEFAULT, release any returned name with CoTaskMemFree.
+@repr("C")
+public struct STATSTG {
+    public var pwcsName: *mut WCHAR
+    public var storage_type: DWORD
+    public var cbSize: u64
+    public var mtime: FILETIME
+    public var ctime: FILETIME
+    public var atime: FILETIME
+    public var grfMode: DWORD
+    public var grfLocksSupported: DWORD
+    public var clsid: CLSID
+    public var grfStateBits: DWORD
+    public var reserved: DWORD
+}
+
+@repr("C")
+public struct IStream {
+    public let lpVtbl: *IStreamVtbl
+}
+
+// The inherited IUnknown and ISequentialStream slots precede IStream's methods.
+// Win64 passes LARGE_INTEGER and ULARGE_INTEGER by value in one 64-bit slot.
+@repr("C")
+public struct IStreamVtbl {
+    public let base: IUnknownVtbl
+    public let Read: unsafe (*mut IStream, *mut Void, ULONG, *mut ULONG) -> HRESULT
+    public let Write: unsafe (*mut IStream, *Void, ULONG, *mut ULONG) -> HRESULT
+    public let Seek: unsafe (*mut IStream, i64, DWORD, *mut u64) -> HRESULT
+    public let SetSize: unsafe (*mut IStream, u64) -> HRESULT
+    public let CopyTo: unsafe (*mut IStream, *mut IStream, u64, *mut u64, *mut u64) -> HRESULT
+    public let Commit: unsafe (*mut IStream, DWORD) -> HRESULT
+    public let Revert: unsafe (*mut IStream) -> HRESULT
+    public let LockRegion: unsafe (*mut IStream, u64, u64, DWORD) -> HRESULT
+    public let UnlockRegion: unsafe (*mut IStream, u64, u64, DWORD) -> HRESULT
+    public let Stat: unsafe (*mut IStream, *mut STATSTG, DWORD) -> HRESULT
+    public let Clone: unsafe (*mut IStream, *mut *mut IStream) -> HRESULT
+}

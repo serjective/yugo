@@ -1,0 +1,75 @@
+import raw
+
+public typealias IID = GUID
+public typealias CLSID = GUID
+public const S_OK: HRESULT = 0
+public const S_FALSE: HRESULT = 1
+public const E_NOINTERFACE: HRESULT = -2147467262
+public const E_POINTER: HRESULT = -2147467261
+public const E_FAIL: HRESULT = -2147467259
+public const E_INVALIDARG: HRESULT = -2147024809
+public const RPC_E_CHANGED_MODE: HRESULT = -2147417850
+
+public func SUCCEEDED(_ status: HRESULT) -> Bool { return status >= 0 }
+public func FAILED(_ status: HRESULT) -> Bool { return status < 0 }
+
+public func IsEqualGUID(_ a: GUID, _ b: GUID) -> Bool {
+    if a.Data1 != b.Data1 || a.Data2 != b.Data2 || a.Data3 != b.Data3 { return false }
+    for i in 0..<8 {
+        if a.Data4[i] != b.Data4[i] { return false }
+    }
+    return true
+}
+
+public const IID_IUnknown: IID = GUID(Data1: 0, Data2: 0, Data3: 0,
+    Data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+
+public const COINIT_MULTITHREADED: DWORD = 0
+public const COINIT_APARTMENTTHREADED: DWORD = 2
+public const COINIT_DISABLE_OLE1DDE: DWORD = 4
+public const CLSCTX_INPROC_SERVER: DWORD = 1
+public const CLSCTX_LOCAL_SERVER: DWORD = 4
+
+// Each successful initialization, including S_FALSE, needs a matching
+// CoUninitialize on this thread after releasing its COM interfaces.
+@extern("C") public unsafe func CoInitializeEx(_ reserved: *mut Void, _ flags: DWORD) -> HRESULT
+@extern("C") public unsafe func CoUninitialize()
+@extern("C") public unsafe func CoCreateInstance(_ class_id: *CLSID, _ outer: *mut IUnknown,
+    _ context: DWORD, _ iid: *IID, _ object: *mut *mut Void) -> HRESULT
+@extern("C") public unsafe func CoTaskMemFree(_ memory: *mut Void)
+
+// Every COM interface starts with a pointer to a table with this three-slot prefix.
+@repr("C")
+public struct IUnknown {
+    public let lpVtbl: *IUnknownVtbl
+}
+
+@repr("C")
+public struct IUnknownVtbl {
+    public let QueryInterface: unsafe (*mut IUnknown, *IID, *mut *mut Void) -> HRESULT
+    public let AddRef: unsafe (*mut IUnknown) -> ULONG
+    public let Release: unsafe (*mut IUnknown) -> ULONG
+}
+
+// The input must be a live COM interface usable in the calling apartment.
+// The returned pointer owns a separate reference, even if its address is unchanged.
+public unsafe func query_interface<T: ?Storable & ?Movable & ?Sized & Thin>(
+    _ object: *mut T, _ iid: IID) -> Result<*mut Void, HRESULT> {
+    if object == nil { return .err(E_POINTER) }
+    let base = raw.cast<T, IUnknown>(object)
+    var output: *mut Void = nil
+    let status = base.pointee.lpVtbl.pointee.QueryInterface(base, &iid, &output)
+    if FAILED(status) { return .err(status) }
+    if output == nil { return .err(E_POINTER) }
+    return .ok(output)
+}
+
+public unsafe func add_ref<T: ?Storable & ?Movable & ?Sized & Thin>(_ object: *mut T) -> ULONG {
+    let base = raw.cast<T, IUnknown>(object)
+    return base.pointee.lpVtbl.pointee.AddRef(base)
+}
+
+public unsafe func release<T: ?Storable & ?Movable & ?Sized & Thin>(_ object: *mut T) -> ULONG {
+    let base = raw.cast<T, IUnknown>(object)
+    return base.pointee.lpVtbl.pointee.Release(base)
+}

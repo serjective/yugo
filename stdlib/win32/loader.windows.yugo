@@ -1,0 +1,50 @@
+import core
+import raw
+
+public const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: DWORD = 0x0100
+public const LOAD_LIBRARY_SEARCH_SYSTEM32: DWORD = 0x0800
+public const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: DWORD = 0x1000
+public const ERROR_INVALID_HANDLE: DWORD = 6
+public const ERROR_INVALID_PARAMETER: DWORD = 87
+public const ERROR_MOD_NOT_FOUND: DWORD = 126
+public const ERROR_PROC_NOT_FOUND: DWORD = 127
+
+@extern("C") public unsafe func LoadLibraryExW(_ name: *WCHAR, _ file: HANDLE,
+    _ flags: DWORD) -> HMODULE
+@extern("C") public unsafe func GetProcAddress(_ module: HMODULE, _ name: *u8) -> *mut Void
+@extern("C") public unsafe func FreeLibrary(_ module: HMODULE) -> BOOL
+
+// Accept one UTF-8 filename. Absolute paths bypass the directory search policy.
+public unsafe func load_system_library(_ name: ReadSpan<u8>) -> Result<HMODULE, DWORD> {
+    if name.count == 0 || name.count > 3 * 255 { return .err(ERROR_INVALID_PARAMETER) }
+    for byte in name {
+        if byte == 47 || byte == 92 || byte == 58 { return .err(ERROR_INVALID_PARAMETER) }
+    }
+    let last = name[name.count - 1]
+    if last == 46 || last == 32 { return .err(ERROR_INVALID_PARAMETER) }
+    var wide = [WCHAR(0); 256]
+    guard case .some(_) = utf16_z(name, into: core.write_span(&wide))
+        else { return .err(ERROR_INVALID_PARAMETER) }
+    let module = LoadLibraryExW(raw.as_const(&wide[0]), nil, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    if module == nil { return .err(GetLastError()) }
+    return .ok(module)
+}
+
+// F must be a thin unsafe Win64 function pointer with the exact export signature.
+// A pointer-sized representation alone cannot establish ABI compatibility.
+// The caller keeps the module loaded through the last use of the returned function.
+public unsafe func procedure<F: BitwiseCopyable>(_ module: HMODULE, _ name: ReadSpan<u8>)
+    -> Result<F, DWORD> {
+    if module == nil { return .err(ERROR_INVALID_HANDLE) }
+    if name.count == 0 || name.count > 255 || raw.size_of<F>() != raw.size_of<*mut Void>() {
+        return .err(ERROR_INVALID_PARAMETER)
+    }
+    var bytes = [u8(0); 256]
+    for i in 0..<name.count {
+        if name[i] == 0 { return .err(ERROR_INVALID_PARAMETER) }
+        bytes[i] = name[i]
+    }
+    let address = GetProcAddress(module, raw.as_const(&bytes[0]))
+    if address == nil { return .err(GetLastError()) }
+    return .ok(raw.read_unaligned<F>(raw.cast_const<*mut Void, F>(&address)))
+}

@@ -292,7 +292,8 @@ target_compile_definitions(yugo_windows_tests PRIVATE CATCH_CONFIG_NO_COUNTER
     YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"
     YUGO_TEST_WINDOWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/windows"
     YUGO_TEST_WINDOWS_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/windows/izmir.yugo"
-    YUGO_TEST_PAINT_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/windows/uskudar.yugo")
+    YUGO_TEST_PAINT_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/windows/uskudar.yugo"
+    YUGO_TEST_COM_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/windows/galata.yugo")
 add_dependencies(yugo_windows_tests yugoc)
 add_test(NAME yugo_windows_tests COMMAND yugo_windows_tests "~[wine]")
 set_tests_properties(yugo_windows_tests PROPERTIES TIMEOUT 300)

@@ -82,6 +82,10 @@ void build_pair(const fs::path& root, bool release) {
         checked(root,
                 {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "--windows-gui",
                  "display.yugo", "-o", hosted ? "konya-ucrt.exe" : "konya.exe"});
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "com.yugo",
+                       "-o", hosted ? "belgrade-ucrt.exe" : "belgrade.exe"});
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt,
+                       YUGO_TEST_COM_EXAMPLE, "-o", hosted ? "galata-ucrt.exe" : "galata.exe"});
     }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
@@ -129,6 +133,8 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "--link-libc=on", "nis.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_EXAMPLE});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_PAINT_EXAMPLE});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_COM_EXAMPLE});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/com.yugo"});
     checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/display.yugo"});
     checked(root,
@@ -148,6 +154,26 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
         CHECK_FALSE(result.ok());
         CHECK(result.err.find("E0001") != result.err.npos);
         CHECK(result.err.find("--emit-dll") != result.err.npos);
+    }
+}
+
+TEST_CASE("Windows procedure lookup and COM dispatch require unsafe", "[windows]") {
+    TempDirectory nis;
+    auto root = nis.path();
+    std::string error;
+    for (auto call : {"win32.procedure<Sofia>(nil, core.string_bytes(\"GetCurrentProcessId\"))",
+                      "win32.query_interface<win32.IUnknown>(nil, win32.IID_IUnknown)"}) {
+        CAPTURE(call);
+        std::string source = "import core\nimport win32\ntypealias Sofia = unsafe () -> u32\n"
+                             "func main() { _ = ";
+        source += call;
+        source += " }\n";
+        REQUIRE(write_file(root / "varna.yugo", source, error));
+        auto result = invoke(root, {YUGO_TEST_COMPILER, "--target=x86_64-windows", "--check",
+                                    "--diagnostics=json", "varna.yugo"});
+        CHECK_FALSE(result.ok());
+        CHECK(result.err.find("E0210") != result.err.npos);
+        CHECK(result.err.find("\"line\":4") != result.err.npos);
     }
 }
 
@@ -178,6 +204,18 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             CHECK(uskudar.find("IMAGE_SUBSYSTEM_WINDOWS_CUI") != uskudar.npos);
             CHECK(uskudar.find("Name: user32.dll") == uskudar.npos);
             CHECK(uskudar.find("Name: gdi32.dll") == uskudar.npos);
+            CHECK(uskudar.find("Name: ole32.dll") == uskudar.npos);
+            auto galata = inspect(root, hosted ? "galata-ucrt.exe" : "galata.exe", hosted);
+            CHECK(galata.find("Name: ole32.dll") != galata.npos);
+            CHECK(galata.find("Name: shlwapi.dll") == galata.npos);
+            CHECK(galata.find("Symbol: SHCreateMemStream ") == galata.npos);
+            for (auto symbol : {"CoInitializeEx", "CoUninitialize", "LoadLibraryExW",
+                                "GetProcAddress", "FreeLibrary"}) {
+                CAPTURE(symbol);
+                CHECK(galata.find(std::string("Symbol: ") + symbol + " ") != galata.npos);
+            }
+            auto belgrade = inspect(root, hosted ? "belgrade-ucrt.exe" : "belgrade.exe", hosted);
+            CHECK(belgrade.find("Symbol: CoCreateInstance ") != belgrade.npos);
             auto izmir = inspect(root, hosted ? "izmir-ucrt.exe" : "izmir.exe", hosted);
             CHECK(izmir.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != izmir.npos);
             CHECK(izmir.find("Name: user32.dll") != izmir.npos);
@@ -389,11 +427,18 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         CAPTURE(release);
         build_pair(root, release);
         for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe",
-                          "edirne.exe", "edirne-ucrt.exe"}) {
+                          "edirne.exe", "edirne-ucrt.exe", "belgrade.exe", "belgrade-ucrt.exe"}) {
             CAPTURE(name);
             auto program = invoke(root, {executable, name}, wine);
             INFO(program.error << program.out << program.err);
             REQUIRE(program.exit_code == 67);
+        }
+        for (auto name : {"galata.exe", "galata-ucrt.exe"}) {
+            CAPTURE(name);
+            auto program = invoke(root, {executable, name}, wine);
+            INFO(program.error << program.out << program.err);
+            REQUIRE(program.ok());
+            CHECK(program.out.find("Galata stream round trip passed") != program.out.npos);
         }
         // Wine on headless Linux supports message-only windows but no desktop.
 #ifndef __APPLE__

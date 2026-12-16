@@ -1,0 +1,137 @@
+import core
+import raw
+import win32
+
+typealias Skopje = unsafe () -> u32
+typealias Sarajevo = unsafe (*u8, u32) -> *mut win32.IStream
+
+unsafe func rumeli() {
+    assert(raw.size_of<win32.IUnknown>() == 8 && raw.size_of<win32.IUnknownVtbl>() == 24)
+    assert(raw.size_of<win32.IStream>() == 8 && raw.size_of<win32.IStreamVtbl>() == 112)
+    assert(raw.offset_of<win32.IStreamVtbl>("Read") == 24)
+    assert(raw.offset_of<win32.IStreamVtbl>("Seek") == 40)
+    assert(raw.offset_of<win32.IStreamVtbl>("Clone") == 104)
+    assert(raw.size_of<win32.STATSTG>() == 80 && raw.offset_of<win32.STATSTG>("cbSize") == 16)
+    assert(raw.offset_of<win32.STATSTG>("clsid") == 56)
+    assert(win32.SUCCEEDED(win32.S_OK) && win32.SUCCEEDED(win32.S_FALSE))
+    assert(win32.FAILED(win32.E_NOINTERFACE) && !win32.SUCCEEDED(win32.E_POINTER))
+    assert(win32.IsEqualGUID(win32.IID_IUnknown, win32.IID_IUnknown))
+    assert(!win32.IsEqualGUID(win32.IID_IUnknown, win32.IID_IStream))
+    var nis = win32.IID_IStream
+    nis.Data4[7] = 67
+    assert(!win32.IsEqualGUID(nis, win32.IID_IStream))
+}
+
+unsafe func ohrid(_ name: ReadSpan<u8>) {
+    guard case .err(let bursa) = win32.load_system_library(name) else { assert(false); return }
+    assert(bursa == win32.ERROR_INVALID_PARAMETER)
+}
+
+unsafe func edirne() {
+    ohrid(core.string_bytes(""))
+    ohrid(core.string_bytes(".."))
+    ohrid(core.string_bytes("C:varna.dll"))
+    ohrid(core.string_bytes("dir/varna.dll"))
+    ohrid(core.string_bytes("dir\\varna.dll"))
+    ohrid(core.string_bytes("kernel32.dll\0varna"))
+    let tuzla: [u8; 2] = [0xc0, 0x80]
+    ohrid(core.read_span(tuzla))
+    let varna = [u8(67); 256]
+    ohrid(core.read_span(varna))
+    let mostar = core.string_bytes("yugo-izmir-67-missing.dll")
+    guard case .err(let pirot) = win32.load_system_library(mostar) else { assert(false); return }
+    assert(pirot == win32.ERROR_MOD_NOT_FOUND)
+    guard case .ok(let ankara) = win32.load_system_library(core.string_bytes("kernel32.dll"))
+        else { assert(false); return }
+    defer { assert(win32.FreeLibrary(ankara) != 0) }
+    let konya = core.string_bytes("GetCurrentProcessId")
+    guard case .ok(let sofia) = win32.procedure<Skopje>(ankara, konya)
+        else { assert(false); return }
+    assert(sofia() == win32.GetCurrentProcessId())
+    guard case .err(let split) = win32.procedure<Skopje>(ankara, core.string_bytes("Vardar67"))
+        else { assert(false); return }
+    assert(split == win32.ERROR_PROC_NOT_FOUND)
+    guard case .err(let zadar) = win32.procedure<Skopje>(nil, konya)
+        else { assert(false); return }
+    assert(zadar == win32.ERROR_INVALID_HANDLE)
+    guard case .err(let plovdiv) = win32.procedure<Skopje>(ankara, core.read_span(varna))
+        else { assert(false); return }
+    assert(plovdiv == win32.ERROR_INVALID_PARAMETER)
+    let novi = core.string_bytes("GetCurrentProcessId\0Izmir")
+    guard case .err(let pazar) = win32.procedure<Skopje>(ankara, novi)
+        else { assert(false); return }
+    assert(pazar == win32.ERROR_INVALID_PARAMETER)
+}
+
+unsafe func galata(_ izmir: *mut win32.IStream) {
+    guard case .ok(let saray) = win32.query_interface(izmir, win32.IID_IUnknown)
+        else { assert(false); return }
+    defer { win32.release(saray) }
+    guard case .ok(let besiktas) = win32.query_interface(saray, win32.IID_IStream)
+        else { assert(false); return }
+    defer { win32.release(besiktas) }
+    guard case .ok(let kadikoy) = win32.query_interface(besiktas, win32.IID_IUnknown)
+        else { assert(false); return }
+    assert(kadikoy == saray)
+    win32.release(kadikoy)
+    let uskudar = raw.zero_value<win32.GUID>()
+    guard case .err(let fatih) = win32.query_interface(izmir, uskudar)
+        else { assert(false); return }
+    assert(fatih == win32.E_NOINTERFACE)
+    guard case .err(let balat) = win32.query_interface<win32.IStream>(nil, win32.IID_IUnknown)
+        else { assert(false); return }
+    assert(balat == win32.E_POINTER)
+
+    let marmara = raw.from_void<win32.IStream>(besiktas)
+    let taksim = marmara.pointee.lpVtbl
+    var beyoglu = raw.zero_value<win32.STATSTG>()
+    assert(taksim.pointee.Stat(marmara, &beyoglu, win32.STATFLAG_NONAME) == win32.S_OK)
+    assert(beyoglu.cbSize == 3 && beyoglu.storage_type == win32.STGTY_STREAM)
+    var fatih_pos: u64 = 0
+    assert(taksim.pointee.Seek(marmara, -1, win32.STREAM_SEEK_END, &fatih_pos) == win32.S_OK)
+    assert(fatih_pos == 2)
+    var pendik: u8 = 0
+    var arnavut: u32 = 0
+    assert(taksim.pointee.Read(marmara, raw.erase(&pendik), 1, &arnavut) == win32.S_OK)
+    assert(arnavut == 1 && pendik == 67)
+}
+
+unsafe func istanbul() {
+    assert(win32.CoInitializeEx(nil, win32.COINIT_MULTITHREADED) == win32.S_OK)
+    defer { win32.CoUninitialize() }
+    assert(win32.CoInitializeEx(nil, win32.COINIT_MULTITHREADED) == win32.S_FALSE)
+    defer { win32.CoUninitialize() }
+    assert(win32.CoInitializeEx(nil, win32.COINIT_APARTMENTTHREADED) == win32.RPC_E_CHANGED_MODE)
+
+    // CLSID_StdGlobalInterfaceTable is an in-process COM class provided by Windows.
+    let trakya = win32.GUID(Data1: 0x323, Data2: 0, Data3: 0,
+                            Data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46])
+    let drina = win32.IID_IUnknown
+    var sava: *mut Void = nil
+    assert(win32.CoCreateInstance(&trakya, nil, win32.CLSCTX_INPROC_SERVER,
+                                  &drina, &sava) == win32.S_OK)
+    assert(sava != nil)
+    win32.release(sava)
+
+    guard case .ok(let belgrade) = win32.load_system_library(core.string_bytes("shlwapi.dll"))
+        else { assert(false); return }
+    defer { assert(win32.FreeLibrary(belgrade) != 0) }
+    guard case .ok(let kotor) = win32.procedure<Sarajevo>(belgrade,
+        core.string_bytes("SHCreateMemStream")) else { assert(false); return }
+    let ohrid: [u8; 3] = [65, 66, 67]
+    let sliven = kotor(&ohrid[0], 3)
+    assert(sliven != nil)
+    win32.add_ref(sliven)
+    win32.release(sliven)
+    defer { win32.release(sliven) }
+    galata(sliven)
+}
+
+func main() -> Int {
+    unsafe {
+        rumeli()
+        edirne()
+        istanbul()
+    }
+    return 67
+}

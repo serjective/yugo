@@ -1,0 +1,53 @@
+// yugoc --target=x86_64-windows examples/windows/galata.yugo -o galata.exe
+import core
+import raw
+import win32
+
+typealias CreateStream = unsafe (*u8, u32) -> *mut win32.IStream
+
+unsafe func round_trip(_ stream: *mut win32.IStream) -> Bool {
+    let methods = stream.pointee.lpVtbl
+    let data = core.string_bytes("Galata")
+    var written: u32 = 0
+    let status = methods.pointee.Write(stream, raw.cast_const<u8, Void>(&data[0]),
+                                       u32(data.count), &written)
+    if win32.FAILED(status) || Int(written) != data.count { return false }
+    if win32.FAILED(methods.pointee.Seek(stream, 0, win32.STREAM_SEEK_SET, nil)) { return false }
+
+    var bytes = [u8(0); 16]
+    var count: u32 = 0
+    let read = methods.pointee.Read(stream, raw.erase(&bytes[0]), u32(data.count), &count)
+    if win32.FAILED(read) || count != written { return false }
+    for i in 0..<data.count {
+        if data[i] != bytes[i] { return false }
+    }
+    return true
+}
+
+unsafe func galata() -> Int {
+    let status = win32.CoInitializeEx(nil, win32.COINIT_MULTITHREADED)
+    if win32.FAILED(status) { return 1 }
+    defer { win32.CoUninitialize() }
+
+    guard case .ok(let module) = win32.load_system_library(core.string_bytes("shlwapi.dll"))
+        else { return 2 }
+    defer { win32.FreeLibrary(module) }
+    guard case .ok(let create) = win32.procedure<CreateStream>(module,
+        core.string_bytes("SHCreateMemStream")) else { return 3 }
+
+    let stream = create(nil, 0)
+    if stream == nil { return 4 }
+    defer { win32.release(stream) }
+    // QueryInterface returns a separate reference. Release it even when the
+    // pointer is identical to the original stream.
+    guard case .ok(let identity) = win32.query_interface(stream, win32.IID_IUnknown)
+        else { return 5 }
+    defer { win32.release(identity) }
+    if !round_trip(stream) { return 6 }
+    print("Galata stream round trip passed")
+    return 0
+}
+
+func main() -> Int {
+    unsafe { return galata() }
+}
