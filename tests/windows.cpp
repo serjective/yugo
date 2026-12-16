@@ -67,15 +67,18 @@ void build_pair(const fs::path& root, bool release) {
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "files.yugo", "-o", "bursa.exe"});
     checked(root,
             {YUGO_TEST_COMPILER, target, profile, level, "children.yugo", "-o", "plovdiv.exe"});
+    auto incremental = release ? "--incremental=off" : "--incremental=on";
     for (bool hosted : {false, true}) {
-        checked(root, {YUGO_TEST_COMPILER, target, profile, level,
-                       hosted ? "--link-libc=on" : "--link-libc=off",
+        auto crt = hosted ? "--link-libc=on" : "--link-libc=off";
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt,
                        YUGO_TEST_PLATFORM_FIXTURE "/uskudar.yugo", "-o",
                        hosted ? "uskudar-ucrt.exe" : "uskudar.exe"});
-        checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--windows-gui",
-                       release ? "--incremental=off" : "--incremental=on",
-                       hosted ? "--link-libc=on" : "--link-libc=off", "window.yugo", "-o",
-                       hosted ? "izmir-ucrt.exe" : "izmir.exe"});
+        checked(root,
+                {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "--windows-gui",
+                 "window.yugo", "-o", hosted ? "izmir-ucrt.exe" : "izmir.exe"});
+        checked(root,
+                {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "--windows-gui",
+                 "painting.yugo", "-o", hosted ? "edirne-ucrt.exe" : "edirne.exe"});
     }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
@@ -122,6 +125,9 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "nis.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "--link-libc=on", "nis.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_EXAMPLE});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_PAINT_EXAMPLE});
+    checked(root,
+            {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/painting.yugo"});
     checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/window.yugo"});
     for (auto flag : {"-c", "--test", "--check", "--target=x86_64-linux", "--emit-dll", "-S"}) {
@@ -166,9 +172,18 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             auto uskudar = inspect(root, hosted ? "uskudar-ucrt.exe" : "uskudar.exe", hosted);
             CHECK(uskudar.find("IMAGE_SUBSYSTEM_WINDOWS_CUI") != uskudar.npos);
             CHECK(uskudar.find("Name: user32.dll") == uskudar.npos);
+            CHECK(uskudar.find("Name: gdi32.dll") == uskudar.npos);
             auto izmir = inspect(root, hosted ? "izmir-ucrt.exe" : "izmir.exe", hosted);
             CHECK(izmir.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != izmir.npos);
             CHECK(izmir.find("Name: user32.dll") != izmir.npos);
+            CHECK(izmir.find("Name: gdi32.dll") == izmir.npos);
+            auto trabzon = inspect(root, hosted ? "edirne-ucrt.exe" : "edirne.exe", hosted);
+            CHECK(trabzon.find("Name: gdi32.dll") != trabzon.npos);
+            for (auto symbol : {"CreateDIBSection", "StretchDIBits", "BitBlt", "DeleteObject",
+                                "FillRect", "GdiFlush"}) {
+                CAPTURE(symbol);
+                CHECK(trabzon.find(std::string("Symbol: ") + symbol + " ") != trabzon.npos);
+            }
             for (auto symbol : {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW",
                                 "GetMessageW", "UnregisterClassW", "GetModuleHandleW"}) {
                 CAPTURE(symbol);
@@ -279,6 +294,23 @@ TEST_CASE("Windows project relinks when only its executable subsystem changes", 
     }
 }
 
+TEST_CASE("The Win32 painting example links User32 and GDI in both profiles", "[windows]") {
+    TempDirectory edirne;
+    auto root = edirne.path();
+    for (bool release : {false, true}) {
+        CAPTURE(release);
+        checked(root, {YUGO_TEST_COMPILER, "--target=x86_64-windows", "--windows-gui",
+                       release ? "--profile=release" : "--profile=debug", release ? "-O2" : "-O0",
+                       YUGO_TEST_PAINT_EXAMPLE, "-o", "uskudar.exe"});
+        auto uskudar = inspect(root, "uskudar.exe");
+        CHECK(uskudar.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != uskudar.npos);
+        for (auto symbol : {"BeginPaint", "EndPaint", "InvalidateRect", "StretchDIBits"}) {
+            CAPTURE(symbol);
+            CHECK(uskudar.find(std::string("Symbol: ") + symbol + " ") != uskudar.npos);
+        }
+    }
+}
+
 TEST_CASE("Optional UCRT selects the matching Win64 ABI for EXEs and DLLs", "[windows][ucrt]") {
     TempDirectory edirne;
     auto root = edirne.path();
@@ -343,7 +375,8 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
     for (bool release : {false, true}) {
         CAPTURE(release);
         build_pair(root, release);
-        for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe"}) {
+        for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe",
+                          "edirne.exe", "edirne-ucrt.exe"}) {
             CAPTURE(name);
             auto program = invoke(root, {executable, name}, wine);
             INFO(program.error << program.out << program.err);

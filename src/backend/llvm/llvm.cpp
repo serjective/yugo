@@ -7772,7 +7772,9 @@ class Emitter {
         target_options.UseInitArray = true;
         // Runtime-free loaders cannot process GOT relocations; use static relocation.
         bool environment = !source_.target.has_runtime();
-        target_options.FunctionSections = environment;
+        // Incremental COFF objects contain whole modules. Give /opt:ref a separate
+        // section per function so unused Win32 wrappers don't retain DLL imports.
+        target_options.FunctionSections = environment || triple.isOSBinFormatCOFF();
         target_options.DataSections = environment;
         make_target_ = [=, this]() {
             return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(

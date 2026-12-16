@@ -9,6 +9,18 @@ unsafe func skopje(_ izmir: win32.HWND, _ nis: win32.UINT, _ kotor: win32.WPARAM
         assert(kotor == 4294967363 && varna == -4294967363)
         return win32.GetWindowLongPtrW(izmir, win32.GWLP_USERDATA)
     }
+    if nis == win32.WM_LBUTTONDOWN {
+        assert(kotor == win32.MK_LBUTTON && win32.GET_X_LPARAM(varna) == -67)
+        assert(win32.GET_Y_LPARAM(varna) == -13)
+        return 67
+    }
+    if nis == win32.WM_MOUSEWHEEL {
+        assert(win32.GET_WHEEL_DELTA_WPARAM(kotor) == -win32.WHEEL_DELTA)
+        assert(win32.LOWORD(kotor) == 4 && win32.HIWORD(kotor) == 0xff88)
+        assert(win32.GET_X_LPARAM(varna) == -32768 && win32.GET_Y_LPARAM(varna) == 32767)
+        return 67
+    }
+    if nis == win32.WM_KEYDOWN && kotor == win32.VK_SPACE { return 67 }
     if nis == win32.WM_DESTROY {
         win32.PostQuitMessage(67)
         return 0
@@ -69,6 +81,9 @@ func main() -> Int {
         assert(win32.SetWindowLongPtrW(izmir, win32.GWLP_USERDATA, -4294967363) == 0)
         assert(win32.SendMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) == -4294967363)
 
+        assert(win32.SendMessageW(izmir, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, -786499) == 67)
+        assert(win32.SendMessageW(izmir, win32.WM_MOUSEWHEEL, 0xff880004, 0x7fff8000) == 67)
+        assert(win32.SendMessageW(izmir, win32.WM_KEYDOWN, win32.VK_SPACE, 1) == 67)
         var sarajevo = raw.zero_value<win32.MSG>()
         assert(win32.PostMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) != 0)
         assert(win32.PeekMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP,

@@ -1,0 +1,74 @@
+import core
+import raw
+import win32
+
+func rumeli() {
+    assert(raw.size_of<win32.PAINTSTRUCT>() == 72)
+    assert(raw.size_of<win32.BITMAPINFOHEADER>() == 40 && raw.size_of<win32.BITMAPINFO>() == 44)
+    assert(raw.size_of<win32.RGBQUAD>() == 4 && raw.size_of<win32.SIZE>() == 8)
+    unsafe {
+        assert(raw.offset_of<win32.PAINTSTRUCT>("rcPaint") == 12)
+        assert(raw.offset_of<win32.PAINTSTRUCT>("rgbReserved") == 36)
+        assert(raw.offset_of<win32.BITMAPINFO>("bmiColors") == 40)
+    }
+    assert(win32.RGB(0x12, 0x34, 0x56) == 0x00563412)
+    assert(win32.bgrx(0x12, 0x34, 0x56) == 0x00123456)
+    guard case .none = win32.bgrx_info(width: 0, height: 1) else { assert(false); return }
+    guard case .none = win32.bgrx_info(width: 1, height: i32.min_value)
+        else { assert(false); return }
+    guard case .none = win32.bgrx_info(width: 32768, height: 32768)
+        else { assert(false); return }
+    guard case .none = win32.bgrx_info(width: i32.max_value, height: i32.max_value)
+        else { assert(false); return }
+}
+
+// A memory DC lets the Wine runner verify exact pixels without a desktop.
+unsafe func edirne() -> Int {
+    guard case .some(let ankara) = win32.bgrx_info(width: 8, height: 6) else { return 1 }
+    assert(ankara.bmiHeader.biWidth == 8 && ankara.bmiHeader.biHeight == -6)
+    assert(ankara.bmiHeader.biPlanes == 1 && ankara.bmiHeader.biBitCount == 32)
+    assert(ankara.bmiHeader.biSizeImage == 192 && ankara.bmiHeader.biCompression == win32.BI_RGB)
+    let izmir = win32.CreateCompatibleDC(nil)
+    assert(izmir != nil)
+    var sarajevo: *mut Void = nil
+    let sofia = win32.CreateDIBSection(izmir, &ankara, win32.DIB_RGB_COLORS, &sarajevo, nil, 0)
+    assert(sofia != nil && sarajevo != nil)
+    let varna = win32.SelectObject(izmir, sofia)
+    assert(varna != nil)
+
+    let drina = win32.CreateSolidBrush(win32.RGB(67, 7, 19))
+    let kotor = win32.RECT(left: 0, top: 0, right: 8, bottom: 6)
+    assert(drina != nil && win32.FillRect(izmir, &kotor, drina) != 0)
+    assert(win32.DeleteObject(drina) != 0)
+    assert(win32.GdiFlush() != 0)
+    assert(raw.from_void<u32>(sarajevo).pointee & 0x00ffffff == win32.bgrx(67, 7, 19))
+
+    let ohrid: [u32; 4] = [0xff0000, 0x00ff00, 0x0000ff, 0xfec043]
+    let nis = win32.RECT(left: 1, top: 1, right: 5, bottom: 5)
+    let tuzla = win32.RECT(left: i32.min_value, top: 0, right: i32.max_value, bottom: 1)
+    assert(!win32.blit_bgrx(izmir, core.read_span(ohrid), width: 2, height: 3, into: nis))
+    assert(!win32.blit_bgrx(izmir, core.read_span(ohrid), width: 2, height: 2, into: tuzla))
+    assert(win32.GetPixel(izmir, 1, 1) == win32.RGB(67, 7, 19))
+    assert(win32.blit_bgrx(izmir, core.read_span(ohrid), width: 2, height: 2, into: nis))
+    assert(win32.GetPixel(izmir, 1, 1) == win32.RGB(255, 0, 0))
+    assert(win32.GetPixel(izmir, 4, 1) == win32.RGB(0, 255, 0))
+    assert(win32.GetPixel(izmir, 1, 4) == win32.RGB(0, 0, 255))
+    assert(win32.GetPixel(izmir, 4, 4) == win32.RGB(254, 192, 67))
+    assert(win32.GetPixel(izmir, 5, 5) == win32.RGB(67, 7, 19))
+
+    let split = win32.SaveDC(izmir)
+    let mostar = win32.CreatePen(win32.PS_SOLID, 1, win32.RGB(11, 33, 67))
+    assert(split > 0 && mostar != nil && win32.SelectObject(izmir, mostar) != nil)
+    assert(win32.MoveToEx(izmir, 0, 0, nil) != 0 && win32.LineTo(izmir, 8, 0) != 0)
+    assert(win32.RestoreDC(izmir, split) != 0 && win32.DeleteObject(mostar) != 0)
+    assert(win32.BitBlt(izmir, 0, 5, 8, 1, izmir, 0, 0, win32.SRCCOPY) != 0)
+    assert(win32.GetPixel(izmir, 7, 5) == win32.RGB(11, 33, 67))
+    assert(win32.SelectObject(izmir, varna) == sofia)
+    assert(win32.DeleteObject(sofia) != 0 && win32.DeleteDC(izmir) != 0)
+    return 67
+}
+
+func main() -> Int {
+    rumeli()
+    unsafe { return edirne() }
+}

@@ -6740,7 +6740,7 @@
 <h2>win32, linux and darwin — native OS calls<a class="anchor" href="#platform-modules" aria-label="Link to section">#</a></h2>
 <p>Use <code>system</code> and <code>io</code> for portable code. For native APIs, place the import and calls together in an OS-specific source file. Every native call requires an unsafe context.</p>
 <ul>
-<li><code>*.windows.yugo</code> on Windows x64 can import <code>win32</code> for Kernel32 process, time and memory calls and User32 windows and messages. Use <code>win32.utf16_z</code> to prepare a NUL-terminated UTF-16 buffer in safe code. Both CRT modes use the same Win64 layouts.</li>
+<li><code>*.windows.yugo</code> on Windows x64 can import <code>win32</code> for Kernel32 process, time and memory calls, User32 windows and input, and GDI32 drawing. Use <code>win32.utf16_z</code> to prepare a NUL-terminated UTF-16 buffer and <code>win32.blit_bgrx</code> to draw a top-down <code>ReadSpan&lt;u32&gt;</code> into a device context. Both CRT modes use the same Win64 layouts.</li>
 <li><code>*.linux.yugo</code> on Arm64 and x86-64 Linux userspace can import <code>linux</code> for <code>getpid</code>, <code>gettid</code> and <code>clock_gettime</code>. Clock failures return a negative kernel error number.</li>
 <li><code>*.macos.yugo</code> on macOS can import <code>darwin</code> for process IDs, page size and the Mach clock through libSystem.</li>
 </ul>

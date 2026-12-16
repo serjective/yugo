@@ -22,3 +22,17 @@ EXPORTS
     TranslateMessage
     DispatchMessageW
     PostQuitMessage
+    BeginPaint
+    EndPaint
+    InvalidateRect
+    ValidateRect
+    GetUpdateRect
+    GetDC
+    ReleaseDC
+    FillRect
+    GetCursorPos
+    ScreenToClient
+    ClientToScreen
+    SetCapture
+    GetCapture
+    ReleaseCapture

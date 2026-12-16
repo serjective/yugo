@@ -1,0 +1,152 @@
+import core
+import raw
+
+public typealias HDC = HANDLE
+public typealias HGDIOBJ = HANDLE
+public typealias HBITMAP = HANDLE
+public typealias HPEN = HANDLE
+public typealias COLORREF = DWORD
+
+@repr("C")
+public struct PAINTSTRUCT {
+    public var hdc: HDC
+    public var fErase: BOOL
+    public var rcPaint: RECT
+    public var fRestore: BOOL
+    public var fIncUpdate: BOOL
+    public var rgbReserved: [BYTE; 32]
+}
+
+@repr("C")
+public struct SIZE {
+    public var cx: LONG
+    public var cy: LONG
+}
+
+@repr("C")
+public struct RGBQUAD {
+    public var rgbBlue: BYTE
+    public var rgbGreen: BYTE
+    public var rgbRed: BYTE
+    public var rgbReserved: BYTE
+}
+
+@repr("C")
+public struct BITMAPINFOHEADER {
+    public var biSize: DWORD
+    public var biWidth: LONG
+    public var biHeight: LONG
+    public var biPlanes: WORD
+    public var biBitCount: WORD
+    public var biCompression: DWORD
+    public var biSizeImage: DWORD
+    public var biXPelsPerMeter: LONG
+    public var biYPelsPerMeter: LONG
+    public var biClrUsed: DWORD
+    public var biClrImportant: DWORD
+}
+
+// The native declaration includes one color slot. Indexed images need extra storage.
+@repr("C")
+public struct BITMAPINFO {
+    public var bmiHeader: BITMAPINFOHEADER
+    public var bmiColors: [RGBQUAD; 1]
+}
+
+public const BI_RGB: DWORD = 0
+public const DIB_RGB_COLORS: UINT = 0
+public const SRCCOPY: DWORD = 0x00cc0020
+public const CLR_INVALID: COLORREF = 0xffffffff
+public const TRANSPARENT: i32 = 1
+public const OPAQUE: i32 = 2
+public const PS_SOLID: i32 = 0
+public const BLACK_BRUSH: i32 = 4
+public const NULL_BRUSH: i32 = 5
+public const NULL_PEN: i32 = 8
+public const DEFAULT_GUI_FONT: i32 = 17
+
+// GDI COLORREF values contain red in the low byte. A 32-bit BI_RGB pixel has blue there.
+public func RGB(_ red: BYTE, _ green: BYTE, _ blue: BYTE) -> COLORREF {
+    return u32(red) | (u32(green) << 8) | (u32(blue) << 16)
+}
+
+public func bgrx(_ red: BYTE, _ green: BYTE, _ blue: BYTE) -> u32 {
+    return u32(blue) | (u32(green) << 8) | (u32(red) << 16)
+}
+
+// User32 owns a paint DC. Pair BeginPaint with EndPaint, and GetDC with ReleaseDC.
+@extern("C") public unsafe func BeginPaint(_ window: HWND, _ paint: *mut PAINTSTRUCT) -> HDC
+@extern("C") public unsafe func EndPaint(_ window: HWND, _ paint: *PAINTSTRUCT) -> BOOL
+@extern("C") public unsafe func InvalidateRect(_ window: HWND, _ rect: *RECT, _ erase: BOOL) -> BOOL
+@extern("C") public unsafe func ValidateRect(_ window: HWND, _ rect: *RECT) -> BOOL
+@extern("C") public unsafe func GetUpdateRect(_ window: HWND, _ rect: *mut RECT,
+    _ erase: BOOL) -> BOOL
+@extern("C") public unsafe func GetDC(_ window: HWND) -> HDC
+@extern("C") public unsafe func ReleaseDC(_ window: HWND, _ dc: HDC) -> i32
+@extern("C") public unsafe func FillRect(_ dc: HDC, _ rect: *RECT, _ brush: HBRUSH) -> i32
+
+// GDI32. Restore the previous selection before deleting an owned object.
+@extern("C") public unsafe func CreateCompatibleDC(_ dc: HDC) -> HDC
+@extern("C") public unsafe func DeleteDC(_ dc: HDC) -> BOOL
+@extern("C") public unsafe func SaveDC(_ dc: HDC) -> i32
+@extern("C") public unsafe func RestoreDC(_ dc: HDC, _ saved: i32) -> BOOL
+@extern("C") public unsafe func SelectObject(_ dc: HDC, _ object: HGDIOBJ) -> HGDIOBJ
+@extern("C") public unsafe func GetStockObject(_ index: i32) -> HGDIOBJ
+@extern("C") public unsafe func DeleteObject(_ object: HGDIOBJ) -> BOOL
+@extern("C") public unsafe func CreateSolidBrush(_ color: COLORREF) -> HBRUSH
+@extern("C") public unsafe func CreatePen(_ style: i32, _ width: i32, _ color: COLORREF) -> HPEN
+@extern("C") public unsafe func MoveToEx(_ dc: HDC, _ x: i32, _ y: i32, _ old: *mut POINT) -> BOOL
+@extern("C") public unsafe func LineTo(_ dc: HDC, _ x: i32, _ y: i32) -> BOOL
+@extern("C") public unsafe func Rectangle(_ dc: HDC, _ left: i32, _ top: i32,
+    _ right: i32, _ bottom: i32) -> BOOL
+@extern("C") public unsafe func Ellipse(_ dc: HDC, _ left: i32, _ top: i32,
+    _ right: i32, _ bottom: i32) -> BOOL
+@extern("C") public unsafe func SetTextColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
+@extern("C") public unsafe func SetBkColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
+@extern("C") public unsafe func SetBkMode(_ dc: HDC, _ mode: i32) -> i32
+@extern("C") public unsafe func TextOutW(_ dc: HDC, _ x: i32, _ y: i32,
+    _ text: *WCHAR, _ count: i32) -> BOOL
+@extern("C") public unsafe func GetTextExtentPoint32W(_ dc: HDC, _ text: *WCHAR,
+    _ count: i32, _ size: *mut SIZE) -> BOOL
+
+@extern("C") public unsafe func GetPixel(_ dc: HDC, _ x: i32, _ y: i32) -> COLORREF
+@extern("C") public unsafe func CreateCompatibleBitmap(_ dc: HDC, _ width: i32,
+    _ height: i32) -> HBITMAP
+@extern("C") public unsafe func CreateDIBSection(_ dc: HDC, _ info: *BITMAPINFO, _ usage: UINT,
+    _ bits: *mut *mut Void, _ section: HANDLE, _ offset: DWORD) -> HBITMAP
+@extern("C") public unsafe func GdiFlush() -> BOOL
+@extern("C") public unsafe func BitBlt(_ dc: HDC, _ x: i32, _ y: i32, _ width: i32, _ height: i32,
+    _ source: HDC, _ source_x: i32, _ source_y: i32, _ operation: DWORD) -> BOOL
+@extern("C") public unsafe func StretchDIBits(_ dc: HDC, _ x: i32, _ y: i32,
+    _ width: i32, _ height: i32, _ source_x: i32, _ source_y: i32, _ source_width: i32,
+    _ source_height: i32, _ bits: *Void, _ info: *BITMAPINFO, _ usage: UINT,
+    _ operation: DWORD) -> i32
+
+// Tightly packed rows in display order. Widen before multiplying, then bound the byte count.
+public func bgrx_info(width: i32, height: i32) -> Optional<BITMAPINFO> {
+    if width <= 0 || height <= 0 { return .none }
+    let count = Int(width) * Int(height)
+    if count > 0x3fffffff { return .none }
+    var info = raw.zero_value<BITMAPINFO>()
+    info.bmiHeader.biSize = u32(raw.size_of<BITMAPINFOHEADER>())
+    info.bmiHeader.biWidth = width
+    info.bmiHeader.biHeight = -height
+    info.bmiHeader.biPlanes = 1
+    info.bmiHeader.biBitCount = 32
+    info.bmiHeader.biCompression = BI_RGB
+    info.bmiHeader.biSizeImage = u32(count * 4)
+    return .some(info)
+}
+
+// Only the DC is untracked. Validate the complete source span before passing it to GDI.
+public unsafe func blit_bgrx(_ dc: HDC, _ pixels: ReadSpan<u32>, width: i32, height: i32,
+                             into destination: RECT) -> Bool {
+    guard case .some(let info) = bgrx_info(width: width, height: height) else { return false }
+    if pixels.count < Int(width) * Int(height) { return false }
+    let w = Int(destination.right) - Int(destination.left)
+    let h = Int(destination.bottom) - Int(destination.top)
+    if w <= 0 || h <= 0 || w > Int(i32.max_value) || h > Int(i32.max_value) { return false }
+    return StretchDIBits(dc, destination.left, destination.top, i32(w), i32(h),
+        0, 0, width, height, raw.cast_const<u32, Void>(&pixels[0]), &info,
+        DIB_RGB_COLORS, SRCCOPY) > 0
+}

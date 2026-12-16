@@ -1,0 +1,51 @@
+public const WM_SETFOCUS: UINT = 0x0007
+public const WM_KILLFOCUS: UINT = 0x0008
+public const WM_KEYDOWN: UINT = 0x0100
+public const WM_KEYUP: UINT = 0x0101
+public const WM_CHAR: UINT = 0x0102
+public const WM_SYSKEYDOWN: UINT = 0x0104
+public const WM_SYSKEYUP: UINT = 0x0105
+public const WM_MOUSEMOVE: UINT = 0x0200
+public const WM_LBUTTONDOWN: UINT = 0x0201
+public const WM_LBUTTONUP: UINT = 0x0202
+public const WM_RBUTTONDOWN: UINT = 0x0204
+public const WM_RBUTTONUP: UINT = 0x0205
+public const WM_MBUTTONDOWN: UINT = 0x0207
+public const WM_MBUTTONUP: UINT = 0x0208
+public const WM_MOUSEWHEEL: UINT = 0x020a
+public const WM_MOUSEHWHEEL: UINT = 0x020e
+public const WM_CAPTURECHANGED: UINT = 0x0215
+
+public const VK_BACK: WPARAM = 0x08
+public const VK_TAB: WPARAM = 0x09
+public const VK_RETURN: WPARAM = 0x0d
+public const VK_ESCAPE: WPARAM = 0x1b
+public const VK_SPACE: WPARAM = 0x20
+public const VK_LEFT: WPARAM = 0x25
+public const VK_UP: WPARAM = 0x26
+public const VK_RIGHT: WPARAM = 0x27
+public const VK_DOWN: WPARAM = 0x28
+
+public const MK_LBUTTON: WPARAM = 0x0001
+public const MK_RBUTTON: WPARAM = 0x0002
+public const MK_SHIFT: WPARAM = 0x0004
+public const MK_CONTROL: WPARAM = 0x0008
+public const MK_MBUTTON: WPARAM = 0x0010
+public const WHEEL_DELTA: i32 = 120
+
+public func LOWORD(_ value: DWORD_PTR) -> WORD { return u16(truncating: value) }
+public func HIWORD(_ value: DWORD_PTR) -> WORD { return u16(truncating: value >> 16) }
+
+// Mouse coordinates and wheel deltas are signed 16-bit values in a pointer-sized slot.
+public func GET_X_LPARAM(_ value: LPARAM) -> i32 { return i32(i16(truncating: value)) }
+public func GET_Y_LPARAM(_ value: LPARAM) -> i32 { return i32(i16(truncating: value >> 16)) }
+public func GET_WHEEL_DELTA_WPARAM(_ value: WPARAM) -> i32 {
+    return i32(i16(truncating: value >> 16))
+}
+
+@extern("C") public unsafe func GetCursorPos(_ position: *mut POINT) -> BOOL
+@extern("C") public unsafe func ScreenToClient(_ window: HWND, _ position: *mut POINT) -> BOOL
+@extern("C") public unsafe func ClientToScreen(_ window: HWND, _ position: *mut POINT) -> BOOL
+@extern("C") public unsafe func SetCapture(_ window: HWND) -> HWND
+@extern("C") public unsafe func GetCapture() -> HWND
+@extern("C") public unsafe func ReleaseCapture() -> BOOL

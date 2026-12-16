@@ -1,0 +1,160 @@
+// yugoc --target=x86_64-windows --windows-gui examples/windows/uskudar.yugo -o uskudar.exe
+import core
+import raw
+import win32
+
+// Rows of 32-bit BGRX pixels use 0x00RRGGBB on Windows x64.
+func gradient(_ first: u32, _ last: u32, _ row: Int, _ length: Int) -> u32 {
+    let a = u32(length - row)
+    let b = u32(row)
+    let red = ((first >> 16) * a + (last >> 16) * b) / u32(length)
+    let green = ((first >> 8 & 255) * a + (last >> 8 & 255) * b) / u32(length)
+    let blue = ((first & 255) * a + (last & 255) * b) / u32(length)
+    return win32.bgrx(u8(red), u8(green), u8(blue))
+}
+
+func distance(_ x: Int, _ center: Int) -> Int {
+    return if x < center { center - x } else { x - center }
+}
+
+func skyline(_ x: Int, _ y: Int) -> Bool {
+    let dome = distance(x, 47)
+    let spire = distance(dome, 21)
+    if spire == 0 && y >= 49 { return true }
+    if spire <= 1 && y >= 57 { return true }
+    if spire == 2 && (y == 66 || y == 74) { return true }
+    if dome == 0 && y >= 61 { return true }
+    if dome <= 17 && y >= 81 { return true }
+    if dome * dome + (y - 79) * (y - 79) <= 169 { return true }
+    return y >= 89 + (x / 5 * 17 % 7)
+}
+
+func bosphorus(_ pixels: WriteSpan<u32>, _ night: Bool) {
+    let zenith: u32 = if night { 0x0b1032 } else { 0x453980 }
+    let horizon: u32 = if night { 0x407db2 } else { 0xffc279 }
+    let sea: u32 = if night { 0x193c67 } else { 0xc36183 }
+    let ink: u32 = if night { 0x080d25 } else { 0x231f47 }
+    let light: u32 = if night { 0xc4f7ff } else { 0xfff2bc }
+    for y in 0..<144 {
+        let sky = if y < 50 { gradient(zenith, sea, y, 50) }
+                  else if y < 100 { gradient(sea, horizon, y - 50, 50) }
+                  else { gradient(sea, ink, y - 100, 44) }
+        for x in 0..<256 {
+            var color = sky
+            let sun = distance(x, 111)
+            let tower = distance(x, 185)
+            if y < 100 {
+                let dy = if night { y - 39 } else { y - 71 }
+                if night && (x * x * 31 + y * y * 17 + x * y * 73) % 541 == 1 { color = light }
+                if sun * sun + dy * dy < 256 { color = light }
+                if y > 84 + (x / 13 + x / 7) % 9 { color = sea }
+                if y >= 49 && skyline(x, y) { color = ink }
+                if night && y >= 82 && y % 3 == 0 && x % 5 == 2 && color == ink {
+                    if (x + y) % 7 < 5 { color = 0xffc372 }
+                }
+            } else {
+                // Short horizontal bands break up the reflections on the strait.
+                let wave = ((x + y * y) / 6 * 13 + y * 7) % 23
+                if wave < 3 { color = sea }
+                if sun < 7 + wave && y % 3 != 2 { color = horizon }
+                if sun < wave / 2 && y % 2 == 1 { color = light }
+                if tower < 5 + wave && y < 130 { color = ink }
+            }
+            // Maiden's Tower and the low seawall around its island.
+            if y >= 39 && y <= 108 {
+                if tower == 0 || (tower <= 6 && y >= 46 + tower * 3) { color = ink }
+                if tower <= 9 && y >= 65 { color = ink }
+                if tower <= 12 && (y == 64 || y == 75 || y == 76) { color = ink }
+                if tower <= 22 && y >= 86 + tower / 4 { color = ink }
+                if tower <= 31 && y >= 105 { color = ink }
+                if tower < 8 && tower % 4 != 2 && y >= 68 && y <= 72 { color = light }
+                if tower < 20 && tower % 6 < 2 && y >= 96 && y <= 100 { color = horizon }
+            }
+            pixels[y * 256 + x] = color
+        }
+    }
+}
+
+unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC) {
+    var bounds = raw.zero_value<win32.RECT>()
+    if win32.GetClientRect(window, &bounds) == 0 { return }
+    let unit = core.min(bounds.right / 16, bounds.bottom / 9)
+    if unit <= 0 { return }
+    let x = (bounds.right - unit * 16) / 2
+    let y = (bounds.bottom - unit * 9) / 2
+    let frame = win32.RECT(left: x, top: y, right: x + unit * 16, bottom: y + unit * 9)
+    var pixels = [u32(0); 36864]
+    bosphorus(core.write_span(&pixels), win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA) != 0)
+    win32.blit_bgrx(dc, core.read_span(pixels), width: 256, height: 144, into: frame)
+}
+
+unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
+                        _ w_param: win32.WPARAM, _ l_param: win32.LPARAM) -> win32.LRESULT {
+    if message == win32.WM_PAINT {
+        var update = raw.zero_value<win32.PAINTSTRUCT>()
+        let dc = win32.BeginPaint(window, &update)
+        if dc != nil {
+            paint(window, dc)
+            win32.EndPaint(window, raw.as_const(&update))
+        }
+        return 0
+    }
+    if message == win32.WM_SIZE {
+        win32.InvalidateRect(window, nil, 1)
+        return 0
+    }
+    // Bit 30 is set on repeated key presses.
+    if message == win32.WM_LBUTTONDOWN ||
+       (message == win32.WM_KEYDOWN && w_param == win32.VK_SPACE && l_param & 0x40000000 == 0) {
+        let night = win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA)
+        win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, 1 - night)
+        win32.InvalidateRect(window, nil, 0)
+        return 0
+    }
+    if message == win32.WM_KEYDOWN && w_param == win32.VK_ESCAPE {
+        win32.DestroyWindow(window)
+        return 0
+    }
+    if message == win32.WM_DESTROY {
+        win32.PostQuitMessage(0)
+        return 0
+    }
+    return win32.DefWindowProcW(window, message, w_param, l_param)
+}
+
+unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
+    let window = win32.CreateWindowExW(0, name, name, win32.WS_OVERLAPPEDWINDOW,
+        win32.CW_USEDEFAULT, win32.CW_USEDEFAULT, 800, 480, nil, nil, instance, nil)
+    if window == nil { return 1 }
+    win32.ShowWindow(window, win32.SW_SHOW)
+    win32.UpdateWindow(window)
+    var message = raw.zero_value<win32.MSG>()
+    while true {
+        let status = win32.GetMessageW(&message, nil, 0, 0)
+        if status == 0 { return Int(message.wParam) }
+        if status < 0 {
+            win32.DestroyWindow(window)
+            return 1
+        }
+        win32.TranslateMessage(raw.as_const(&message))
+        win32.DispatchMessageW(raw.as_const(&message))
+    }
+}
+
+func main() -> Int {
+    let caption = core.string_bytes("Yugo · Üsküdar  —  Click or Space to change the sky")
+    var title = [u16(0); 64]
+    guard case .some(_) = win32.utf16_z(caption, into: core.write_span(&title)) else { return 1 }
+    unsafe {
+        let instance = win32.GetModuleHandleW(nil)
+        if instance == nil { return 1 }
+        let name = raw.as_const(&title[0])
+        var klass = win32.window_class(name, instance: instance, procedure: window_proc)
+        klass.hCursor = win32.LoadCursorW(nil, win32.MAKEINTRESOURCEW(win32.IDC_ARROW))
+        klass.hbrBackground = win32.GetStockObject(win32.BLACK_BRUSH)
+        if win32.RegisterClassExW(raw.as_const(&klass)) == 0 { return 1 }
+        let result = show_window(instance, name)
+        if win32.UnregisterClassW(name, instance) == 0 { return 1 }
+        return result
+    }
+}
