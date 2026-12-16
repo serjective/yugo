@@ -1,0 +1,4 @@
+LIBRARY shcore.dll
+EXPORTS
+    SetProcessDpiAwareness
+    GetDpiForMonitor

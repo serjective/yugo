@@ -1,0 +1,120 @@
+import raw
+
+public typealias HMONITOR = HANDLE
+public typealias UINT_PTR = UInt
+
+public const WM_TIMER: UINT = 0x0113
+public const WM_DPICHANGED: UINT = 0x02e0
+public const WM_DISPLAYCHANGE: UINT = 0x007e
+public const SIZE_MINIMIZED: WPARAM = 1
+public const VK_F11: WPARAM = 0x7a
+
+// A null timer procedure routes WM_TIMER to the window procedure. Use the
+// original (window, id) when cancelling a window timer, even if the return differs.
+@extern("C") public unsafe func SetTimer(_ window: HWND, _ id: UINT_PTR, _ interval_ms: UINT,
+    _ procedure: *Void) -> UINT_PTR
+@extern("C") public unsafe func KillTimer(_ window: HWND, _ id: UINT_PTR) -> BOOL
+@extern("C") public unsafe func IsIconic(_ window: HWND) -> BOOL
+
+@repr("C")
+public struct MONITORINFO {
+    public var cbSize: DWORD
+    public var rcMonitor: RECT
+    public var rcWork: RECT
+    public var dwFlags: DWORD
+}
+
+@repr("C")
+public struct WINDOWPLACEMENT {
+    public var length: UINT
+    public var flags: UINT
+    public var showCmd: UINT
+    public var ptMinPosition: POINT
+    public var ptMaxPosition: POINT
+    public var rcNormalPosition: RECT
+}
+
+public const MONITOR_DEFAULTTONULL: DWORD = 0
+public const MONITOR_DEFAULTTOPRIMARY: DWORD = 1
+public const MONITOR_DEFAULTTONEAREST: DWORD = 2
+public const MONITORINFOF_PRIMARY: DWORD = 1
+public const GWL_STYLE: i32 = -16
+public const SWP_NOSIZE: UINT = 0x0001
+public const SWP_NOMOVE: UINT = 0x0002
+public const SWP_NOZORDER: UINT = 0x0004
+public const SWP_NOACTIVATE: UINT = 0x0010
+public const SWP_FRAMECHANGED: UINT = 0x0020
+public const SWP_NOOWNERZORDER: UINT = 0x0200
+
+@extern("C") public unsafe func MonitorFromWindow(_ window: HWND, _ flags: DWORD) -> HMONITOR
+@extern("C") public unsafe func GetMonitorInfoW(_ monitor: HMONITOR,
+    _ info: *mut MONITORINFO) -> BOOL
+@extern("C") public unsafe func GetWindowRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
+@extern("C") public unsafe func GetWindowPlacement(_ window: HWND,
+    _ placement: *mut WINDOWPLACEMENT) -> BOOL
+@extern("C") public unsafe func SetWindowPlacement(_ window: HWND,
+    _ placement: *WINDOWPLACEMENT) -> BOOL
+@extern("C") public unsafe func SetWindowPos(_ window: HWND, _ after: HWND, _ x: i32,
+    _ y: i32, _ width: i32, _ height: i32, _ flags: UINT) -> BOOL
+
+// Shcore per-monitor awareness works across Windows 10 versions. Request it
+// before creating any windows. DPI changes supply a suggested RECT in LPARAM.
+public const PROCESS_DPI_UNAWARE: i32 = 0
+public const PROCESS_SYSTEM_DPI_AWARE: i32 = 1
+public const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2
+public const MDT_EFFECTIVE_DPI: i32 = 0
+public const USER_DEFAULT_SCREEN_DPI: UINT = 96
+@extern("C") public unsafe func SetProcessDpiAwareness(_ awareness: i32) -> HRESULT
+@extern("C") public unsafe func GetDpiForMonitor(_ monitor: HMONITOR, _ kind: i32,
+    _ dpi_x: *mut UINT, _ dpi_y: *mut UINT) -> HRESULT
+
+public unsafe func monitor_info(_ window: HWND) -> Optional<MONITORINFO> {
+    let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+    var info = raw.zero_value<MONITORINFO>()
+    info.cbSize = DWORD(raw.size_of<MONITORINFO>())
+    if monitor == nil || GetMonitorInfoW(monitor, &info) == 0 { return .none }
+    return .some(info)
+}
+
+// Preserve the placement, including a maximized window's normal restore bounds.
+// These calls can synchronously dispatch window messages on the calling thread.
+public struct WindowedState {
+    private let window: HWND
+    private let style: LONG_PTR
+    private let placement: WINDOWPLACEMENT
+}
+
+unsafe func set_style(_ window: HWND, _ style: LONG_PTR) -> Bool {
+    SetLastError(0)
+    return SetWindowLongPtrW(window, GWL_STYLE, style) != 0 || GetLastError() == 0
+}
+
+public unsafe func restore_window(_ saved: WindowedState) -> Bool {
+    if !set_style(saved.window, saved.style) { return false }
+    let placed = SetWindowPlacement(saved.window, &saved.placement)
+    let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    let refreshed = SetWindowPos(saved.window, nil, 0, 0, 0, 0, flags)
+    return placed != 0 && refreshed != 0
+}
+
+public unsafe func enter_fullscreen(_ window: HWND) -> Optional<WindowedState> {
+    guard case .some(let info) = monitor_info(window) else { return .none }
+    var placement = raw.zero_value<WINDOWPLACEMENT>()
+    placement.length = UINT(raw.size_of<WINDOWPLACEMENT>())
+    if GetWindowPlacement(window, &placement) == 0 { return .none }
+    let style = GetWindowLongPtrW(window, GWL_STYLE)
+    if style & Int(WS_OVERLAPPEDWINDOW) == 0 { return .none }
+    // GetWindowPlacement can report SW_SHOWNORMAL even on a hidden window.
+    // Do not expose such a window when restoring the original placement.
+    if style & Int(WS_VISIBLE) == 0 { placement.showCmd = UINT(SW_HIDE) }
+    let saved = WindowedState(window: window, style: style, placement: placement)
+    if !set_style(window, style & ~Int(WS_OVERLAPPEDWINDOW)) { return .none }
+    let rect = info.rcMonitor
+    let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE
+    if SetWindowPos(window, nil, rect.left, rect.top, rect.right - rect.left,
+                    rect.bottom - rect.top, flags) == 0 {
+        restore_window(saved)
+        return .none
+    }
+    return .some(saved)
+}

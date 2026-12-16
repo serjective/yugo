@@ -13,7 +13,7 @@ endif()
 set(win_root "${CMAKE_CURRENT_BINARY_DIR}/runtime/x86_64-windows")
 set(win_objects "${win_root}/objects")
 set(imports)
-foreach(library kernel32 user32 gdi32 shell32 bcrypt ws2_32 api-ms-win-core-synch-l1-2-0 ucrtbase)
+foreach(library kernel32 user32 gdi32 shcore shell32 bcrypt ws2_32 api-ms-win-core-synch-l1-2-0 ucrtbase)
     set(definition "${CMAKE_CURRENT_SOURCE_DIR}/runtime/platform/${library}.def")
     set(import_lib "${win_objects}/${library}.lib")
     add_custom_command(OUTPUT "${import_lib}"

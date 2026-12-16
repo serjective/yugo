@@ -1,4 +1,4 @@
-// yugoc --target=x86_64-windows --windows-gui examples/windows/uskudar.yugo -o uskudar.exe
+// yugoc --target=x86_64-windows --windows-gui -O2 examples/windows/uskudar.yugo -o uskudar.exe
 import core
 import raw
 import win32
@@ -29,35 +29,50 @@ func skyline(_ x: Int, _ y: Int) -> Bool {
     return y >= 89 + (x / 5 * 17 % 7)
 }
 
-func bosphorus(_ pixels: WriteSpan<u32>, _ night: Bool) {
-    let zenith: u32 = if night { 0x0b1032 } else { 0x453980 }
-    let horizon: u32 = if night { 0x407db2 } else { 0xffc279 }
-    let sea: u32 = if night { 0x193c67 } else { 0xc36183 }
-    let ink: u32 = if night { 0x080d25 } else { 0x231f47 }
-    let light: u32 = if night { 0xc4f7ff } else { 0xfff2bc }
+// The light level goes from noon through sunset to midnight, then back to noon.
+func tint(_ noon: u32, _ sunset: u32, _ midnight: u32, _ dusk: Int) -> u32 {
+    if dusk <= 256 { return gradient(noon, sunset, dusk, 256) }
+    return gradient(sunset, midnight, dusk - 256, 256)
+}
+
+func bosphorus(_ pixels: WriteSpan<u32>, _ time: Int, _ dusk: Int) {
+    let zenith = tint(0x287fc6, 0x453980, 0x0b1032, dusk)
+    let horizon = tint(0xffeac5, 0xffc279, 0x407db2, dusk)
+    let sky_mid = tint(0x76d1e1, 0xc36183, 0x193c67, dusk)
+    let sea = tint(0x349aba, 0xc36183, 0x193c67, dusk)
+    let ink = tint(0x193957, 0x231f47, 0x080d25, dusk)
+    let light = tint(0xfffbd3, 0xfff2bc, 0xc4f7ff, dusk)
+    let lantern = tint(0x50778c, 0xffb363, 0xffcd72, dusk)
+    let stars = core.max(dusk - 352, 0)
+    let sun_y = 27 + dusk * dusk / 1500
+    let moon_y = 39 + (512 - dusk) / 2
+    let reflection = 111 + core.clamp(dusk - 320, lower: 0, upper: 56) * 24 / 56
+    let drift = time / 95
     for y in 0..<144 {
-        let sky = if y < 50 { gradient(zenith, sea, y, 50) }
-                  else if y < 100 { gradient(sea, horizon, y - 50, 50) }
+        let sky = if y < 50 { gradient(zenith, sky_mid, y, 50) }
+                  else if y < 100 { gradient(sky_mid, horizon, y - 50, 50) }
                   else { gradient(sea, ink, y - 100, 44) }
+        let star = gradient(sky, light, stars, 160)
         for x in 0..<256 {
             var color = sky
-            let sun = distance(x, 111)
             let tower = distance(x, 185)
             if y < 100 {
-                let dy = if night { y - 39 } else { y - 71 }
-                if night && (x * x * 31 + y * y * 17 + x * y * 73) % 541 == 1 { color = light }
-                if sun * sun + dy * dy < 256 { color = light }
-                if y > 84 + (x / 13 + x / 7) % 9 { color = sea }
+                if stars > 0 && (x * x * 31 + y * y * 17 + x * y * 73) % 541 == 1 { color = star }
+                if (x - 111) * (x - 111) + (y - sun_y) * (y - sun_y) < 256 { color = light }
+                if (x - 135) * (x - 135) + (y - moon_y) * (y - moon_y) < 144 { color = light }
+                if y > 84 + (x / 13 + x / 7) % 9 { color = sky_mid }
                 if y >= 49 && skyline(x, y) { color = ink }
-                if night && y >= 82 && y % 3 == 0 && x % 5 == 2 && color == ink {
-                    if (x + y) % 7 < 5 { color = 0xffc372 }
+                if dusk > 230 && y >= 82 && y % 3 == 0 && x % 5 == 2 && color == ink {
+                    if (x + y) % 7 < 5 { color = lantern }
                 }
             } else {
-                // Short horizontal bands break up the reflections on the strait.
-                let wave = ((x + y * y) / 6 * 13 + y * 7) % 23
+                // Neighbouring rows move at different speeds. The highlight follows
+                // the sun or moon and recedes when both are below the skyline.
+                let wave = ((x + y * y + drift * (1 + y % 3)) / 6 * 13 + y * 7) % 23
+                let shine = distance(x, reflection)
                 if wave < 3 { color = sea }
-                if sun < 7 + wave && y % 3 != 2 { color = horizon }
-                if sun < wave / 2 && y % 2 == 1 { color = light }
+                if shine < 7 + wave && y % 3 != 2 { color = horizon }
+                if shine < wave / 2 && y % 2 == 1 && (sun_y < 95 || moon_y < 95) { color = light }
                 if tower < 5 + wave && y < 130 { color = ink }
             }
             // Maiden's Tower and the low seawall around its island.
@@ -68,14 +83,90 @@ func bosphorus(_ pixels: WriteSpan<u32>, _ night: Bool) {
                 if tower <= 22 && y >= 86 + tower / 4 { color = ink }
                 if tower <= 31 && y >= 105 { color = ink }
                 if tower < 8 && tower % 4 != 2 && y >= 68 && y <= 72 { color = light }
-                if tower < 20 && tower % 6 < 2 && y >= 96 && y <= 100 { color = horizon }
+                if tower < 20 && tower % 6 < 2 && y >= 96 && y <= 100 { color = lantern }
             }
             pixels[y * 256 + x] = color
         }
     }
 }
 
-unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC) {
+// Each row is a silhouette of a small passenger ferry. Clip at the shore edges.
+func ferry(_ pixels: WriteSpan<u32>, _ center: Int, _ waterline: Int, _ direction: Int,
+           _ time: Int, _ dusk: Int) {
+    let hull = tint(0x152f51, 0x201939, 0x060c20, dusk)
+    let deck = tint(0xfff5db, 0xffd892, 0x5173a1, dusk)
+    let cabin = tint(0x387288, 0x754051, 0xffdc83, dusk)
+    let bob = (time / 680 + waterline) % 2
+    for row in 0..<15 {
+        let y = waterline - 10 + row + bob
+        for column in 0..<54 {
+            let dx = column - 37
+            let x = center + dx * direction
+            if x < 0 || x >= 256 { continue }
+            let index = y * 256 + x
+            let d = distance(dx, 0)
+            var c = pixels[index]
+            if row >= 11 && dx < 12 && (column + time / 145) % (row - 8) == 0 { c = deck }
+            if row >= 8 && row <= 10 && d <= 24 - row { c = hull }
+            if row == 8 && d <= 16 { c = 0xe7463b }
+            if row >= 5 && row <= 7 && d <= 12 { c = deck }
+            if row == 6 && d <= 10 && d % 3 != 0 { c = cabin }
+            if row >= 2 && row <= 4 && d <= 7 { c = deck }
+            if row == 3 && d < 7 { c = cabin }
+            if row <= 2 && dx >= -5 && dx <= -3 { c = hull }
+            if row == 1 && dx >= -5 && dx <= -3 { c = 0xe7463b }
+            if row < 3 && dx == 5 { c = hull }
+            pixels[index] = c
+        }
+    }
+}
+
+// Five three-bit rows per glyph, digits followed by F, P, S. Render into the
+// same bitmap as the scene so the counter scales in fullscreen too.
+func draw_fps(_ pixels: WriteSpan<u32>, _ fps: Int) {
+    let glyphs: [Int; 13] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef,
+                             0x7249, 0x7bef, 0x7bcf, 0x79e4, 0x7be4, 0x79cf]
+    let label = [fps / 100, fps / 10 % 10, fps % 10, 10, 11, 12]
+    for y in 3..<12 {
+        for x in 222..<253 { pixels[y * 256 + x] = 0x101833 }
+    }
+    for i in 0..<6 {
+        if (i == 0 && fps < 100) || (i == 1 && fps < 10) { continue }
+        let x = if i < 3 { 225 + i * 4 } else { 227 + i * 4 }
+        for bit in 0..<15 {
+            if glyphs[label[i]] & (1 << (14 - bit)) != 0 {
+                pixels[(5 + bit / 3) * 256 + x + bit % 3] = 0xfff1bc
+            }
+        }
+    }
+}
+
+typealias Canvas = [u32; 36864]
+
+func render(_ pixels: inout Canvas, _ time: Int, _ phase: Int, _ fps: Int) {
+    let dusk = distance((time / 64 + phase) % 1024, 512)
+    bosphorus(core.write_span(&pixels), time, dusk)
+    // Wrap beyond both edges, including the 37-pixel wake.
+    ferry(core.write_span(&pixels), 296 - (time / 105 + 64) % 336, 113, -1, time, dusk)
+    ferry(core.write_span(&pixels), (time / 62 + 112) % 336 - 40, 132, 1, time, dusk)
+    draw_fps(core.write_span(&pixels), fps)
+}
+
+
+struct Scene {
+    var pixels: Canvas
+    var start: u64
+    var phase: Int
+    var sample: u64
+    var minimized: Bool
+    var frames: Int
+    var fps: Int
+    var fullscreen: Optional<win32.WindowedState>
+}
+
+const frame_timer: UInt = 1
+
+unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC, _ scene: *mut Scene) {
     var bounds = raw.zero_value<win32.RECT>()
     if win32.GetClientRect(window, &bounds) == 0 { return }
     let unit = core.min(bounds.right / 16, bounds.bottom / 9)
@@ -83,39 +174,95 @@ unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC) {
     let x = (bounds.right - unit * 16) / 2
     let y = (bounds.bottom - unit * 9) / 2
     let frame = win32.RECT(left: x, top: y, right: x + unit * 16, bottom: y + unit * 9)
-    var pixels = [u32(0); 36864]
-    bosphorus(core.write_span(&pixels), win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA) != 0)
-    win32.blit_bgrx(dc, core.read_span(pixels), width: 256, height: 144, into: frame)
+    let now = win32.GetTickCount64()
+    let time = Int(now - scene.pointee.start)
+    let phase = scene.pointee.phase
+    let fps = scene.pointee.fps
+    render(&scene.pointee.pixels, time, phase, fps)
+    if win32.blit_bgrx(dc, core.read_span(scene.pointee.pixels), width: 256, height: 144,
+                       into: frame) {
+        scene.pointee.frames += 1
+    }
+    // Count successful paints, not timer messages. Windows can coalesce both.
+    let elapsed = Int(now - scene.pointee.sample)
+    if elapsed >= 1000 {
+        scene.pointee.fps = core.min(999, (scene.pointee.frames * 1000 + elapsed / 2) / elapsed)
+        scene.pointee.frames = 0
+        scene.pointee.sample = now
+    }
+}
+
+unsafe func apply_bounds(_ window: win32.HWND, _ bounds: win32.RECT) {
+    win32.SetWindowPos(window, nil, bounds.left, bounds.top, bounds.right - bounds.left,
+                       bounds.bottom - bounds.top, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE)
 }
 
 unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
                         _ w_param: win32.WPARAM, _ l_param: win32.LPARAM) -> win32.LRESULT {
+    // Creation messages can arrive before show_window installs the scene.
+    let address = win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA)
+    if address == 0 { return win32.DefWindowProcW(window, message, w_param, l_param) }
+    let scene = raw.from_address<Scene>(UInt(address))
+    if message == win32.WM_TIMER && w_param == frame_timer {
+        // A timer message can still be queued when the window is minimized.
+        if !scene.pointee.minimized { win32.InvalidateRect(window, nil, 0) }
+        return 0
+    }
     if message == win32.WM_PAINT {
         var update = raw.zero_value<win32.PAINTSTRUCT>()
         let dc = win32.BeginPaint(window, &update)
         if dc != nil {
-            paint(window, dc)
+            paint(window, dc, scene)
             win32.EndPaint(window, raw.as_const(&update))
         }
         return 0
     }
     if message == win32.WM_SIZE {
+        if w_param == win32.SIZE_MINIMIZED {
+            scene.pointee.minimized = true
+            win32.KillTimer(window, frame_timer)
+            return 0
+        }
+        if scene.pointee.minimized {
+            scene.pointee.sample = win32.GetTickCount64()
+            scene.pointee.frames = 0
+            scene.pointee.minimized = win32.SetTimer(window, frame_timer, 16, nil) == 0
+        }
         win32.InvalidateRect(window, nil, 1)
         return 0
     }
-    // Bit 30 is set on repeated key presses.
-    if message == win32.WM_LBUTTONDOWN ||
-       (message == win32.WM_KEYDOWN && w_param == win32.VK_SPACE && l_param & 0x40000000 == 0) {
-        let night = win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA)
-        win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, 1 - night)
+    if message == win32.WM_DPICHANGED || message == win32.WM_DISPLAYCHANGE {
+        if case .some(_) = scene.pointee.fullscreen {
+            if case .some(let info) = win32.monitor_info(window) {
+                apply_bounds(window, info.rcMonitor)
+            }
+        } else if message == win32.WM_DPICHANGED && l_param != 0 {
+            // The suggested rectangle belongs to this message only.
+            apply_bounds(window, raw.from_address<win32.RECT>(UInt(l_param)).pointee)
+        }
+        return 0
+    }
+    // Ignore key repeats. A click or Space skips ahead by a quarter cycle.
+    let press = message == win32.WM_KEYDOWN && l_param & 0x40000000 == 0
+    if message == win32.WM_LBUTTONDOWN || (press && w_param == win32.VK_SPACE) {
+        scene.pointee.phase = (scene.pointee.phase + 256) % 1024
         win32.InvalidateRect(window, nil, 0)
         return 0
     }
-    if message == win32.WM_KEYDOWN && w_param == win32.VK_ESCAPE {
-        win32.DestroyWindow(window)
+    if press && (w_param == win32.VK_F11 || w_param == win32.VK_ESCAPE) {
+        if case .some(let saved) = scene.pointee.fullscreen {
+            scene.pointee.fullscreen = .none
+            if !win32.restore_window(saved) { scene.pointee.fullscreen = .some(saved) }
+        } else if w_param == win32.VK_F11 {
+            scene.pointee.fullscreen = win32.enter_fullscreen(window)
+        } else {
+            win32.DestroyWindow(window)
+        }
         return 0
     }
     if message == win32.WM_DESTROY {
+        win32.KillTimer(window, frame_timer)
+        win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, 0)
         win32.PostQuitMessage(0)
         return 0
     }
@@ -126,6 +273,26 @@ unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
     let window = win32.CreateWindowExW(0, name, name, win32.WS_OVERLAPPEDWINDOW,
         win32.CW_USEDEFAULT, win32.CW_USEDEFAULT, 800, 480, nil, nil, instance, nil)
     if window == nil { return 1 }
+    let monitor = win32.MonitorFromWindow(window, win32.MONITOR_DEFAULTTONEAREST)
+    var dx: u32 = 0
+    var dy: u32 = 0
+    if win32.GetDpiForMonitor(monitor, win32.MDT_EFFECTIVE_DPI, &dx, &dy) == 0 {
+        let width = i32(800 * dx / win32.USER_DEFAULT_SCREEN_DPI)
+        let height = i32(480 * dy / win32.USER_DEFAULT_SCREEN_DPI)
+        win32.SetWindowPos(window, nil, 0, 0, width, height,
+                           win32.SWP_NOMOVE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE)
+    }
+    // Reuse the canvas for the lifetime of this window and its synchronous message loop.
+    let now = win32.GetTickCount64()
+    var scene = Scene(pixels: [u32(0); 36864], start: now, phase: 768, sample: now,
+                      minimized: false, frames: 0, fps: 0, fullscreen: .none)
+    let address = Int(raw.address(raw.as_const(&scene)))
+    win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, address)
+    if win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA) != address ||
+       win32.SetTimer(window, frame_timer, 16, nil) == 0 {
+        win32.DestroyWindow(window)
+        return 1
+    }
     win32.ShowWindow(window, win32.SW_SHOW)
     win32.UpdateWindow(window)
     var message = raw.zero_value<win32.MSG>()
@@ -142,10 +309,11 @@ unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
 }
 
 func main() -> Int {
-    let caption = core.string_bytes("Yugo · Üsküdar  —  Click or Space to change the sky")
+    let caption = core.string_bytes("Yugo · Üsküdar   |   Space · Sky   F11 · Fullscreen")
     var title = [u16(0); 64]
     guard case .some(_) = win32.utf16_z(caption, into: core.write_span(&title)) else { return 1 }
     unsafe {
+        win32.SetProcessDpiAwareness(win32.PROCESS_PER_MONITOR_DPI_AWARE)
         let instance = win32.GetModuleHandleW(nil)
         if instance == nil { return 1 }
         let name = raw.as_const(&title[0])

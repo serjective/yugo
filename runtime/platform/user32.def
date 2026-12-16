@@ -36,3 +36,12 @@ EXPORTS
     SetCapture
     GetCapture
     ReleaseCapture
+    SetTimer
+    KillTimer
+    IsIconic
+    MonitorFromWindow
+    GetMonitorInfoW
+    GetWindowRect
+    GetWindowPlacement
+    SetWindowPlacement
+    SetWindowPos

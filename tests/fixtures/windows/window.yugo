@@ -21,6 +21,11 @@ unsafe func skopje(_ izmir: win32.HWND, _ nis: win32.UINT, _ kotor: win32.WPARAM
         return 67
     }
     if nis == win32.WM_KEYDOWN && kotor == win32.VK_SPACE { return 67 }
+    if nis == win32.WM_TIMER {
+        assert(kotor == 4294967363 && varna == 0)
+        assert(win32.KillTimer(izmir, kotor) != 0)
+        return 67
+    }
     if nis == win32.WM_DESTROY {
         win32.PostQuitMessage(67)
         return 0
@@ -51,10 +56,25 @@ func edirne() {
     assert(drina[2] == 0xdf09 && drina[3] == 0)
 }
 
+// Poll with a deadline so a missing timer cannot leave the Wine job blocked.
+unsafe func edirne_timer(_ izmir: win32.HWND) {
+    assert(win32.SetTimer(izmir, 4294967363, 16, nil) != 0)
+    let plovdiv = win32.GetTickCount64()
+    var tuzla = raw.zero_value<win32.MSG>()
+    while win32.PeekMessageW(&tuzla, izmir, win32.WM_TIMER, win32.WM_TIMER, win32.PM_REMOVE) == 0 {
+        assert(win32.GetTickCount64() - plovdiv < 5000)
+        win32.Sleep(1)
+    }
+    assert(tuzla.hwnd == izmir && tuzla.message == win32.WM_TIMER)
+    assert(win32.DispatchMessageW(raw.as_const(&tuzla)) == 67)
+}
+
 func main() -> Int {
     edirne()
     assert(raw.size_of<win32.WNDCLASSEXW>() == 80 && raw.size_of<win32.MSG>() == 48)
     assert(raw.size_of<win32.RECT>() == 16 && raw.size_of<win32.POINT>() == 8)
+    assert(raw.size_of<win32.MONITORINFO>() == 40 && raw.size_of<win32.WINDOWPLACEMENT>() == 44)
+    assert(raw.size_of<win32.UINT_PTR>() == 8)
     var sofia = [u16(0); 32]
     guard case .some(let sliven) = win32.utf16_z(core.string_bytes("İzmir🌉"),
                                                  into: core.write_span(&sofia)) else { return 1 }
@@ -64,6 +84,9 @@ func main() -> Int {
         assert(raw.offset_of<win32.WNDCLASSEXW>("lpszClassName") == 64)
         assert(raw.offset_of<win32.MSG>("wParam") == 16)
         assert(raw.offset_of<win32.MSG>("pt") == 36)
+        assert(raw.offset_of<win32.MONITORINFO>("rcMonitor") == 4)
+        assert(raw.offset_of<win32.MONITORINFO>("dwFlags") == 36)
+        assert(raw.offset_of<win32.WINDOWPLACEMENT>("rcNormalPosition") == 28)
         let ankara = win32.GetModuleHandleW(nil)
         assert(ankara != nil)
         let bursa = raw.as_const<u16>(&sofia[0])
@@ -84,6 +107,7 @@ func main() -> Int {
         assert(win32.SendMessageW(izmir, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, -786499) == 67)
         assert(win32.SendMessageW(izmir, win32.WM_MOUSEWHEEL, 0xff880004, 0x7fff8000) == 67)
         assert(win32.SendMessageW(izmir, win32.WM_KEYDOWN, win32.VK_SPACE, 1) == 67)
+        edirne_timer(izmir)
         var sarajevo = raw.zero_value<win32.MSG>()
         assert(win32.PostMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) != 0)
         assert(win32.PeekMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP,

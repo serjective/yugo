@@ -79,6 +79,9 @@ void build_pair(const fs::path& root, bool release) {
         checked(root,
                 {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "--windows-gui",
                  "painting.yugo", "-o", hosted ? "edirne-ucrt.exe" : "edirne.exe"});
+        checked(root,
+                {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "--windows-gui",
+                 "display.yugo", "-o", hosted ? "konya-ucrt.exe" : "konya.exe"});
     }
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "network.yugo", "-o", "ohrid.exe"});
     checked(root, {YUGO_TEST_COMPILER, target, profile, level, "--link-libc=on", "network.yugo",
@@ -126,6 +129,8 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     checked(root, {YUGO_TEST_COMPILER, target, "--check", "--link-libc=on", "nis.yugo"});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_EXAMPLE});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_PAINT_EXAMPLE});
+    checked(root,
+            {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/display.yugo"});
     checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/painting.yugo"});
     checked(root,
@@ -177,6 +182,10 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             CHECK(izmir.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != izmir.npos);
             CHECK(izmir.find("Name: user32.dll") != izmir.npos);
             CHECK(izmir.find("Name: gdi32.dll") == izmir.npos);
+            CHECK(izmir.find("Name: shcore.dll") == izmir.npos);
+            auto konya = inspect(root, hosted ? "konya-ucrt.exe" : "konya.exe", hosted);
+            CHECK(konya.find("Name: shcore.dll") != konya.npos);
+            CHECK(konya.find("Name: gdi32.dll") == konya.npos);
             auto trabzon = inspect(root, hosted ? "edirne-ucrt.exe" : "edirne.exe", hosted);
             CHECK(trabzon.find("Name: gdi32.dll") != trabzon.npos);
             for (auto symbol : {"CreateDIBSection", "StretchDIBits", "BitBlt", "DeleteObject",
@@ -184,8 +193,9 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
                 CAPTURE(symbol);
                 CHECK(trabzon.find(std::string("Symbol: ") + symbol + " ") != trabzon.npos);
             }
-            for (auto symbol : {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW",
-                                "GetMessageW", "UnregisterClassW", "GetModuleHandleW"}) {
+            for (auto symbol :
+                 {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW", "GetMessageW",
+                  "UnregisterClassW", "GetModuleHandleW", "SetTimer", "KillTimer"}) {
                 CAPTURE(symbol);
                 CHECK(izmir.find(std::string("Symbol: ") + symbol + " ") != izmir.npos);
             }
@@ -304,7 +314,10 @@ TEST_CASE("The Win32 painting example links User32 and GDI in both profiles", "[
                        YUGO_TEST_PAINT_EXAMPLE, "-o", "uskudar.exe"});
         auto uskudar = inspect(root, "uskudar.exe");
         CHECK(uskudar.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != uskudar.npos);
-        for (auto symbol : {"BeginPaint", "EndPaint", "InvalidateRect", "StretchDIBits"}) {
+        for (auto symbol :
+             {"BeginPaint", "EndPaint", "InvalidateRect", "StretchDIBits", "SetTimer", "KillTimer",
+              "SetProcessDpiAwareness", "GetDpiForMonitor", "GetMonitorInfoW", "GetWindowPlacement",
+              "SetWindowPlacement", "SetWindowPos"}) {
             CAPTURE(symbol);
             CHECK(uskudar.find(std::string("Symbol: ") + symbol + " ") != uskudar.npos);
         }
@@ -381,6 +394,21 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
             auto program = invoke(root, {executable, name}, wine);
             INFO(program.error << program.out << program.err);
             REQUIRE(program.exit_code == 67);
+        }
+        // Wine on headless Linux supports message-only windows but no desktop.
+#ifndef __APPLE__
+        if (process_environment("DISPLAY").value_or("").empty() &&
+            process_environment("WAYLAND_DISPLAY").value_or("").empty()) {
+            WARN("No display for Wine fullscreen checks");
+        } else
+#endif
+        {
+            for (auto name : {"konya.exe", "konya-ucrt.exe"}) {
+                CAPTURE(name);
+                auto program = invoke(root, {executable, name}, wine);
+                INFO(program.error << program.out << program.err);
+                REQUIRE(program.exit_code == 67);
+            }
         }
         auto path = "Z:" + (root / "edirne.dll").generic_string();
         auto varna = invoke(root, {executable, "varna.exe", "İzmir", path}, wine);

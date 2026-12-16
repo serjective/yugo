@@ -1,0 +1,42 @@
+import core
+import raw
+import win32
+
+// Use a hidden top-level window. A message-only window has no monitor placement.
+func main() -> Int {
+    var edirne = [u16(0); 16]
+    guard case .some(_) = win32.utf16_z(core.string_bytes("STATIC"),
+                                         into: core.write_span(&edirne)) else { return 1 }
+    unsafe {
+        win32.SetProcessDpiAwareness(win32.PROCESS_PER_MONITOR_DPI_AWARE)
+        let bursa = win32.CreateWindowExW(0, raw.as_const(&edirne[0]), nil,
+            win32.WS_OVERLAPPEDWINDOW, 67, 67, 320, 200, nil, nil, win32.GetModuleHandleW(nil), nil)
+        assert(bursa != nil)
+        guard case .some(let ankara) = win32.monitor_info(bursa) else { return 2 }
+        let konya = win32.MonitorFromWindow(bursa, win32.MONITOR_DEFAULTTONEAREST)
+        var drina: u32 = 0
+        var sava: u32 = 0
+        assert(win32.GetDpiForMonitor(konya, win32.MDT_EFFECTIVE_DPI, &drina, &sava) == 0)
+        assert(drina > 0 && sava > 0)
+        let nis = win32.GetWindowLongPtrW(bursa, win32.GWL_STYLE)
+        assert(nis & Int(win32.WS_VISIBLE) == 0)
+        var varna = raw.zero_value<win32.RECT>()
+        assert(win32.GetWindowRect(bursa, &varna) != 0)
+        for _ in 0..<3 {
+            guard case .some(let sofia) = win32.enter_fullscreen(bursa) else { return 3 }
+            var mostar = raw.zero_value<win32.RECT>()
+            assert(win32.GetWindowRect(bursa, &mostar) != 0)
+            assert(mostar.top == ankara.rcMonitor.top && mostar.left == ankara.rcMonitor.left)
+            assert(mostar.right == ankara.rcMonitor.right &&
+                   mostar.bottom == ankara.rcMonitor.bottom)
+            guard case .none = win32.enter_fullscreen(bursa) else { return 4 }
+            assert(win32.restore_window(sofia))
+            assert(win32.GetWindowRect(bursa, &mostar) != 0)
+            assert(mostar.top == varna.top && mostar.left == varna.left)
+            assert(mostar.right == varna.right && mostar.bottom == varna.bottom)
+            assert(win32.GetWindowLongPtrW(bursa, win32.GWL_STYLE) == nis)
+        }
+        assert(win32.DestroyWindow(bursa) != 0)
+        return 67
+    }
+}
