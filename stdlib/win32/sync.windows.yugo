@@ -1,0 +1,131 @@
+import core
+
+@repr("C")
+public struct SECURITY_ATTRIBUTES {
+    public var nLength: DWORD
+    public var lpSecurityDescriptor: *mut Void
+    public var bInheritHandle: BOOL
+}
+
+public const INFINITE: DWORD = u32.max_value
+public const SYNCHRONIZE: DWORD = 0x00100000
+public const EVENT_MODIFY_STATE: DWORD = 0x0002
+public const MAXIMUM_WAIT_OBJECTS: Int = 64
+public const WAIT_OBJECT_0: DWORD = 0
+public const WAIT_ABANDONED_0: DWORD = 0x80
+public const WAIT_ABANDONED: DWORD = WAIT_ABANDONED_0
+public const WAIT_TIMEOUT: DWORD = 258
+public const WAIT_FAILED: DWORD = u32.max_value
+
+// Each successful creation returns an owned handle. Keep it open through every
+// pending wait. ReleaseMutex and ReleaseSemaphore do not close a handle.
+@extern("C") public unsafe func CreateEventW(_ attributes: *SECURITY_ATTRIBUTES,
+    _ manual_reset: BOOL, _ initial_state: BOOL, _ name: *WCHAR) -> HANDLE
+@extern("C") public unsafe func SetEvent(_ event: HANDLE) -> BOOL
+@extern("C") public unsafe func ResetEvent(_ event: HANDLE) -> BOOL
+@extern("C") public unsafe func CreateMutexW(_ attributes: *SECURITY_ATTRIBUTES,
+    _ initial_owner: BOOL, _ name: *WCHAR) -> HANDLE
+@extern("C") public unsafe func ReleaseMutex(_ mutex: HANDLE) -> BOOL
+@extern("C") public unsafe func CreateSemaphoreW(_ attributes: *SECURITY_ATTRIBUTES,
+    _ initial_count: LONG, _ maximum_count: LONG, _ name: *WCHAR) -> HANDLE
+@extern("C") public unsafe func ReleaseSemaphore(_ semaphore: HANDLE,
+    _ release_count: LONG, _ previous_count: *mut LONG) -> BOOL
+@extern("C") public unsafe func WaitForSingleObject(_ handle: HANDLE,
+    _ milliseconds: DWORD) -> DWORD
+@extern("C") public unsafe func WaitForMultipleObjects(_ count: DWORD, _ handles: *HANDLE,
+    _ wait_all: BOOL, _ milliseconds: DWORD) -> DWORD
+
+// Unnamed, non-inheritable. A manual-reset event stays set until ResetEvent.
+public unsafe func create_event(manual_reset: Bool, initially_signaled: Bool)
+    -> Result<HANDLE, DWORD> {
+    var manual = FALSE
+    var initial = FALSE
+    if manual_reset { manual = TRUE }
+    if initially_signaled { initial = TRUE }
+    let event = CreateEventW(nil, manual, initial, nil)
+    if event == nil { return .err(GetLastError()) }
+    return .ok(event)
+}
+
+// An abandoned mutex has been acquired. For wait_all, Windows only promises
+// that at least one mutex was abandoned, so there is no meaningful index.
+public enum WaitResult {
+    case signaled
+    case abandoned
+    case timeout
+    case failed(DWORD)
+}
+
+public enum WaitAnyResult {
+    case signaled(Int)
+    case abandoned(Int)
+    case messages
+    case timeout
+    case failed(DWORD)
+}
+
+// Validate before narrowing the count or taking the first element's address.
+// The native limit bounds the duplicate check without allocating a handle set.
+private func wait_error(_ handles: ReadSpan<HANDLE>, minimum: Int, maximum: Int) -> DWORD {
+    if handles.count < minimum || handles.count > maximum { return ERROR_INVALID_PARAMETER }
+    for i in 0..<handles.count {
+        if handles[i] == nil { return ERROR_INVALID_HANDLE }
+        for j in 0..<i {
+            if handles[i] == handles[j] { return ERROR_INVALID_PARAMETER }
+        }
+    }
+    return 0
+}
+
+// These waits are non-alertable. Read the thread's last error only on failure.
+private unsafe func wait_result(_ status: DWORD) -> WaitResult {
+    if status == WAIT_FAILED { return .failed(GetLastError()) }
+    if status == WAIT_TIMEOUT { return .timeout }
+    if status >= WAIT_ABANDONED_0 { return .abandoned }
+    return .signaled
+}
+
+private unsafe func wait_any_result(_ status: DWORD) -> WaitAnyResult {
+    if status == WAIT_FAILED { return .failed(GetLastError()) }
+    if status == WAIT_TIMEOUT { return .timeout }
+    if status >= WAIT_ABANDONED_0 { return .abandoned(Int(status - WAIT_ABANDONED_0)) }
+    return .signaled(Int(status - WAIT_OBJECT_0))
+}
+
+public unsafe func wait_one(_ handle: HANDLE, timeout_ms: DWORD) -> WaitResult {
+    if handle == nil { return .failed(ERROR_INVALID_HANDLE) }
+    return wait_result(WaitForSingleObject(handle, timeout_ms))
+}
+
+public unsafe func wait_all(_ handles: ReadSpan<HANDLE>, timeout_ms: DWORD) -> WaitResult {
+    let error = wait_error(handles, minimum: 1, maximum: MAXIMUM_WAIT_OBJECTS)
+    if error != 0 { return .failed(error) }
+    return wait_result(WaitForMultipleObjects(DWORD(handles.count), &handles[0], TRUE, timeout_ms))
+}
+
+public unsafe func wait_any(_ handles: ReadSpan<HANDLE>, timeout_ms: DWORD) -> WaitAnyResult {
+    let error = wait_error(handles, minimum: 1, maximum: MAXIMUM_WAIT_OBJECTS)
+    if error != 0 { return .failed(error) }
+    let status = WaitForMultipleObjects(DWORD(handles.count), &handles[0], FALSE, timeout_ms)
+    return wait_any_result(status)
+}
+
+public const QS_ALLINPUT: DWORD = 0x04ff
+public const MWMO_INPUTAVAILABLE: DWORD = 0x0004
+@extern("C") public unsafe func MsgWaitForMultipleObjectsEx(_ count: DWORD, _ handles: *HANDLE,
+    _ milliseconds: DWORD, _ wake_mask: DWORD, _ flags: DWORD) -> DWORD
+
+// The queue occupies one slot. Include unread input already seen by PeekMessageW.
+// The caller still owns the message pump and must check it after a queue wake.
+public unsafe func wait_any_or_messages(_ handles: ReadSpan<HANDLE>, timeout_ms: DWORD)
+    -> WaitAnyResult {
+    let error = wait_error(handles, minimum: 0, maximum: MAXIMUM_WAIT_OBJECTS - 1)
+    if error != 0 { return .failed(error) }
+    let count = DWORD(handles.count)
+    var first: *HANDLE = nil
+    if count != 0 { first = &handles[0] }
+    let status = MsgWaitForMultipleObjectsEx(count, first, timeout_ms, QS_ALLINPUT,
+                                            MWMO_INPUTAVAILABLE)
+    if status == WAIT_OBJECT_0 + count { return .messages }
+    return wait_any_result(status)
+}

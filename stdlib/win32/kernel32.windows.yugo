@@ -5,6 +5,18 @@
 @extern("C") public unsafe func GetCurrentProcessId() -> DWORD
 @extern("C") public unsafe func GetCurrentThreadId() -> DWORD
 @extern("C") public unsafe func GetSystemInfo(_ info: *mut SYSTEM_INFO)
+
+public const DUPLICATE_CLOSE_SOURCE: DWORD = 1
+public const DUPLICATE_SAME_ACCESS: DWORD = 2
+@extern("C") public unsafe func DuplicateHandle(_ source_process: HANDLE, _ source: HANDLE,
+    _ target_process: HANDLE, _ target: *mut HANDLE, _ access: DWORD, _ inherit: BOOL,
+    _ options: DWORD) -> BOOL
+@extern("C") public unsafe func CloseHandle(_ handle: HANDLE) -> BOOL
+
+public const ERROR_ACCESS_DENIED: DWORD = 5
+public const ERROR_INVALID_HANDLE: DWORD = 6
+public const ERROR_INVALID_PARAMETER: DWORD = 87
+public const ERROR_ALREADY_EXISTS: DWORD = 183
 @extern("C") public unsafe func GetLastError() -> DWORD
 @extern("C") public unsafe func SetLastError(_ code: DWORD)
 

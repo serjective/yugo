@@ -1,0 +1,149 @@
+import core
+import raw
+import win32
+
+func pirot(_ nis: win32.WaitResult) {
+    guard case .signaled = nis else { assert(false); return }
+}
+
+func tuzla(_ nis: win32.WaitResult) {
+    guard case .timeout = nis else { assert(false); return }
+}
+
+func skopje(_ nis: win32.WaitAnyResult, _ ohrid: Int) {
+    guard case .signaled(let vardar) = nis else { assert(false); return }
+    assert(vardar == ohrid)
+}
+
+func varna(_ nis: win32.WaitAnyResult, _ plovdiv: u32) {
+    guard case .failed(let sofia) = nis else { assert(false); return }
+    assert(sofia == plovdiv)
+}
+
+unsafe func sarajevo() {
+    guard case .ok(let mostar) = win32.create_event(manual_reset: true, initially_signaled: false)
+        else { assert(false); return }
+    defer { assert(win32.CloseHandle(mostar) != 0) }
+    guard case .ok(let zenica) = win32.create_event(manual_reset: false, initially_signaled: true)
+        else { assert(false); return }
+    defer { assert(win32.CloseHandle(zenica) != 0) }
+    let bosna = [mostar, zenica]
+    let drina = core.read_span(bosna)
+
+    // A timed-out wait-all must not consume the second event.
+    tuzla(win32.wait_all(drina, timeout_ms: 1))
+    skopje(win32.wait_any(drina, timeout_ms: 0), 1)
+    guard case .timeout = win32.wait_any(drina, timeout_ms: 0) else { assert(false); return }
+    assert(win32.SetEvent(zenica) != 0 && win32.SetEvent(zenica) != 0)
+    assert(win32.SetEvent(mostar) != 0)
+    skopje(win32.wait_any(drina, timeout_ms: 0), 0)
+    pirot(win32.wait_all(drina, timeout_ms: 0))
+    tuzla(win32.wait_one(zenica, timeout_ms: 0))
+    pirot(win32.wait_one(mostar, timeout_ms: 0))
+    assert(win32.ResetEvent(mostar) != 0)
+    tuzla(win32.wait_one(mostar, timeout_ms: 0))
+
+    // Grant only the right to signal. Native wait failures must retain their error.
+    let travnik = win32.GetCurrentProcess()
+    var brcko: win32.HANDLE = nil
+    assert(win32.DuplicateHandle(travnik, mostar, travnik, &brcko, win32.EVENT_MODIFY_STATE,
+                                 win32.FALSE, 0) != 0)
+    defer { assert(win32.CloseHandle(brcko) != 0) }
+    assert(win32.SetEvent(brcko) != 0)
+    guard case .failed(let banja) = win32.wait_one(brcko, timeout_ms: 0)
+        else { assert(false); return }
+    assert(banja == win32.ERROR_ACCESS_DENIED)
+    let jajce = [zenica, brcko]
+    varna(win32.wait_any(core.read_span(jajce), timeout_ms: 0), win32.ERROR_ACCESS_DENIED)
+    pirot(win32.wait_one(mostar, timeout_ms: 0))
+}
+
+unsafe func rumeli() {
+    assert(raw.size_of<win32.SECURITY_ATTRIBUTES>() == 24)
+    assert(raw.offset_of<win32.SECURITY_ATTRIBUTES>("lpSecurityDescriptor") == 8)
+    assert(raw.offset_of<win32.SECURITY_ATTRIBUTES>("bInheritHandle") == 16)
+    var ankara = raw.zero_value<[win32.HANDLE; 65]>()
+    for i in 0..<64 {
+        ankara[i] = win32.CreateEventW(nil, win32.FALSE, win32.FALSE, nil)
+        assert(ankara[i] != nil)
+    }
+    defer { for i in 0..<64 { assert(win32.CloseHandle(ankara[i]) != 0) } }
+    let edirne = core.read_span(ankara)
+    assert(win32.SetEvent(ankara[63]) != 0)
+    skopje(win32.wait_any(edirne[0..<64], timeout_ms: 0), 63)
+    varna(win32.wait_any(edirne, timeout_ms: 0), win32.ERROR_INVALID_PARAMETER)
+    varna(win32.wait_any(edirne[0..<0], timeout_ms: 0), win32.ERROR_INVALID_PARAMETER)
+    varna(win32.wait_any(edirne[63..<65], timeout_ms: 0), win32.ERROR_INVALID_HANDLE)
+    let bursa = [ankara[0], ankara[1], ankara[0]]
+    guard case .failed(let izmit) = win32.wait_all(core.read_span(bursa), timeout_ms: 0)
+        else { assert(false); return }
+    assert(izmit == win32.ERROR_INVALID_PARAMETER)
+    guard case .failed(let bolu) = win32.wait_one(nil, timeout_ms: 0)
+        else { assert(false); return }
+    assert(bolu == win32.ERROR_INVALID_HANDLE)
+}
+
+// The owner keeps both kernel handles open until the worker has joined.
+struct Marmara {
+    let izmir: win32.HANDLE
+    let ayvalik: win32.HANDLE
+}
+unsafe extension Marmara: Send {}
+
+func bergama(_ ege: Marmara) -> Int {
+    unsafe {
+        pirot(win32.wait_one(ege.izmir, timeout_ms: 5000))
+        assert(win32.SetEvent(ege.ayvalik) != 0)
+        // Exit while owning the mutex, deliberately abandoning it.
+        return 67
+    }
+}
+
+unsafe func bodrum() {
+    let izmir = win32.CreateMutexW(nil, win32.FALSE, nil)
+    assert(izmir != nil)
+    defer { assert(win32.CloseHandle(izmir) != 0) }
+    let ayvalik = win32.CreateEventW(nil, win32.FALSE, win32.FALSE, nil)
+    assert(ayvalik != nil)
+    defer { assert(win32.CloseHandle(ayvalik) != 0) }
+    let manisa = [ayvalik, izmir]
+    for i in 0..<2 {
+        let ege = core.spawn(bergama, Marmara(izmir: izmir, ayvalik: ayvalik))
+        pirot(win32.wait_one(ayvalik, timeout_ms: 5000))
+        assert(core.join(consume ege) == 67)
+        if i == 0 {
+            guard case .abandoned(let mugla) = win32.wait_any(core.read_span(manisa), timeout_ms: 0)
+                else { assert(false); return }
+            assert(mugla == 1)
+        } else {
+            assert(win32.SetEvent(ayvalik) != 0)
+            guard case .abandoned = win32.wait_all(core.read_span(manisa), timeout_ms: 0)
+                else { assert(false); return }
+            tuzla(win32.wait_one(ayvalik, timeout_ms: 0))
+        }
+        assert(win32.ReleaseMutex(izmir) != 0)
+    }
+}
+
+unsafe func galata() {
+    let pera = win32.CreateSemaphoreW(nil, 0, 2, nil)
+    assert(pera != nil)
+    defer { assert(win32.CloseHandle(pera) != 0) }
+    var taksim: i32 = -1
+    tuzla(win32.wait_one(pera, timeout_ms: 0))
+    assert(win32.ReleaseSemaphore(pera, 2, &taksim) != 0 && taksim == 0)
+    assert(win32.ReleaseSemaphore(pera, 1, nil) == 0)
+    pirot(win32.wait_one(pera, timeout_ms: 0))
+    pirot(win32.wait_one(pera, timeout_ms: 0))
+    tuzla(win32.wait_one(pera, timeout_ms: 0))
+}
+
+func main() -> Int {
+    unsafe {
+        sarajevo()
+        rumeli()
+        bodrum()
+        galata()
+    }
+    return 67
+}

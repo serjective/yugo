@@ -58,7 +58,15 @@ EXPORTS
     UpdateProcThreadAttribute
     DeleteProcThreadAttributeList
     CreateThread
+    CreateEventW
+    SetEvent
+    ResetEvent
+    CreateMutexW
+    ReleaseMutex
+    CreateSemaphoreW
+    ReleaseSemaphore
     WaitForSingleObject
+    WaitForMultipleObjects
     CloseHandle
     AcquireSRWLockExclusive
     ReleaseSRWLockExclusive

@@ -17,6 +17,7 @@ EXPORTS
     DefWindowProcW
     SendMessageW
     PostMessageW
+    MsgWaitForMultipleObjectsEx
     PeekMessageW
     GetMessageW
     TranslateMessage

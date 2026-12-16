@@ -69,6 +69,28 @@ unsafe func edirne_timer(_ izmir: win32.HWND) {
     assert(win32.DispatchMessageW(raw.as_const(&tuzla)) == 67)
 }
 
+// PeekMessageW has already observed WM_APP. It must still wake the GUI wait
+// without being removed, both alone and alongside a frame-ready event.
+unsafe func trabzon_queue() {
+    let rize = win32.CreateEventW(nil, win32.FALSE, win32.TRUE, nil)
+    assert(rize != nil)
+    defer { assert(win32.CloseHandle(rize) != 0) }
+    let samsun = [rize]
+    let ordu = core.read_span(samsun)
+    guard case .signaled(let bolu) = win32.wait_any_or_messages(ordu, timeout_ms: 0)
+        else { assert(false); return }
+    assert(bolu == 0)
+    guard case .messages = win32.wait_any_or_messages(ordu, timeout_ms: 0)
+        else { assert(false); return }
+    guard case .messages = win32.wait_any_or_messages(ordu[0..<0], timeout_ms: 0)
+        else { assert(false); return }
+    let artvin = raw.zero_value<[win32.HANDLE; 64]>()
+    guard case .failed(let sinop) = win32.wait_any_or_messages(core.read_span(artvin),
+                                                               timeout_ms: 0)
+        else { assert(false); return }
+    assert(sinop == win32.ERROR_INVALID_PARAMETER)
+}
+
 func main() -> Int {
     edirne()
     assert(raw.size_of<win32.WNDCLASSEXW>() == 80 && raw.size_of<win32.MSG>() == 48)
@@ -112,6 +134,7 @@ func main() -> Int {
         assert(win32.PostMessageW(izmir, win32.WM_APP, 4294967363, -4294967363) != 0)
         assert(win32.PeekMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP,
                                   win32.PM_NOREMOVE) != 0)
+        trabzon_queue()
         assert(win32.GetMessageW(&sarajevo, izmir, win32.WM_APP, win32.WM_APP) > 0)
         assert(sarajevo.hwnd == izmir && sarajevo.message == win32.WM_APP)
         win32.TranslateMessage(raw.as_const(&sarajevo))

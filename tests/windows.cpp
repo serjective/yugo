@@ -84,6 +84,8 @@ void build_pair(const fs::path& root, bool release) {
                  "display.yugo", "-o", hosted ? "konya-ucrt.exe" : "konya.exe"});
         checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "com.yugo",
                        "-o", hosted ? "belgrade-ucrt.exe" : "belgrade.exe"});
+        checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt, "sync.yugo",
+                       "-o", hosted ? "rumeli-ucrt.exe" : "rumeli.exe"});
         checked(root, {YUGO_TEST_COMPILER, target, profile, level, incremental, crt,
                        YUGO_TEST_COM_EXAMPLE, "-o", hosted ? "galata-ucrt.exe" : "galata.exe"});
     }
@@ -135,6 +137,7 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_PAINT_EXAMPLE});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_COM_EXAMPLE});
     checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/com.yugo"});
+    checked(root, {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/sync.yugo"});
     checked(root,
             {YUGO_TEST_COMPILER, target, "--check", YUGO_TEST_WINDOWS_FIXTURE "/display.yugo"});
     checked(root,
@@ -157,12 +160,15 @@ TEST_CASE("Windows target checking and invalid DLL modes work without LLVM", "[w
     }
 }
 
-TEST_CASE("Windows procedure lookup and COM dispatch require unsafe", "[windows]") {
+TEST_CASE("Win32 procedure lookup, COM dispatch and handle operations require unsafe",
+          "[windows]") {
     TempDirectory nis;
     auto root = nis.path();
     std::string error;
     for (auto call : {"win32.procedure<Sofia>(nil, core.string_bytes(\"GetCurrentProcessId\"))",
-                      "win32.query_interface<win32.IUnknown>(nil, win32.IID_IUnknown)"}) {
+                      "win32.query_interface<win32.IUnknown>(nil, win32.IID_IUnknown)",
+                      "win32.create_event(manual_reset: true, initially_signaled: false)",
+                      "win32.wait_one(nil, timeout_ms: 0)", "win32.CloseHandle(nil)"}) {
         CAPTURE(call);
         std::string source = "import core\nimport win32\ntypealias Sofia = unsafe () -> u32\n"
                              "func main() { _ = ";
@@ -216,6 +222,15 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
             }
             auto belgrade = inspect(root, hosted ? "belgrade-ucrt.exe" : "belgrade.exe", hosted);
             CHECK(belgrade.find("Symbol: CoCreateInstance ") != belgrade.npos);
+            auto rumeli = inspect(root, hosted ? "rumeli-ucrt.exe" : "rumeli.exe", hosted);
+            CHECK(rumeli.find("Name: user32.dll") == rumeli.npos);
+            for (auto symbol :
+                 {"CreateEventW", "SetEvent", "ResetEvent", "CreateMutexW", "ReleaseMutex",
+                  "CreateSemaphoreW", "ReleaseSemaphore", "WaitForSingleObject",
+                  "WaitForMultipleObjects", "DuplicateHandle", "CloseHandle"}) {
+                CAPTURE(symbol);
+                CHECK(rumeli.find(std::string("Symbol: ") + symbol + " ") != rumeli.npos);
+            }
             auto izmir = inspect(root, hosted ? "izmir-ucrt.exe" : "izmir.exe", hosted);
             CHECK(izmir.find("IMAGE_SUBSYSTEM_WINDOWS_GUI") != izmir.npos);
             CHECK(izmir.find("Name: user32.dll") != izmir.npos);
@@ -231,9 +246,9 @@ TEST_CASE("Win64 C records, callbacks, TLS and runtime link in both profiles", "
                 CAPTURE(symbol);
                 CHECK(trabzon.find(std::string("Symbol: ") + symbol + " ") != trabzon.npos);
             }
-            for (auto symbol :
-                 {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW", "GetMessageW",
-                  "UnregisterClassW", "GetModuleHandleW", "SetTimer", "KillTimer"}) {
+            for (auto symbol : {"RegisterClassExW", "CreateWindowExW", "DispatchMessageW",
+                                "GetMessageW", "UnregisterClassW", "GetModuleHandleW", "SetTimer",
+                                "KillTimer", "MsgWaitForMultipleObjectsEx"}) {
                 CAPTURE(symbol);
                 CHECK(izmir.find(std::string("Symbol: ") + symbol + " ") != izmir.npos);
             }
@@ -427,7 +442,8 @@ TEST_CASE("Wine executes both profiles and a C client of the Yugo DLL", "[window
         CAPTURE(release);
         build_pair(root, release);
         for (auto name : {"uskudar.exe", "uskudar-ucrt.exe", "izmir.exe", "izmir-ucrt.exe",
-                          "edirne.exe", "edirne-ucrt.exe", "belgrade.exe", "belgrade-ucrt.exe"}) {
+                          "edirne.exe", "edirne-ucrt.exe", "belgrade.exe", "belgrade-ucrt.exe",
+                          "rumeli.exe", "rumeli-ucrt.exe"}) {
             CAPTURE(name);
             auto program = invoke(root, {executable, name}, wine);
             INFO(program.error << program.out << program.err);
