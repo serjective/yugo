@@ -526,11 +526,13 @@ std::optional<Graph> parse_graph(const Sources& sources, FileId file, Diagnostic
         r.error("build graph must be an object with version = 1");
         return {};
     }
-    static const Schema top{{"version", KeyType::Integer},   {"actions", KeyType::Object},
-                            {"tests", KeyType::Object},      {"install", KeyType::Object},
-                            {"publish", KeyType::Object},    {"pools", KeyType::Object},
-                            {"options", KeyType::Strings},   {"list-options", KeyType::Strings},
-                            {"discovered", KeyType::Object}, {"errors", KeyType::Strings}};
+    static const Schema top{
+        {"version", KeyType::Integer},        {"actions", KeyType::Object},
+        {"tests", KeyType::Object},           {"install", KeyType::Object},
+        {"publish", KeyType::Object},         {"pools", KeyType::Object},
+        {"options", KeyType::Strings},        {"list-options", KeyType::Strings},
+        {"discovered", KeyType::Object},      {"errors", KeyType::Strings},
+        {"parameter-reads", KeyType::Strings}};
     for (const auto& [key, value] : root.members()) {
         if (!top.contains(key)) {
             r.error("unknown build graph entry '" + key + "'");

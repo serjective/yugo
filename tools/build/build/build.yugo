@@ -1,5 +1,6 @@
 import core
 import io
+import sync
 import text
 import system
 import builtin
@@ -719,6 +720,9 @@ public struct Builder {
     private var test_defaults_: Properties
     private var command_defaults_: Properties
     private let arguments_: core.Buffer<text.String>
+    // Parameter access is a read-only API, including from a borrowed Builder.
+    // Record successful lookups even when no token survives in the graph.
+    private let reads_: core.Buffer<sync.Atomic<Bool>>
     private let path_: text.String
     private let root_: system.Directory
 
@@ -959,6 +963,7 @@ public struct Builder {
             var matches = true
             for j in 0..<key.count { if bytes[j] != key[j] { matches = false; break } }
             if matches {
+                if self.reads_.count() > 0 { self.reads_.at(i).pointee.store(true, ordering: .relaxed) }
                 switch text.from_utf8(bytes[(key.count + 1)..<bytes.count], allocator: core.allocator()) {
                 case .ok(let value): values.append(freeze(consume value))
                 case .err(_): ()
@@ -1145,6 +1150,20 @@ public struct Builder {
         root.set("publish", array(self.publish_.span()))
         root.set("options", array(self.options_.span()))
         root.set("list-options", array(self.lists_.span()))
+        if self.reads_.count() > 0 {
+            var names = core.buffer<text.String>(capacity: 8)
+            for i in 0..<self.reads_.count() {
+                if !self.reads_.at(i).pointee.load(ordering: .relaxed) { continue }
+                let bytes = text.bytes(self.arguments_[i].view())
+                var end = 0
+                while end < bytes.count && bytes[end] != 61 { end += 1 }
+                switch text.from_utf8(bytes[0..<end], allocator: core.allocator()) {
+                case .ok(let key): names.append(quote(freeze(consume key)))
+                case .err(_): builtin.trap("build parameter name is not UTF-8")
+                }
+            }
+            root.set("parameter-reads", array(names.span()))
+        }
         root.set("discovered", array(self.discovered_.span()))
         root.set("errors", array(self.errors_.span()))
         root.set("pools", self.pools_.json())
@@ -1204,13 +1223,17 @@ public func builder() -> Builder uses system.Environment, system.Files {
     return builder_with(consume arguments, path: path, root: consume root)
 }
 func builder_with(_ arguments: core.Buffer<text.String>, path: text.String, root: system.Directory) -> Builder {
+    var reads = core.buffer<sync.Atomic<Bool>>(capacity: 0)
+    if arguments.count() > 0 && same(arguments[arguments.count() - 1], "plan-track-reads=1") {
+        for _ in 0..<arguments.count() { reads.append(sync.atomic(false)) }
+    }
     return Builder(actions_: core.buffer<text.String>(capacity: 16), tests_: core.buffer<text.String>(capacity: 16),
         install_: core.buffer<text.String>(capacity: 8), publish_: core.buffer<text.String>(capacity: 8),
         options_: core.buffer<text.String>(capacity: 8), lists_: core.buffer<text.String>(capacity: 2),
         discovered_: core.buffer<text.String>(capacity: 0), errors_: core.buffer<text.String>(capacity: 0),
         pools_: record(), program_defaults_: no_properties(), native_defaults_: no_properties(),
         test_defaults_: no_properties(), command_defaults_: no_properties(), arguments_: consume arguments,
-        path_: path, root_: consume root)
+        reads_: consume reads, path_: path, root_: consume root)
 }
 
 func byte_less(_ a: borrowing text.String, _ b: borrowing text.String) -> Bool {

@@ -930,6 +930,66 @@ func plan(_ b: inout build.Builder) {
                               "toolchain 'ohrid', which yugo.toml does not declare") !=
           std::string::npos);
 }
+TEST_CASE("live plans ignore unused optional snapshots and verify every requested one",
+          "[build-cli]") {
+    if (!native_builds) {
+        SKIP("build scripts need a native host compiler");
+    }
+    TempDirectory edirne;
+    auto root = edirne.path();
+    const std::string script = "[build]\nscript = \"build.yugo\"\n";
+    const std::string pin = "{\"files\":{\"bin/tool\":\"" + sha256_hex("67") + "\"}}";
+    write(root / "varna/snapshot.json", pin);
+    write(root / "varna/bin/tool", "67");
+    write(root / "yugo.toml", manifest("edirne", script + "[toolchain.varna]\noptional = true\n"));
+    write(root / "yugo.local.toml",
+          "[options]\ntoolchain-mode = \"snapshot\"\n[toolchain.varna]\npath = \"varna\"\n"
+          "snapshot-sha256 = \"" +
+              sha256_hex(pin) + "\"\n");
+    write(root / "build.yugo", R"yugo(import build
+func plan(_ b: inout build.Builder) {
+    let mode = b.string_option("toolchain-mode", default_value: "live")
+    if mode.equals(build.text_of("snapshot")) {
+        if !b.toolchain("varna").available { b.error("missing varna") }
+    } else if mode.equals(build.text_of("path")) {
+        _ = b.parameter("toolchain:varna")
+    } else if mode.equals(build.text_of("digest")) {
+        _ = b.parameter("toolchain-digest:varna")
+    } else if mode.equals(build.text_of("token")) {
+        b.add_test(build.test("plovdiv", "/bin/test").args(["-f", "{toolchain:varna}/bin/tool"]))
+    } else if mode.equals(build.text_of("identity")) {
+        _ = b.add(build.command("sofia", "/bin/test").args(["-n", "{toolchain-digest:varna}"]))
+    }
+    _ = b.add(build.write("edirne", "result.txt", "67"))
+}
+)yugo");
+    REQUIRE(yugoc(root, {"build", "--list"}).ok());
+    write(root / "varna/bin/tool", "changed");
+    const auto live = "toolchain-mode=live";
+    REQUIRE(yugoc(root, {"build", "--option", live}).ok());
+    REQUIRE(yugoc(root, {"build", "--list", "--option", live}).ok());
+    REQUIRE(yugoc(root, {"test", "--list", "--option", live}).ok());
+    for (const auto* mode : {"snapshot", "path", "digest", "token", "identity"}) {
+        CAPTURE(mode);
+        auto result =
+            yugoc(root, {"build", "--plan", "--option", std::string("toolchain-mode=") + mode});
+        CHECK(result.exit_code == 1);
+        CHECK(result.err.find("error[E0565]: changed pinned input: bin/tool") != std::string::npos);
+    }
+    write(root / "varna/snapshot.json", "broken");
+    REQUIRE(yugoc(root, {"build", "--plan", "--option", live}).ok());
+    CHECK(yugoc(root, {"build"}).err.find("snapshot identity mismatch") != std::string::npos);
+
+    // A required toolchain is verified even when the script never looks it up.
+    write(root / "yugo.toml", manifest("edirne", script +
+                                                     "[toolchain.varna]\npath = \"varna\"\n"
+                                                     "snapshot-sha256 = \"" +
+                                                     sha256_hex(pin) + "\"\n"));
+    auto required = yugoc(root, {"build", "--list", "--option", live});
+    CHECK(required.exit_code == 1);
+    CHECK(required.err.find("error[E0565]: toolchain snapshot identity mismatch") !=
+          std::string::npos);
+}
 TEST_CASE("planners glob files, find programs and check paths", "[build-cli]") {
     if (!native_builds) {
         SKIP("build scripts need a native host compiler");

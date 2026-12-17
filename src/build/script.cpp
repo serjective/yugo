@@ -32,6 +32,49 @@ struct Parameter {
     SourceSpan span;
     bool array = false;
 };
+
+using PendingToolchains = std::map<std::string, project::ToolchainSnapshot>;
+
+// A script can consult availability or read a concrete path without putting a
+// token in its graph. Conversely, a literal token needs no Builder lookup.
+// Check both before accepting the plan, including plans from approved packages.
+bool verify_requested_toolchains(const json::Value& plan, std::string_view graph,
+                                 PendingToolchains& pending, build::DigestCache& digests,
+                                 Diagnostics& diagnostics) {
+    if (pending.empty()) {
+        return true;
+    }
+    auto reads = plan.find("parameter-reads");
+    std::set<std::string> keys;
+    if (reads && reads->is_array()) {
+        for (const auto& key : reads->items()) {
+            if (key.is_string()) {
+                keys.insert(key.string());
+            }
+        }
+    }
+    // An older --build-host-compiler may lack lookup reporting. In that case
+    // retain eager verification rather than accepting an unchecked lookup.
+    auto requested = [&](const std::string& key) {
+        return !reads || !reads->is_array() || keys.contains(key) ||
+               graph.find("{" + key + "}") != std::string::npos;
+    };
+    for (auto it = pending.begin(); it != pending.end();) {
+        const auto& [name, snapshot] = *it;
+        if (!requested("toolchain:" + name) && !requested("toolchain-digest:" + name)) {
+            ++it;
+            continue;
+        }
+        std::string problem;
+        if (!build::verify_snapshot(snapshot.path, snapshot.sha256, problem, &digests)) {
+            diagnostics.error("E0565", snapshot.span, problem);
+            return false;
+        }
+        it = pending.erase(it);
+    }
+    return true;
+}
+
 bool mentions(const build::Action& action, std::string_view token) {
     auto in = [&](const std::vector<std::string>& words) {
         return std::any_of(words.begin(), words.end(),
@@ -162,11 +205,13 @@ std::filesystem::path api_path(const std::filesystem::path& compiler) {
                ? installed
                : std::filesystem::path(YUGO_BUILD_API);
 }
-std::optional<json::Value> evaluate_script(
-    const Project& project, const project::PackageNode* dependency, const std::string& alias,
-    const Command& command, const build::Context& target_context,
-    const std::map<std::string, Parameter>& parameters, Diagnostics& diagnostics, std::ostream& out,
-    std::ostream& err, const std::string& executable, build::DigestCache* digests) {
+std::optional<json::Value>
+evaluate_script(const Project& project, const project::PackageNode* dependency,
+                const std::string& alias, const Command& command,
+                const build::Context& target_context,
+                const std::map<std::string, Parameter>& parameters, Diagnostics& diagnostics,
+                std::ostream& out, std::ostream& err, const std::string& executable,
+                build::DigestCache& digests, PendingToolchains& pending) {
     auto root = dependency ? dependency->root : project.manifest.root;
     auto script = dependency ? dependency->build_script : project.manifest.build.script;
     // Scripts written for the first build API defined main themselves.
@@ -265,7 +310,7 @@ std::optional<json::Value> evaluate_script(
     build::ExecutionOptions execution;
     execution.explain = command.build_explain;
     execution.cancelled = [] { return interrupted != 0; };
-    execution.digests = digests;
+    execution.digests = &digests;
     auto compiled = build::execute(bootstrap, context, execution, diagnostics,
                                    command.build_plan || command.build_list ? err : out, err);
     if (!compiled.success) {
@@ -287,6 +332,9 @@ std::optional<json::Value> evaluate_script(
     }
     for (const auto& [key, value] : target_context.paths) {
         arguments.push_back(key + "=" + value);
+    }
+    if (!pending.empty()) {
+        arguments.emplace_back("plan-track-reads=1");
     }
     ProcessOptions process;
     process.directory = root;
@@ -313,6 +361,9 @@ std::optional<json::Value> evaluate_script(
         diagnostics.error("E0560", project.manifest.build.script_span,
                           "build script did not publish a valid graph: " +
                               (text ? parsed.error : error));
+        return {};
+    }
+    if (!verify_requested_toolchains(*parsed.value, *text, pending, digests, diagnostics)) {
         return {};
     }
     if (!dependency) {
@@ -486,6 +537,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
         } save_digests{digests};
         std::set<std::string> absent_toolchains;
+        PendingToolchains pending;
         for (const auto& [name, declared] : project.manifest.toolchains) {
             auto snapshot = declared;
             if (auto moved = local->toolchains.find(name); moved != local->toolchains.end()) {
@@ -501,14 +553,20 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                 continue;
             }
             std::string problem;
-            if (!build::verify_snapshot(path, snapshot.sha256, problem, &digests)) {
+            if (snapshot.optional) {
+                snapshot.path = path.string();
+                pending.emplace(name, snapshot);
+            } else if (!build::verify_snapshot(path, snapshot.sha256, problem, &digests)) {
                 diagnostics.error("E0565", snapshot.span, problem);
                 return fail(diagnostics, sources, command.options.json, err);
             }
             context.paths["toolchain:" + name] = path.string();
-            if (auto digest = digests.file_digest(path / "snapshot.json", problem)) {
-                context.paths["toolchain-digest:" + name] = *digest;
-            }
+            // A local path can omit the pin. In that case the planner can
+            // still ask for the manifest digest, without walking any files.
+            context.paths["toolchain-digest:" + name] =
+                snapshot.sha256.empty()
+                    ? digests.file_digest(path / "snapshot.json", problem).value_or("")
+                    : snapshot.sha256;
         }
 
         context.cc = command.options.cc;
@@ -572,7 +630,8 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         auto reserved = [](const std::string& name) {
             return name == "root" || name == "target" || name == "profile" || name == "runtime" ||
                    name.starts_with("source:") || name.starts_with("toolchain:") ||
-                   name.starts_with("toolchain-digest:") || name == "plan-output";
+                   name.starts_with("toolchain-digest:") || name == "plan-output" ||
+                   name == "plan-track-reads";
         };
         for (const auto& [name, parameter] : parameters) {
             if (reserved(name)) {
@@ -643,7 +702,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         }
         context.publish_directory = build::publish_directory_for(context, context.target);
         auto document = evaluate_script(project, nullptr, "", command, context, parameters,
-                                        diagnostics, out, err, compiler, &digests);
+                                        diagnostics, out, err, compiler, digests, pending);
         if (!document) {
             return fail(diagnostics, sources, command.options.json, err);
         }
@@ -675,7 +734,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
             const auto& dependency = project.graph.packages[edge->second];
             auto dep = evaluate_script(project, &dependency, alias, command, context, {},
-                                       diagnostics, out, err, compiler, &digests);
+                                       diagnostics, out, err, compiler, digests, pending);
             if (!dep) {
                 return fail(diagnostics, sources, command.options.json, err);
             }
@@ -731,6 +790,11 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                     }
                 }
             }
+        }
+        // Only verified toolchains participate in expansion and install identities.
+        for (const auto& [name, snapshot] : pending) {
+            context.paths.erase("toolchain:" + name);
+            context.paths.erase("toolchain-digest:" + name);
         }
         document->set("actions", actions);
         document->set("tests", suites);
