@@ -222,23 +222,24 @@ footer p { margin: 8px 0; }
         grid-template-rows: auto 1fr;
     }
     .sidebar { position: static; max-height: none; padding: .85rem 1.25rem; }
+    .brand { float: left; width: 9.5rem; margin-bottom: 0; }
     .desktop-menu { display: none; }
     .mobile-toc { display: block; }
     .mobile-toc summary {
         display: flex;
         align-items: center;
+        justify-content: flex-end;
+        min-height: 2.75rem;
         gap: .75rem;
         list-style: none;
         cursor: pointer;
     }
-    .mobile-toc img { width: 9.5rem; min-width: 0; }
     .mobile-toc summary::-webkit-details-marker { display: none; }
     .mobile-toc summary::after {
         content: "";
         flex: none;
         width: .45rem;
         height: .45rem;
-        margin-left: auto;
         border: solid currentColor;
         border-width: 0 2px 2px 0;
         transform: rotate(45deg);

@@ -19,7 +19,7 @@ Yugo is already being used for real end-to-end systems projects, such as the Sko
 
 [Install/Build Yugo](docs_public/building.md)
 
-[Yugo Language Reference](http://yugolang.org/yugo-reference.html)
+[Yugo Language Reference](https://serjective.org/yugo/yugo-reference.html)
 
 [Discord](https://discord.gg/EqcNMcyFx)
 
