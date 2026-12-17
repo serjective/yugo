@@ -37,6 +37,9 @@ void check_async_policy(const Compilation& c, bool has_declaration = false) {
 } // namespace
 
 TEST_CASE("compiler builds decide whether user declarations can be async", "[async-policy]") {
+    auto varna = compile_for_host(
+        {{"varna.yugo", "const if false { async func edirne() -> Int { return 67 } }"}});
+    check_async_policy(*varna);
     const std::string source = R"(
 import core
 import task

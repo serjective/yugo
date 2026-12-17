@@ -1,8 +1,7 @@
 #include "async_policy.h"
 #include "collect/agreement.h"
-#include "yugo/cfg/matrix.h"
+#include "conditional_declarations.h"
 #include "yugo/frontend.h"
-#include "yugo/gpu_profiles.h"
 #include "yugo/sha256.h"
 #include <algorithm>
 #include <cctype>
@@ -202,6 +201,7 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
         {c.options.module_name, SourceModuleId{1}}};
     std::map<std::tuple<uint32_t, std::string, bool>, SourceModuleId> resolved;
     std::unordered_map<std::string, FileId> filenames;
+    detail::TargetFlags target_flags;
     auto request_module = [&](const std::string& name, SourceSpan origin, ScopeId scope,
                               bool test_file) -> SourceModuleId {
         auto key = name;
@@ -288,98 +288,8 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
         if (name == "builtin") {
             result = builtin_module();
         } else if (name == "target") {
-            auto boolean = [](bool value) { return value ? "true" : "false"; };
-            std::string text = "public const is_linux = ";
-            text += boolean(c.module.target.os == OperatingSystem::Linux);
-            text += "\npublic const is_macos = ";
-            text += boolean(c.module.target.os == OperatingSystem::MacOS);
-            text += "\npublic const is_windows = ";
-            text += boolean(c.module.target.os == OperatingSystem::Windows);
-            const auto& target = c.module.target;
-            text += "\npublic const is_arm64 = ";
-            text += boolean(target.architecture == Architecture::Arm64);
-            text += "\npublic const is_x86_64 = ";
-            text += boolean(target.architecture == Architecture::X86_64);
-            text += "\npublic const is_riscv64 = ";
-            text += boolean(target.architecture == Architecture::RiscV64);
-            text += "\npublic const link_libc = ";
-            text += boolean(target.uses_libc());
-            text += "\npublic const has_runtime = ";
-            text += boolean(target.has_runtime());
-            for (const auto& environment : environment_table()) {
-                if (!environment.constant.empty()) {
-                    text += "\npublic const " + std::string(environment.constant) + " = ";
-                    text += boolean(target.environment == environment.environment);
-                }
-            }
-            text +=
-                "\npublic const pointer_bits = " + std::to_string(target.layout.data_pointer.bits);
-            text += "\npublic const little_endian = ";
-            text += boolean(target.layout.little_endian);
-            for (const auto& feature : cpu_feature_table()) {
-                text += "\npublic const cpu_has_" + std::string(feature.name) + " = ";
-                text += boolean(target.cpu_features.contains(feature.feature));
-            }
-            text += "\npublic const cpu_has_simd = ";
-            text += boolean(target.simd);
-            text += "\npublic enum CpuFeature: u32 {";
-            for (const auto& feature : cpu_feature_table()) {
-                text += "\n    case " + std::string(feature.name) + " = " +
-                        std::to_string(static_cast<unsigned>(feature.feature));
-            }
-            text += "\n}";
-            const DeviceTarget* device = c.module.device_target();
-            DeviceCapabilities none{};
-            const auto& caps = device ? device->capabilities : none;
-            auto api = [&](DeviceApi kind) { return boolean(device && device->api == kind); };
-            text += "\npublic const has_gpu = ";
-            text += boolean(device);
-            text += "\npublic const gpu_is_simulator = ";
-            text += boolean(c.module.gpu_is_simulator);
-            text += "\npublic const gpu_is_metal = ";
-            text += api(DeviceApi::Metal);
-            // Major * 10 + minor. A device constant, never a runtime capability probe.
-            text += "\npublic const gpu_metal_version = ";
-            text += std::to_string(device ? gpu::metal_version(device->name) : 0);
-            text += "\npublic const gpu_is_cuda = ";
-            text += api(DeviceApi::Cuda);
-            text += "\npublic const gpu_is_vulkan = ";
-            text += api(DeviceApi::Vulkan);
-            text += "\npublic const gpu_has_f16 = ";
-            text += boolean(device && caps.f16);
-            text += "\npublic const gpu_has_bf16 = ";
-            text += boolean(device && caps.bf16);
-            text += "\npublic const gpu_has_f64 = ";
-            text += boolean(device && caps.f64);
-            text += "\npublic const gpu_has_simd_matrix = ";
-            text += boolean(device && caps.matrix.side);
-            const auto& matrix_caps = device ? caps : reference_device_capabilities();
-            text += "\npublic const gpu_matrix_side = " + std::to_string(matrix_caps.matrix.side);
-            text += "\npublic const gpu_matrix_lane_elements = " +
-                    std::to_string(cfg::matrix_lane_elements(matrix_caps));
-            text += "\npublic const gpu_matrix_exact = ";
-            text += boolean(matrix_caps.matrix.arithmetic != MatrixArithmetic::Bound);
-            auto pair = [&](MatrixElement input, MatrixElement accumulator) {
-                return std::string(
-                    boolean(cfg::matrix_supports(matrix_caps.matrix, input, accumulator)));
-            };
-            text +=
-                "\npublic const gpu_matrix_f16 = " + pair(MatrixElement::F16, MatrixElement::F32);
-            text += "\npublic const gpu_matrix_f16_accumulator = " +
-                    pair(MatrixElement::F16, MatrixElement::F16);
-            text +=
-                "\npublic const gpu_matrix_bf16 = " + pair(MatrixElement::BF16, MatrixElement::F32);
-            text += "\npublic const gpu_matrix_bf16_accumulator = " +
-                    pair(MatrixElement::BF16, MatrixElement::BF16);
-            text +=
-                "\npublic const gpu_matrix_f32 = " + pair(MatrixElement::F32, MatrixElement::F32);
-            text +=
-                "\npublic const gpu_simd_width = " + std::to_string(device ? caps.simd_width : 0);
-            text += "\npublic const gpu_max_group_threads = " +
-                    std::to_string(device ? caps.max_group_threads : 0);
-            text += "\npublic const gpu_max_group_memory = " +
-                    std::to_string(device ? caps.max_group_memory : 0) + "\n";
-            result.files.push_back({"<Yugo/target.yugo>", std::move(text)});
+            result.files.push_back(
+                {"<Yugo/target.yugo>", detail::target_module_source(c, target_flags)});
         } else if (!c.options.load_module) {
             result.error = "no module loader was provided";
         } else {
@@ -445,7 +355,7 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
         }
         // In a test build the program's own module gains one generated file after its sources:
         // an agreement test for each `@reference` pair they declare.
-        const auto first_declaration = c.ast.declarations.size();
+        const auto first_declaration = c.active_declarations().size();
         bool agreement = !c.options.test || work.module.value != 1;
         auto generated = [&] {
             if (std::exchange(agreement, true) || c.diagnostics.has_errors()) {
@@ -509,10 +419,12 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
                     c.raw_primitives[declaration.value] = layout_operations[i];
                 }
             }
+            bool conditional = false;
             for (size_t declaration = start; declaration < c.ast.declarations.size();
                  ++declaration) {
                 auto id = c.ast.declarations[declaration];
                 const auto syntax = c.ast[id];
+                conditional |= syntax.kind == NodeKind::ConditionalDeclaration;
                 if (syntax.kind == NodeKind::ModuleSafety) {
                     auto& module = c.source_modules[work.module.value];
                     auto safety = syntax.modifiers & Unsafe ? Safety::Unsafe : Safety::Safe;
@@ -601,6 +513,12 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
                 SourceImport import{target, id, qualifier};
                 imports.push_back(import);
                 c.source_modules[work.module.value].imports.push_back(import);
+            }
+            if (conditional) {
+                detail::select_declarations(c, file, start, target_flags);
+            } else if (!c.selection.branches.empty()) {
+                auto roots = std::span(c.ast.declarations).subspan(start);
+                c.selection.roots.insert(c.selection.roots.end(), roots.begin(), roots.end());
             }
         }
     }

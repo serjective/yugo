@@ -17,7 +17,7 @@ bool Collector::builtin_attribute(std::string_view name) {
            name == "columns" || name == "requires_async";
 }
 void Collector::declare_attributes() {
-    for (auto id : c_.ast.declarations) {
+    for (auto id : c_.active_declarations()) {
         auto syntax = node(id);
         if (syntax.kind != NodeKind::AttributeDeclaration) {
             continue;

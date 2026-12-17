@@ -447,6 +447,28 @@ void check_monotonic(const std::string& source, size_t max_errors = 100) {
 }
 }
 
+TEST_CASE("Partially typed declaration blocks preserve recovery diagnostics",
+          "[recovery][conditional]") {
+    const std::string izmir = R"(import target as nis
+const if nis.is_windows {
+    public typealias Varna = i32
+} else const if !nis.is_linux {
+    const if true { public typealias Varna = u32 }
+} else { public typealias Varna = Int }
+func bursa(_ edirne: Varna) -> Varna { return edirne }
+)";
+    for (size_t end = 1; end <= izmir.size(); ++end) {
+        check_monotonic(izmir.substr(0, end), 10);
+    }
+    auto konya = compile_with("const if true {} else if false {}", Recovery::Continue);
+    REQUIRE(codes_of(*konya) == Strings{"E0366"});
+    const auto& fixes = konya->diagnostics.all().front().fixes;
+    REQUIRE(fixes.size() == 1);
+    CHECK(fixes.front().machine_applicable);
+    CHECK(fixes.front().span.begin == fixes.front().span.end);
+    CHECK(fixes.front().replacement == "const ");
+}
+
 TEST_CASE("analysis continues past errors without cascades", "[recovery][collect]") {
     struct Case {
         std::string source;

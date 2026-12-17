@@ -264,7 +264,7 @@ void inventory_resources(Compilation& c) {
     size_t remaining = c.options.resource_limits.total_bytes;
     for (uint32_t i = 1; i < c.ast.size(); ++i) {
         const auto& node = c.ast[NodeId{i}];
-        if (node.kind != NodeKind::Directive) {
+        if (node.kind != NodeKind::Directive || c.selection.is_inactive(node.span)) {
             continue;
         }
         auto name = c.atoms.get(node.name);

@@ -1421,6 +1421,72 @@ class Parser {
         ast_.has_models = ast_.has_verification = true;
         return ast_.add(result);
     }
+    void declaration_list(std::vector<NodeId>& declarations, bool in_branch) {
+        separators();
+        while (!at(TokenKind::End) && !(in_branch && at(TokenKind::RBrace)) &&
+               !diagnostics_.full()) {
+            auto before = position_;
+            try {
+                auto id = declaration();
+                auto kind = ast_[id].kind;
+                if (in_branch && (kind == NodeKind::Import || kind == NodeKind::ModuleSafety)) {
+                    report(
+                        joined(tokens_[before].span, ast_[id].span),
+                        kind == NodeKind::Import
+                            ? "move this import outside 'const if' or into a target-specific file"
+                            : "place the module safety directive at the start of the file",
+                        "E0366");
+                }
+                declarations.push_back(id);
+            } catch (ParseFailure&) {
+                skip(Skip::Statement);
+            }
+            if (before == position_ && !at(TokenKind::End)) {
+                take();
+            }
+            separators();
+        }
+    }
+    NodeId declaration_block() {
+        auto errors = errors_;
+        auto open = expect(TokenKind::LBrace);
+        std::vector<NodeId> declarations;
+        declaration_list(declarations, true);
+        Node block{NodeKind::DeclarationBlock,
+                   joined(open.span, expect_close(TokenKind::RBrace, open.span))};
+        block.children = ast_.list(declarations);
+        mark(block, errors);
+        return ast_.add(block);
+    }
+    NodeId conditional_declaration() {
+        Depth depth(*this);
+        auto errors = errors_;
+        auto start = current();
+        if (!accept(TokenKind::Const)) {
+            auto insertion = start.span;
+            insertion.end = insertion.begin;
+            report(start.span, "write 'else const if' for conditional declarations", "E0366", {},
+                   {{insertion, "const ", true}});
+        }
+        expect(TokenKind::If);
+        Node node{NodeKind::ConditionalDeclaration, start.span};
+        node.set_condition(conditions());
+        newlines();
+        node.set_body(declaration_block());
+        auto saved = position_;
+        newlines();
+        if (accept(TokenKind::Else)) {
+            newlines();
+            node.set_else_body(at(TokenKind::Const) || at(TokenKind::If) ? conditional_declaration()
+                                                                         : declaration_block());
+        } else {
+            position_ = saved;
+        }
+        auto end = node.else_body() ? node.else_body() : node.body();
+        node.span = joined(start.span, ast_[end].span);
+        mark(node, errors);
+        return ast_.add(node);
+    }
     NodeId declaration(bool member = false, bool protocol_member = false) {
         auto start = position_;
         return layout_region(declaration_impl(member, protocol_member), start, true);
@@ -1429,7 +1495,18 @@ class Parser {
         auto attrs = attributes();
         auto written = modifiers();
         NodeId result;
-        if (!member && word("spec")) {
+        if (at(TokenKind::Const) && current(1).kind == TokenKind::If) {
+            if (member) {
+                report(current().span, "conditional declarations belong at file scope", "E0366");
+            }
+            if (attrs.count || written) {
+                report(current().span,
+                       "put attributes and modifiers on declarations inside "
+                       "'const if'",
+                       "E0366");
+            }
+            return conditional_declaration();
+        } else if (!member && word("spec")) {
             result = model_declaration(written);
         } else if (!member && word("asm") && current(1).kind == TokenKind::Func) {
             result = asm_fragment(written);
@@ -2534,7 +2611,10 @@ class Parser {
                     members.push_back(ast_.add(clause));
                     end_statement();
                 } else {
-                    members.push_back(declaration(true, protocol));
+                    auto member = declaration(true, protocol);
+                    if (ast_[member].kind != NodeKind::ConditionalDeclaration) {
+                        members.push_back(member);
+                    }
                 }
             } catch (ParseFailure&) {
                 skip(Skip::Statement);
@@ -4285,20 +4365,7 @@ class Parser {
         : tokens_(tokens), sources_(sources), atoms_(atoms), ast_(ast), diagnostics_(diagnostics),
           layout_(layout) {}
     void run() {
-        separators();
-        while (!at(TokenKind::End) && !diagnostics_.full()) {
-            size_t before = position_;
-            try {
-                ast_.declarations.push_back(declaration());
-            } catch (ParseFailure&) {
-                skip(Skip::Statement);
-            }
-            if (before == position_ && !at(TokenKind::End)) {
-                take();
-            }
-            depth_ = 0;
-            separators();
-        }
+        declaration_list(ast_.declarations, false);
     }
 };
 }

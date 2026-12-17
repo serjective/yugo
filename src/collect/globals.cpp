@@ -7,7 +7,7 @@
 namespace yugo::detail {
 void Collector::declare_globals() {
     std::vector<NodeId> declarations;
-    for (auto id : c_.ast.declarations) {
+    for (auto id : c_.active_declarations()) {
         if (node(id).kind == NodeKind::Global) {
             declarations.push_back(id);
         }

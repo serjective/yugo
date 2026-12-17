@@ -1106,7 +1106,7 @@ struct Collector::AsmExpansion {
 };
 
 void Collector::declare_asm_fragments() {
-    for (auto id : c_.ast.declarations) {
+    for (auto id : c_.active_declarations()) {
         const auto syntax = node(id);
         if (syntax.kind != NodeKind::AsmFragment) {
             continue;

@@ -26,7 +26,8 @@ std::string collapse(std::string_view text) {
 }
 uint32_t modifier_start(std::string_view text, uint32_t keyword) {
     auto line = keyword;
-    while (line > 0 && text[line - 1] != '\n' && text[line - 1] != '\r') {
+    while (line > 0 && text[line - 1] != '\n' && text[line - 1] != '\r' && text[line - 1] != '{' &&
+           text[line - 1] != '}' && text[line - 1] != ';') {
         --line;
     }
     auto prefix = text.substr(line, keyword - line);
@@ -187,6 +188,8 @@ std::string Snapshot::declaration_text(NodeId id) const {
         }
         return range(begin, end);
     }
+    case NodeKind::AssociatedBinding:
+        return range(modifier_start(text, node.span.begin), whole.end);
     case NodeKind::Constant: {
         auto end = node.initializer() ? extent(node.initializer()).end : whole.end;
         return range(modifier_start(text, node.span.begin), end);

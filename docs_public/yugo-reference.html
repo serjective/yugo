@@ -130,6 +130,7 @@
 <li><a href="#modules">Modules and visibility</a>
 <ul>
 <li><a href="#module-search">Search and nested modules</a></li>
+<li><a href="#conditional-declarations">Conditional declarations</a></li>
 <li><a href="#globals">Global initialization</a></li>
 </ul></li>
 <li><a href="#effects">Capability effects</a></li>
@@ -281,6 +282,7 @@
 <li><a href="#modules">Modules and visibility</a>
 <ul>
 <li><a href="#module-search">Search and nested modules</a></li>
+<li><a href="#conditional-declarations">Conditional declarations</a></li>
 <li><a href="#globals">Global initialization</a></li>
 </ul></li>
 <li><a href="#effects">Capability effects</a></li>
@@ -1827,6 +1829,20 @@ mostar.pointee += <span class="num">7</span>
 <li>Dotted names like <code>import host.audio</code> map to folders (<code>host/audio/</code>). Parent and child modules are independent and must import each other explicitly.</li>
 <li>In projects, <code>yugo.toml</code> manages package and dependency roots. Use <code>yugoc --emit-interface</code> to inspect a module's public signatures.</li>
 </ul>
+</section>
+<section id="conditional-declarations" class="level3">
+<h3>Conditional declarations<a class="anchor" href="#conditional-declarations" aria-label="Link to Conditional declarations">#</a></h3>
+<p>At file scope, <code>const if</code> selects declarations for the compilation target. For a binding shared by Windows x64 and macOS Arm64, the same field can refer to <code>VkFormat</code> on both targets.</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">import</span> target
+
+<span class="kw">const if</span> target.is_windows {
+    <span class="kw">public typealias</span> VkFormat = i32
+} <span class="kw">else const if</span> target.is_macos {
+    <span class="kw">public typealias</span> VkFormat = u32
+}</code></pre>
+<p>The first matching branch contributes its declarations to the module. Branches can nest and end with an optional <code>else</code>. If no branch matches, no declaration is added. Put attributes and visibility modifiers on each declaration. Select whole types or functions, including externs. Keep imports and module safety directives outside these blocks.</p>
+<p>Use Boolean flags from the file’s <code>import target</code> (including an import alias), <code>true</code>, <code>false</code>, parentheses, <code>!</code>, <code>&amp;&amp;</code> and <code>||</code>. User constants, function calls and numeric comparisons are unavailable here. Function bodies retain their usual <a href="#static-regions">compile-time expressions</a>.</p>
+<p>All branches must parse. Only selected declarations undergo name resolution and type checking. Restrictions on async syntax and restricted packages still apply throughout. <code>yugoc --emit-interface</code> includes visible top-level aliases for the chosen target, with kind <code>typealias</code> in JSON.</p>
 </section>
 <section id="globals" class="level3">
 <h3>Global initialization<a class="anchor" href="#globals" aria-label="Link to Global initialization">#</a></h3>

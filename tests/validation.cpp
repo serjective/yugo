@@ -181,8 +181,8 @@ TEST_CASE("validated synchronous modules can first reach async IO bodies",
 }
 TEST_CASE("a module compiled as the root is never trusted", "[validation]") {
     auto ledger = std::make_shared<Ledger>();
-    auto options = options_with(ledger);
-    options.load_resource = filesystem_resources({}, {repository / "stdlib"});
+    auto defaults = options_with(ledger);
+    defaults.load_resource = filesystem_resources({}, {repository / "stdlib"});
     for (const auto& entry : std::filesystem::directory_iterator(repository / "stdlib")) {
         if (!entry.is_directory()) {
             continue;
@@ -191,6 +191,15 @@ TEST_CASE("a module compiled as the root is never trusted", "[validation]") {
         INFO(name);
         auto module = discover_module(name, {}, "");
         REQUIRE(module.error.empty());
+        // Platform modules have no portable source file. Exercise each as a real root.
+        auto options = defaults;
+        if (name == "linux") {
+            options.target.triple = "arm64-linux";
+        } else if (name == "win32") {
+            options.target.triple = "x86_64-windows";
+        } else if (name == "darwin") {
+            options.target.triple = "arm64-macos";
+        }
         options.module_name = name;
         check_equivalence(module.files, options);
         auto unit = compile(module.files, options);

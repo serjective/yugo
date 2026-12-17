@@ -58,7 +58,10 @@ struct Collected {
 void collect(const Compilation& c, NodeId id, uint32_t owner_access, unsigned minimum,
              std::vector<Entry>& out, Collected& total) {
     const auto& node = c.ast[id];
-    auto kind = kind_name(node.kind);
+    // Associated bindings on a type are not module aliases.
+    auto kind = node.kind == NodeKind::AssociatedBinding && !owner_access
+                    ? std::string_view("typealias")
+                    : kind_name(node.kind);
     if (kind.empty() || total.truncated) {
         return;
     }

@@ -220,6 +220,22 @@ json::Value diagnostics_json(const Analysis& analysis, const Document& document,
         }
         list.push(std::move(result));
     }
+    // Inactive arms are editor hints only. Always give actual diagnostics priority.
+    if (settings.unnecessary_tag) {
+        const auto& regions = c.selection.inactive;
+        auto it = std::lower_bound(regions.begin(), regions.end(), SourceSpan{file, 0, 0});
+        for (; it != regions.end() && it->file == file && list.size() < settings.max_errors; ++it) {
+            auto hint = json::Value::object();
+            hint.set("range", range_json(c.sources, *it, encoding));
+            hint.set("severity", 4); // Hint
+            auto tags = json::Value::array();
+            tags.push(1); // DiagnosticTag.Unnecessary
+            hint.set("tags", std::move(tags));
+            converter.describe(hint, "L0105");
+            hint.set("message", "Inactive declaration branch for " + c.module.target.triple);
+            list.push(std::move(hint));
+        }
+    }
     params.set("diagnostics", std::move(list));
     return params;
 }

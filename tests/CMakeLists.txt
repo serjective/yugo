@@ -277,7 +277,7 @@ add_dependencies(yugo_build_cli_tests yugoc)
 add_test(NAME yugo_build_cli_tests COMMAND yugo_build_cli_tests)
 set_tests_properties(yugo_build_cli_tests PROPERTIES TIMEOUT 600)
 
-add_executable(yugo_platform_tests platform.cpp)
+add_executable(yugo_platform_tests platform.cpp conditional_declarations.cpp)
 target_link_libraries(yugo_platform_tests PRIVATE yugo_driver yugo_lsp Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_platform_tests PRIVATE CATCH_CONFIG_NO_COUNTER
     YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"

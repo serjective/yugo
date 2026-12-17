@@ -285,6 +285,13 @@ void Server::State::dispatch(const json::Value& message) {
             if (const auto* options = params.find("initializationOptions")) {
                 apply_settings(settings, yugo_section(*options), root, problems);
             }
+            const auto& document = field(field(params, "capabilities"), "textDocument");
+            const auto& tags = field(field(document, "publishDiagnostics"), "tagSupport");
+            if (const auto* values = tags.find("valueSet"); values && values->is_array()) {
+                for (const auto& value : values->items()) {
+                    settings.unnecessary_tag |= value.integer() == 1;
+                }
+            }
         }
         lifecycle = Lifecycle::Running;
         auto info = json::Value::object();

@@ -88,6 +88,7 @@ add_library(yugo_device src/device/device.cpp src/device/structure.cpp src/devic
     src/backend/msl/msl.cpp)
 target_link_libraries(yugo_device PUBLIC yugo_mir PRIVATE yugo_options)
 add_library(yugo_frontend src/lexer/lexer.cpp src/lexer/string_map.cpp src/parser/parser.cpp
+    src/conditional_declarations.cpp
     src/collect/collect.cpp src/collect/types.cpp src/collect/declarations.cpp src/collect/headers.cpp src/collect/globals.cpp src/collect/c_ffi.cpp
     src/collect/expressions.cpp src/collect/statements.cpp src/collect/lower.cpp src/collect/primitives.cpp
     src/collect/inference.cpp src/collect/callback_results.cpp src/collect/associated.cpp src/collect/constraints.cpp src/collect/value_constraints.cpp src/collect/dynamic.cpp src/collect/collections.cpp

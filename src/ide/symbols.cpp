@@ -287,7 +287,7 @@ std::optional<Symbol> Snapshot::lookup(std::string_view spelling, NodeId where) 
                 }
             }
         }
-        for (auto declaration : c.ast.declarations) {
+        for (auto declaration : c.active_declarations()) {
             const auto& node = c.ast[declaration];
             // Specification and proof functions are checked apart from sem.names.
             if ((node.kind == NodeKind::AttributeDeclaration || node.kind == NodeKind::Function) &&
@@ -433,6 +433,7 @@ std::optional<Symbol> Snapshot::symbol_of(NodeId id) const {
     case NodeKind::EnumCase:
     case NodeKind::GenericParameter:
     case NodeKind::AssociatedType:
+    case NodeKind::AssociatedBinding:
     case NodeKind::Global:
     case NodeKind::Import:
     case NodeKind::AttributeDeclaration:
@@ -1180,6 +1181,7 @@ const std::vector<Occurrence>& Snapshot::occurrences_in(FileId file) const {
     entry.resolved = true;
     const auto& ast = compilation_->ast;
     std::vector<NodeId> stack(entry.roots.rbegin(), entry.roots.rend());
+    stack.insert(stack.end(), entry.conditions.rbegin(), entry.conditions.rend());
     while (!stack.empty()) {
         auto id = stack.back();
         stack.pop_back();

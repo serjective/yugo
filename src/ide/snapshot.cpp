@@ -11,11 +11,15 @@ Snapshot::Snapshot(std::unique_ptr<Compilation> compilation)
     index_->extents.resize(c.ast.size());
     index_->visited.resize(c.ast.size());
     index_->files.resize(c.sources.size() + 1);
-    for (auto declaration : c.ast.declarations) {
+    for (auto declaration : c.active_declarations()) {
         auto file = c.ast[declaration].span.file;
         if (file && file.value < index_->files.size()) {
             index_->files[file.value].roots.push_back(declaration);
         }
+    }
+    for (auto branch : c.selection.branches) {
+        const auto& node = c.ast[branch.conditional];
+        index_->files[node.span.file.value].conditions.push_back(node.condition());
     }
 }
 Snapshot::~Snapshot() = default;
@@ -52,11 +56,15 @@ void Snapshot::index_file(FileId file) const {
         }
         return span;
     };
-    for (auto root = entry.roots.rbegin(); root != entry.roots.rend(); ++root) {
-        stack.push_back({*root});
-        index_->extents[root->value] = own_extent(*root);
-        index_->visited[root->value] = true;
-    }
+    auto enqueue = [&](const std::vector<NodeId>& roots) {
+        for (auto root = roots.rbegin(); root != roots.rend(); ++root) {
+            stack.push_back({*root});
+            index_->extents[root->value] = own_extent(*root);
+            index_->visited[root->value] = true;
+        }
+    };
+    enqueue(entry.conditions);
+    enqueue(entry.roots);
     while (!stack.empty()) {
         auto& frame = stack.back();
         auto id = frame.node;
@@ -150,6 +158,10 @@ std::vector<NodeId> Snapshot::path_at(FileId file, uint32_t offset) const {
     };
     const auto& roots = index_->files[file.value].roots;
     auto current = choose(roots.begin(), roots.end());
+    if (!current) {
+        const auto& conditions = index_->files[file.value].conditions;
+        current = choose(conditions.begin(), conditions.end());
+    }
     const auto& ast = compilation_->ast;
     for (unsigned depth = 0; current && depth < 4096; ++depth) {
         path.push_back(current);

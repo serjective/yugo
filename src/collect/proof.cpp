@@ -3188,7 +3188,7 @@ class Collector {
         if (c_.ast.has_models) {
             collect_model_headers();
         }
-        for (auto declaration : c_.ast.declarations) {
+        for (auto declaration : c_.active_declarations()) {
             if (node(declaration).kind == NodeKind::Function &&
                 (node(declaration).modifiers & (Specification | Proof))) {
                 try {
@@ -3287,16 +3287,18 @@ class Collector {
         }
         for (uint32_t i = 1; i < c_.ast.size() && !c_.diagnostics.full(); ++i) {
             const auto& syntax = node(NodeId{i});
+            if (syntax.kind != NodeKind::ProofBlock && !(syntax.modifiers & Ghost) &&
+                !((syntax.kind == NodeKind::While || syntax.kind == NodeKind::For) &&
+                  syntax.contracts.count)) {
+                continue;
+            }
             bool deferred = std::any_of(
                 deferred_regions_.begin(), deferred_regions_.end(), [&](SourceSpan region) {
                     return region.file == syntax.span.file && region.begin <= syntax.span.begin &&
                            region.end >= syntax.span.end;
                 });
-            if (!deferred &&
-                (syntax.kind == NodeKind::ProofBlock || (syntax.modifiers & Ghost) ||
-                 ((syntax.kind == NodeKind::While || syntax.kind == NodeKind::For) &&
-                  syntax.contracts.count)) &&
-                !checked_ghost_.contains(i)) {
+            if (!deferred && !checked_ghost_.contains(i) &&
+                !c_.selection.is_inactive(syntax.span)) {
                 try {
                     fail(NodeId{i}, "proof annotations require a checked verification body; "
                                     "closure bodies are not supported");

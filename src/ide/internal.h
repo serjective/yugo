@@ -7,6 +7,8 @@ namespace yugo::ide {
 struct Snapshot::Index {
     struct File {
         std::vector<NodeId> roots;
+        // Reachable guards are expressions for navigation, never declarations for completion.
+        std::vector<NodeId> conditions;
         bool indexed = false, lexed = false, resolved = false;
         std::vector<SourceSpan> comments;
         std::vector<Token> tokens;

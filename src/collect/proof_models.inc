@@ -184,7 +184,7 @@ bool model_value_type(TypeId id, unsigned depth = 0) {
 }
 void collect_model_headers() {
     c_.models = std::make_shared<ModelProgram>();
-    for (auto declaration : c_.ast.declarations) {
+    for (auto declaration : c_.active_declarations()) {
         model_scope_.clear();
         if (node(declaration).kind == NodeKind::SpecRefinement) {
             for (auto binding : c_.ast.children(declaration)) {
@@ -1008,7 +1008,7 @@ void model_executable_scope(FunctionId id) {
     }
 }
 void collect_model_bindings() {
-    for (auto declaration : c_.ast.declarations) {
+    for (auto declaration : c_.active_declarations()) {
         if (node(declaration).kind != NodeKind::SpecRefinement || !c_.ok()) {
             continue;
         }

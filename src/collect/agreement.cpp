@@ -84,8 +84,8 @@ struct Generator {
     // Aliases are followed by name through the module's own declarations: the test is
     // generated before types exist.
     std::string_view alias(std::string_view name) const {
-        for (size_t at = first_declaration; at < c.ast.declarations.size(); ++at) {
-            const auto& node = c.ast[c.ast.declarations[at]];
+        for (auto id : c.active_declarations().subspan(first_declaration)) {
+            const auto& node = c.ast[id];
             if (node.kind == NodeKind::AssociatedBinding && !node.generics.count &&
                 node.annotation() && c.atoms.get(node.name) == name) {
                 return c.sources.text(c.ast[node.annotation()].span);
@@ -658,8 +658,7 @@ struct Generator {
 std::string agreement_tests(const Compilation& c, size_t first_declaration) {
     std::string source;
     Generator generator{c, first_declaration};
-    for (size_t at = first_declaration; at < c.ast.declarations.size(); ++at) {
-        auto id = c.ast.declarations[at];
+    for (auto id : c.active_declarations().subspan(first_declaration)) {
         const auto& function = c.ast[id];
         if (function.kind != NodeKind::Function) {
             continue;

@@ -2,7 +2,8 @@
 
 namespace yugo::detail {
 void Collector::flatten_declarations() {
-    declarations_.assign(c_.ast.declarations.begin(), c_.ast.declarations.end());
+    auto roots = c_.active_declarations();
+    declarations_.assign(roots.begin(), roots.end());
     for (size_t i = 0; i < declarations_.size(); ++i) {
         const auto owner = declarations_[i];
         const auto outer = node(owner);

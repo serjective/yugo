@@ -205,12 +205,29 @@ struct DeviceVariant {
     mir::Module module;
     std::shared_ptr<device::Program> device;
 };
+struct DeclarationSelection {
+    struct Branch {
+        NodeId conditional;
+        NodeId selected;
+    };
+    // Only allocated for files with conditional declarations and their compilation.
+    // The syntax tree retains both arms. Roots are flattened in source order.
+    std::vector<Branch> branches;
+    std::vector<NodeId> roots;
+    // Disjoint outermost inactive regions, ordered by file and byte offset.
+    std::vector<SourceSpan> inactive;
+    bool is_inactive(SourceSpan span) const;
+};
 struct Compilation {
     explicit Compilation(size_t max_errors = 20) : diagnostics(max_errors) {}
     Sources sources;
     Atoms atoms;
     Diagnostics diagnostics;
     Ast ast;
+    DeclarationSelection selection;
+    std::span<const NodeId> active_declarations() const {
+        return selection.branches.empty() ? ast.declarations : selection.roots;
+    }
     sem::Module semantics;
     meta::State metaprogramming;
     ResourceState resources;

@@ -341,7 +341,7 @@ sem::TypeId Collector::named_type(std::string_view spelling, NodeId where) {
 sem::FunctionId Collector::named_function(std::string_view spelling, NodeId where) {
     auto key = lookup_key(spelling, where);
     if (!headers_complete_ && !sem_.names.contains(key)) {
-        for (auto declaration : c_.ast.declarations) {
+        for (auto declaration : c_.active_declarations()) {
             if (node(declaration).kind == NodeKind::Function &&
                 (node(declaration).modifiers & CompileTime) && qualified_name(declaration) == key) {
                 signature(declaration);

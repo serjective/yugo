@@ -76,6 +76,7 @@ struct Settings {
     CheckDepth depth = CheckDepth::Full;
     std::string docs_base;
     bool code_lens = true;
+    bool unnecessary_tag = false;
     std::vector<std::string> enabled_warnings;
 };
 WarningOptions warning_options(const Settings& settings,

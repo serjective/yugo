@@ -158,7 +158,12 @@ enum class NodeKind : uint8_t {
     // AsmBody.
     AsmFragment,
     // gpu.native(.msl, template, participation: .lane, ...), children are AsmOperand.
-    GpuNative
+    GpuNative,
+    // A file-scope const if. condition() is an expression, body() is a DeclarationBlock
+    // and else_body() is absent, another conditional or a DeclarationBlock.
+    ConditionalDeclaration,
+    // children are declarations in source order. This block introduces no scope.
+    DeclarationBlock
 };
 enum NodeModifier : uint32_t {
     Public = 1u << 0,
