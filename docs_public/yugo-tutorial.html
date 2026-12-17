@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A gentle hands-on tutorial for experienced programmers getting started with Yugo: syntax, types, error handling, ownership, borrowing, regions, generics, protocols, and verification.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#c2d7e3">
+<title>Getting Started with Yugo · Tutorial</title>
+<link rel="stylesheet" href="yugo.css">
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to tutorial</a>
+<aside class="sidebar">
+<div class="desktop-menu">
+<a class="brand" href="#top">
+    <img src="assets/yugolang2.png" alt="Yugolang" width="806" height="233">
+</a>
+<nav class="home-links" aria-label="Reference pages"><ul>
+<li><a href="#top" aria-current="page">Getting Started</a></li>
+<li><a href="yugo-reference.html">Language Reference</a></li>
+<li><a href="yugo-stdlib-reference.html">Standard Library</a></li>
+<li><a href="yugo-build-system.html">Build System</a></li>
+</ul></nav>
+<nav aria-label="Table of contents">
+<h2 class="toc-heading">Table of contents</h2>
+<ul>
+<li><a href="#welcome">Welcome to Yugo</a>
+<ul>
+<li><a href="#first-program">Running your first program</a></li>
+</ul></li>
+<li><a href="#basics">Bindings, types, and functions</a>
+<ul>
+<li><a href="#bindings-and-types">Variables and explicit conversions</a></li>
+<li><a href="#functions-and-labels">Functions and argument labels</a></li>
+</ul></li>
+<li><a href="#data">Structs, enums, and pattern matching</a>
+<ul>
+<li><a href="#structs">Structs and methods</a></li>
+<li><a href="#enums-and-switch">Enums and exhaustive switch</a></li>
+<li><a href="#optionals">Optional values</a></li>
+</ul></li>
+<li><a href="#errors">Error handling with Result</a></li>
+<li><a href="#ownership">Ownership and cleanup</a></li>
+<li><a href="#borrowing">Borrowing and spans</a>
+<ul>
+<li><a href="#spans">Working with contiguous memory: arrays and spans</a></li>
+</ul></li>
+<li><a href="#memory">Heap owners, collections, and threads</a>
+<ul>
+<li><a href="#threads">Crossing threads safely</a></li>
+</ul></li>
+<li><a href="#regions">Arena allocation with regions</a></li>
+<li><a href="#abstraction">Generics, protocols, and closures</a>
+<ul>
+<li><a href="#generics-and-protocols">Generics and protocols</a></li>
+<li><a href="#closures">Closures</a></li>
+</ul></li>
+<li><a href="#zero-overhead">Extents and compile-time programming</a>
+<ul>
+<li><a href="#extents">Bounds-check-free loops with extents</a></li>
+<li><a href="#compile-time">Compile-time functions and reflection</a></li>
+</ul></li>
+<li><a href="#reliability">Tests, effects, and formal verification</a>
+<ul>
+<li><a href="#tests">Built-in tests</a></li>
+<li><a href="#effects">Scoped dependency injection with effects</a></li>
+<li><a href="#verification">Opt-in formal verification</a></li>
+</ul></li>
+<li><a href="#next-steps">Starting a project and next steps</a></li>
+</ul>
+</nav>
+</div>
+<details class="mobile-toc">
+<summary aria-label="Yugo documentation menu">
+    <img src="assets/yugolang2.png" alt="Yugolang" width="806" height="233">
+</summary>
+<nav class="home-links" aria-label="Reference pages"><ul>
+<li><a href="#top" aria-current="page">Getting Started</a></li>
+<li><a href="yugo-reference.html">Language Reference</a></li>
+<li><a href="yugo-stdlib-reference.html">Standard Library</a></li>
+<li><a href="yugo-build-system.html">Build System</a></li>
+</ul></nav>
+<nav aria-label="Mobile table of contents">
+<h2 class="toc-heading">Table of contents</h2>
+<ul>
+<li><a href="#welcome">Welcome to Yugo</a>
+<ul>
+<li><a href="#first-program">Running your first program</a></li>
+</ul></li>
+<li><a href="#basics">Bindings, types, and functions</a>
+<ul>
+<li><a href="#bindings-and-types">Variables and explicit conversions</a></li>
+<li><a href="#functions-and-labels">Functions and argument labels</a></li>
+</ul></li>
+<li><a href="#data">Structs, enums, and pattern matching</a>
+<ul>
+<li><a href="#structs">Structs and methods</a></li>
+<li><a href="#enums-and-switch">Enums and exhaustive switch</a></li>
+<li><a href="#optionals">Optional values</a></li>
+</ul></li>
+<li><a href="#errors">Error handling with Result</a></li>
+<li><a href="#ownership">Ownership and cleanup</a></li>
+<li><a href="#borrowing">Borrowing and spans</a>
+<ul>
+<li><a href="#spans">Working with contiguous memory: arrays and spans</a></li>
+</ul></li>
+<li><a href="#memory">Heap owners, collections, and threads</a>
+<ul>
+<li><a href="#threads">Crossing threads safely</a></li>
+</ul></li>
+<li><a href="#regions">Arena allocation with regions</a></li>
+<li><a href="#abstraction">Generics, protocols, and closures</a>
+<ul>
+<li><a href="#generics-and-protocols">Generics and protocols</a></li>
+<li><a href="#closures">Closures</a></li>
+</ul></li>
+<li><a href="#zero-overhead">Extents and compile-time programming</a>
+<ul>
+<li><a href="#extents">Bounds-check-free loops with extents</a></li>
+<li><a href="#compile-time">Compile-time functions and reflection</a></li>
+</ul></li>
+<li><a href="#reliability">Tests, effects, and formal verification</a>
+<ul>
+<li><a href="#tests">Built-in tests</a></li>
+<li><a href="#effects">Scoped dependency injection with effects</a></li>
+<li><a href="#verification">Opt-in formal verification</a></li>
+</ul></li>
+<li><a href="#next-steps">Starting a project and next steps</a></li>
+</ul>
+</nav>
+</details>
+</aside>
+<main id="main">
+<header>
+<h1>Getting Started with Yugo</h1>
+<p class="documentation-notice">This tutorial assumes previous programming experience and walks through Yugo's core ideas with small, runnable programs. This documentation was AI-generated and human-reviewed.</p>
+<nav aria-label="Documentation pages"><p><a href="#top" aria-current="page">Getting Started</a> · <a href="yugo-reference.html">Language Reference</a> · <a href="yugo-stdlib-reference.html">Standard Library</a> · <a href="yugo-build-system.html">Build System</a></p></nav>
+</header>
+<article aria-label="Yugo tutorial">
+<section id="welcome" class="level2">
+<h2>Welcome to Yugo<a class="anchor" href="#welcome" aria-label="Link to Welcome to Yugo">#</a></h2>
+<p>If you have written code in Swift, Rust, C++, Go, or Zig, Yugo will feel familiar within a few minutes. Its syntax borrows Swift&#x27;s readability, its memory model borrows Rust&#x27;s focus on clear ownership while providing heap-free reigional memory management, and its approach to control over layout and allocation feels close to Zig or C++.</p>
+<p>The central design goal is keeping performance and memory behavior obvious without burying everyday code in ceremony:</p>
+<ul>
+<li><strong>Values live inline by default.</strong> Creating a struct or closure puts it on the stack unless you explicitly wrap it in a heap owner (<code>Unique</code>, <code>Shared</code>) or a collection.</li>
+<li><strong>No garbage collector, no lifetime annotations to memorize.</strong> Resources clean up deterministically when their scope ends. You get checked borrowing, fast single-threaded or atomic reference counting, and arena-style regions side by side.</li>
+<li><strong>Strict at boundaries, light inside bodies.</strong> Function signatures spell out their types, while local variables infer theirs.</li>
+<li><strong>Explicit modules.</strong> Built-in types (<code>Int</code>, <code>Bool</code>, <code>Optional</code>, <code>Result</code>, <code>Unique</code>, <code>Shared</code>, <code>ReadSpan</code>) are always in scope. Everything in the standard library is imported by lowercase name (<code>import core</code>, <code>import io</code>, <code>import text</code>) and called with its module prefix (<code>core.unique</code>, <code>text.String</code>).</li>
+</ul>
+<p>This tutorial walks through the language by building small, self-contained programs. You do not need to read the full <a href="yugo-reference.html">Language Reference</a> first; every section links back there when you want the deeper rules.</p>
+<section id="first-program" class="level3">
+<h3>Running your first program<a class="anchor" href="#first-program" aria-label="Link to Running your first program">#</a></h3>
+<p>Save this file as <code>hello.yugo</code>:</p>
+<p><strong>Complete program · hello.yugo</strong></p>
+<pre tabindex="0" id="tut-hello" class="yugo complete"><code><span class="kw">func</span> <span class="fn">main</span>() {
+    print(<span class="str">&quot;Zdravo, Yugo!&quot;</span>)
+}</code></pre>
+<p>Compile and run it in one step with <code>yugoc</code>:</p>
+<pre tabindex="0" class="sh"><code>yugoc --run hello.yugo</code></pre>
+<p>You can also run small programs directly inside the built-in MIR interpreter without waiting for native code generation:</p>
+<pre tabindex="0" class="sh"><code>yugoc --interpret --system=virtual hello.yugo</code></pre>
+<p><code>func main()</code> is the entry point. Omitting the return type means the function returns <code>Void</code> (and exits with status <code>0</code>); writing <code>func main() -&gt; Int</code> lets you return the process exit code yourself.</p>
+<p>Notice how <code>print(&quot;Zdravo, Yugo!&quot;)</code> worked without any <code>import</code>. Plain string literals are <code>StaticString</code> values baked into the executable. As soon as you want string interpolation (<code>&quot;\(value)&quot;</code>), import <code>core</code> (for formatting) and <code>io</code> (for formatted output):</p>
+<p><strong>Complete program · greeting.yugo</strong></p>
+<pre tabindex="0" id="tut-greeting" class="yugo complete"><code><span class="kw">import</span> core
+<span class="kw">import</span> io
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> city = <span class="str">&quot;Sarajevo&quot;</span>
+    <span class="kw">let</span> bridges = <span class="num">67</span>
+    print(<span class="str">&quot;Hello from \(city), bridge count: \(bridges)&quot;</span>)
+}</code></pre>
+<p>String interpolation in Yugo does not allocate a temporary heap string. <code>&quot;Hello from \(city)...&quot;</code> builds a lightweight lazy formatter that writes directly to the output stream.</p>
+</section>
+</section>
+<section id="basics" class="level2">
+<h2>Bindings, types, and functions<a class="anchor" href="#basics" aria-label="Link to Bindings, types, and functions">#</a></h2>
+<section id="bindings-and-types" class="level3">
+<h3>Variables and explicit conversions<a class="anchor" href="#bindings-and-types" aria-label="Link to Variables and explicit conversions">#</a></h3>
+<p>Use <code>let</code> for immutable bindings and <code>var</code> for mutable ones. Local variables infer their type from their initializer, or you can write the type after a colon when leaving a variable uninitialized (the compiler checks that every path assigns it before first read):</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">let</span> height = <span class="num">67</span>          <span class="com">// Int (64-bit signed on supported targets)</span>
+<span class="kw">var</span> remaining: <span class="type">Int</span> = <span class="num">60</span>
+remaining += <span class="num">7</span>
+
+<span class="kw">let</span> label: <span class="type">StaticString</span>
+<span class="kw">if</span> remaining == height {
+    label = <span class="str">&quot;matched&quot;</span>
+} <span class="kw">else</span> {
+    label = <span class="str">&quot;different&quot;</span>
+}</code></pre>
+<p>One habit to pick up early: Yugo <strong>never</strong> silently converts between numeric types. An untyped literal like <code>7</code> adapts to a neighboring typed variable (<code>let x: u8 = 60; let y = x + 7</code> works), but mixing two concrete types like <code>u8</code> and <code>Int</code> requires an explicit conversion:</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">let</span> byte: <span class="type">u8</span> = <span class="num">67</span>
+<span class="kw">let</span> wide = <span class="type">Int</span>(byte)          <span class="com">// Checked conversion into Int</span>
+<span class="kw">let</span> narrowed = <span class="type">u8</span>(wide)       <span class="com">// Range-checked; traps if outside 0...255</span>
+<span class="kw">let</span> wrapped = <span class="type">u8</span>(truncating: <span class="num">300</span>) <span class="com">// Explicitly wraps modulo 256 -&gt; 44</span></code></pre>
+<p>Integer overflow on ordinary <code>+</code>, <code>-</code>, and <code>*</code> traps in debug builds (<code>--profile=debug</code>, the default) and wraps in release builds (<code>--profile=release</code>). Whenever you want identical behavior in every build, use <code>&amp;+</code>, <code>&amp;-</code>, <code>&amp;*</code> for guaranteed wrapping, or <code>core.checked_add</code> / <code>core.saturating_add</code>. Array bounds checks, numeric conversions, and division by zero stay checked in <strong>every</strong> profile.</p>
+</section>
+<section id="functions-and-labels" class="level3">
+<h3>Functions and argument labels<a class="anchor" href="#functions-and-labels" aria-label="Link to Functions and argument labels">#</a></h3>
+<p>If you have used Swift, Yugo&#x27;s function declarations will look right at home. Every parameter has an explicit type, and functions returning a value must use an explicit <code>return</code> statement.</p>
+<p>By default, every parameter&#x27;s name is also a required label at the call site. Prefix a parameter with <code>_</code> to omit the label, or write an external label before the internal name. Parameters can also take compile-time constant defaults:</p>
+<p><strong>Complete program · functions.yugo</strong></p>
+<pre tabindex="0" id="tut-functions" class="yugo complete"><code><span class="kw">import</span> core
+<span class="kw">import</span> io
+
+<span class="kw">func</span> <span class="fn">travel_distance</span>(_ miles: <span class="type">Int</span>, by factor: <span class="type">Int</span> = <span class="num">1</span>, bonus: <span class="type">Int</span> = <span class="num">0</span>) -&gt; <span class="type">Int</span> {
+    <span class="kw">return</span> miles * factor + bonus
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> direct = travel_distance(<span class="num">60</span>, bonus: <span class="num">7</span>)
+    <span class="kw">let</span> doubled = travel_distance(<span class="num">30</span>, by: <span class="num">2</span>, bonus: <span class="num">7</span>)
+    print(<span class="str">&quot;Direct: \(direct), doubled: \(doubled)&quot;</span>)
+    assert(direct == <span class="num">67</span> &amp;&amp; doubled == <span class="num">67</span>)
+}</code></pre>
+<p>A few small rules save surprises:</p>
+<ul>
+<li>Arguments must stay in declaration order (you can skip labeled defaults, as <code>direct</code> skipped <code>by:</code>, but you cannot reorder them).</li>
+<li>Yugo has no function overloading by parameter type; every top-level function in a module has a unique name.</li>
+<li>There is no <code>cond ? a : b</code> ternary operator. Instead, <code>if</code> and <code>switch</code> can return values directly:</li>
+</ul>
+<pre tabindex="0" class="yugo"><code><span class="kw">let</span> fee = <span class="kw">if</span> direct &gt; <span class="num">50</span> { <span class="num">10</span> } <span class="kw">else</span> { <span class="num">5</span> }</code></pre>
+</section>
+</section>
+<section id="data" class="level2">
+<h2>Structs, enums, and pattern matching<a class="anchor" href="#data" aria-label="Link to Structs, enums, and pattern matching">#</a></h2>
+<section id="structs" class="level3">
+<h3>Structs and methods<a class="anchor" href="#structs" aria-label="Link to Structs and methods">#</a></h3>
+<p>Structs are inline value types. Every struct automatically gets a memberwise constructor using its field names in declaration order (Yugo does not have custom <code>init</code> blocks; use a <code>static func</code> factory when you want custom construction logic).</p>
+<p>Methods borrow <code>self</code> read-only by default. To modify fields on <code>self</code>, mark the method <code>mutating func</code>. Even inside a <code>var</code> struct, fields declared with <code>let</code> stay immutable after construction:</p>
+<p><strong>Complete program · structs.yugo</strong></p>
+<pre tabindex="0" id="tut-structs" class="yugo complete"><code><span class="kw">struct</span> <span class="type">Ferry</span> {
+    <span class="kw">let</span> name: <span class="type">StaticString</span>
+    <span class="kw">var</span> passengers: <span class="type">Int</span>
+    <span class="kw">let</span> capacity: <span class="type">Int</span> = <span class="num">67</span>
+
+    <span class="kw">static</span> <span class="kw">func</span> <span class="fn">empty</span>(_ name: <span class="type">StaticString</span>) -&gt; <span class="type">Ferry</span> {
+        <span class="kw">return</span> <span class="type">Ferry</span>(name: name, passengers: <span class="num">0</span>)
+    }
+
+    <span class="kw">mutating</span> <span class="kw">func</span> <span class="fn">board</span>(_ count: <span class="type">Int</span>) -&gt; <span class="type">Bool</span> {
+        <span class="kw">if</span> <span class="kw">self</span>.passengers + count &gt; <span class="kw">self</span>.capacity {
+            <span class="kw">return</span> <span class="kw">false</span>
+        }
+        <span class="kw">self</span>.passengers += count
+        <span class="kw">return</span> <span class="kw">true</span>
+    }
+
+    <span class="kw">func</span> <span class="fn">seats_left</span>() -&gt; <span class="type">Int</span> {
+        <span class="kw">return</span> <span class="kw">self</span>.capacity - <span class="kw">self</span>.passengers
+    }
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">var</span> uskudar = <span class="type">Ferry</span>.empty(<span class="str">&quot;Uskudar&quot;</span>)
+    assert(uskudar.board(<span class="num">60</span>))
+    assert(uskudar.seats_left() == <span class="num">7</span>)
+    assert(!uskudar.board(<span class="num">8</span>))
+}</code></pre>
+</section>
+<section id="enums-and-switch" class="level3">
+<h3>Enums and exhaustive switch<a class="anchor" href="#enums-and-switch" aria-label="Link to Enums and exhaustive switch">#</a></h3>
+<p>Enums are algebraic data types (tagged unions): each case can carry no data, positional payloads, or labeled payloads. When the compiler already knows the expected enum type, you can shorten <code>Route.ferry(...)</code> to <code>.ferry(...)</code>.</p>
+<p><code>switch</code> never falls through and must cover every possible case. If you forget a variant, the compiler shows you an example missing case. You can attach <code>where</code> guards to refine a match:</p>
+<p><strong>Complete program · enums.yugo</strong></p>
+<pre tabindex="0" id="tut-enums" class="yugo complete"><code><span class="kw">enum</span> <span class="type">Route</span> {
+    <span class="kw">case</span> walk
+    <span class="kw">case</span> tram(stops: <span class="type">Int</span>)
+    <span class="kw">case</span> ferry(crossing: <span class="type">StaticString</span>, minutes: <span class="type">Int</span>)
+}
+
+<span class="kw">func</span> <span class="fn">travel_minutes</span>(_ route: <span class="type">Route</span>) -&gt; <span class="type">Int</span> {
+    <span class="kw">switch</span> route {
+    <span class="kw">case</span> .walk:
+        <span class="kw">return</span> <span class="num">15</span>
+    <span class="kw">case</span> .tram(stops: <span class="kw">let</span> count) <span class="kw">where</span> count &lt;= <span class="num">0</span>:
+        <span class="kw">return</span> <span class="num">0</span>
+    <span class="kw">case</span> .tram(stops: <span class="kw">let</span> count):
+        <span class="kw">return</span> count * <span class="num">3</span>
+    <span class="kw">case</span> .ferry(crossing: _, minutes: <span class="kw">let</span> mins):
+        <span class="kw">return</span> mins
+    }
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    assert(travel_minutes(.walk) == <span class="num">15</span>)
+    assert(travel_minutes(.tram(stops: <span class="num">4</span>)) == <span class="num">12</span>)
+    assert(travel_minutes(.ferry(crossing: <span class="str">&quot;Bosphorus&quot;</span>, minutes: <span class="num">67</span>)) == <span class="num">67</span>)
+}</code></pre>
+</section>
+<section id="optionals" class="level3">
+<h3>Optional values<a class="anchor" href="#optionals" aria-label="Link to Optional values">#</a></h3>
+<p>Yugo has no null references. A value that might be absent has type <code>Optional&lt;T&gt;</code>, usually written <code>T?</code>, with cases <code>.some(value)</code> and <code>.none</code> (also spelled <code>nil</code>).</p>
+<p>You handle optionals with <code>??</code> for a lazy default, <code>if let</code> for conditional unwrapping, or <code>guard let</code> for early exits that keep the unwrapped binding in scope for the rest of the function:</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">func</span> <span class="fn">port_score</span>(_ raw: <span class="type">Int</span>?) -&gt; <span class="type">Int</span> {
+    <span class="kw">guard</span> <span class="kw">let</span> value = raw, value &gt; <span class="num">0</span> <span class="kw">else</span> {
+        <span class="kw">return</span> <span class="num">0</span>
+    }
+    <span class="kw">return</span> value
+}</code></pre>
+<p>Conditions in <code>if</code>, <code>guard</code>, and <code>while</code> are comma-separated and evaluated left to right, so <code>value &gt; 0</code> can immediately inspect the <code>value</code> unwrapped just before it.</p>
+</section>
+</section>
+<section id="errors" class="level2">
+<h2>Error handling with Result<a class="anchor" href="#errors" aria-label="Link to Error handling with Result">#</a></h2>
+<p>Recoverable errors use <code>Result&lt;T, E&gt;</code> (with cases <code>.ok(T)</code> and <code>.err(E)</code>) instead of exceptions. Ignoring a <code>Result</code> emits a compiler warning (<code>W0001</code>).</p>
+<p>Postfix <code>?</code> unwraps <code>.ok(value)</code> or returns <code>.err(error)</code> early from the enclosing function after running cleanup. When a caller returns a broader error enum, mark a single-payload case in that outer enum with <code>from</code> so <code>?</code> wraps inner errors automatically in one step:</p>
+<p><strong>Complete program · errors.yugo</strong></p>
+<pre tabindex="0" id="tut-errors" class="yugo complete"><code><span class="kw">enum</span> <span class="type">ParseError</span> {
+    <span class="kw">case</span> empty
+    <span class="kw">case</span> out_of_range
+}
+
+<span class="kw">enum</span> <span class="type">ConfigError</span> {
+    <span class="kw">case</span> parse(<span class="type">ParseError</span>) <span class="kw">from</span>
+    <span class="kw">case</span> disabled
+}
+
+<span class="kw">func</span> <span class="fn">parse_port</span>(_ value: <span class="type">Int</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Int</span>, <span class="type">ParseError</span>&gt; {
+    <span class="kw">if</span> value &lt;= <span class="num">0</span> { <span class="kw">return</span> .err(.empty) }
+    <span class="kw">if</span> value &gt; <span class="num">65535</span> { <span class="kw">return</span> .err(.out_of_range) }
+    <span class="kw">return</span> .ok(value)
+}
+
+<span class="kw">func</span> <span class="fn">load_port</span>(_ raw: <span class="type">Int</span>, enabled: <span class="type">Bool</span>) -&gt; <span class="type">Result</span>&lt;<span class="type">Int</span>, <span class="type">ConfigError</span>&gt; {
+    <span class="kw">if</span> !enabled { <span class="kw">return</span> .err(.disabled) }
+    <span class="kw">let</span> port = parse_port(raw)?
+    <span class="kw">return</span> .ok(port)
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">switch</span> load_port(<span class="num">67</span>, enabled: <span class="kw">true</span>) {
+    <span class="kw">case</span> .ok(<span class="kw">let</span> port): assert(port == <span class="num">67</span>)
+    <span class="kw">case</span> .err(_): assert(<span class="kw">false</span>)
+    }
+
+    <span class="kw">switch</span> load_port(<span class="num">90000</span>, enabled: <span class="kw">true</span>) {
+    <span class="kw">case</span> .err(.parse(.out_of_range)): assert(<span class="kw">true</span>)
+    <span class="kw">case</span> .ok(_), .err(_): assert(<span class="kw">false</span>)
+    }
+}</code></pre>
+<p>One detail that surprises Swift developers at first: Yugo does not have optional chaining. Writing <code>expr?.field</code> always propagates failure with <code>?</code> first and then reads <code>.field</code> on the unwrapped result.</p>
+</section>
+<section id="ownership" class="level2">
+<h2>Ownership and cleanup<a class="anchor" href="#ownership" aria-label="Link to Ownership and cleanup">#</a></h2>
+<p>Every value in Yugo has a single clear owner that destroys it when its scope ends.</p>
+<p>Plain structs whose fields are all copyable are <strong>copyable</strong> (<code>Copyable</code>): assigning or passing them copies their fields structurally, with no hidden copy constructors. As soon as a struct is marked <code>noncopyable</code>, defines a <code>deinit</code> destructor, or stores any noncopyable field (like a <code>Unique&lt;T&gt;</code>, a <code>core.Buffer&lt;T&gt;</code>, or an open file handle), it becomes <strong>noncopyable</strong>.</p>
+<p>Because noncopyable values cannot be silently duplicated, handing off an existing variable requires the explicit <code>consume</code> keyword. Freshly constructed values and function return values move automatically without <code>consume</code>:</p>
+<p><strong>Complete program · ownership.yugo</strong></p>
+<pre tabindex="0" id="tut-ownership" class="yugo complete"><code><span class="kw">struct</span> <span class="type">Ticket</span> {
+    <span class="kw">let</span> number: <span class="type">Int</span>
+    <span class="kw">deinit</span> {
+        print(<span class="str">&quot;Released ticket&quot;</span>)
+    }
+}
+
+<span class="kw">func</span> <span class="fn">redeem</span>(_ ticket: <span class="type">Ticket</span>) -&gt; <span class="type">Int</span> {
+    <span class="kw">return</span> ticket.number
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> mostar = <span class="type">Ticket</span>(number: <span class="num">67</span>)
+    <span class="kw">let</span> id = redeem(<span class="kw">consume</span> mostar)
+    <span class="com">// `mostar` has been moved; using it here would be a compile-time error.</span>
+    assert(id == <span class="num">67</span>)
+}</code></pre>
+<p>Locals are destroyed in reverse declaration order when their block exits (or earlier if you call <code>drop(value)</code>). When you want ad-hoc cleanup tied to a block (like releasing a temporary handle or logging exit), use <code>defer { ... }</code>. Deferred blocks run at every normal exit (<code>return</code>, <code>?</code>, <code>break</code>, <code>continue</code>), interleaved in reverse registration order with local destructors:</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">func</span> <span class="fn">inspect_harbor</span>() {
+    <span class="kw">defer</span> { print(<span class="str">&quot;closed&quot;</span>) }
+    print(<span class="str">&quot;open&quot;</span>)
+}</code></pre>
+</section>
+<section id="borrowing" class="level2">
+<h2>Borrowing and spans<a class="anchor" href="#borrowing" aria-label="Link to Borrowing and spans">#</a></h2>
+<p>Moving ownership everywhere would be tedious if a helper only wants to inspect or tweak a value. Parameter modes let callers lend data without copying or giving up ownership:</p>
+<ul>
+<li><code>borrowing T</code> lends read-only access (caller passes <code>value</code>).</li>
+<li><code>inout T</code> lends exclusive mutable access (caller passes <code>&amp;value</code>).</li>
+<li><code>out T</code> lends uninitialized storage that the callee initializes in place (caller passes <code>out value</code>).</li>
+</ul>
+<p>Inside a function body, you can also form explicit borrowed references with <code>borrow x</code> (<code>Ref&lt;T&gt;</code>, read-only and copyable) and <code>inout x</code> (<code>MutRef&lt;T&gt;</code>, exclusive and noncopyable), accessing their target via <code>.pointee</code> or <code>*ref</code>. Ordinary borrows end right after their last use (non-lexical lifetimes), so you rarely need extra scopes just to satisfy the borrow checker:</p>
+<pre tabindex="0" class="yugo"><code><span class="kw">var</span> score = <span class="num">60</span>
+<span class="kw">let</span> view = <span class="kw">inout</span> score
+view.pointee += <span class="num">7</span>
+assert(score == <span class="num">67</span>) <span class="com">// Valid: `view` is never used again.</span></code></pre>
+<section id="spans" class="level3">
+<h3>Working with contiguous memory: arrays and spans<a class="anchor" href="#spans" aria-label="Link to Working with contiguous memory: arrays and spans">#</a></h3>
+<p>Fixed-size arrays have type <code>[T; count]</code> (or <code>[T;]</code> on a <code>let</code>/<code>var</code>/<code>const</code> binding to let the compiler count the elements of a literal). Because functions usually want to accept arrays or buffers of <em>any</em> runtime length without copying, Yugo provides borrowed spans: <code>ReadSpan&lt;T&gt;</code> (read-only) and <code>WriteSpan&lt;T&gt;</code> (exclusive mutable). Slicing an array or span with <code>values[1..&lt;4]</code> or <code>inout values[1..&lt;4]</code> creates a sub-span with zero allocation.</p>
+<p>When a function returns a borrowed view (<code>Ref</code>, <code>MutRef</code>, <code>ReadSpan</code>, <code>WriteSpan</code>), you write a simple <code>from</code> clause naming which parameter the returned view borrows from. There are no tick-marked lifetime parameters to thread through your codebase:</p>
+<p><strong>Complete program · borrowing.yugo</strong></p>
+<pre tabindex="0" id="tut-borrowing" class="yugo complete"><code><span class="kw">import</span> core
+
+<span class="kw">func</span> <span class="fn">trim_prefix</span>(_ bytes: <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt;, skip: <span class="type">Int</span>) -&gt; <span class="type">ReadSpan</span>&lt;<span class="type">u8</span>&gt; <span class="kw">from</span> bytes {
+    <span class="kw">return</span> bytes[skip...]
+}
+
+<span class="kw">func</span> <span class="fn">add_offset</span>(_ values: <span class="type">WriteSpan</span>&lt;<span class="type">Int</span>&gt;, by delta: <span class="type">Int</span>) {
+    <span class="kw">for</span> item <span class="kw">in</span> <span class="kw">inout</span> values {
+        item.pointee += delta
+    }
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> header: [<span class="type">u8</span>;] = [<span class="num">1</span>, <span class="num">2</span>, <span class="num">60</span>, <span class="num">7</span>]
+    <span class="kw">let</span> payload = trim_prefix(core.read_span(header), skip: <span class="num">2</span>)
+    assert(payload.count == <span class="num">2</span> &amp;&amp; payload[<span class="num">0</span>] == <span class="num">60</span> &amp;&amp; payload[<span class="num">1</span>] == <span class="num">7</span>)
+
+    <span class="kw">var</span> totals = [<span class="num">50</span>, <span class="num">60</span>]
+    add_offset(core.write_span(&amp;totals), by: <span class="num">7</span>)
+    assert(totals[<span class="num">0</span>] == <span class="num">57</span> &amp;&amp; totals[<span class="num">1</span>] == <span class="num">67</span>)
+}</code></pre>
+<p>Notice <code>for item in inout values</code> in <code>add_offset</code>: Yugo&#x27;s <code>for</code> loops make element access mode explicit (<code>in c</code> copies, <code>in borrow c</code> lends read-only views, <code>in inout c</code> lends mutable views, and <code>in consume c</code> moves elements out).</p>
+</section>
+</section>
+<section id="memory" class="level2">
+<h2>Heap owners, collections, and threads<a class="anchor" href="#memory" aria-label="Link to Heap owners, collections, and threads">#</a></h2>
+<p>When data outlives a stack frame, needs dynamic size, or must be shared, Yugo asks you to pick the ownership model explicitly:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Reference table"><table>
+<thead><tr>
+<th scope="col" style="text-align: left;">Need</th>
+<th scope="col" style="text-align: left;">Single-threaded (<code>core</code> / <code>text</code>)</th>
+<th scope="col" style="text-align: left;">Thread-safe (<code>sync</code>)</th>
+</tr></thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Single heap-allocated value</td>
+<td style="text-align: left;"><code>Unique&lt;T&gt;</code> (<code>core.unique</code>)</td>
+<td style="text-align: left;"><code>Unique&lt;T&gt;</code> (already <code>Send</code> when <code>T: Send</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Shared immutable value</td>
+<td style="text-align: left;"><code>Shared&lt;T&gt;</code> (<code>core.shared</code>)</td>
+<td style="text-align: left;"><code>sync.Shared&lt;T&gt;</code> (<code>sync.shared</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Growable mutable array</td>
+<td style="text-align: left;"><code>core.Buffer&lt;T&gt;</code> (<code>core.buffer</code>)</td>
+<td style="text-align: left;"><code>core.Buffer&lt;T&gt;</code> (move across threads via <code>consume</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Shared immutable array</td>
+<td style="text-align: left;"><code>core.Array&lt;T&gt;</code> (<code>core.freeze</code>)</td>
+<td style="text-align: left;"><code>sync.Array&lt;T&gt;</code> (<code>sync.freeze</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Owned UTF-8 string</td>
+<td style="text-align: left;"><code>text.String</code> / <code>text.MutableString</code></td>
+<td style="text-align: left;"><code>sync.String</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Hash map / set / deque</td>
+<td style="text-align: left;"><code>core.HashMap</code>, <code>core.HashSet</code>, <code>core.Deque</code></td>
+<td style="text-align: left;">Guard with <code>Mutex&lt;T&gt;</code> or pass owned</td>
+</tr>
+</tbody></table></div>
+<p>A very common pattern in Yugo is building data in a uniquely owned <code>core.Buffer&lt;T&gt;</code>, then calling <code>core.freeze(consume buf)</code> to turn it into a cheap, reference-counted immutable <code>core.Array&lt;T&gt;</code> without copying its elements:</p>
+<p><strong>Complete program · collections.yugo</strong></p>
+<pre tabindex="0" id="tut-collections" class="yugo complete"><code><span class="kw">import</span> core
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">var</span> readings = core.buffer&lt;<span class="type">Int</span>&gt;(capacity: <span class="num">4</span>)
+    readings.append(<span class="num">60</span>)
+    readings.append(<span class="num">7</span>)
+
+    <span class="kw">let</span> frozen = core.freeze&lt;<span class="type">Int</span>&gt;(<span class="kw">consume</span> readings)
+    <span class="kw">let</span> shared_copy = frozen <span class="com">// Retains the reference count; does not clone elements.</span>
+    assert(shared_copy.count() == <span class="num">2</span>)
+    assert(shared_copy.at(<span class="num">0</span>).pointee + shared_copy.at(<span class="num">1</span>).pointee == <span class="num">67</span>)
+}</code></pre>
+<p>All convenience constructors (<code>core.unique</code>, <code>core.shared</code>, <code>Buffer.append</code>, <code>core.freeze</code>) trap if allocation fails. Whenever you want recoverable allocation failures, call their <code>try_</code> versions (<code>try_unique</code>, <code>try_append</code>, <code>try_freeze</code>), which return <code>Result</code> or <code>Bool</code>.</p>
+<section id="threads" class="level3">
+<h3>Crossing threads safely<a class="anchor" href="#threads" aria-label="Link to Crossing threads safely">#</a></h3>
+<p>Yugo splits single-threaded reference counting (<code>Shared</code>, <code>core.Array</code>, <code>text.String</code>) from atomic reference counting (<code>sync.Shared</code>, <code>sync.Array</code>, <code>sync.String</code>) at the type level. Single-threaded refcounts are fast and never pay for atomic instructions, and the compiler rejects any attempt to send them to another thread (<code>Send</code> / <code>Sync</code> are checked automatically from a type&#x27;s fields).</p>
+<p>Spawn a thread with <code>core.spawn</code> and wait for its result with <code>core.join(consume handle)</code> (dropping a <code>Thread&lt;R&gt;</code> without joining detaches it; use <code>core.scoped_spawn</code> when a worker needs to borrow caller stack data and join automatically on drop):</p>
+<p><strong>Complete program · threads.yugo</strong></p>
+<pre tabindex="0" id="tut-threads" class="yugo complete"><code><span class="kw">import</span> core
+<span class="kw">import</span> sync
+
+<span class="kw">func</span> <span class="fn">add_seven</span>(_ shared: sync.<span class="type">Shared</span>&lt;<span class="type">Int</span>&gt;) -&gt; <span class="type">Int</span> {
+    <span class="kw">return</span> shared.pointee + <span class="num">7</span>
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> base = sync.shared(<span class="num">60</span>)
+    <span class="kw">let</span> worker = core.spawn(add_seven, base)
+    <span class="kw">let</span> answer = core.join(<span class="kw">consume</span> worker)
+    assert(answer == <span class="num">67</span> &amp;&amp; base.pointee == <span class="num">60</span>)
+}</code></pre>
+<p>Because <code>Shared</code> and <code>sync.Shared</code> expose read-only payloads, mutating shared state is always explicit: wrap mutable shared data in <code>Kutu&lt;T&gt;</code> (a single-threaded runtime borrow cell) or <code>Mutex&lt;T&gt;</code> (a thread-safe lock).</p>
+</section>
+</section>
+<section id="regions" class="level2">
+<h2>Arena allocation with regions<a class="anchor" href="#regions" aria-label="Link to Arena allocation with regions">#</a></h2>
+<p>Many systems programs (compilers, parsers, web handlers, game frames) allocate thousands of short-lived objects together and throw them all away at the end of a phase. Yugo builds arena allocation straight into the language with <strong>regions</strong>.</p>
+<p>Opening <code>region drina { ... }</code> creates a fast, single-threaded arena. Calling <code>drina.new(value)</code> returns a <code>Local&lt;T&gt;</code> handle tied to <code>drina</code>. When the <code>region</code> block finishes, the entire arena is freed in one shot, and the borrow checker guarantees statically that no <code>Local&lt;T&gt;</code> or view into <code>drina</code> can escape the block.</p>
+<p>Better yet, helper functions do not need to take a region parameter manually. Mark a helper <code>uses region</code> and allocate through the ambient <code>region</code> keyword; any caller&#x27;s <code>region</code> block provides it automatically, and <code>scratch { ... }</code> opens a throwaway temporary arena for intermediate work without polluting the caller&#x27;s region:</p>
+<p><strong>Complete program · regions.yugo</strong></p>
+<pre tabindex="0" id="tut-regions" class="yugo complete"><code><span class="kw">import</span> core
+
+<span class="kw">struct</span> <span class="type">Bridge</span> {
+    <span class="kw">let</span> spans: <span class="type">Int</span>
+    <span class="kw">let</span> length: <span class="type">Int</span>
+}
+
+<span class="kw">func</span> <span class="fn">make_bridge</span>(_ spans: <span class="type">Int</span>, _ length: <span class="type">Int</span>) -&gt; <span class="type">Local</span>&lt;<span class="type">Bridge</span>&gt; <span class="kw">uses</span> <span class="kw">region</span> {
+    <span class="kw">return</span> <span class="kw">region</span>.new(<span class="type">Bridge</span>(spans: spans, length: length))
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">region</span> drina {
+        <span class="kw">let</span> mostar = make_bridge(<span class="num">1</span>, <span class="num">67</span>)
+        <span class="kw">var</span> lengths = <span class="kw">region</span>.vector&lt;<span class="type">Int</span>&gt;()
+        lengths.append(mostar.pointee.length)
+        assert(lengths.at(<span class="num">0</span>).pointee == <span class="num">67</span>)
+    }
+    <span class="com">// `drina` and all its memory are released here.</span>
+}</code></pre>
+<p>Regions also support stack-backed <code>FixedRegion</code> arenas (<code>region buf(over: &amp;storage) { ... }</code>) for heap-free or bare-metal code, nested sub-regions (<code>region child(within: drina)</code>), <code>region.map&lt;K, V&gt;()</code>, <code>region.columns&lt;T&gt;()</code>, and <code>text.local_string()</code>.</p>
+</section>
+<section id="abstraction" class="level2">
+<h2>Generics, protocols, and closures<a class="anchor" href="#abstraction" aria-label="Link to Generics, protocols, and closures">#</a></h2>
+<section id="generics-and-protocols" class="level3">
+<h3>Generics and protocols<a class="anchor" href="#generics-and-protocols" aria-label="Link to Generics and protocols">#</a></h3>
+<p>Generic functions and types are type-checked against their declared bounds up front and specialized at compile time with zero runtime overhead. Remember that an unconstrained <code>T</code> is assumed to be noncopyable; add <code>T: Copyable</code> when you need to copy values of <code>T</code>.</p>
+<p>Protocols work like Swift protocols or Rust traits. Types opt in explicitly, and protocol methods can provide default implementations:</p>
+<p><strong>Complete program · protocols.yugo</strong></p>
+<pre tabindex="0" id="tut-protocols" class="yugo complete"><code><span class="kw">protocol</span> <span class="type">Measurable</span> {
+    <span class="kw">func</span> <span class="fn">score</span>() -&gt; <span class="type">Int</span>
+    <span class="kw">func</span> <span class="fn">is_zero</span>() -&gt; <span class="type">Bool</span> { <span class="kw">return</span> <span class="kw">self</span>.score() == <span class="num">0</span> }
+}
+
+<span class="kw">struct</span> <span class="type">Tower</span>: <span class="type">Measurable</span> {
+    <span class="kw">let</span> height: <span class="type">Int</span>
+    <span class="kw">func</span> <span class="fn">score</span>() -&gt; <span class="type">Int</span> { <span class="kw">return</span> <span class="kw">self</span>.height }
+}
+
+<span class="kw">func</span> <span class="fn">double_score</span>&lt;T: <span class="type">Measurable</span>&gt;(_ item: <span class="kw">borrowing</span> T) -&gt; <span class="type">Int</span> {
+    <span class="kw">return</span> item.score() * <span class="num">2</span>
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> mostar = <span class="type">Tower</span>(height: <span class="num">67</span>)
+    assert(!mostar.is_zero())
+    assert(double_score(mostar) == <span class="num">134</span>)
+
+    <span class="com">// Opt-in runtime polymorphism via `any Protocol`:</span>
+    <span class="kw">let</span> erased = <span class="type">Ref</span>&lt;<span class="kw">any</span> <span class="type">Measurable</span>&gt;(<span class="kw">borrow</span> mostar)
+    assert(erased.pointee.score() == <span class="num">67</span>)
+}</code></pre>
+<p>Notice the last two lines: when you want heterogeneous collections or runtime dispatch instead of static specialization, wrap a reference or heap owner in <code>any Protocol</code> (such as <code>Ref&lt;any Measurable&gt;</code> or <code>Unique&lt;any Measurable&gt;</code>). Wrapping an existing reference or owner attaches a witness table without allocating or moving the value.</p>
+</section>
+<section id="closures" class="level3">
+<h3>Closures<a class="anchor" href="#closures" aria-label="Link to Closures">#</a></h3>
+<p>Closures live inline on the stack and always list their captures explicitly in <code>[...]</code> (write <code>[]</code> when capturing nothing). Outer local variables are never captured behind your back.</p>
+<p>When the compiler knows the expected signature from context, you can omit parameter types, return types, and the <code>return</code> keyword on single-expression bodies. A closure placed right after a function call on the same line acts as its trailing final argument:</p>
+<p><strong>Complete program · closures.yugo</strong></p>
+<pre tabindex="0" id="tut-closures" class="yugo complete"><code><span class="kw">import</span> core
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> offset = <span class="num">60</span>
+    <span class="kw">let</span> add_offset = { [offset] (value: <span class="type">Int</span>) -&gt; <span class="type">Int</span> <span class="kw">in</span>
+        <span class="kw">return</span> offset + value
+    }
+    assert(add_offset(<span class="num">7</span>) == <span class="num">67</span>)
+
+    <span class="kw">var</span> scores = [<span class="num">67</span>, <span class="num">12</span>, <span class="num">45</span>, <span class="num">7</span>]
+    core.sort(core.write_span(&amp;scores)) { [] a, b <span class="kw">in</span> a &lt; b }
+    assert(scores[<span class="num">0</span>] == <span class="num">7</span> &amp;&amp; scores[<span class="num">3</span>] == <span class="num">67</span>)
+}</code></pre>
+<p>Captures support <code>[x]</code> (copy), <code>[var x]</code> (mutable copy inside a <code>mutating</code> closure), <code>[consume x]</code> (move), <code>[borrow x]</code> (read-only <code>Ref</code>), <code>[inout x]</code> (exclusive <code>MutRef</code>), and <code>[name = expr]</code>.</p>
+</section>
+</section>
+<section id="zero-overhead" class="level2">
+<h2>Extents and compile-time programming<a class="anchor" href="#zero-overhead" aria-label="Link to Extents and compile-time programming">#</a></h2>
+<section id="extents" class="level3">
+<h3>Bounds-check-free loops with extents<a class="anchor" href="#extents" aria-label="Link to Bounds-check-free loops with extents">#</a></h3>
+<p>Ordinary indexing on arrays and spans always checks bounds, even at <code>-O2</code>. When a tight loop processes one or more spans of the same length, an <strong>extent</strong> checks that length once up front and brands the spans with a compile-time length token <code>n</code>. Indexing those spans with <code>core.Index&lt;n&gt;</code> skips bounds checks completely, even in unoptimized <code>-O0</code> builds:</p>
+<p><strong>Complete program · extents.yugo</strong></p>
+<pre tabindex="0" id="tut-extents" class="yugo complete"><code><span class="kw">import</span> core
+
+<span class="kw">func</span> <span class="fn">add_arrays</span>(_ left: <span class="type">ReadSpan</span>&lt;<span class="type">Int</span>&gt;, _ right: <span class="type">ReadSpan</span>&lt;<span class="type">Int</span>&gt;, _ out_buf: <span class="type">WriteSpan</span>&lt;<span class="type">Int</span>&gt;) {
+    <span class="kw">extent</span> n <span class="kw">of</span> (left, right, <span class="kw">inout</span> out_buf) {
+        <span class="kw">for</span> i <span class="kw">in</span> n.indices() {
+            out_buf[i] = left[i] + right[i]
+        }
+    }
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> a = [<span class="num">60</span>, <span class="num">30</span>]
+    <span class="kw">let</span> b = [<span class="num">7</span>, <span class="num">37</span>]
+    <span class="kw">var</span> sums = [<span class="num">0</span>; <span class="num">2</span>]
+    add_arrays(core.read_span(a), core.read_span(b), core.write_span(&amp;sums))
+    assert(sums[<span class="num">0</span>] == <span class="num">67</span> &amp;&amp; sums[<span class="num">1</span>] == <span class="num">67</span>)
+}</code></pre>
+</section>
+<section id="compile-time" class="level3">
+<h3>Compile-time functions and reflection<a class="anchor" href="#compile-time" aria-label="Link to Compile-time functions and reflection">#</a></h3>
+<p>Mark pure helper functions <code>const func</code> to run them at compile time (for constants, array sizes, or lookup tables) as well as at runtime. Inside generic functions, <code>const if</code> type-checks only the selected branch, and <code>const for</code> unrolls at compile time over typed <code>#query(...)</code> reflection without text macros:</p>
+<p><strong>Complete program · comptime.yugo</strong></p>
+<pre tabindex="0" id="tut-comptime" class="yugo complete"><code><span class="kw">const</span> <span class="kw">func</span> <span class="fn">sum_to</span>(_ limit: <span class="type">Int</span>) -&gt; <span class="type">Int</span> {
+    <span class="kw">var</span> total = <span class="num">0</span>
+    <span class="kw">for</span> i <span class="kw">in</span> <span class="num">1</span>...limit { total += i }
+    <span class="kw">return</span> total
+}
+
+<span class="kw">const</span> tri_eleven = sum_to(<span class="num">11</span>) <span class="com">// 66, computed during compilation</span>
+
+<span class="kw">struct</span> <span class="type">Harbor</span>: <span class="type">Reflectable</span> {
+    <span class="kw">let</span> name: <span class="type">StaticString</span>
+    <span class="kw">let</span> depth: <span class="type">Int</span>
+}
+
+<span class="kw">func</span> <span class="fn">print_fields</span>&lt;T: <span class="type">Reflectable</span>&gt;(_ value: <span class="kw">borrowing</span> T) {
+    <span class="kw">const</span> <span class="kw">if</span> <span class="attr">#is_struct</span>(T) {
+        <span class="kw">const</span> <span class="kw">for</span> i <span class="kw">in</span> <span class="num">0</span>..&lt;<span class="attr">#field_count</span>(T) {
+            print(<span class="attr">#field_name</span>(T, i))
+        }
+    }
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> izmir = <span class="type">Harbor</span>(name: <span class="str">&quot;Izmir&quot;</span>, depth: <span class="num">67</span>)
+    assert(tri_eleven + <span class="num">1</span> == <span class="num">67</span>)
+    assert(<span class="attr">#field_count</span>(<span class="type">Harbor</span>) == <span class="num">2</span>)
+    print_fields(izmir)
+}</code></pre>
+</section>
+</section>
+<section id="reliability" class="level2">
+<h2>Tests, effects, and formal verification<a class="anchor" href="#reliability" aria-label="Link to Tests, effects, and formal verification">#</a></h2>
+<section id="tests" class="level3">
+<h3>Built-in tests<a class="anchor" href="#tests" aria-label="Link to Built-in tests">#</a></h3>
+<p>Tag parameterless free functions with <code>@test</code> and run them in isolation with <code>yugoc --test</code> (or <code>yugoc test</code> inside a project). You can also assert that code traps with a specific message using <code>@test(traps: &quot;...&quot;)</code>:</p>
+<p><strong>Complete test file · harbor.test.yugo</strong></p>
+<pre tabindex="0" id="tut-tests" class="yugo test-file"><code><span class="kw">import</span> core
+<span class="kw">import</span> test
+
+<span class="attr">@test</span> <span class="kw">func</span> <span class="fn">basic_math</span>() {
+    test.expect_equal(<span class="num">60</span> + <span class="num">7</span>, <span class="num">67</span>)
+}
+
+<span class="attr">@test</span>(traps: <span class="str">&quot;out of bounds&quot;</span>) <span class="kw">func</span> <span class="fn">checked_indexing</span>() {
+    <span class="kw">let</span> pair = [<span class="num">60</span>, <span class="num">7</span>]
+    <span class="kw">let</span> bad = <span class="num">2</span>
+    print(pair[bad])
+}</code></pre>
+<pre tabindex="0" class="sh"><code>yugoc --test harbor.test.yugo
+yugoc --test --interpret harbor.test.yugo</code></pre>
+</section>
+<section id="effects" class="level3">
+<h3>Scoped dependency injection with effects<a class="anchor" href="#effects" aria-label="Link to Scoped dependency injection with effects">#</a></h3>
+<p>Rather than wiring service arguments through every layer or using mutable globals, declare an <code>effect</code>, list it with <code>uses</code> on functions that call it, and supply a concrete handler for a lexical block with <code>provide</code>. In production you provide the real service; in tests you provide a deterministic fake:</p>
+<p><strong>Complete program · effects.yugo</strong></p>
+<pre tabindex="0" id="tut-effects" class="yugo complete"><code><span class="kw">effect</span> <span class="type">Clock</span> {
+    <span class="kw">func</span> <span class="fn">now</span>() -&gt; <span class="type">Int</span>
+}
+
+<span class="kw">struct</span> <span class="type">FixedClock</span>: <span class="type">Clock</span> {
+    <span class="kw">let</span> value: <span class="type">Int</span>
+    <span class="kw">func</span> <span class="fn">now</span>() -&gt; <span class="type">Int</span> { <span class="kw">return</span> <span class="kw">self</span>.value }
+}
+
+<span class="kw">func</span> <span class="fn">next_tick</span>() -&gt; <span class="type">Int</span> <span class="kw">uses</span> <span class="type">Clock</span> {
+    <span class="kw">return</span> <span class="type">Clock</span>.now() + <span class="num">7</span>
+}
+
+<span class="kw">func</span> <span class="fn">main</span>() {
+    <span class="kw">let</span> fake = <span class="type">FixedClock</span>(value: <span class="num">60</span>)
+    <span class="kw">provide</span> <span class="type">Clock</span> = fake {
+        assert(next_tick() == <span class="num">67</span>)
+    }
+}</code></pre>
+</section>
+<section id="verification" class="level3">
+<h3>Opt-in formal verification<a class="anchor" href="#verification" aria-label="Link to Opt-in formal verification">#</a></h3>
+<p>When a function is critical enough to prove mathematically, mark it <code>@verify</code> and attach <code>requires</code>, <code>modifies</code>, and <code>ensures</code> contracts. Normal builds skip the solver; running <code>yugoc --verify</code> checks every obligation with Z3 (with optional Lean and HOL4 proof certificate export):</p>
+<pre tabindex="0" class="yugo"><code><span class="attr">@verify</span>
+<span class="kw">func</span> <span class="fn">clamp_step</span>(_ value: <span class="kw">inout</span> <span class="type">Int</span>)
+    <span class="kw">requires</span> <span class="num">0</span> &lt;= value &amp;&amp; value &lt; <span class="num">67</span>
+    <span class="kw">modifies</span> value
+    <span class="kw">ensures</span> <span class="type">MathInt</span>(value) == <span class="type">MathInt</span>(<span class="kw">old</span>(value)) + <span class="num">1</span>
+{
+    value += <span class="num">1</span>
+}</code></pre>
+</section>
+</section>
+<section id="next-steps" class="level2">
+<h2>Starting a project and next steps<a class="anchor" href="#next-steps" aria-label="Link to Starting a project and next steps">#</a></h2>
+<p>For anything larger than a single file, scaffold a package with <code>yugoc</code>:</p>
+<pre tabindex="0" class="sh"><code>yugoc new balkan_app
+cd balkan_app
+yugoc check
+yugoc run
+yugoc test
+yugoc build --release</code></pre>
+<p><code>yugoc new</code> creates a <code>yugo.toml</code> manifest and <code>src/main.yugo</code>. All <code>.yugo</code> files inside <code>src/</code> belong to the same module automatically; tests live in <code>*.test.yugo</code> files or under <code>tests/</code>. Format your code canonically at any time with <code>yugoc --fmt --write src/main.yugo</code>.</p>
+<p>From here, explore the rest of the documentation:</p>
+<ul>
+<li><strong><a href="yugo-reference.html">Yugo Language Reference</a>:</strong> Complete rules for syntax, ownership, borrowing, regions, generics, protocols, <code>unsafe</code>, C interop, SIMD, inline assembly, guaranteed tail calls (<code>become</code>), and diagnostics.</li>
+<li><strong><a href="yugo-stdlib-reference.html">Standard Library Reference</a>:</strong> Full API documentation for <code>core</code>, <code>text</code>, <code>io</code>, <code>system</code>, <code>net</code>, <code>sync</code>, <code>math</code>, <code>simd</code>, <code>binary</code>, <code>digest</code>, <code>time</code>, and more.</li>
+<li><strong><a href="yugo-build-system.html">Yugo Build System</a>:</strong> Manifests, scripted builds (<code>build.yugo</code>), cross-compilation targets, presets, and dependencies.</li>
+</ul>
+</section>
+</article>
+<footer>
+<p><a href="#top">Back to top</a> · <a href="yugo-reference.html">Language Reference</a> · <a href="https://serjective.org/yugo/">Yugo home</a></p>
+</footer>
+</main>
+</body>
+</html>
