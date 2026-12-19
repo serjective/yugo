@@ -185,11 +185,11 @@ TEST_CASE("block group programs compute the GPU kernels' bits", "[group-programs
     CHECK(device(edirne.parameters[8]) == "tile.GroupTile<f16, 32, 32, 40>");
     auto dump = mir::dump(module);
     CHECK(dump.find("tile.stage_pair<f16, 32, 32, 40, f16, 32, 32, 40>") != std::string::npos);
-    CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f16, tile.Left, 1, 4>") !=
+    CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f16, tile.Left, 1, 4>") !=
           std::string::npos);
 }
 
-TEST_CASE("Metal standalone products use register panels only for small non-transposed f32 blocks",
+TEST_CASE("Metal standalone products load small f32 panels with either left layout",
           "[group-programs][panels]") {
     auto compilation = compile_source(R"(import gpu
 import tile
@@ -208,16 +208,66 @@ func bursa(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
     _ c: tile.MatrixWrite<f32>) {
     c.store(a.block<32, 64>(0, 0) @ b.block<64, 32>(0, 0))
 }
+@kernel(.group)
+func kotor(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ c: tile.MatrixWrite<f32>) {
+    c.store(a.block<32, 32>(0, 0).transposed() @ b.block<32, 32>(0, 0))
+}
+@kernel(.group)
+func mostar(_ g: gpu.GroupInfo, _ a: tile.Matrix<f16>, _ b: tile.Matrix<f16>,
+    _ c: tile.MatrixWrite<f32>) {
+    c.store(a.block<32, 64>(0, 0).transposed() @ b.block<32, 64>(0, 0))
+}
 func main() {}
 )");
     INFO(compilation->diagnostics.render_text(compilation->sources));
     REQUIRE(compilation->ok());
     auto dump = mir::dump(compilation->module);
-    CHECK(dump.find("tile.kept_load -> tile.RegisterTile<f32, tile.Right, 2, 2>") !=
+    CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Right, 2, 2>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 16, 24, f32, 32, 16, 24>") != std::string::npos);
     CHECK(dump.find("tile.accumulate_transposed") == std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 64, 72, f32, 64, 32, 40>") != std::string::npos);
+    CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Left, 2, 4>") !=
+          std::string::npos);
+    CHECK(dump.find("tile.stage_pair<f16, 32, 64, 72, f16, 32, 64, 72>") != std::string::npos);
+}
+
+TEST_CASE("branched left transposes reuse the accumulator's edge storage",
+          "[group-programs][panels]") {
+    auto compilation = compile_source(R"(import gpu
+import tile
+@kernel(.group)
+func skopje(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
+    _ d: tile.Matrix<f32>, _ old: tile.Matrix<f32>, _ out: tile.MatrixWrite<f32>) {
+    let (row, col) = g.block_origin(64, 64, columns: out.column_count())
+    var sum = old.block<64, 64>(row, col)
+    var k = 0
+    while k < a.rows() {
+        if row == 0 {
+            sum += a.block<32, 64>(k, row).transposed() @ b.block<32, 64>(k, col)
+        } else {
+            sum += a.block<32, 64>(k, row).transposed() @ d.block<32, 64>(k, col)
+        }
+        k += 32
+    }
+    out.store(sum)
+}
+func main() {}
+)");
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE(module.entries.size() == 1);
+    const auto& parameters = module.entries.front().parameters;
+    // Staging both pairs separately would exceed the 32 KiB group limit.
+    REQUIRE(parameters.size() == 6);
+    CHECK(parameters.back().kind == mir::EntryParameter::Kind::GroupTile);
+    CHECK(module.types[parameters.back().device].name == "tile.GroupTile<f32, 64, 64, 72>");
+    auto dump = mir::dump(module);
+    CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Left, 4, 4>") !=
+          std::string::npos);
+    CHECK(dump.find("tile.stage_pair") == std::string::npos);
 }
 
 TEST_CASE("Metal only specializes complete matrix reduction loops", "[group-programs][panels]") {
@@ -304,14 +354,20 @@ TEST_CASE("a product that is not accumulated in place is added separately",
 TEST_CASE("block group programs are checked", "[group-programs][diagnostics]") {
     struct Case {
         std::string body, code, message;
+        std::string primary = {};
     };
     std::vector<Case> cases{
         {"    let x = a.block<64, 64>(0, 0)\n    c.store(x @ x)", "E0614",
          "the right operand of '@' is a block loaded from a matrix"},
-        {"    c.store(b.block<32, 64>(0, 0).transposed() @ b.block<32, 64>(0, 0))", "E0614",
-         "only the right operand of '@' may be transposed"},
+        {"    let bursa = a.block<32, 64>(0, 0)\n"
+         "    c.store(bursa.transposed() @ b.block<32, 64>(0, 0))",
+         "E0614", "a transposed left operand of '@' must load a matrix block",
+         "bursa.transposed()"},
         {"    c.store(b.block<32, 64>(0, 0).transposed().convert<f32>())", "E0614",
-         "only a matrix block used as the right operand of '@' is transposed"},
+         "a transposed matrix block must be a direct operand of '@'",
+         "b.block<32, 64>(0, 0).transposed()"},
+        {"    c.store(a.block<32, 64>(0, 0).transposed() @ b.block<64, 32>(0, 0))", "E0203",
+         "do not agree for '@': 32 columns meet 64 rows"},
         {"    c.store(tile.Block<f32, 12, 12>.zeros())", "E0614",
          "a 12 x 12 block does not split over the group's 4 subgroups"},
         {"    c.store(tile.Block<f32, 64, 64>.zeros())\n    c.store(tile.Block<f32, 32, 32>."
@@ -336,6 +392,11 @@ TEST_CASE("block group programs are checked", "[group-programs][diagnostics]") {
         auto diagnostic = find(*compilation, konya.code);
         REQUIRE(diagnostic);
         CHECK(diagnostic->message.find(konya.message) != std::string::npos);
+        if (!konya.primary.empty()) {
+            CHECK(compilation->sources.text(diagnostic->span) == konya.primary);
+            REQUIRE_FALSE(diagnostic->labels.empty());
+            CHECK(compilation->sources.text(diagnostic->labels.front().span) == "konya");
+        }
     }
     auto outside = compile_source(
         "import tile\nfunc sarajevo(_ x: tile.Block<f32, 8, 8>) {}\nfunc main() {}");

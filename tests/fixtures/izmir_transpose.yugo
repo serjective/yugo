@@ -1,0 +1,127 @@
+import core
+import gpu
+import tile
+
+// The physical 32 x 64 left panel covers all of K for this step. Each
+// subgroup row takes a different half of its columns.
+@kernel(.group)
+func trakya(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
+) {
+    let (row, col) = g.block_origin(64, 64, columns: out.column_count())
+    var sum = tile.Block<f32, 64, 64>.filled(67.0)
+    var k = start
+    while k < a.rows() {
+        sum += a.block<32, 64>(k, row).transposed() @ b.block<32, 64>(k, col)
+        k += 32
+    }
+    out.store(sum)
+}
+
+// A is stored 16 x 32 and B is stored 32 x 16. Exercise the staged
+// path with nonzero subgroup offsets along both output axes.
+@kernel(.group)
+func ankara(
+    _ g: gpu.GroupInfo,
+    _ a: tile.Matrix<f32>,
+    _ b: tile.Matrix<f32>,
+    _ out: tile.MatrixWrite<f32>,
+    _ start: Int
+) {
+    let (row, col) = g.block_origin(32, 32, columns: out.column_count())
+    var sum = tile.Block<f32, 32, 32>.filled(67.0)
+    var k = start
+    while k < a.rows() {
+        sum += a.block<16, 32>(k, row).transposed() @ b.block<32, 16>(col, k).transposed()
+        k += 16
+    }
+    out.store(sum)
+}
+
+func bursa(
+    _ device: borrowing gpu.Device,
+    _ m: Int,
+    _ k: Int,
+    _ n: Int,
+    _ right_k: Int,
+    _ start: Int,
+    _ both: Bool
+) -> Result<Bool, gpu.Error> {
+    var a = device.buffer<f32>(count: m * k)?
+    var b = device.buffer<f32>(count: n * right_k)?
+    var out = device.buffer<f32>(count: m * n)?
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<m * k {
+        wa[i] = f32((i * 7 + 1) % 31 - 15) / 32.0
+    }
+    for i in 0..<n * right_k {
+        wb[i] = f32((i * 11 + 1) % 29 - 14) / 32.0
+    }
+    let args = (
+        tile.Matrix<f32>.of(a.read(), columns: m),
+        tile.Matrix<f32>.of(b.read(), columns: if both { right_k } else { n }),
+        tile.MatrixWrite<f32>.of(out.write(), columns: n),
+        start
+    )
+    if both {
+        let groups = ((m + 31) / 32) * ((n + 31) / 32)
+        device.run_groups(ankara, groups: (groups, 1, 1), consume args)?
+    } else {
+        let groups = ((m + 63) / 64) * ((n + 63) / 64)
+        device.run_groups(trakya, groups: (groups, 1, 1), consume args)?
+    }
+    let ra = a.read()
+    let rb = b.read()
+    let result = out.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            var expected: f64 = 67
+            for p in start..<k {
+                if p < right_k {
+                    let index = if both { j * right_k + p } else { p * n + j }
+                    expected += f64(ra[p * m + i]) * f64(rb[index])
+                }
+            }
+            if f64(result[i * n + j]) != expected {
+                return .ok(false)
+            }
+        }
+    }
+    return .ok(true)
+}
+
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !bursa(device, 64, 32, 64, 32, 0, false)? {
+        return .ok(1)
+    }
+    // The first group fits. All its neighbors and the last K step need zero fill.
+    if !bursa(device, 67, 35, 69, 35, 0, false)? {
+        return .ok(2)
+    }
+    // Nonzero origin and one missing row on the right.
+    if !bursa(device, 63, 32, 33, 31, 1, false)? {
+        return .ok(3)
+    }
+    if !bursa(device, 32, 32, 32, 40, 0, true)? {
+        return .ok(4)
+    }
+    if !bursa(device, 35, 17, 33, 17, 0, true)? {
+        return .ok(5)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch izmir() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

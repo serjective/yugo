@@ -316,7 +316,24 @@ void Collector::expand_group_program(sem::Entry& entry) {
     std::vector<int> stored, spans, matrices;
     std::map<int, NodeId> block_stores;
     std::vector<sem::TypeId> reduced;
-    std::vector<NodeId> products;
+    // Keep the physical block and its orientation together. A computed left
+    // operand has no matrix load and already lives in subgroup registers.
+    struct MatrixLoad {
+        NodeId block;
+        bool transposed = false;
+    };
+    struct Staged {
+        NodeId load;
+        int matrix;
+        size_t slot;
+    };
+    struct Product {
+        NodeId id;
+        MatrixLoad left, right;
+        std::vector<Staged> operands; // Empty for direct loads, otherwise left (if staged), right.
+        uint64_t panel_depth = 0;     // Nonzero if a matched reduction can bypass the loop.
+    };
+    std::vector<Product> products;
     bool valid = true;
     auto reject = [&](NodeId at, std::string message, std::string note) {
         c_.diagnostics.emit({Severity::Error,
@@ -345,23 +362,18 @@ void Collector::expand_group_program(sem::Entry& entry) {
         }
         return id.value;
     };
-    auto staged_load = [&](NodeId operand, bool& transposed) -> NodeId {
-        transposed = false;
-        if (node(operand).kind != NodeKind::Call || !info(operand).target) {
-            return {};
-        }
-        auto kind = group_call(sem_.functions[info(operand).target].qualified_name);
-        if (kind == GroupCall::Transpose) {
-            transposed = true;
+    auto matrix_load = [&](NodeId operand) -> MatrixLoad {
+        auto kind = [&](NodeId id) {
+            return id && node(id).kind == NodeKind::Call && info(id).target
+                       ? group_call(sem_.functions[info(id).target].qualified_name)
+                       : GroupCall::Unsupported;
+        };
+        auto operation = kind(operand);
+        if (operation == GroupCall::Transpose) {
             auto base = node(node(operand).callee()).base();
-            if (base && node(base).kind == NodeKind::Call && info(base).target &&
-                group_call(sem_.functions[info(base).target].qualified_name) ==
-                    GroupCall::BlockLoad) {
-                return base;
-            }
-            return {};
+            return {kind(base) == GroupCall::BlockLoad ? base : NodeId{}, true};
         }
-        return kind == GroupCall::BlockLoad ? operand : NodeId{};
+        return {operation == GroupCall::BlockLoad ? operand : NodeId{}, false};
     };
     for (auto id : nodes) {
         const auto& syntax = node(id);
@@ -400,18 +412,18 @@ void Collector::expand_group_program(sem::Entry& entry) {
         }
         if (syntax.kind == NodeKind::Binary && syntax.op == TokenKind::At &&
             is_block(info(id).type)) {
-            products.push_back(id);
-            bool transposed = false;
-            if (!staged_load(syntax.rhs(), transposed)) {
+            auto left = matrix_load(syntax.lhs());
+            auto right = matrix_load(syntax.rhs());
+            products.push_back({id, left, right, {}});
+            if (!right.block) {
                 reject(syntax.rhs(), "the right operand of '@' is a block loaded from a matrix",
                        "write `m.block<K, N>(row, column)` (or its `.transposed()`) as the "
                        "right operand");
             }
-            auto left = staged_load(syntax.lhs(), transposed);
-            if (transposed) {
-                reject(syntax.lhs(), "only the right operand of '@' may be transposed",
-                       "load the left operand as it is laid out");
-            } else if (!left) {
+            if (left.transposed && !left.block) {
+                reject(syntax.lhs(), "a transposed left operand of '@' must load a matrix block",
+                       "write `a.block<K, M>(k, row).transposed() @ b.block<K, N>(k, column)`");
+            } else if (!left.block) {
                 sets.unite(id.value, key_of(syntax.lhs()));
                 left_values.insert(key_of(syntax.lhs()));
                 whole_rows.insert(id.value);
@@ -526,17 +538,17 @@ void Collector::expand_group_program(sem::Entry& entry) {
     }
     // Staging points merge forward, so products are planned in source order (`nodes` is
     // outermost first).
-    std::stable_sort(products.begin(), products.end(),
-                     [&](NodeId x, NodeId y) { return node(x).span.begin < node(y).span.begin; });
+    std::stable_sort(products.begin(), products.end(), [&](const Product& x, const Product& y) {
+        return node(x.id).span.begin < node(y.id).span.begin;
+    });
     for (const auto& rewrite : rewrites) {
         if (rewrite.kind != GroupCall::Transpose) {
             continue;
         }
         auto above = parent(rewrite.call);
         if (!above || node(above).kind != NodeKind::Binary || node(above).op != TokenKind::At) {
-            reject(rewrite.call,
-                   "only a matrix block used as the right operand of '@' is transposed",
-                   "write `x @ m.block<C, R>(row, column).transposed()`");
+            reject(rewrite.call, "a transposed matrix block must be a direct operand of '@'",
+                   "apply `.transposed()` to a matrix block on either side of `@`");
         }
     }
     if (!valid || never_stored(stored)) {
@@ -645,12 +657,6 @@ void Collector::expand_group_program(sem::Entry& entry) {
         tile.columns = c == 1 ? 1 : c / (arrangement.columns * side);
         return tile;
     };
-    struct Staged {
-        NodeId load;
-        int matrix;
-        size_t slot;
-        bool transposed = false;
-    };
     struct SlotShape {
         sem::TypeId element;
         uint64_t rows, columns;
@@ -662,56 +668,52 @@ void Collector::expand_group_program(sem::Entry& entry) {
         slots.push_back({element(type), r, c});
         return slots.size() - 1;
     };
-    struct Product {
-        NodeId product;
-        std::vector<Staged> operands; // Empty for direct loads, otherwise left (if staged), right.
-        uint64_t panel_depth = 0;     // Nonzero if a matched reduction can bypass the loop.
-    };
     // A panel spans K. The left panel is repeated across each output row,
     // the right panel down each output column. Edge loads can share a slot.
     struct Panel {
         bool left;
         uint64_t rows, columns, repeat_columns;
+        bool transposed = false;
     };
     std::unordered_map<uint32_t, Panel> panels;
-    std::vector<Product> plan_products;
     const auto* device = c_.module.device_target();
     constexpr uint64_t max_panel_side = 4;
-    for (auto id : products) {
-        bool transposed = false;
-        auto left = staged_load(node(id).lhs(), transposed);
-        auto right = staged_load(node(id).rhs(), transposed);
-        auto& product = plan_products.emplace_back(Product{id, {}});
-        // Bound each operand to 4 x 4 fragments per subgroup. The logical
-        // right operand has shape K x N even when stored as N x K.
+    for (auto& product : products) {
+        auto id = product.id;
+        auto left = product.left, right = product.right;
+        // Bound each operand to 4 x 4 fragments per subgroup. Use the logical
+        // reduction dimension regardless of either block's physical layout.
         const auto result = tile_of(id.value, info(id).type);
         const auto inner = shape_of(info(node(id).rhs()).type).first;
         if (device && device->api == DeviceApi::Metal &&
-            element(info(right).type) == sem::builtin(mir::Builtin::F32) &&
+            element(info(right.block).type) == sem::builtin(mir::Builtin::F32) &&
             inner <= max_panel_side * side && result.rows <= max_panel_side &&
             result.columns <= max_panel_side) {
-            product.panel_depth = inner;
-            // The transposed fast path handles complete reductions only. Keep
-            // the original staged loads for partial and unmatched products.
-            if (!transposed) {
-                if (left) {
-                    panels[left.value] = {true, result.rows, inner / side, result.grid_columns};
+            // Whole-loop reductions assume K runs across A's columns. A
+            // transposed left block can still load directly per product.
+            if (!left.transposed) {
+                product.panel_depth = inner;
+            }
+            if (!right.transposed) {
+                if (left.block) {
+                    panels[left.block.value] = {true, result.rows, inner / side,
+                                                result.grid_columns, left.transposed};
                 }
-                panels[right.value] = {false, inner / side, result.columns, 1};
+                panels[right.block.value] = {false, inner / side, result.columns, 1};
                 continue;
             }
         }
-        auto stage = [&](NodeId load, bool transpose) {
+        auto stage = [&](NodeId load) {
             auto matrix = parameter_of(node(node(load).callee()).base());
-            product.operands.push_back({load, matrix, slot_for(load), transpose});
+            product.operands.push_back({load, matrix, slot_for(load)});
         };
-        if (left) {
-            stage(left, false);
+        if (left.block) {
+            stage(left.block);
         }
-        stage(right, transposed);
+        stage(right.block);
     }
     std::unordered_set<uint32_t> staged_loads;
-    for (const auto& product : plan_products) {
+    for (const auto& product : products) {
         for (const auto& operand : product.operands) {
             staged_loads.insert(operand.load.value);
         }
@@ -774,11 +776,11 @@ void Collector::expand_group_program(sem::Entry& entry) {
         size_t first = 0, last = 0;
     };
     std::vector<Point> points;
-    for (const auto& product : plan_products) {
+    for (const auto& product : products) {
         if (product.operands.empty()) {
             continue;
         }
-        auto statement = statement_of(product.product);
+        auto statement = statement_of(product.id);
         auto block = parent(statement);
         auto index = index_in(block, statement);
         bool merged = false;
@@ -875,6 +877,11 @@ void Collector::expand_group_program(sem::Entry& entry) {
         auto result = add(Node{NodeKind::Integer, span});
         synthesized_literals_[result.value] = value;
         return result;
+    };
+    auto boolean = [&](bool value) {
+        Node n{NodeKind::Boolean, span};
+        n.op = value ? TokenKind::True : TokenKind::False;
+        return add(std::move(n));
     };
     auto inferred = [&] { return add(Node{NodeKind::InferredArgument, span}); };
     auto argument = [&](NodeId value, std::string_view label = {}) {
@@ -1112,9 +1119,11 @@ void Collector::expand_group_program(sem::Entry& entry) {
             arguments.insert(arguments.end(), values.begin(), values.end());
             arguments.push_back(thread());
             NodeId tile_role;
+            bool transposed = false;
             if (auto it = panels.find(rewrite.call.value); it != panels.end()) {
                 const auto& panel = it->second;
                 tile_role = type_node(panel.left ? "tile.Left" : "tile.Right");
+                transposed = panel.transposed;
                 tile.rows = panel.rows;
                 tile.columns = panel.columns;
                 if (panel.repeat_columns > 1) {
@@ -1123,10 +1132,10 @@ void Collector::expand_group_program(sem::Entry& entry) {
             } else {
                 tile_role = role(tile);
             }
-            auto callee_node =
-                function("tile", "kept_load",
-                         {tile_role, integer(tile.rows), integer(tile.columns), integer(r),
-                          integer(c), inferred(), inferred(), inferred(), inferred()});
+            auto callee_node = function("tile", "kept_load_panel",
+                                        {tile_role, integer(tile.rows), integer(tile.columns),
+                                         integer(r), integer(c), boolean(transposed), inferred(),
+                                         inferred(), inferred(), inferred()});
             auto made = call_node(callee_node, arguments);
             c_.ast[id] = made;
             break;
@@ -1157,17 +1166,20 @@ void Collector::expand_group_program(sem::Entry& entry) {
         return base;
     };
     auto load = [&](NodeId tile_base, NodeId read, NodeId row, NodeId column, bool transposed) {
+        // The slot holds the physical matrix block. Swap both the fragment
+        // origin and the elements inside each fragment when reading it.
+        if (transposed) {
+            std::swap(row, column);
+        }
         std::vector<NodeId> values{read, argument(row, "row"), argument(column, "column")};
         if (transposed) {
-            Node yes{NodeKind::Boolean, span};
-            yes.op = TokenKind::True;
-            values.push_back(argument(add(std::move(yes)), "transposed"));
+            values.push_back(argument(boolean(true), "transposed"));
         }
         return call(member(tile_base, "load"), values);
     };
-    for (size_t k = 0; k < plan_products.size(); ++k) {
-        const auto& product = plan_products[k];
-        auto id = product.product;
+    for (size_t k = 0; k < products.size(); ++k) {
+        const auto& product = products[k];
+        auto id = product.id;
         auto statement = statement_of(id);
         auto result = tile_of(id.value, info(id).type);
         auto accumulator = element(info(id).type);
@@ -1215,39 +1227,35 @@ void Collector::expand_group_program(sem::Entry& entry) {
             }
         }
         if (product.operands.empty()) {
-            // The ordinary kept-load rewrite supplied both register panels.
+            // The kept load already applied any transpose to the left panel.
+            auto left = product.left.block ? product.left.block : node(id).lhs();
             list.push_back(statement_node(
-                call(function("tile", "mma"), {copied(node(id).lhs()), copied(node(id).rhs()),
-                                               unary(TokenKind::Amp, target)})));
+                call(function("tile", "mma"),
+                     {copied(left), copied(product.right.block), unary(TokenKind::Amp, target)})));
             continue;
         }
         const auto& right = product.operands.back();
         auto element_type = element(info(right.load).type);
-        // K: b's rows, the columns of the N x K block a transposed b is staged as.
-        auto inner = right.transposed ? shape_of(info(right.load).type).second
-                                      : shape_of(info(right.load).type).first;
+        auto inner = shape_of(info(node(id).rhs()).type).first;
         auto down = [&] { return sub_origin(true, result.grid_columns, result.rows * side); };
         auto across_origin = [&] {
             return sub_origin(false, result.grid_columns, result.columns * side);
         };
         auto rb = call(function("tile", "slot_read"), {name_node(slot_name(right.slot))});
         if (product.operands.size() == 2) {
+            const auto& left = product.operands.front();
             auto read_a = "$a_" + std::to_string(k);
             auto read_b = "$b_" + std::to_string(k);
-            list.push_back(binding(read_a,
-                                   call(function("tile", "slot_read"),
-                                        {name_node(slot_name(product.operands.front().slot))}),
-                                   false));
+            list.push_back(binding(
+                read_a, call(function("tile", "slot_read"), {name_node(slot_name(left.slot))}),
+                false));
             list.push_back(binding(read_b, rb, false));
             auto step = "$step_" + std::to_string(k);
+            auto along = [&] { return binary(TokenKind::Star, name_node(step), integer(side)); };
             auto x = load(tile_type(element_type, "tile.Left", result.rows, 1), name_node(read_a),
-                          down(),
-                          binary(TokenKind::Star, name_node(step), integer(side)), false);
-            auto along = binary(TokenKind::Star, name_node(step), integer(side));
-            auto across = across_origin();
+                          down(), along(), product.left.transposed);
             auto y = load(tile_type(element_type, "tile.Right", 1, result.columns),
-                          name_node(read_b), right.transposed ? across : along,
-                          right.transposed ? along : across, right.transposed);
+                          name_node(read_b), along(), across_origin(), product.right.transposed);
             auto x_name = "$x_" + std::to_string(k), y_name = "$y_" + std::to_string(k);
             auto mma = call(function("tile", "mma"),
                             {name_node(x_name), name_node(y_name),
@@ -1263,10 +1271,8 @@ void Collector::expand_group_program(sem::Entry& entry) {
             list.push_back(add(std::move(loop)));
         } else {
             auto b_name = "$b_" + std::to_string(k);
-            auto across = across_origin();
             auto b = load(tile_type(element_type, "tile.Right", inner / side, result.columns), rb,
-                          right.transposed ? across : integer(0),
-                          right.transposed ? integer(0) : across, right.transposed);
+                          integer(0), across_origin(), product.right.transposed);
             list.push_back(binding(b_name, b, false));
             list.push_back(statement_node(call(
                 function("tile", "mma"),

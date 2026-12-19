@@ -42,20 +42,43 @@ public func stage_pair<T: core.Floating, const R: Int, const C: Int, const S: In
     copy_into(second, n, n_rows, n_row, n_column, t)
     group_barrier(first.base)
 }
-// Edge blocks need staging to zero-fill out-of-matrix elements. Reused slots must hold
-// no unread block.
+// Preserve the ordinary layout for callers using the original type arguments.
 public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const BC: Int,
     T: core.Floating, const R: Int, const C: Int, const S: Int>(
         _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
         _ t: gpu.ThreadInfo, repeat_columns: u32 = 1) -> RegisterTile<T, Role, TR, TC> {
-    // A product repeats its left panel across the output columns, and its
-    // right panel across the output rows. Only the origin within the block
-    // varies by subgroup. The full-block check must be uniform for barriers.
-    let gr = BR / (TR * side)
-    let gc = BC / (TC * side)
+    return kept_load_panel<Role, TR, TC, BR, BC, false, T, R, C, S>(slot, m, rows,
+        row, column, t, repeat_columns: repeat_columns)
+}
+
+// BR and BC describe the physical block. A product repeats its left panel
+// across the output columns and its right panel across the output rows.
+// Edge blocks use the slot to zero-fill missing elements. Reused slots
+// must hold no unread block.
+public func kept_load_panel<Role, const TR: Int, const TC: Int, const BR: Int, const BC: Int,
+    const Transposed: Bool, T: core.Floating, const R: Int, const C: Int, const S: Int>(
+        _ slot: Slot<T, R, C, S>, _ m: borrowing Matrix<T>, _ rows: Int, _ row: Int, _ column: Int,
+        _ t: gpu.ThreadInfo, repeat_columns: u32 = 1) -> RegisterTile<T, Role, TR, TC> {
+    const if BR > R || BC > C {
+        #error("the staging slot must fit the physical matrix block")
+    }
     let s = Int(t.subgroup_index / repeat_columns)
-    let r = (s / gc % gr) * TR * side
-    let c = (s % gc) * TC * side
+    var r = 0
+    var c = 0
+    const if Transposed {
+        // The left panel spans K rows and advances across M columns.
+        const if BR != TC * side || BC % (TR * side) != 0 {
+            #error("a transposed left panel must span K and divide the block's columns")
+        }
+        c = (s % (BC / (TR * side))) * TR * side
+    } else {
+        let gr = BR / (TR * side)
+        let gc = BC / (TC * side)
+        r = (s / gc % gr) * TR * side
+        c = (s % gc) * TC * side
+    }
+    // Only the origin within the block varies by subgroup. The full-block
+    // check must be uniform so every thread takes the same barriers.
     let columns = m.columns
     if row >= 0 && column >= 0 && row + BR <= rows && column + BC <= columns &&
         (row + BR) * columns <= m.span.count {
@@ -66,9 +89,15 @@ public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const B
             let down = columns &* side
             const for i in 0..<TR {
                 const for j in 0..<TC {
-                    let at = builtin.raw_offset_const<T>(first, i &* down &+ j * side)
+                    var offset = 0
+                    const if Transposed {
+                        offset = j &* down &+ i * side
+                    } else {
+                        offset = i &* down &+ j * side
+                    }
+                    let at = builtin.raw_offset_const<T>(first, offset)
                     tile.atoms[i][j] = builtin.raw_gpu_matrix_load<Fragment<T, Role>, T>(at, columns,
-                        false)
+                        Transposed)
                 }
             }
         }
@@ -80,7 +109,7 @@ public func kept_load<Role, const TR: Int, const TC: Int, const BR: Int, const B
         local: t.local_index)
     group_barrier(slot.base)
     let read = GroupTileRead<T, BR, BC, S>(base: slot.base)
-    return RegisterTile<T, Role, TR, TC>.load(read, row: r, column: c)
+    return RegisterTile<T, Role, TR, TC>.load(read, row: r, column: c, transposed: Transposed)
 }
 
 // Load just this lane's elements of a possibly partial fragment. The caller
