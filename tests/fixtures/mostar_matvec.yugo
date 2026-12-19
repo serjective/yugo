@@ -1,0 +1,68 @@
+import core
+import gpu
+import tile
+
+func mostar<T: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int) -> Result<Bool,
+    gpu.Error> {
+    var w = device.buffer<T>(count: rows * width)?
+    var x = device.buffer<f32>(count: width)?
+    var y = device.buffer<f32>(count: rows)?
+    var z = device.buffer<f32>(count: rows)?
+    let weights = w.write()
+    for i in 0..<weights.count {
+        weights[i] = T((i * 11 + 1) % 31 - 15) / 32.0
+    }
+    let input = x.write()
+    for i in 0..<width {
+        input[i] = f32((i * 7 + 1) % 29 - 14) / 32.0
+    }
+    let matrix = tile.Matrix<T>.of(w.read(), columns: width)
+    tile.matvec(device, matrix, x.read(), y.write())?
+    let pending = device.submit { [matrix, x = borrow x, z = inout z] batch in
+        tile.encode_matvec(&batch, matrix, x.pointee.read(), z.pointee.write())
+    }
+    gpu.wait(consume pending)?
+    let a = w.read()
+    let b = x.read()
+    let first = y.read()
+    let second = z.read()
+    for i in 0..<rows {
+        var expected: f64 = 0
+        for j in 0..<width {
+            expected += f64(a[i * width + j]) * f64(b[j])
+        }
+        if f64(first[i]) != expected || f64(second[i]) != expected {
+            return .ok(false)
+        }
+    }
+    return .ok(true)
+}
+
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !mostar<f32>(device, 0, 67)? {
+        return .ok(1)
+    }
+    if !mostar<f16>(device, 1, 1)? {
+        return .ok(2)
+    }
+    if !mostar<f32>(device, 16, 128)? {
+        return .ok(3)
+    }
+    if !mostar<f16>(device, 19, 257)? {
+        return .ok(4)
+    }
+    if !mostar<f32>(device, 21, 67)? {
+        return .ok(5)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch izmir() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

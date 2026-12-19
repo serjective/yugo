@@ -19,11 +19,12 @@ func trakya(
         sum += a.block<32, 64>(k, row).transposed() @ b.block<32, 64>(k, col)
         k += 32
     }
+    assert(k == start + ((a.rows() - start + 31) / 32) * 32)
     out.store(sum)
 }
 
-// A is stored 16 x 32 and B is stored 32 x 16. Exercise the staged
-// path with nonzero subgroup offsets along both output axes.
+// A is stored 16 x 32 and B is stored 32 x 16. Both inputs use
+// transposed loads with nonzero subgroup offsets along both output axes.
 @kernel(.group)
 func ankara(
     _ g: gpu.GroupInfo,
@@ -39,6 +40,7 @@ func ankara(
         sum += a.block<16, 32>(k, row).transposed() @ b.block<32, 16>(col, k).transposed()
         k += 16
     }
+    assert(k == start + ((a.rows() - start + 15) / 16) * 16)
     out.store(sum)
 }
 

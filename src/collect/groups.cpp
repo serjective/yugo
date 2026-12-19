@@ -91,15 +91,21 @@ constexpr uint64_t local_key(uint32_t local) {
     return (uint64_t(1) << 32) | local;
 }
 
+// A computed left operand has no matrix load and already lives in registers.
+struct MatrixLoad {
+    NodeId block;
+    bool transposed = false;
+};
+
 struct PanelLoop {
     NodeId counter, accumulator, a, b, row, column;
-    bool transposed;
 };
 
 // Match only the two statements of a dense reduction, optionally with a local
 // left panel. Nothing else may execute on an iteration skipped by the fast path.
 std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& written, NodeId loop,
-                                    NodeId product, uint64_t depth) {
+                                    NodeId product, MatrixLoad left, MatrixLoad right,
+                                    uint64_t depth) {
     const auto& ast = c.ast;
     const auto& sem = c.semantics;
     auto local = [&](NodeId id) -> uint32_t {
@@ -117,8 +123,10 @@ std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& w
         return {};
     }
     const auto& test = ast[ast[loop].condition()];
-    if (test.kind != NodeKind::Binary || test.op != TokenKind::Less ||
-        !calls(test.rhs(), "tile.Matrix.column_count") || !ast.children(test.rhs()).empty()) {
+    // K runs down the physical rows of A when the left load is transposed.
+    auto bound = left.transposed ? "tile.Matrix.rows" : "tile.Matrix.column_count";
+    if (test.kind != NodeKind::Binary || test.op != TokenKind::Less || !calls(test.rhs(), bound) ||
+        !ast.children(test.rhs()).empty()) {
         return {};
     }
     auto counter = local(test.lhs());
@@ -135,42 +143,40 @@ std::optional<PanelLoop> panel_loop(const Compilation& c, const sem::Function& w
         update.op != TokenKind::AddAssign || update.rhs() != product || !local(update.lhs())) {
         return {};
     }
-    auto left = ast[product].lhs();
-    auto right = ast[product].rhs();
     if (body.size() == 3) {
         const auto& binding = ast[body.front()];
-        if (binding.kind != NodeKind::Binding || !binding.initializer() || !local(left) ||
-            local(left) != sem.info[body.front().value].target) {
+        auto value = local(ast[product].lhs());
+        if (binding.kind != NodeKind::Binding || !binding.initializer() || !value ||
+            value != sem.info[body.front().value].target ||
+            !calls(binding.initializer(), "tile.Matrix.block")) {
             return {};
         }
-        left = binding.initializer();
+        left.block = binding.initializer();
     }
-    auto receiver = [&](NodeId call) { return ast[ast[call].callee()].base(); };
-    bool transposed = calls(right, "tile.Block.transposed");
-    if (transposed) {
-        right = receiver(right);
-    }
-    if (!calls(left, "tile.Matrix.block") || !calls(right, "tile.Matrix.block")) {
+    if (!left.block || !right.block) {
         return {};
     }
-    auto a = receiver(left), b = receiver(right);
+    auto receiver = [&](NodeId call) { return ast[ast[call].callee()].base(); };
+    auto a = receiver(left.block), b = receiver(right.block);
     if (!local(a) || !local(b) || !written.locals[local(a)].parameter ||
         !written.locals[local(b)].parameter || local(receiver(test.rhs())) != local(a)) {
         return {};
     }
-    auto x = ast.children(left), y = ast.children(right);
-    if (x.size() != 2 || y.size() != 2 || local(ast[x[1]].operand()) != counter ||
-        local(ast[y[transposed ? 1 : 0]].operand()) != counter) {
+    auto x = ast.children(left.block), y = ast.children(right.block);
+    if (x.size() != 2 || y.size() != 2 ||
+        local(ast[x[left.transposed ? 0 : 1]].operand()) != counter ||
+        local(ast[y[right.transposed ? 1 : 0]].operand()) != counter) {
         return {};
     }
-    auto row = ast[x[0]].operand(), column = ast[y[transposed ? 0 : 1]].operand();
+    auto row = ast[x[left.transposed ? 1 : 0]].operand();
+    auto column = ast[y[right.transposed ? 0 : 1]].operand();
     auto invariant = [&](NodeId id) {
         return ast[id].kind == NodeKind::Integer || (local(id) && local(id) != counter);
     };
     if (!invariant(row) || !invariant(column)) {
         return {};
     }
-    return PanelLoop{test.lhs(), update.lhs(), a, b, row, column, transposed};
+    return PanelLoop{test.lhs(), update.lhs(), a, b, row, column};
 }
 }
 
@@ -316,12 +322,6 @@ void Collector::expand_group_program(sem::Entry& entry) {
     std::vector<int> stored, spans, matrices;
     std::map<int, NodeId> block_stores;
     std::vector<sem::TypeId> reduced;
-    // Keep the physical block and its orientation together. A computed left
-    // operand has no matrix load and already lives in subgroup registers.
-    struct MatrixLoad {
-        NodeId block;
-        bool transposed = false;
-    };
     struct Staged {
         NodeId load;
         int matrix;
@@ -685,16 +685,17 @@ void Collector::expand_group_program(sem::Entry& entry) {
         // reduction dimension regardless of either block's physical layout.
         const auto result = tile_of(id.value, info(id).type);
         const auto inner = shape_of(info(node(id).rhs()).type).first;
+        auto input = element(info(right.block).type);
         if (device && device->api == DeviceApi::Metal &&
-            element(info(right.block).type) == sem::builtin(mir::Builtin::F32) &&
+            (input == sem::builtin(mir::Builtin::F32) ||
+             input == sem::builtin(mir::Builtin::F16)) &&
+            element(info(id).type) == sem::builtin(mir::Builtin::F32) &&
             inner <= max_panel_side * side && result.rows <= max_panel_side &&
             result.columns <= max_panel_side) {
-            // Whole-loop reductions assume K runs across A's columns. A
-            // transposed left block can still load directly per product.
-            if (!left.transposed) {
-                product.panel_depth = inner;
-            }
-            if (!right.transposed) {
+            // Only a matched loop may skip staging for half inputs or a
+            // transposed right block. Preserve their original fallback.
+            product.panel_depth = inner;
+            if (input == sem::builtin(mir::Builtin::F32) && !right.transposed) {
                 if (left.block) {
                     panels[left.block.value] = {true, result.rows, inner / side,
                                                 result.grid_columns, left.transposed};
@@ -1207,16 +1208,17 @@ void Collector::expand_group_program(sem::Entry& entry) {
             // Otherwise the unchanged loop still handles edges and K tails.
             auto loop = parent(parent(statement));
             auto depth = product.panel_depth;
-            if (auto match = panel_loop(c_, written, loop, id, depth);
+            if (auto match = panel_loop(c_, written, loop, id, product.left, product.right, depth);
                 match && parent(loop) && node(parent(loop)).kind == NodeKind::Block) {
                 auto value = [&](NodeId part) {
                     return node(part).kind == NodeKind::Integer ? integer(info(part).integer)
                                                                 : name_node(name(node(part).name));
                 };
-                auto helper = match->transposed ? "accumulate_transposed" : "accumulate_full";
-                auto fast = function("tile", helper,
+                auto fast = function("tile", "accumulate_dense",
                                      {integer(result.grid_rows), integer(result.grid_columns),
-                                      integer(depth / side), inferred(), inferred()});
+                                      integer(depth / side), boolean(product.left.transposed),
+                                      boolean(product.right.transposed), inferred(), inferred(),
+                                      inferred()});
                 Node advance{NodeKind::Assign, node(loop).span};
                 advance.op = TokenKind::Equal;
                 advance.set_lhs(value(match->counter));

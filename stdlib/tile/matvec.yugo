@@ -1,0 +1,142 @@
+import builtin
+import core
+import gpu
+import target
+
+const matvec_rows = 4
+const matvec_subgroups = 4
+const matvec_unroll = 4
+const matvec_threads = matvec_subgroups * target.gpu_simd_width
+
+// Launch whole subgroups, even for the last few rows. Use division to
+// validate the rectangle without forming an unchecked rows * columns.
+func matvec_grid<T: core.Floating>(_ matrix: borrowing Matrix<T>, _ columns: Int, _ rows: Int)
+    -> Int {
+    const if T != f32 && T != f16 {
+        #error("matvec weights must be f32 or f16")
+    }
+    const if target.gpu_simd_width == 0 {
+        #error("matvec needs a GPU target with a fixed subgroup width")
+    }
+    if columns != matrix.columns || matrix.span.count % columns != 0 || rows != matrix.rows() {
+        builtin.trap(
+            "matvec needs a complete matrix with one column per input and one row per output"
+        )
+    }
+    if columns > Int.max_value - matvec_unroll * target.gpu_simd_width || rows > Int.max_value /
+        matvec_threads {
+        builtin.trap("matvec exceeds the grid limits")
+    }
+    let per_group = matvec_rows * matvec_subgroups
+    return ((rows + per_group - 1) / per_group) * matvec_threads
+}
+
+// Compute out = matrix @ vector, accumulating each row in f32.
+public func matvec<T: core.Floating>(
+    _ device: gpu.Device,
+    _ matrix: borrowing Matrix<T>,
+    _ vector: ReadSpan<f32>,
+    _ out: WriteSpan<f32>
+) -> Result<(), gpu.Error> {
+    let threads = matvec_grid(matrix, vector.count, out.count)
+    if threads == 0 {
+        return .ok(())
+    }
+    return device.run(
+        matvec_rows_kernel<T>,
+        grid: (threads, 1, 1),
+        group: (matvec_threads, 1, 1),
+        (matrix.span, vector, consume out)
+    )
+}
+
+// Encode the same product without submitting or waiting for the batch.
+public func encode_matvec<T: core.Floating>(
+    _ batch: inout gpu.Batch,
+    _ matrix: borrowing Matrix<T>,
+    _ vector: ReadSpan<f32>,
+    _ out: WriteSpan<f32>
+) {
+    let threads = matvec_grid(matrix, vector.count, out.count)
+    if threads == 0 {
+        return
+    }
+    batch.run(
+        matvec_rows_kernel<T>,
+        grid: (threads, 1, 1),
+        group: (matvec_threads, 1, 1),
+        (matrix.span, vector, consume out)
+    )
+}
+
+@kernel
+func matvec_rows_kernel<T: core.Floating>(
+    _ t: gpu.ThreadInfo,
+    _ weights: ReadSpan<T>,
+    _ vector: ReadSpan<f32>,
+    _ out: gpu.UnsafeGridWrite<f32>
+) {
+    let subgroup = Int(t.group_index.value) * matvec_subgroups + Int(t.subgroup_index)
+    let row = subgroup * matvec_rows
+    let width = vector.count
+    let stride = target.gpu_simd_width
+    let lane = Int(t.subgroup_lane)
+    // All lanes in a subgroup visit the same remaining rows. Only lane zero
+    // writes them. Extra subgroups in the last group have no rows to visit.
+    if row + matvec_rows > out.count() {
+        var i = row
+        while i < out.count() {
+            var sum: f32 = 0
+            var k = lane
+            while k < width {
+                sum += vector[k] * f32(weights[i * width + k])
+                k += stride
+            }
+            let dot = gpu.subgroup_sum(sum)
+            if lane == 0 {
+                unsafe {
+                    out.write(i, dot)
+                }
+            }
+            i += 1
+        }
+        return
+    }
+
+    // matvec_grid proved the full rectangle fits and the increments cannot
+    // overflow. Share one vector read across four rows. Unrolling preserves
+    // each lane's increasing column order and the fixed subgroup sum tree.
+    var sums: [f32; matvec_rows] = [0.0; matvec_rows]
+    var j = lane
+    unsafe {
+        let x = builtin.raw_span_base<f32>(vector)
+        let w = builtin.raw_offset_const<T>(builtin.raw_span_base<T>(weights), row &* width)
+        while j + (matvec_unroll - 1) * stride < width {
+            const for q in 0..<matvec_unroll {
+                let k = j &+ q * stride
+                let value = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(x, k))
+                const for h in 0..<matvec_rows {
+                    let at = builtin.raw_offset_const<T>(w, k &+ h &* width)
+                    sums[h] += value * f32(builtin.raw_read_copy<T>(at))
+                }
+            }
+            j = j &+ matvec_unroll * stride
+        }
+        while j < width {
+            let value = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(x, j))
+            const for h in 0..<matvec_rows {
+                let at = builtin.raw_offset_const<T>(w, j &+ h &* width)
+                sums[h] += value * f32(builtin.raw_read_copy<T>(at))
+            }
+            j = j &+ stride
+        }
+    }
+    const for h in 0..<matvec_rows {
+        let dot = gpu.subgroup_sum(sums[h])
+        if lane == 0 {
+            unsafe {
+                out.write(row + h, dot)
+            }
+        }
+    }
+}

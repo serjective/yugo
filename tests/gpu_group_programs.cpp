@@ -226,7 +226,7 @@ func main() {}
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Right, 2, 2>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 16, 24, f32, 32, 16, 24>") != std::string::npos);
-    CHECK(dump.find("tile.accumulate_transposed") == std::string::npos);
+    CHECK(dump.find("tile.accumulate_dense") == std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 32, 64, 72, f32, 64, 32, 40>") != std::string::npos);
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Left, 2, 4>") !=
           std::string::npos);
@@ -268,6 +268,7 @@ func main() {}
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Left, 4, 4>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage_pair") == std::string::npos);
+    CHECK(dump.find("tile.accumulate_dense") == std::string::npos);
 }
 
 TEST_CASE("Metal only specializes complete matrix reduction loops", "[group-programs][panels]") {
@@ -289,7 +290,7 @@ func mostar(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
         INFO(compilation->diagnostics.render_text(compilation->sources));
         REQUIRE(compilation->ok());
         auto dump = mir::dump(compilation->module);
-        CHECK((dump.find("tile.accumulate_full") != std::string::npos) == specialized);
+        CHECK((dump.find("tile.accumulate_dense") != std::string::npos) == specialized);
         CHECK(dump.find("tile.kept_load") != std::string::npos);
     };
     check(loop + product + step, true);
@@ -320,7 +321,7 @@ func edirne(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
         INFO(compilation->diagnostics.render_text(compilation->sources));
         REQUIRE(compilation->ok());
         auto dump = mir::dump(compilation->module);
-        CHECK((dump.find("tile.accumulate_transposed") != std::string::npos) == specialized);
+        CHECK((dump.find("tile.accumulate_dense") != std::string::npos) == specialized);
         CHECK(dump.find("tile.stage_pair") != std::string::npos);
     };
     check("0, k", 16, true);
@@ -328,6 +329,36 @@ func edirne(_ g: gpu.GroupInfo, _ a: tile.Matrix<f32>, _ b: tile.Matrix<f32>,
     check("k, k", 16, false);
     check("0, k + 1", 16, false);
     check("0, k", 32, false);
+}
+
+TEST_CASE("gradient loops reduce physical rows of the same left matrix",
+          "[group-programs][panels]") {
+    const std::string kernel = R"(import gpu
+import tile
+@kernel(.group(subgroups: 2))
+func plovdiv(_ g: gpu.GroupInfo, _ a: tile.Matrix<f16>, _ b: tile.Matrix<f16>,
+    _ c: tile.MatrixWrite<f32>) {
+    var sum = tile.Block<f32, 16, 32>.zeros()
+    var k = 0
+    while k < )";
+    auto check = [&](const std::string& bound, const std::string& indices, bool specialized) {
+        INFO(bound << " with left indices " << indices);
+        auto source = kernel + bound + " {\nsum += a.block<16, 16>(" + indices +
+                      ").transposed() @ b.block<16, 32>(k, 0)\nk += 16\n}\n"
+                      "c.store(sum)\n}\nfunc main() {}\n";
+        auto compilation = compile_source(source);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        auto dump = mir::dump(compilation->module);
+        CHECK((dump.find("tile.accumulate_dense") != std::string::npos) == specialized);
+        CHECK(dump.find("tile.stage_pair") != std::string::npos);
+    };
+    check("a.rows()", "k, 0", true);
+    check("a.column_count()", "k, 0", false);
+    check("b.rows()", "k, 0", false);
+    check("a.rows()", "0, k", false);
+    check("a.rows()", "k, k", false);
+    check("a.rows()", "k + 1, 0", false);
 }
 
 TEST_CASE("a product that is not accumulated in place is added separately",

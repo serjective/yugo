@@ -3,6 +3,7 @@
 #include "tile_support.h"
 #include "yugo/driver.h"
 #include "yugo/msl.h"
+#include <algorithm>
 #include <sstream>
 
 using namespace yugo;
@@ -15,6 +16,11 @@ std::string metal_fixture(const char* name) {
     INFO(error);
     REQUIRE(source);
     return std::move(*source);
+}
+
+auto dense_reductions(const mir::Module& module) {
+    return std::count_if(module.functions.begin(), module.functions.end(),
+                         [](const auto& fn) { return fn.name == "tile.accumulate_dense"; });
 }
 } // namespace
 
@@ -83,8 +89,7 @@ TEST_CASE("Metal f32 products load partial fragments directly and retain the sta
         CHECK(entry.parameters.back().kind == mir::EntryParameter::Kind::GroupTile);
     }
     auto dump = mir::dump(module);
-    CHECK(dump.find("tile.accumulate_full<2, 2, 4, 2, 2> -> i64") != std::string::npos);
-    CHECK(dump.find("tile.accumulate_full<4, 1, 4, 1, 4> -> i64") != std::string::npos);
+    CHECK(dense_reductions(module) == 2);
     CHECK(dump.find("tile.accumulate_edge -> i64") != std::string::npos);
     CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Right, 4, 2>") !=
@@ -108,9 +113,7 @@ TEST_CASE("Metal transposed panels preserve padded strides and staged edge loads
     REQUIRE(compilation->ok());
     const auto& module = compilation->module;
     auto dump = mir::dump(module);
-    auto first = dump.find("tile.accumulate_transposed -> i64");
-    REQUIRE(first != std::string::npos);
-    CHECK(dump.find("tile.accumulate_transposed -> i64", first + 1) != std::string::npos);
+    CHECK(dense_reductions(module) == 2);
     CHECK(dump.find("tile.stage_pair<f32, 16, 16, 24, f32, 32, 16, 24>") != std::string::npos);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
@@ -131,12 +134,56 @@ TEST_CASE("left transposes preserve subgroup origins and zero-filled edges",
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Left, 4, 4>") !=
           std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 16, 32, 40, f32, 32, 16, 24>") != std::string::npos);
-    CHECK(dump.find("tile.accumulate_full") == std::string::npos);
-    CHECK(dump.find("tile.accumulate_transposed") == std::string::npos);
+    CHECK(dense_reductions(module) == 2);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
     REQUIRE(result.ok());
     CHECK(result.result == 67);
+}
+
+TEST_CASE("Metal half reductions load register panels with f32 accumulation",
+          "[gpu][msl][group-programs][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("bursa_half.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    const auto& module = compilation->module;
+    CHECK(dense_reductions(module) == 3);
+    auto dump = mir::dump(module);
+    CHECK(dump.find("tile.stage_pair<f16, 32, 32, 40, f16, 32, 32, 40>") != std::string::npos);
+    CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 2> ; x") != std::string::npos);
+    CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 4> ; x") != std::string::npos);
+    auto emitted = msl::emit(module, *compilation->device, compilation->sources);
+    auto first = emitted.source.find("// tile.accumulate_panels");
+    REQUIRE(first != std::string::npos);
+    auto panels = emitted.source.substr(first, emitted.source.find("\n}", first) - first);
+    CHECK(panels.find("device const half*") != std::string::npos);
+    CHECK(panels.find("simdgroup_load(") != std::string::npos);
+    CHECK(panels.find("threadgroup_barrier(") == std::string::npos);
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
+TEST_CASE("matvec handles partial rows in direct and batched calls",
+          "[gpu][tile][simulator][panels]") {
+    auto source = metal_fixture("mostar_matvec.yugo");
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        options.profile = profile;
+        auto compilation = gpu_test::compile_source(source, options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        auto result = gpu_test::interpret_both(compilation->module);
+        INFO(result.error);
+        REQUIRE(result.ok());
+        CHECK(result.result == 67);
+    }
 }
 
 TEST_CASE("simulated profiled waits complete without device timestamps",
@@ -465,6 +512,13 @@ TEST_CASE("Metal f32 products match the simulator across full and partial panels
     parity(metal_fixture("varna_panels.yugo"), 67, 100000000);
     parity(metal_fixture("edirne_transpose.yugo"), 67, 100000000);
     parity(metal_fixture("izmir_transpose.yugo"), 67, 100000000);
+}
+
+TEST_CASE("Metal mixed precision products and matvec match the simulator",
+          "[gpu][metal][tile][panels]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("bursa_half.yugo"), 67, 100000000);
+    parity(metal_fixture("mostar_matvec.yugo"));
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

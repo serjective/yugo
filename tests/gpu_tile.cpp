@@ -87,6 +87,48 @@ TEST_CASE("matrix kernels need whole groups of whole subgroups", "[tile][simulat
     gpu_test::simulate(source);
 }
 
+TEST_CASE("matvec checks the target, weight type and spans before launch",
+          "[tile][panels][simulator]") {
+    const std::string source = R"(import gpu
+import tile
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f32>(count: 12)?
+    let x = device.buffer<f32>(count: 3)?
+    var y = device.buffer<f32>(count: 4)?
+    tile.matvec(device, tile.Matrix<f32>.of(a.read(), columns: 3), x.read(), y.write())?
+    return .ok(67)
+}
+func main() -> Int {
+    switch izmir() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
+    SECTION("no subgroup width") {
+        CompileOptions options;
+        options.default_devices = false;
+        auto compilation = compile_source(source, options);
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == "matvec needs a GPU target with a fixed subgroup width");
+    }
+    SECTION("unsupported weights") {
+        auto wide = replace_all(source, "buffer<f32>(count: 12)", "buffer<f64>(count: 12)");
+        auto compilation =
+            compile_source(replace_all(wide, "Matrix<f32>", "Matrix<f64>"), on("metal3.1"));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == "matvec weights must be f32 or f16");
+    }
+    for (const auto& change :
+         {std::pair{"count: 12", "count: 13"}, std::pair{"count: 3", "count: 2"},
+          std::pair{"count: 4", "count: 5"}}) {
+        DYNAMIC_SECTION(change.second) {
+            auto result = run_on(replace_all(source, change.first, change.second), "metal3.1");
+            CHECK(result.error.find("matvec needs a complete matrix") != std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("the simulator catches fragment stores that race and lanes that disagree",
           "[tile][simulator]") {
     auto racing = compile_source(R"(import gpu
