@@ -112,6 +112,13 @@ func izmir() -> Result<Int, gpu.Error> {
     if !edirne(device, 32, 48, 32, 48, 0, 2)? {
         return .ok(5)
     }
+    // Full and partial output tiles share a reduction with a short last panel.
+    if !edirne(device, 33, 35, 35, 35, 0, 0)? {
+        return .ok(6)
+    }
+    if !edirne(device, 32, 35, 32, 35, 0, 1)? {
+        return .ok(7)
+    }
     return .ok(67)
 }
 

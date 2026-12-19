@@ -90,7 +90,7 @@ TEST_CASE("Metal f32 products load partial fragments directly and retain the sta
     }
     auto dump = mir::dump(module);
     CHECK(dense_reductions(module) == 2);
-    CHECK(dump.find("tile.accumulate_edge -> i64") != std::string::npos);
+    CHECK(dump.find("tile.accumulate_edge") != std::string::npos);
     CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.kept_load_panel -> tile.RegisterTile<f32, tile.Right, 4, 2>") !=
           std::string::npos);
@@ -103,7 +103,7 @@ TEST_CASE("Metal f32 products load partial fragments directly and retain the sta
     CHECK(result.result == 67);
 }
 
-TEST_CASE("Metal transposed panels preserve padded strides and staged edge loads",
+TEST_CASE("Metal transposed panels preserve padded strides and staged fallback",
           "[gpu][msl][group-programs][panels]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -114,6 +114,7 @@ TEST_CASE("Metal transposed panels preserve padded strides and staged edge loads
     const auto& module = compilation->module;
     auto dump = mir::dump(module);
     CHECK(dense_reductions(module) == 2);
+    CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.stage_pair<f32, 16, 16, 24, f32, 32, 16, 24>") != std::string::npos);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
@@ -153,6 +154,7 @@ TEST_CASE("Metal half reductions load register panels with f32 accumulation",
     const auto& module = compilation->module;
     CHECK(dense_reductions(module) == 3);
     auto dump = mir::dump(module);
+    CHECK(dump.find("tile.edge_fragment") != std::string::npos);
     CHECK(dump.find("tile.stage_pair<f16, 32, 32, 40, f16, 32, 32, 40>") != std::string::npos);
     CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 2> ; x") != std::string::npos);
     CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 4> ; x") != std::string::npos);
@@ -184,6 +186,26 @@ TEST_CASE("matvec handles partial rows in direct and batched calls",
         REQUIRE(result.ok());
         CHECK(result.result == 67);
     }
+}
+
+TEST_CASE("matmul handles both tile sizes and storage orders without group buffers",
+          "[gpu][tile][simulator][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("ankara_matmul.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        REQUIRE(entry.parameters.size() == 3);
+        CHECK(entry.parameters.back().kind == mir::EntryParameter::Kind::BlockWrite);
+    }
+    auto result = gpu_test::interpret_both(module, 200000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
 }
 
 TEST_CASE("simulated profiled waits complete without device timestamps",
@@ -519,6 +541,12 @@ TEST_CASE("Metal mixed precision products and matvec match the simulator",
     REQUIRE_METAL();
     parity(metal_fixture("bursa_half.yugo"), 67, 100000000);
     parity(metal_fixture("mostar_matvec.yugo"));
+}
+
+TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
+          "[gpu][metal][tile][panels]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("ankara_matmul.yugo"), 67, 200000000);
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

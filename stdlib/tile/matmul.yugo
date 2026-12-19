@@ -1,0 +1,132 @@
+import builtin
+import core
+import gpu
+import target
+
+// Four subgroups in a 2 by 2 grid. F is the number of 8 by 8 fragments
+// on each side of one subgroup's accumulator.
+const product_threads = 4 * target.gpu_simd_width
+
+@kernel
+func product_kernel<T: core.Floating, const LeftT: Bool, const RightT: Bool,
+    const F: Int>(
+        _ t: gpu.ThreadInfo,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: BlockWrite<f32, 2, 2, F, F>
+    ) {
+    let (r, c) = out.block_origin(t.group_index)
+    var sum = RegisterTile<f32, Accumulator, F, F>.zeros()
+    // The host guarantees equal inner dimensions and a complete 64 by 64
+    // block when F == 4. The smaller kernel also handles partial blocks.
+    const if F == 2 {
+        let _ = accumulate_product<2, 2, 4, LeftT, RightT, false, T, F, F>(a, b, r, c, 0, t, &sum)
+    } else {
+        let _ = accumulate_product<2, 2, 4, LeftT, RightT, true, T, F, F>(a, b, r, c, 0, t, &sum)
+    }
+    out.store_tile(sum, local: t.local_index, group: t.group_index)
+}
+
+func matmul_grid<T: core.Floating>(
+    _ a: borrowing Matrix<T>,
+    _ b: borrowing Matrix<T>,
+    _ out: borrowing MatrixWrite<f32>,
+    _ left: Bool,
+    _ right: Bool
+) -> (Bool, Int) {
+    const if T != f16 && T != f32 {
+        #error("matmul inputs must be f16 or f32")
+    }
+    const if side != 8 || target.gpu_simd_width == 0 {
+        #error("matmul needs a GPU with 8 by 8 matrix fragments")
+    }
+    let m = if left { a.columns } else { a.rows() }
+    let k = if left { a.rows() } else { a.columns }
+    let n = if right { b.rows() } else { b.columns }
+    let inner = if right { b.columns } else { b.rows() }
+    if a.span.count % a.columns != 0 || b.span.count % b.columns != 0 || out.span.count %
+        out.columns != 0 || k != inner || n != out.columns || m != out.span.count / out.columns {
+        builtin.trap("matmul needs complete rows and matching input and output dimensions")
+    }
+    // Use 64 by 64 blocks only when at least 32 complete groups fit.
+    // Smaller blocks expose more independent work and limit edge padding.
+    let large = m % 64 == 0 && n % 64 == 0 && k % 32 == 0 && out.span.count >= 32 * 64 * 64
+    let block = if large { 64 } else { 32 }
+    if m > Int.max_value - block || n > Int.max_value - block || k > Int.max_value - 32 {
+        builtin.trap("matmul exceeds the grid limits")
+    }
+    // For positive n, this product is at most the validated m * n elements.
+    let groups = ((m + block - 1) / block) * ((n + block - 1) / block)
+    if groups > Int(u32.max_value) / product_threads {
+        builtin.trap("matmul exceeds the grid limits")
+    }
+    return (large, groups * product_threads)
+}
+
+func encode_product<T: core.Floating,
+    const F: Int>(
+        _ batch: inout gpu.Batch,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<f32>,
+        _ left: Bool,
+        _ right: Bool,
+        _ threads: Int
+    ) {
+    let grid = (threads, 1, 1)
+    let group = (product_threads, 1, 1)
+    let args = (a, b, consume out)
+    if left {
+        if right {
+            batch.run(product_kernel<T, true, true, F>, grid: grid, group: group, consume args)
+        } else {
+            batch.run(product_kernel<T, true, false, F>, grid: grid, group: group, consume args)
+        }
+    } else if right {
+        batch.run(product_kernel<T, false, true, F>, grid: grid, group: group, consume args)
+    } else {
+        batch.run(product_kernel<T, false, false, F>, grid: grid, group: group, consume args)
+    }
+}
+
+// Multiply row-major matrices with optional logical transposes, and wait.
+public func matmul<T: core.Floating>(
+    _ device: gpu.Device,
+    _ a: Matrix<T>,
+    _ b: Matrix<T>,
+    _ out: MatrixWrite<f32>,
+    transpose_left: Bool = false,
+    transpose_right: Bool = false
+) -> Result<(), gpu.Error> {
+    let pending = device.submit { [a, b, consume out, transpose_left, transpose_right] batch in
+        encode_matmul(
+            &batch,
+            a,
+            b,
+            consume out,
+            transpose_left: transpose_left,
+            transpose_right: transpose_right
+        )
+    }
+    return gpu.wait(consume pending)
+}
+
+// Add the product to a batch without submitting it or allocating scratch.
+public func encode_matmul<T: core.Floating>(
+    _ batch: inout gpu.Batch,
+    _ a: Matrix<T>,
+    _ b: Matrix<T>,
+    _ out: MatrixWrite<f32>,
+    transpose_left: Bool = false,
+    transpose_right: Bool = false
+) {
+    let (large, threads) = matmul_grid(a, b, out, transpose_left, transpose_right)
+    if threads == 0 {
+        return
+    }
+    if large {
+        encode_product<T, 4>(&batch, a, b, consume out, transpose_left, transpose_right, threads)
+    } else {
+        encode_product<T, 2>(&batch, a, b, consume out, transpose_left, transpose_right, threads)
+    }
+}

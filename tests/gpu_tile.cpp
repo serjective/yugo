@@ -129,6 +129,35 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("matmul checks physical rows and logical dimensions before dispatch",
+          "[tile][panels][simulator]") {
+    const std::string source = R"(import gpu
+import tile
+func sofia() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f32>(count: 12)?
+    let b = device.buffer<f32>(count: 15)?
+    var c = device.buffer<f32>(count: 20)?
+    tile.matmul(device, tile.Matrix<f32>.of(a.read(), columns: 3),
+        tile.Matrix<f32>.of(b.read(), columns: 5),
+        tile.MatrixWrite<f32>.of(c.write(), columns: 5))?
+    return .ok(67)
+}
+func main() -> Int {
+    switch sofia() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
+    for (const auto& change :
+         {std::pair{"count: 12", "count: 13"}, std::pair{"count: 15", "count: 16"},
+          std::pair{"count: 20", "count: 21"}, std::pair{"count: 15", "count: 10"},
+          std::pair{"count: 20", "count: 25"}, std::pair{"5))?", "5), transpose_right: true)?"}}) {
+        DYNAMIC_SECTION(change.second) {
+            auto result = run_on(replace_all(source, change.first, change.second), "metal3.1");
+            CHECK(result.error.find("matmul needs complete rows") != std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("the simulator catches fragment stores that race and lanes that disagree",
           "[tile][simulator]") {
     auto racing = compile_source(R"(import gpu
