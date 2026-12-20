@@ -1,0 +1,105 @@
+import core
+import gpu
+import tile
+
+// Two query heads share the keys and values. Check a direct store against
+// a host conversion of the normalized f32 result and guard the end of the view.
+func ruse<T: core.Floating, const Head: Int,
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ n: Int,
+        _ causal: Bool,
+        _ batch: Bool,
+        _ uniform: Bool
+    ) -> Result<Bool, gpu.Error> {
+    let width = 2 * Head
+    let count = n * width
+    var a = device.buffer<T>(count: count)?
+    var b = device.buffer<T>(count: n * Head)?
+    var c = device.buffer<T>(count: n * Head)?
+    var wide = device.buffer<f32>(count: count)?
+    var y = device.buffer<Out>(count: count + 1)?
+    y.write()[count] = 67
+    var ulp: f32 = 0.0009765625
+    const if Out == bf16 {
+        ulp = 0.0078125
+    }
+    let wa = a.write()
+    let wb = b.write()
+    let wc = c.write()
+    for i in 0..<count {
+        wa[i] = if uniform { T(0) } else { T((i * 13 + 7) % 59 - 29) / 16.0 }
+    }
+    for i in 0..<wb.count {
+        wb[i] = T((i * 17 + 9) % 53 - 26) / 16.0
+        if uniform {
+            // With 35 equally weighted values, 17 or 18 increments straddle
+            // half an ulp after division. Rounding the numerator loses this.
+            let extra = if i / Head < 17 + i % 2 { ulp } else { 0.0 }
+            wc[i] = T(1.0 + extra)
+        } else {
+            wc[i] = T((i * 19 + 3) % 37 - 18) / 32.0
+        }
+    }
+    let q = tile.Matrix<T>.of(a.read(), columns: width)
+    let k = tile.Matrix<T>.of(b.read(), columns: Head)
+    let v = tile.Matrix<T>.of(c.read(), columns: Head)
+    let reference = tile.MatrixWrite<f32>.of(wide.write(), columns: width)
+    tile.attention<T, Head, f32>(device, q, k, v, consume reference, causal: causal)?
+    let dst = y.write()
+    let out = tile.MatrixWrite<Out>.of(inout dst[0..<count], columns: width)
+    if batch {
+        let pending = device.submit { [q, k, v, consume out, causal] commands in
+            tile.encode_attention<_, Head, _>(&commands, q, k, v, consume out, causal: causal)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.attention<T, Head, _>(device, q, k, v, consume out, causal: causal)?
+    }
+    let result = y.read()
+    let expected = wide.read()
+    for i in 0..<count {
+        if result[i] != Out(expected[i]) {
+            return .ok(false)
+        }
+        if uniform && f32(result[i]) != 1.0 + f32(i % 2) * ulp {
+            return .ok(false)
+        }
+    }
+    return .ok(result[count] == 67)
+}
+
+func varna() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !ruse<f32, 8, f16>(device, 35, false, true, true)? {
+        return .ok(1)
+    }
+    if !ruse<f32, 8, bf16>(device, 35, false, false, true)? {
+        return .ok(2)
+    }
+    if !ruse<f16, 16, f16>(device, 9, true, false, false)? {
+        return .ok(3)
+    }
+    if !ruse<bf16, 16, bf16>(device, 33, true, true, false)? {
+        return .ok(4)
+    }
+    if !ruse<bf16, 16, f16>(device, 16, false, true, false)? {
+        return .ok(5)
+    }
+    if !ruse<f16, 16, bf16>(device, 13, false, false, false)? {
+        return .ok(6)
+    }
+    if !ruse<bf16, 16, bf16>(device, 0, false, true, false)? {
+        return .ok(7)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch varna() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

@@ -57,8 +57,8 @@ func edirne<T: core.Floating,
             kv,
             causal
         ] commands in
-            tile.encode_attention<T,
-                Head>(
+            tile.encode_attention<T, Head,
+                _>(
                     &commands,
                     q,
                     k,
@@ -85,8 +85,8 @@ func edirne<T: core.Floating,
             return .ok(1)
         }
     } else {
-        tile.attention<T,
-            Head>(
+        tile.attention<T, Head,
+            _>(
                 device,
                 q,
                 k,

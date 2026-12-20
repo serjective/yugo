@@ -5,15 +5,18 @@ import target
 
 // Rows are tokens. Each row has consecutive heads of Head elements.
 // Consecutive query heads may share one key and value head.
-func attention_grid<T: core.Floating,
-    const Head: Int>(
+func attention_grid<T: core.Floating, const Head: Int,
+    Out: core.Floating>(
         _ q: borrowing Matrix<T>,
         _ k: borrowing Matrix<T>,
         _ v: borrowing Matrix<T>,
-        _ out: borrowing MatrixWrite<f32>
+        _ out: borrowing MatrixWrite<Out>
     ) -> Int {
     const if T != f16 && T != bf16 && T != f32 {
         #error("attention inputs must be f16, bf16 or f32")
+    }
+    const if Out != f16 && Out != bf16 && Out != f32 {
+        #error("attention output must be f16, bf16 or f32")
     }
     const if side != 8 || target.gpu_simd_width == 0 {
         #error("attention needs a GPU with 8 by 8 matrix fragments")
@@ -120,13 +123,13 @@ func attention_weights<T: core.Floating, const D: Int, const B: Int,
 // One subgroup owns eight query rows of one head for the entire reduction.
 // Keep the exponentials and the running numerator in f32 even for 16-bit inputs.
 @kernel
-func attention_kernel<T: core.Floating, const D: Int,
+func attention_kernel<T: core.Floating, Out: core.Floating, const D: Int,
     const B: Int>(
         _ t: gpu.ThreadInfo,
         _ q: Matrix<T>,
         _ k: Matrix<T>,
         _ v: Matrix<T>,
-        _ out: BlockWrite<f32, 1, 1, 1, D>,
+        _ out: BlockWrite<Out, 1, 1, 1, D>,
         _ scale: f32,
         _ causal: Bool
     ) {
@@ -145,27 +148,29 @@ func attention_kernel<T: core.Floating, const D: Int,
         mma(p.convert<f32, Left>(), value.convert<f32, Right>(), &result)
         start += B * side
     }
+    // Finish normalization in f32 before the destination converts each fragment.
     out.store_tile(state.finish(result), local: t.local_index, group: t.group_index)
 }
 
 const log2_e: f32 = 1.4426950408889634
 
-public func encode_attention<T: core.Floating,
-    const Head: Int>(
+// Choose the head width at compile time. The destination controls only the final store.
+public func encode_attention<T: core.Floating, const Head: Int,
+    Out: core.Floating>(
         _ batch: inout gpu.Batch,
         _ q: Matrix<T>,
         _ k: Matrix<T>,
         _ v: Matrix<T>,
-        _ out: MatrixWrite<f32>,
+        _ out: MatrixWrite<Out>,
         causal: Bool = false
     ) {
-    let threads = attention_grid<T, Head>(q, k, v, out)
+    let threads = attention_grid<T, Head, Out>(q, k, v, out)
     if threads == 0 {
         return
     }
     let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
     batch.run(
-        attention_kernel<T, Head / 8,
+        attention_kernel<T, Out, Head / 8,
             4>,
         grid: (threads, 1, 1),
         group: (target.gpu_simd_width, 1, 1),
@@ -173,17 +178,17 @@ public func encode_attention<T: core.Floating,
     )
 }
 
-public func attention<T: core.Floating,
-    const Head: Int>(
+public func attention<T: core.Floating, const Head: Int,
+    Out: core.Floating>(
         _ device: gpu.Device,
         _ q: Matrix<T>,
         _ k: Matrix<T>,
         _ v: Matrix<T>,
-        _ out: MatrixWrite<f32>,
+        _ out: MatrixWrite<Out>,
         causal: Bool = false
     ) -> Result<(), gpu.Error> {
     let pending = device.submit { [q, k, v, consume out, causal] batch in
-        encode_attention<T, Head>(&batch, q, k, v, consume out, causal: causal)
+        encode_attention<T, Head, Out>(&batch, q, k, v, consume out, causal: causal)
     }
     return gpu.wait(consume pending)
 }

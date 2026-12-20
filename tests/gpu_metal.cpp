@@ -273,6 +273,34 @@ TEST_CASE("fused attention and its gradients match scalar references without sta
     CHECK(result.result == 67);
 }
 
+TEST_CASE("attention narrows the normalized result directly into the destination",
+          "[gpu][tile][simulator][attention]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("ruse_attention.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    bool ruse_f16 = false, ruse_bf16 = false;
+    for (const auto& entry : module.entries) {
+        // The fixture also computes an f32 reference. No conversion kernel is needed.
+        REQUIRE(entry.name.starts_with("tile.attention_kernel<"));
+        REQUIRE(entry.parameters.size() == 6);
+        const auto& out = entry.parameters[3];
+        REQUIRE(out.kind == mir::EntryParameter::Kind::BlockWrite);
+        const auto& name = module.types[out.host].name;
+        ruse_f16 |= name == "tile.MatrixWrite<f16>";
+        ruse_bf16 |= name == "tile.MatrixWrite<bf16>";
+    }
+    CHECK(ruse_f16);
+    CHECK(ruse_bf16);
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("simulated profiled waits complete without device timestamps",
           "[gpu][simulator][batch][gpu-timing]") {
     gpu_test::simulate(metal_fixture("edirne_timing.yugo"), 0);
@@ -621,6 +649,7 @@ TEST_CASE("Metal fused attention and gradients match the simulator",
           "[gpu][metal][tile][attention]") {
     REQUIRE_METAL();
     parity(metal_fixture("edirne_attention.yugo"), 67, 400000000);
+    parity(metal_fixture("ruse_attention.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

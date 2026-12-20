@@ -129,7 +129,7 @@ func main() -> Int {
     }
 }
 
-TEST_CASE("matrix products and attention reject f64 inputs before dispatch",
+TEST_CASE("matrix products and attention reject unsupported precision before dispatch",
           "[tile][panels][attention][diagnostics]") {
     const std::string sofia = R"(import gpu
 import tile
@@ -146,10 +146,21 @@ func main() -> Int {
     switch varna() { case .ok(let value): return value case .err(_): return 1 }
 }
 )";
+    SECTION("unsupported attention output") {
+        auto varna = replace_all(sofia, "f64", "bf16");
+        varna = replace_all(varna, "f32", "f64");
+        auto compilation =
+            compile_source(replace_all(varna, "PRODUCT",
+                                       "tile.attention<bf16, 8, _>(device, x, x, x, consume out)?"),
+                           on("metal3.1"));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == "attention output must be f16, bf16 or f32");
+    }
     for (const auto& [call, message] :
          {std::pair{"tile.matmul(device, x, x, consume out)?",
                     "matmul inputs must be f16, bf16 or f32"},
-          std::pair{"tile.attention<f64, 8>(device, x, x, x, consume out)?",
+          std::pair{"tile.attention<f64, 8, _>(device, x, x, x, consume out)?",
                     "attention inputs must be f16, bf16 or f32"}}) {
         DYNAMIC_SECTION(call) {
             auto compilation = compile_source(replace_all(sofia, "PRODUCT", call), on("metal3.1"));
