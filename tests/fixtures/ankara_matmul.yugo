@@ -92,6 +92,36 @@ func bursa() -> Result<Int, gpu.Error> {
     if !ankara<f16>(device, 256, 32, 512, false, false, false)? {
         return .ok(5)
     }
+    // Three complete 16-wide blocks along one or both output dimensions.
+    if !ankara<f32>(device, 64, 32, 48, false, false, true)? {
+        return .ok(6)
+    }
+    if !ankara<f16>(device, 48, 64, 32, false, false, false)? {
+        return .ok(7)
+    }
+    if !ankara<f16>(device, 48, 32, 48, false, false, true)? {
+        return .ok(8)
+    }
+    // A single subgroup accumulates three complete reduction panels.
+    if !ankara<f32>(device, 64, 48, 64, false, false, false)? {
+        return .ok(9)
+    }
+    if !ankara<f16>(device, 32, 48, 32, false, false, true)? {
+        return .ok(10)
+    }
+    // Similar sizes that still need the general layout or edge handling.
+    if !ankara<f16>(device, 32, 64, 48, false, true, true)? {
+        return .ok(11)
+    }
+    if !ankara<f32>(device, 32, 48, 32, true, false, false)? {
+        return .ok(12)
+    }
+    if !ankara<f32>(device, 32, 35, 48, false, false, true)? {
+        return .ok(13)
+    }
+    if !ankara<f16>(device, 32, 48, 33, false, false, false)? {
+        return .ok(14)
+    }
     return .ok(67)
 }
 func main() -> Int {

@@ -188,7 +188,7 @@ TEST_CASE("matvec handles partial rows in direct and batched calls",
     }
 }
 
-TEST_CASE("matmul handles both tile sizes and storage orders without group buffers",
+TEST_CASE("matmul handles multiple tile sizes and storage orders without group buffers",
           "[gpu][tile][simulator][panels]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";

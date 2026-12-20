@@ -3,37 +3,35 @@ import core
 import gpu
 import target
 
-// Four subgroups in a 2 by 2 grid. F is the number of 8 by 8 fragments
-// on each side of one subgroup's accumulator.
-const product_threads = 4 * target.gpu_simd_width
-
+// A G by G grid of subgroups. Each accumulates F by F fragments,
+// advancing K fragments at a time along the reduction dimension.
 @kernel
-func product_kernel<T: core.Floating, const LeftT: Bool, const RightT: Bool,
-    const F: Int>(
+func product_kernel<T: core.Floating, const LeftT: Bool, const RightT: Bool, const G: Int,
+    const F: Int,
+    const K: Int>(
         _ t: gpu.ThreadInfo,
         _ a: Matrix<T>,
         _ b: Matrix<T>,
-        _ out: BlockWrite<f32, 2, 2, F, F>
+        _ out: BlockWrite<f32, G, G, F, F>
     ) {
     let (r, c) = out.block_origin(t.group_index)
     var sum = RegisterTile<f32, Accumulator, F, F>.zeros()
-    // The host guarantees equal inner dimensions and a complete 64 by 64
-    // block when F == 4. The smaller kernel also handles partial blocks.
-    const if F == 2 {
-        let _ = accumulate_product<2, 2, 4, LeftT, RightT, false, T, F, F>(a, b, r, c, 0, t, &sum)
+    // Only the general four-subgroup 32 by 32 kernel handles partial panels.
+    const if G == 2 && F == 2 {
+        let _ = accumulate_product<G, G, K, LeftT, RightT, false, T, F, F>(a, b, r, c, 0, t, &sum)
     } else {
-        let _ = accumulate_product<2, 2, 4, LeftT, RightT, true, T, F, F>(a, b, r, c, 0, t, &sum)
+        let _ = accumulate_product<G, G, K, LeftT, RightT, true, T, F, F>(a, b, r, c, 0, t, &sum)
     }
     out.store_tile(sum, local: t.local_index, group: t.group_index)
 }
 
-func matmul_grid<T: core.Floating>(
+func matmul_shape<T: core.Floating>(
     _ a: borrowing Matrix<T>,
     _ b: borrowing Matrix<T>,
     _ out: borrowing MatrixWrite<f32>,
     _ left: Bool,
     _ right: Bool
-) -> (Bool, Int) {
+) -> (Int, Int, Int) {
     const if T != f16 && T != f32 {
         #error("matmul inputs must be f16 or f32")
     }
@@ -48,44 +46,65 @@ func matmul_grid<T: core.Floating>(
         out.columns != 0 || k != inner || n != out.columns || m != out.span.count / out.columns {
         builtin.trap("matmul needs complete rows and matching input and output dimensions")
     }
-    // Use 64 by 64 blocks only when at least 32 complete groups fit.
-    // Smaller blocks expose more independent work and limit edge padding.
-    let large = m % 64 == 0 && n % 64 == 0 && k % 32 == 0 && out.span.count >= 32 * 64 * 64
-    let block = if large { 64 } else { 32 }
-    if m > Int.max_value - block || n > Int.max_value - block || k > Int.max_value - 32 {
+    if k > Int.max_value - 32 {
+        builtin.trap("matmul exceeds the grid limits")
+    }
+    return (m, k, n)
+}
+
+func encode_product<T: core.Floating, const LeftT: Bool, const RightT: Bool, const G: Int,
+    const F: Int,
+    const K: Int>(
+        _ batch: inout gpu.Batch,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<f32>,
+        _ m: Int,
+        _ n: Int
+    ) {
+    let block = G * F * side
+    let threads = G * G * target.gpu_simd_width
+    if m > Int.max_value - block || n > Int.max_value - block {
         builtin.trap("matmul exceeds the grid limits")
     }
     // For positive n, this product is at most the validated m * n elements.
     let groups = ((m + block - 1) / block) * ((n + block - 1) / block)
-    if groups > Int(u32.max_value) / product_threads {
+    if groups > Int(u32.max_value) / threads {
         builtin.trap("matmul exceeds the grid limits")
     }
-    return (large, groups * product_threads)
+    let grid = (groups * threads, 1, 1)
+    let group = (threads, 1, 1)
+    if groups == 0 {
+        return
+    }
+    batch.run(
+        product_kernel<T, LeftT, RightT, G, F, K>,
+        grid: grid,
+        group: group,
+        (a, b, consume out)
+    )
 }
 
-func encode_product<T: core.Floating,
+// The general four-subgroup kernels support all four storage orders.
+func encode_layout<T: core.Floating,
     const F: Int>(
         _ batch: inout gpu.Batch,
         _ a: Matrix<T>,
         _ b: Matrix<T>,
         _ out: MatrixWrite<f32>,
+        _ m: Int,
+        _ n: Int,
         _ left: Bool,
-        _ right: Bool,
-        _ threads: Int
+        _ right: Bool
     ) {
-    let grid = (threads, 1, 1)
-    let group = (product_threads, 1, 1)
-    let args = (a, b, consume out)
-    if left {
-        if right {
-            batch.run(product_kernel<T, true, true, F>, grid: grid, group: group, consume args)
-        } else {
-            batch.run(product_kernel<T, true, false, F>, grid: grid, group: group, consume args)
-        }
+    if left && right {
+        encode_product<T, true, true, 2, F, 4>(&batch, a, b, consume out, m, n)
+    } else if left {
+        encode_product<T, true, false, 2, F, 4>(&batch, a, b, consume out, m, n)
     } else if right {
-        batch.run(product_kernel<T, false, true, F>, grid: grid, group: group, consume args)
+        encode_product<T, false, true, 2, F, 4>(&batch, a, b, consume out, m, n)
     } else {
-        batch.run(product_kernel<T, false, false, F>, grid: grid, group: group, consume args)
+        encode_product<T, false, false, 2, F, 4>(&batch, a, b, consume out, m, n)
     }
 }
 
@@ -120,13 +139,25 @@ public func encode_matmul<T: core.Floating>(
     transpose_left: Bool = false,
     transpose_right: Bool = false
 ) {
-    let (large, threads) = matmul_grid(a, b, out, transpose_left, transpose_right)
-    if threads == 0 {
-        return
+    let (m, k, n) = matmul_shape(a, b, out, transpose_left, transpose_right)
+    if !transpose_left && !transpose_right {
+        // Avoid padding narrow outputs such as a 48-wide attention head.
+        // For wider outputs the saved edge work rarely offsets smaller blocks.
+        let narrow = (m < 512 && m % 32 == 16) || (n < 512 && n % 32 == 16)
+        if narrow && m % 16 == 0 && n % 16 == 0 && k % 32 == 0 {
+            encode_product<T, false, false, 1, 2, 4>(&batch, a, b, consume out, m, n)
+            return
+        }
+        // Keep 32 by 32 outputs but load complete 16-wide reduction panels.
+        if m % 32 == 0 && n % 32 == 0 && k % 32 == 16 {
+            encode_product<T, false, false, 1, 4, 2>(&batch, a, b, consume out, m, n)
+            return
+        }
     }
-    if large {
-        encode_product<T, 4>(&batch, a, b, consume out, transpose_left, transpose_right, threads)
+    // Use 64 by 64 blocks only when at least 32 complete groups fit.
+    if m % 64 == 0 && n % 64 == 0 && k % 32 == 0 && out.span.count >= 32 * 64 * 64 {
+        encode_layout<T, 4>(&batch, a, b, consume out, m, n, transpose_left, transpose_right)
     } else {
-        encode_product<T, 2>(&batch, a, b, consume out, transpose_left, transpose_right, threads)
+        encode_layout<T, 2>(&batch, a, b, consume out, m, n, transpose_left, transpose_right)
     }
 }
