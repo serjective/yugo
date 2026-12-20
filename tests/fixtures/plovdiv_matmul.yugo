@@ -1,0 +1,108 @@
+import core
+import gpu
+import tile
+
+// The first panel adds half a destination ulp to 1. The final panel adds
+// zero, one or two more halves. Only rounding the completed dot product
+// preserves the middle case and rounds both ties to even.
+func plovdiv<T: core.Floating,
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ m: Int,
+        _ k: Int,
+        _ n: Int,
+        _ left: Bool,
+        _ right: Bool,
+        _ batch: Bool
+    ) -> Result<Bool, gpu.Error> {
+    var a = device.buffer<T>(count: m * k)?
+    var b = device.buffer<T>(count: k * n)?
+    var y = device.buffer<Out>(count: m * n + 1)?
+    y.write()[m * n] = 67
+    var half: f32 = 0.00048828125
+    const if Out == bf16 {
+        half = 0.00390625
+    }
+    let wa = a.write()
+    let wb = b.write()
+    for i in 0..<m {
+        let sign = if i % 2 == 0 { 1 } else { -1 }
+        for p in 0..<k {
+            let at = if left { p * m + i } else { i * k + p }
+            let value: f32 = if p == 0 { 1.0 } else { half }
+            wa[at] = T(f32(sign) * value)
+        }
+    }
+    for p in 0..<k {
+        for j in 0..<n {
+            let at = if right { j * k + p } else { p * n + j }
+            let tail = if p == k - 1 { j % 3 } else { 0 }
+            wb[at] = T(if p < 2 { 1 } else { tail })
+        }
+    }
+    let x = tile.Matrix<T>.of(a.read(), columns: if left { m } else { k })
+    let w = tile.Matrix<T>.of(b.read(), columns: if right { k } else { n })
+    let dst = y.write()
+    let out = tile.MatrixWrite<Out>.of(inout dst[0..<m * n], columns: n)
+    if batch {
+        let pending = device.submit { [x, w, consume out, left, right] commands in
+            tile.encode_matmul<T,
+                _>(&commands, x, w, consume out, transpose_left: left, transpose_right: right)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.matmul(device, x, w, consume out, transpose_left: left, transpose_right: right)?
+    }
+    let result = y.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            // The three results round to zero, one and two ulps above 1.
+            let magnitude: f32 = 1.0 + f32(j % 3) * (2.0 * half)
+            let expected = if i % 2 == 0 { magnitude } else { -magnitude }
+            if f32(result[i * n + j]) != expected {
+                return .ok(false)
+            }
+        }
+    }
+    return .ok(result[m * n] == 67)
+}
+
+func izmir() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    // A complete subgroup and partial edges in the same dispatch.
+    for layout in 0..<4 {
+        let left = layout >= 2
+        let right = layout % 2 == 1
+        if !plovdiv<f16, f16>(device, 19, 35, 21, left, right, left)? {
+            return .ok(1)
+        }
+        if !plovdiv<bf16, bf16>(device, 19, 35, 21, left, right, !left)? {
+            return .ok(2)
+        }
+    }
+    if !plovdiv<f32, f16>(device, 16, 64, 16, false, false, false)? {
+        return .ok(3)
+    }
+    if !plovdiv<f32, bf16>(device, 32, 48, 32, false, false, true)? {
+        return .ok(4)
+    }
+    if !plovdiv<bf16, f16>(device, 17, 33, 19, false, true, true)? {
+        return .ok(5)
+    }
+    if !plovdiv<f16, bf16>(device, 17, 33, 19, true, false, false)? {
+        return .ok(6)
+    }
+    if !plovdiv<f32, bf16>(device, 0, 32, 16, false, false, true)? {
+        return .ok(7)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch izmir() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

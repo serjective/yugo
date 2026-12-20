@@ -218,6 +218,30 @@ TEST_CASE("matmul handles multiple tile sizes and storage orders without group b
     CHECK(result.result == 67);
 }
 
+TEST_CASE("matmul rounds once into the requested 16-bit destination",
+          "[gpu][tile][simulator][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("plovdiv_matmul.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    // Narrow in the product kernel. A separate conversion dispatch would
+    // require a full-size temporary and another pass over the output.
+    for (const auto& entry : module.entries) {
+        REQUIRE(entry.parameters.size() == 3);
+        const auto& plovdiv = entry.parameters.back();
+        CHECK(plovdiv.kind == mir::EntryParameter::Kind::BlockWrite);
+        const auto& name = module.types[plovdiv.host].name;
+        CHECK((name == "tile.MatrixWrite<f16>" || name == "tile.MatrixWrite<bf16>"));
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("fused attention and its gradients match scalar references without staging buffers",
           "[gpu][tile][simulator][attention]") {
     CompileOptions options;
@@ -590,6 +614,7 @@ TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
           "[gpu][metal][tile][panels]") {
     REQUIRE_METAL();
     parity(metal_fixture("ankara_matmul.yugo"), 67, 200000000);
+    parity(metal_fixture("plovdiv_matmul.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal fused attention and gradients match the simulator",

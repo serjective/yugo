@@ -178,6 +178,14 @@ func main() -> Int {
     switch sofia() { case .ok(let value): return value case .err(_): return 1 }
 }
 )";
+    SECTION("unsupported output precision") {
+        auto varna = replace_all(source, "buffer<f32>(count: 20)", "buffer<f64>(count: 20)");
+        auto compilation = compile_source(
+            replace_all(varna, "MatrixWrite<f32>", "MatrixWrite<f64>"), on("metal3.1"));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == "matmul output must be f16, bf16 or f32");
+    }
     for (const auto& change :
          {std::pair{"count: 12", "count: 13"}, std::pair{"count: 15", "count: 16"},
           std::pair{"count: 20", "count: 21"}, std::pair{"count: 15", "count: 10"},
