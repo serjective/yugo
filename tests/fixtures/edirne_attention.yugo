@@ -201,6 +201,14 @@ func bosphorus() -> Result<Int, gpu.Error> {
     if e != 67 {
         return .ok(40 + e)
     }
+    let sarajevo = edirne<bf16, 16>(device, 35, 2, 2, true, true)?
+    if sarajevo != 67 {
+        return .ok(50 + sarajevo)
+    }
+    let izmir = edirne<bf16, 16>(device, 16, 2, 1, false, false)?
+    if izmir != 67 {
+        return .ok(60 + izmir)
+    }
     return edirne<f32, 48>(device, 0, 1, 1, false, true)
 }
 

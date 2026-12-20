@@ -11,6 +11,10 @@ func mostar<T: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int) -
     let weights = w.write()
     for i in 0..<weights.count {
         weights[i] = T((i * 11 + 1) % 31 - 15) / 32.0
+        const if T == bf16 {
+            // Keep the reference exact but exceed the finite range of f16.
+            weights[i] = weights[i] * 1048576.0
+        }
     }
     let input = x.write()
     for i in 0..<width {
@@ -54,6 +58,9 @@ func izmir() -> Result<Int, gpu.Error> {
     }
     if !mostar<f32>(device, 21, 67)? {
         return .ok(5)
+    }
+    if !mostar<bf16>(device, 19, 257)? {
+        return .ok(6)
     }
     return .ok(67)
 }

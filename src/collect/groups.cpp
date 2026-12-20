@@ -687,12 +687,12 @@ void Collector::expand_group_program(sem::Entry& entry) {
         const auto inner = shape_of(info(node(id).rhs()).type).first;
         auto input = element(info(right.block).type);
         if (device && device->api == DeviceApi::Metal &&
-            (input == sem::builtin(mir::Builtin::F32) ||
-             input == sem::builtin(mir::Builtin::F16)) &&
+            (input == sem::builtin(mir::Builtin::F32) || input == sem::builtin(mir::Builtin::F16) ||
+             input == sem::builtin(mir::Builtin::BF16)) &&
             element(info(id).type) == sem::builtin(mir::Builtin::F32) &&
             inner <= max_panel_side * side && result.rows <= max_panel_side &&
             result.columns <= max_panel_side) {
-            // Only a matched loop may skip staging for half inputs or a
+            // Only a matched loop may skip staging for 16-bit inputs or a
             // transposed right block. Preserve their original fallback.
             product.panel_depth = inner;
             if (input == sem::builtin(mir::Builtin::F32) && !right.transposed) {

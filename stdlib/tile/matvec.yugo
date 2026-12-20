@@ -12,8 +12,8 @@ const matvec_threads = matvec_subgroups * target.gpu_simd_width
 // validate the rectangle without forming an unchecked rows * columns.
 func matvec_grid<T: core.Floating>(_ matrix: borrowing Matrix<T>, _ columns: Int, _ rows: Int)
     -> Int {
-    const if T != f32 && T != f16 {
-        #error("matvec weights must be f32 or f16")
+    const if T != f32 && T != f16 && T != bf16 {
+        #error("matvec weights must be f32, f16 or bf16")
     }
     const if target.gpu_simd_width == 0 {
         #error("matvec needs a GPU target with a fixed subgroup width")

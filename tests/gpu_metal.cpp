@@ -142,33 +142,43 @@ TEST_CASE("left transposes preserve subgroup origins and zero-filled edges",
     CHECK(result.result == 67);
 }
 
-TEST_CASE("Metal half reductions load register panels with f32 accumulation",
+TEST_CASE("Metal 16-bit reductions load register panels with f32 accumulation",
           "[gpu][msl][group-programs][panels]") {
-    CompileOptions options;
-    options.target.triple = "arm64-macos";
-    options.overflow_checks = true;
-    auto compilation = gpu_test::compile_source(metal_fixture("bursa_half.yugo"), options);
-    INFO(compilation->diagnostics.render_text(compilation->sources));
-    REQUIRE(compilation->ok());
-    REQUIRE(compilation->device);
-    const auto& module = compilation->module;
-    CHECK(dense_reductions(module) == 3);
-    auto dump = mir::dump(module);
-    CHECK(dump.find("tile.edge_fragment") != std::string::npos);
-    CHECK(dump.find("tile.stage_pair<f16, 32, 32, 40, f16, 32, 32, 40>") != std::string::npos);
-    CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 2> ; x") != std::string::npos);
-    CHECK(dump.find("tile.RegisterTile<f16, tile.Left, 4, 4> ; x") != std::string::npos);
-    auto emitted = msl::emit(module, *compilation->device, compilation->sources);
-    auto first = emitted.source.find("// tile.accumulate_panels");
-    REQUIRE(first != std::string::npos);
-    auto panels = emitted.source.substr(first, emitted.source.find("\n}", first) - first);
-    CHECK(panels.find("device const half*") != std::string::npos);
-    CHECK(panels.find("simdgroup_load(") != std::string::npos);
-    CHECK(panels.find("threadgroup_barrier(") == std::string::npos);
-    auto result = gpu_test::interpret_both(module, 100000000);
-    INFO(result.error);
-    REQUIRE(result.ok());
-    CHECK(result.result == 67);
+    const auto bursa = metal_fixture("bursa_half.yugo");
+    for (const std::string edirne : {"f16", "bf16"}) {
+        DYNAMIC_SECTION(edirne) {
+            CompileOptions options;
+            options.target.triple = "arm64-macos";
+            options.overflow_checks = true;
+            auto compilation =
+                gpu_test::compile_source(tile_test::replace_all(bursa, "f16", edirne), options);
+            INFO(compilation->diagnostics.render_text(compilation->sources));
+            REQUIRE(compilation->ok());
+            REQUIRE(compilation->device);
+            const auto& module = compilation->module;
+            CHECK(dense_reductions(module) == 3);
+            auto dump = mir::dump(module);
+            CHECK(dump.find("tile.edge_fragment") != std::string::npos);
+            CHECK(dump.find("tile.stage_pair<" + edirne + ", 32, 32, 40, " + edirne +
+                            ", 32, 32, 40>") != std::string::npos);
+            CHECK(dump.find("tile.RegisterTile<" + edirne + ", tile.Left, 4, 2> ; x") !=
+                  std::string::npos);
+            CHECK(dump.find("tile.RegisterTile<" + edirne + ", tile.Left, 4, 4> ; x") !=
+                  std::string::npos);
+            auto emitted = msl::emit(module, *compilation->device, compilation->sources);
+            auto first = emitted.source.find("// tile.accumulate_panels");
+            REQUIRE(first != std::string::npos);
+            auto panels = emitted.source.substr(first, emitted.source.find("\n}", first) - first);
+            CHECK(panels.find(edirne == "f16" ? "device const half*" : "device const bfloat*") !=
+                  std::string::npos);
+            CHECK(panels.find("simdgroup_load(") != std::string::npos);
+            CHECK(panels.find("threadgroup_barrier(") == std::string::npos);
+            auto result = gpu_test::interpret_both(module, 100000000);
+            INFO(result.error);
+            REQUIRE(result.ok());
+            CHECK(result.result == 67);
+        }
+    }
 }
 
 TEST_CASE("matvec handles partial rows in direct and batched calls",
@@ -218,11 +228,21 @@ TEST_CASE("fused attention and its gradients match scalar references without sta
     REQUIRE(compilation->ok());
     const auto& module = compilation->module;
     REQUIRE_FALSE(module.entries.empty());
+    // Both variants agree in simulation, but the full-panel bf16 kernels
+    // gave wrong gradients on Metal. Only emit the checked pair (Full = 0).
+    size_t bursa_gradients = 0;
     for (const auto& entry : module.entries) {
+        if (entry.name.starts_with("tile.attention_query_grad<bf16,") ||
+            entry.name.starts_with("tile.attention_kv_grad<bf16,")) {
+            INFO(entry.name);
+            CHECK(entry.name.ends_with(", 0>"));
+            ++bursa_gradients;
+        }
         for (const auto& parameter : entry.parameters) {
             CHECK_FALSE(parameter.group());
         }
     }
+    CHECK(bursa_gradients == 2);
     auto result = gpu_test::interpret_both(module, 400000000);
     INFO(result.error);
     REQUIRE(result.ok());
@@ -560,7 +580,9 @@ TEST_CASE("Metal f32 products match the simulator across full and partial panels
 TEST_CASE("Metal mixed precision products and matvec match the simulator",
           "[gpu][metal][tile][panels]") {
     REQUIRE_METAL();
-    parity(metal_fixture("bursa_half.yugo"), 67, 100000000);
+    const auto bursa = metal_fixture("bursa_half.yugo");
+    parity(bursa, 67, 100000000);
+    parity(tile_test::replace_all(bursa, "f16", "bf16"), 67, 100000000);
     parity(metal_fixture("mostar_matvec.yugo"));
 }
 

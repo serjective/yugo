@@ -20,6 +20,10 @@ func ankara<T: core.Floating>(
     let wb = b.write()
     for i in 0..<wa.count {
         wa[i] = T((i * 7 + 1) % 31 - 15) / 32.0
+        const if T == bf16 {
+            // A conversion through f16 would overflow before accumulation.
+            wa[i] = wa[i] * 1048576.0
+        }
     }
     for i in 0..<wb.count {
         wb[i] = T((i * 11 + 1) % 29 - 14) / 32.0
@@ -82,6 +86,9 @@ func bursa() -> Result<Int, gpu.Error> {
         if !ankara<f32>(device, 5, 7, 13, left, right, !left)? {
             return .ok(2)
         }
+        if !ankara<bf16>(device, 19, 35, 21, left, right, !left)? {
+            return .ok(15)
+        }
     }
     if !ankara<f32>(device, 0, 32, 32, false, false, false)? {
         return .ok(3)
@@ -121,6 +128,15 @@ func bursa() -> Result<Int, gpu.Error> {
     }
     if !ankara<f16>(device, 32, 48, 33, false, false, false)? {
         return .ok(14)
+    }
+    if !ankara<bf16>(device, 48, 32, 16, false, false, false)? {
+        return .ok(16)
+    }
+    if !ankara<bf16>(device, 32, 48, 32, false, false, true)? {
+        return .ok(17)
+    }
+    if !ankara<bf16>(device, 256, 32, 512, false, false, false)? {
+        return .ok(18)
     }
     return .ok(67)
 }

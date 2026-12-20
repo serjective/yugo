@@ -32,8 +32,8 @@ func matmul_shape<T: core.Floating>(
     _ left: Bool,
     _ right: Bool
 ) -> (Int, Int, Int) {
-    const if T != f16 && T != f32 {
-        #error("matmul inputs must be f16 or f32")
+    const if T != f16 && T != bf16 && T != f32 {
+        #error("matmul inputs must be f16, bf16 or f32")
     }
     const if side != 8 || target.gpu_simd_width == 0 {
         #error("matmul needs a GPU with 8 by 8 matrix fragments")

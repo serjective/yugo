@@ -12,8 +12,8 @@ func attention_grid<T: core.Floating,
         _ v: borrowing Matrix<T>,
         _ out: borrowing MatrixWrite<f32>
     ) -> Int {
-    const if T != f16 && T != f32 {
-        #error("attention inputs must be f16 or f32")
+    const if T != f16 && T != bf16 && T != f32 {
+        #error("attention inputs must be f16, bf16 or f32")
     }
     const if side != 8 || target.gpu_simd_width == 0 {
         #error("attention needs a GPU with 8 by 8 matrix fragments")
@@ -118,7 +118,7 @@ func attention_weights<T: core.Floating, const D: Int, const B: Int,
 }
 
 // One subgroup owns eight query rows of one head for the entire reduction.
-// Keep the exponentials and the running numerator in f32 even for f16 inputs.
+// Keep the exponentials and the running numerator in f32 even for 16-bit inputs.
 @kernel
 func attention_kernel<T: core.Floating, const D: Int,
     const B: Int>(

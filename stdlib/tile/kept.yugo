@@ -179,8 +179,8 @@ public func accumulate_dense<const GR: Int, const GC: Int, const K: Int,
     const LeftT: Bool, const RightT: Bool, T: core.Floating, const R: Int, const C: Int>(
     _ a: borrowing Matrix<T>, _ b: borrowing Matrix<T>, _ row: Int, _ column: Int,
     _ start: Int, _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
-    const if T != f32 && T != f16 {
-        #error("direct matrix reductions need f32 or f16 inputs")
+    const if T != f32 && T != f16 && T != bf16 {
+        #error("direct matrix reductions need f32, f16 or bf16 inputs")
     }
     // Keep the full-depth gradient loop small. Group programs already have
     // a fallback for transposed left loads and adding edge code slows them.
@@ -194,7 +194,7 @@ func accumulate_product<const GR: Int, const GC: Int, const K: Int, const LeftT:
     const RightT: Bool, const FullOnly: Bool, T: core.Floating, const R: Int, const C: Int>(
     _ a: borrowing Matrix<T>, _ b: borrowing Matrix<T>, _ row: Int, _ column: Int,
     _ start: Int, _ t: gpu.ThreadInfo, _ sum: inout RegisterTile<f32, Accumulator, R, C>) -> Int {
-    const if R == 4 && C == 4 && K == 4 && !LeftT && (RightT || T == f16) {
+    const if R == 4 && C == 4 && K == 4 && !LeftT && (RightT || T == f16 || T == bf16) {
         return accumulate_panels<GR, GC, K, LeftT, RightT, 2, FullOnly, T, R, C>(
             a, b, row, column, start, t, &sum)
     } else {

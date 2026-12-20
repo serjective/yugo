@@ -117,7 +117,7 @@ func main() -> Int {
             compile_source(replace_all(wide, "Matrix<f32>", "Matrix<f64>"), on("metal3.1"));
         auto* diagnostic = find(*compilation, "E0354");
         REQUIRE(diagnostic);
-        CHECK(diagnostic->message == "matvec weights must be f32 or f16");
+        CHECK(diagnostic->message == "matvec weights must be f32, f16 or bf16");
     }
     for (const auto& change :
          {std::pair{"count: 12", "count: 13"}, std::pair{"count: 3", "count: 2"},
@@ -125,6 +125,37 @@ func main() -> Int {
         DYNAMIC_SECTION(change.second) {
             auto result = run_on(replace_all(source, change.first, change.second), "metal3.1");
             CHECK(result.error.find("matvec needs a complete matrix") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("matrix products and attention reject f64 inputs before dispatch",
+          "[tile][panels][attention][diagnostics]") {
+    const std::string sofia = R"(import gpu
+import tile
+func varna() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f64>(count: 64)?
+    var y = device.buffer<f32>(count: 64)?
+    let x = tile.Matrix<f64>.of(a.read(), columns: 8)
+    let out = tile.MatrixWrite<f32>.of(y.write(), columns: 8)
+    PRODUCT
+    return .ok(67)
+}
+func main() -> Int {
+    switch varna() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
+    for (const auto& [call, message] :
+         {std::pair{"tile.matmul(device, x, x, consume out)?",
+                    "matmul inputs must be f16, bf16 or f32"},
+          std::pair{"tile.attention<f64, 8>(device, x, x, x, consume out)?",
+                    "attention inputs must be f16, bf16 or f32"}}) {
+        DYNAMIC_SECTION(call) {
+            auto compilation = compile_source(replace_all(sofia, "PRODUCT", call), on("metal3.1"));
+            auto* diagnostic = find(*compilation, "E0354");
+            REQUIRE(diagnostic);
+            CHECK(diagnostic->message == message);
         }
     }
 }

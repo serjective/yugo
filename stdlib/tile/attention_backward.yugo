@@ -207,47 +207,77 @@ public func encode_attention_backward<T: core.Floating,
     if threads == 0 {
         return
     }
+    // On Metal the full-panel bf16 kernels can produce incorrect gradients
+    // even with aligned inputs (16 tokens, head width 16). Use the checked
+    // loads in both passes. They still load complete fragments directly.
+    const if T != bf16 {
+        // A full panel covers the query pass's 16 keys and the KV pass's
+        // 8 queries. Both loops start on block boundaries.
+        if q.rows() % 16 == 0 {
+            encode_gradients<T, Head,
+                true>(
+                    &batch,
+                    q,
+                    k,
+                    v,
+                    dy,
+                    consume dq,
+                    consume dk,
+                    consume dv,
+                    consume scratch,
+                    causal,
+                    threads
+                )
+            return
+        }
+    }
+    encode_gradients<T, Head,
+        false>(
+            &batch,
+            q,
+            k,
+            v,
+            dy,
+            consume dq,
+            consume dk,
+            consume dv,
+            consume scratch,
+            causal,
+            threads
+        )
+}
+
+func encode_gradients<T: core.Floating, const Head: Int,
+    const Full: Bool>(
+        _ batch: inout gpu.Batch,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ dy: Matrix<f32>,
+        _ dq: MatrixWrite<f32>,
+        _ dk: MatrixWrite<f32>,
+        _ dv: MatrixWrite<f32>,
+        _ scratch: WriteSpan<f32>,
+        _ causal: Bool,
+        _ threads: Int
+    ) {
     let scale: f32 = 1.0 / core.sqrt(f32(Head))
-    // A full 16-token panel covers both the query pass's 16 keys and
-    // the KV pass's 8 queries. Both loops start on block boundaries.
-    let full = q.rows() % 16 == 0
     let group = (target.gpu_simd_width, 1, 1)
-    let query_grid = (threads, 1, 1)
-    let kv_grid = (threads / (q.columns / k.columns), 1, 1)
-    let query_args = (q, k, v, dy, consume dq, inout scratch[0...], scale, causal)
-    if full {
-        batch.run(
-            attention_query_grad<T, Head / 8, 2,
-                true>,
-            grid: query_grid,
-            group: group,
-            consume query_args
-        )
-    } else {
-        batch.run(
-            attention_query_grad<T, Head / 8, 2,
-                false>,
-            grid: query_grid,
-            group: group,
-            consume query_args
-        )
-    }
-    let kv_args = (q, k, v, dy, scratch[0...], consume dk, consume dv, scale, causal)
-    if full {
-        batch.run(
-            attention_kv_grad<T, Head / 8, 1, true>,
-            grid: kv_grid,
-            group: group,
-            consume kv_args
-        )
-    } else {
-        batch.run(
-            attention_kv_grad<T, Head / 8, 1, false>,
-            grid: kv_grid,
-            group: group,
-            consume kv_args
-        )
-    }
+    batch.run(
+        attention_query_grad<T, Head / 8, 2,
+            Full>,
+        grid: (threads, 1, 1),
+        group: group,
+        (q, k, v, dy, consume dq, inout scratch[0...], scale, causal)
+    )
+    let kv_threads = threads / (q.columns / k.columns)
+    batch.run(
+        attention_kv_grad<T, Head / 8, 1,
+            Full>,
+        grid: (kv_threads, 1, 1),
+        group: group,
+        (q, k, v, dy, scratch[0...], consume dk, consume dv, scale, causal)
+    )
 }
 
 // Allocate the row workspace for a standalone backward pass and wait.
