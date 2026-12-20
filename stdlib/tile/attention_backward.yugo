@@ -1,0 +1,293 @@
+import builtin
+import core
+import gpu
+import math
+import target
+
+// One lane per query writes its peak, reciprocal sum and mean dP. The
+// reduction fragments broadcast the same row value to every column.
+func save_attention_rows(
+    _ state: borrowing OnlineSoftmax<1>,
+    _ mean: borrowing RegisterTile<f32, Accumulator, 1,
+        1>,
+    _ stats: gpu.UnsafeGridWrite<f32>,
+    _ row: Int,
+    _ rows: Int,
+    _ heads: Int,
+    _ head: Int
+) {
+    unsafe {
+        const for i in 0..<lane_elements {
+            let at = builtin.raw_gpu_matrix_coordinate<Fragment<f32, Accumulator>>(i)
+            let query = row + Int(at >> 16)
+            if at & 0xffff == 0 && query < rows {
+                let pos = (query * heads + head) * 3
+                stats.write(pos, state.maxima.atoms[0][0].lanes[i])
+                stats.write(pos + 1, 1.0 / state.sums.atoms[0][0].lanes[i])
+                stats.write(pos + 2, mean.atoms[0][0].lanes[i])
+            }
+        }
+    }
+}
+
+// For each query compute dQ = scale * (E[dP K] - E[dP] E[K]).
+// The three expectations share the online normalization from forward.
+// Reconstructing them avoids retaining either probabilities or the output.
+@kernel
+func attention_query_grad<T: core.Floating, const D: Int, const B: Int,
+    const Full: Bool>(
+        _ t: gpu.ThreadInfo,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ dy: Matrix<f32>,
+        _ dq: BlockWrite<f32, 1, 1, 1,
+            D>,
+        _ stats: gpu.UnsafeGridWrite<f32>,
+        _ scale: f32,
+        _ causal: Bool
+    ) {
+    let (row, col) = dq.block_origin(t.group_index)
+    let head = col / (D * side)
+    let kv = head / (q.columns / k.columns) * (D * side)
+    let query = attention_load<T, Left, 1, D, false, Full>(q, row, col)
+    let seed = attention_load<f32, Left, 1, D, false, Full>(dy, row, col)
+    var state = OnlineSoftmax<1>.start()
+    var keys = RegisterTile<f32, Accumulator, 1, D>.zeros()
+    var weighted = RegisterTile<f32, Accumulator, 1, D>.zeros()
+    var total = RegisterTile<f32, Accumulator, 1, 1>.zeros()
+    let end = if causal { row + side } else { k.rows() }
+    var start = 0
+    while start < end {
+        let (p, prior) = attention_weights<T, D, B, Full>(
+            query,
+            k,
+            row,
+            start,
+            kv,
+            scale * log2_e,
+            causal,
+            &state
+        )
+        let value = attention_load<T, Right, D, B, true, Full>(v, start, kv)
+        var dp = RegisterTile<f32, Accumulator, 1, B>.zeros()
+        mma(seed, value.convert<f32, Right>(), &dp)
+        let product = p.multiply(dp)
+        total = total.multiply(prior).add(product.row_sum())
+        keys = keys.multiply_rows(prior)
+        weighted = weighted.multiply_rows(prior)
+        let key = attention_load<T, Right, B, D, false, Full>(k, start, kv).convert<f32, Right>()
+        mma(p.convert<f32, Left>(), key, &keys)
+        mma(product.convert<f32, Left>(), key, &weighted)
+        start += B * side
+    }
+    let mean = state.finish(total)
+    save_attention_rows(state, mean, stats, row, q.rows(), q.columns / (D * side), head)
+    let grad = state.finish(weighted.subtract(keys.multiply_rows(mean))).scale(scale)
+    dq.store_tile(grad, local: t.local_index, group: t.group_index)
+}
+
+// Here the tile is transposed. Columns index queries, rows index keys.
+// Read the saved row statistics only for query/key pairs inside the mask.
+func attention_derivatives<const B: Int>(
+    _ scores: borrowing RegisterTile<f32, Accumulator, 1, B>,
+    _ dp: borrowing RegisterTile<f32, Accumulator, 1,
+        B>,
+    _ stats: ReadSpan<f32>,
+    _ head: Int,
+    _ heads: Int,
+    _ rows: Int,
+    _ key: Int,
+    _ start: Int,
+    _ scale: f32,
+    _ causal: Bool
+) -> (RegisterTile<f32, Left, 1, B>, RegisterTile<f32, Left, 1, B>) {
+    var p = RegisterTile<f32, Accumulator, 1, B>.zeros()
+    var ds = RegisterTile<f32, Accumulator, 1, B>.zeros()
+    const for i in 0..<lane_elements {
+        var at: u32 = 0
+        unsafe {
+            at = builtin.raw_gpu_matrix_coordinate<Fragment<f32, Accumulator>>(i)
+        }
+        let r = key + Int(at >> 16)
+        const for j in 0..<B {
+            let c = start + j * side + Int(at & 0xffff)
+            if r < rows && c < rows && (!causal || r <= c) {
+                let pos = (c * heads + head) * 3
+                let score = scores.atoms[0][j].lanes[i] * (scale * log2_e)
+                let weight = math.fast_exp2(score - stats[pos]) * stats[pos + 1]
+                p.atoms[0][j].lanes[i] = weight
+                ds.atoms[0][j].lanes[i] = weight * (dp.atoms[0][j].lanes[i] - stats[pos + 2]) *
+                    scale
+            }
+        }
+    }
+    return (p.convert<f32, Left>(), ds.convert<f32, Left>())
+}
+
+// A single subgroup owns both gradients for these keys across every
+// sharing query head. No partial gradients, atomics or merge dispatch.
+@kernel
+func attention_kv_grad<T: core.Floating, const D: Int, const B: Int,
+    const Full: Bool>(
+        _ t: gpu.ThreadInfo,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ dy: Matrix<f32>,
+        _ stats: ReadSpan<f32>,
+        _ dk: BlockWrite<f32, 1, 1, 1, D>,
+        _ dv: BlockWrite<f32, 1, 1, 1, D>,
+        _ scale: f32,
+        _ causal: Bool
+    ) {
+    let (row, col) = dk.block_origin(t.group_index)
+    let key = attention_load<T, Left, 1, D, false, Full>(k, row, col)
+    let value = attention_load<T, Left, 1, D, false, Full>(v, row, col).convert<f32, Left>()
+    var keys = RegisterTile<f32, Accumulator, 1, D>.zeros()
+    var values = RegisterTile<f32, Accumulator, 1, D>.zeros()
+    let repeats = q.columns / k.columns
+    let first = col / (D * side) * repeats
+    for head in first..<first + repeats {
+        let column = head * (D * side)
+        var start = if causal { row } else { 0 }
+        while start < q.rows() {
+            let query = attention_load<T, Right, D, B, true, Full>(q, start, column)
+            let seed = attention_load<f32, Right, D, B, true, Full>(dy, start, column)
+            var scores = RegisterTile<f32, Accumulator, 1, B>.zeros()
+            var dp = RegisterTile<f32, Accumulator, 1, B>.zeros()
+            mma(key, query, &scores)
+            mma(value, seed, &dp)
+            let (p, ds) = attention_derivatives<B>(
+                scores,
+                dp,
+                stats,
+                head,
+                q.columns / (D * side),
+                q.rows(),
+                row,
+                start,
+                scale,
+                causal
+            )
+            let x = attention_load<T, Right, B, D, false, Full>(q, start, column)
+            let g = attention_load<f32, Right, B, D, false, Full>(dy, start, column)
+            mma(ds, x.convert<f32, Right>(), &keys)
+            mma(p, g, &values)
+            start += B * side
+        }
+    }
+    dk.store_tile(keys, local: t.local_index, group: t.group_index)
+    dv.store_tile(values, local: t.local_index, group: t.group_index)
+}
+
+// Reserve three f32 values per (token, query head) in scratch. The two
+// dispatches are ordered within the batch and overwrite all three gradients.
+public func encode_attention_backward<T: core.Floating,
+    const Head: Int>(
+        _ batch: inout gpu.Batch,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ dy: Matrix<f32>,
+        _ dq: MatrixWrite<f32>,
+        _ dk: MatrixWrite<f32>,
+        _ dv: MatrixWrite<f32>,
+        _ scratch: WriteSpan<f32>,
+        causal: Bool = false
+    ) {
+    let threads = attention_grid<T, Head>(q, k, v, dq)
+    if dy.columns != q.columns || dy.span.count != q.span.count || dk.columns != k.columns ||
+        dk.span.count != k.span.count || dv.columns != k.columns || dv.span.count != k.span.count {
+        builtin.trap("attention gradients must match their matrices")
+    }
+    if scratch.count < q.span.count / Head * 3 {
+        builtin.trap("attention backward needs three scratch values per query row and head")
+    }
+    if threads == 0 {
+        return
+    }
+    let scale: f32 = 1.0 / core.sqrt(f32(Head))
+    // A full 16-token panel covers both the query pass's 16 keys and
+    // the KV pass's 8 queries. Both loops start on block boundaries.
+    let full = q.rows() % 16 == 0
+    let group = (target.gpu_simd_width, 1, 1)
+    let query_grid = (threads, 1, 1)
+    let kv_grid = (threads / (q.columns / k.columns), 1, 1)
+    let query_args = (q, k, v, dy, consume dq, inout scratch[0...], scale, causal)
+    if full {
+        batch.run(
+            attention_query_grad<T, Head / 8, 2,
+                true>,
+            grid: query_grid,
+            group: group,
+            consume query_args
+        )
+    } else {
+        batch.run(
+            attention_query_grad<T, Head / 8, 2,
+                false>,
+            grid: query_grid,
+            group: group,
+            consume query_args
+        )
+    }
+    let kv_args = (q, k, v, dy, scratch[0...], consume dk, consume dv, scale, causal)
+    if full {
+        batch.run(
+            attention_kv_grad<T, Head / 8, 1, true>,
+            grid: kv_grid,
+            group: group,
+            consume kv_args
+        )
+    } else {
+        batch.run(
+            attention_kv_grad<T, Head / 8, 1, false>,
+            grid: kv_grid,
+            group: group,
+            consume kv_args
+        )
+    }
+}
+
+// Allocate the row workspace for a standalone backward pass and wait.
+public func attention_backward<T: core.Floating,
+    const Head: Int>(
+        _ device: gpu.Device,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ dy: Matrix<f32>,
+        _ dq: MatrixWrite<f32>,
+        _ dk: MatrixWrite<f32>,
+        _ dv: MatrixWrite<f32>,
+        causal: Bool = false
+    ) -> Result<(), gpu.Error> {
+    var scratch = device.buffer<f32>(count: q.span.count / Head * 3)?
+    let pending = device.submit { [
+        q,
+        k,
+        v,
+        dy,
+        consume dq,
+        consume dk,
+        consume dv,
+        tmp = inout scratch,
+        causal
+    ] batch in
+        encode_attention_backward<T,
+            Head>(
+                &batch,
+                q,
+                k,
+                v,
+                dy,
+                consume dq,
+                consume dk,
+                consume dv,
+                tmp.pointee.write(),
+                causal: causal
+            )
+    }
+    return gpu.wait(consume pending)
+}

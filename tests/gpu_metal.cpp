@@ -208,6 +208,27 @@ TEST_CASE("matmul handles multiple tile sizes and storage orders without group b
     CHECK(result.result == 67);
 }
 
+TEST_CASE("fused attention and its gradients match scalar references without staging buffers",
+          "[gpu][tile][simulator][attention]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("edirne_attention.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        for (const auto& parameter : entry.parameters) {
+            CHECK_FALSE(parameter.group());
+        }
+    }
+    auto result = gpu_test::interpret_both(module, 400000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("simulated profiled waits complete without device timestamps",
           "[gpu][simulator][batch][gpu-timing]") {
     gpu_test::simulate(metal_fixture("edirne_timing.yugo"), 0);
@@ -547,6 +568,12 @@ TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
           "[gpu][metal][tile][panels]") {
     REQUIRE_METAL();
     parity(metal_fixture("ankara_matmul.yugo"), 67, 200000000);
+}
+
+TEST_CASE("Metal fused attention and gradients match the simulator",
+          "[gpu][metal][tile][attention]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("edirne_attention.yugo"), 67, 400000000);
 }
 
 TEST_CASE("Metal traps report the source location and the thread", "[gpu][metal][diagnostics]") {

@@ -1,0 +1,214 @@
+import core
+import gpu
+import math
+import tile
+
+// Independent scalar softmax and derivatives. Accumulate shared heads
+// directly in f64, including the diagonal and partial token blocks.
+func edirne<T: core.Floating,
+    const Head: Int>(
+        _ device: gpu.Device,
+        _ n: Int,
+        _ heads: Int,
+        _ shared: Int,
+        _ causal: Bool,
+        _ batch: Bool
+    ) -> Result<Int, gpu.Error> {
+    let width = heads * Head
+    let kv = width / shared
+    var a = device.buffer<T>(count: n * width)?
+    var b = device.buffer<T>(count: n * kv)?
+    var c = device.buffer<T>(count: n * kv)?
+    var seed = device.buffer<f32>(count: n * width)?
+    var y = device.buffer<f32>(count: n * width)?
+    var dq = device.buffer<f32>(count: n * width)?
+    var dk = device.buffer<f32>(count: n * kv)?
+    var dv = device.buffer<f32>(count: n * kv)?
+    let wa = a.write()
+    let wb = b.write()
+    let wc = c.write()
+    let wg = seed.write()
+    for i in 0..<wa.count {
+        wa[i] = T((i * 13 + 7) % 59 - 29) / 16.0
+        wg[i] = f32((i * 23 + 5) % 47 - 23) / 32.0
+    }
+    for i in 0..<wb.count {
+        wb[i] = T((i * 17 + 9) % 53 - 26) / 16.0
+        wc[i] = T((i * 19 + 3) % 37 - 18) / 32.0
+    }
+    let q = tile.Matrix<T>.of(a.read(), columns: width)
+    let k = tile.Matrix<T>.of(b.read(), columns: kv)
+    let v = tile.Matrix<T>.of(c.read(), columns: kv)
+    let dy = tile.Matrix<f32>.of(seed.read(), columns: width)
+    if batch {
+        var tmp = device.buffer<f32>(count: 3 * n * heads + 1)?
+        tmp.write()[3 * n * heads] = 67
+        let pending = device.submit { [
+            q,
+            k,
+            v,
+            dy,
+            y = inout y,
+            dq = inout dq,
+            dk = inout dk,
+            dv = inout dv,
+            tmp = inout tmp,
+            width,
+            kv,
+            causal
+        ] commands in
+            tile.encode_attention<T,
+                Head>(
+                    &commands,
+                    q,
+                    k,
+                    v,
+                    tile.MatrixWrite<f32>.of(y.pointee.write(), columns: width),
+                    causal: causal
+                )
+            tile.encode_attention_backward<T,
+                Head>(
+                    &commands,
+                    q,
+                    k,
+                    v,
+                    dy,
+                    tile.MatrixWrite<f32>.of(dq.pointee.write(), columns: width),
+                    tile.MatrixWrite<f32>.of(dk.pointee.write(), columns: kv),
+                    tile.MatrixWrite<f32>.of(dv.pointee.write(), columns: kv),
+                    tmp.pointee.write(),
+                    causal: causal
+                )
+        }
+        gpu.wait(consume pending)?
+        if tmp.read()[3 * n * heads] != 67 {
+            return .ok(1)
+        }
+    } else {
+        tile.attention<T,
+            Head>(
+                device,
+                q,
+                k,
+                v,
+                tile.MatrixWrite<f32>.of(y.write(), columns: width),
+                causal: causal
+            )?
+        tile.attention_backward<T,
+            Head>(
+                device,
+                q,
+                k,
+                v,
+                dy,
+                tile.MatrixWrite<f32>.of(dq.write(), columns: width),
+                tile.MatrixWrite<f32>.of(dk.write(), columns: kv),
+                tile.MatrixWrite<f32>.of(dv.write(), columns: kv),
+                causal: causal
+            )?
+    }
+    let x = a.read()
+    let z = b.read()
+    let u = c.read()
+    let g = seed.read()
+    let result = y.read()
+    let grad = dq.read()
+    var prob = core.buffer_zeroed<f64>(count: n)
+    var dp = core.buffer_zeroed<f64>(count: n)
+    var key = core.buffer_zeroed<f64>(count: n * kv)
+    var value = core.buffer_zeroed<f64>(count: n * kv)
+    let scale: f64 = 1.0 / core.sqrt(f64(Head))
+    for h in 0..<heads {
+        let col = h / shared * Head
+        for i in 0..<n {
+            let r = i * width + h * Head
+            let end = if causal { i + 1 } else { n }
+            var peak: f64 = -1000000
+            for j in 0..<end {
+                let s = j * kv + col
+                var dot: f64 = 0
+                var delta: f64 = 0
+                for d in 0..<Head {
+                    dot += f64(x[r + d]) * f64(z[s + d])
+                    delta += f64(g[r + d]) * f64(u[s + d])
+                }
+                dp[j] = delta
+                prob[j] = dot * scale
+                peak = core.maximum(peak, prob[j])
+            }
+            var sum: f64 = 0
+            for j in 0..<end {
+                prob[j] = math.exp(prob[j] - peak)
+                sum += prob[j]
+            }
+            var mean: f64 = 0
+            for j in 0..<end {
+                prob[j] = prob[j] / sum
+                mean += prob[j] * dp[j]
+            }
+            for d in 0..<Head {
+                var out: f64 = 0
+                var query: f64 = 0
+                for j in 0..<end {
+                    let s = j * kv + col + d
+                    let ds = prob[j] * (dp[j] - mean) * scale
+                    out += prob[j] * f64(u[s])
+                    query += ds * f64(z[s])
+                    key[s] += ds * f64(x[r + d])
+                    value[s] += prob[j] * f64(g[r + d])
+                }
+                if !(core.abs(f64(result[r + d]) - out) < 0.00001) {
+                    return .ok(2)
+                }
+                if !(core.abs(f64(grad[r + d]) - query) < 0.00001) {
+                    return .ok(3)
+                }
+            }
+        }
+    }
+    let rk = dk.read()
+    let rv = dv.read()
+    for i in 0..<rk.count {
+        if !(core.abs(f64(rk[i]) - key[i]) < 0.00001) {
+            return .ok(4)
+        }
+        if !(core.abs(f64(rv[i]) - value[i]) < 0.00001) {
+            return .ok(5)
+        }
+    }
+    return .ok(67)
+}
+
+func bosphorus() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = edirne<f32, 48>(device, 35, 2, 2, true, true)?
+    if a != 67 {
+        return .ok(a)
+    }
+    let b = edirne<f16, 16>(device, 19, 2, 1, false, false)?
+    if b != 67 {
+        return .ok(10 + b)
+    }
+    let c = edirne<f16, 16>(device, 3, 4, 2, true, false)?
+    if c != 67 {
+        return .ok(20 + c)
+    }
+    let d = edirne<f32, 48>(device, 32, 1, 1, true, false)?
+    if d != 67 {
+        return .ok(30 + d)
+    }
+    let e = edirne<f16, 16>(device, 16, 2, 2, false, true)?
+    if e != 67 {
+        return .ok(40 + e)
+    }
+    return edirne<f32, 48>(device, 0, 1, 1, false, true)
+}
+
+func main() -> Int {
+    switch bosphorus() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

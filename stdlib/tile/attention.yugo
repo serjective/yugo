@@ -1,0 +1,189 @@
+import builtin
+import core
+import gpu
+import target
+
+// Rows are tokens. Each row has consecutive heads of Head elements.
+// Consecutive query heads may share one key and value head.
+func attention_grid<T: core.Floating,
+    const Head: Int>(
+        _ q: borrowing Matrix<T>,
+        _ k: borrowing Matrix<T>,
+        _ v: borrowing Matrix<T>,
+        _ out: borrowing MatrixWrite<f32>
+    ) -> Int {
+    const if T != f16 && T != f32 {
+        #error("attention inputs must be f16 or f32")
+    }
+    const if side != 8 || target.gpu_simd_width == 0 {
+        #error("attention needs a GPU with 8 by 8 matrix fragments")
+    }
+    const if Head < 8 || Head > 128 || Head % 8 != 0 {
+        #error("attention head width must be a multiple of 8 from 8 through 128")
+    }
+    if q.span.count % q.columns != 0 || k.span.count % k.columns != 0 || k.rows() != q.rows() ||
+        k.columns % Head != 0 || q.columns % k.columns != 0 || v.columns != k.columns ||
+        v.span.count != k.span.count || out.columns != q.columns || out.span.count != q.span.count {
+        builtin.trap("attention needs complete matching rows, whole heads and matching output")
+    }
+    // Leave room for the largest key panel and the rounded block origins.
+    if q.rows() > Int.max_value - 32 || q.columns > Int.max_value - Head {
+        builtin.trap("attention exceeds the grid limits")
+    }
+    // The number of groups is at most q.span.count / Head.
+    let groups = ((q.rows() + side - 1) / side) * (q.columns / Head)
+    if groups > Int(u32.max_value) / target.gpu_simd_width {
+        builtin.trap("attention exceeds the grid limits")
+    }
+    return groups * target.gpu_simd_width
+}
+
+// row and column are always in physical storage order. Only the final
+// token panel can cross the input boundary. Mask its missing keys as well
+// as zero-filling their loads so they carry no probability mass.
+// Full is used only when the host has checked the head widths and
+// every row block fits, including the last iteration of the reduction.
+func attention_load<T: core.Floating, Role, const R: Int, const C: Int, const Transposed: Bool,
+    const Full: Bool>(_ m: borrowing Matrix<T>, _ row: Int, _ column: Int) -> RegisterTile<T, Role,
+    R, C> {
+    var panel = RegisterTile<T, Role, R, C>.zeros()
+    let height = if Transposed { C * side } else { R * side }
+    let width = if Transposed { R * side } else { C * side }
+    if Full || (
+        row >= 0 && column >= 0 && row <= m.rows() - height && column <= m.columns - width
+    ) {
+        // Every fragment is in the validated rectangle.
+        unsafe {
+            let first = builtin.raw_offset_const<T>(
+                builtin.raw_span_base<T>(m.span),
+                row &* m.columns &+ column
+            )
+            const for i in 0..<R {
+                const for j in 0..<C {
+                    let r = if Transposed { j * side } else { i * side }
+                    let c = if Transposed { i * side } else { j * side }
+                    let base = builtin.raw_offset_const<T>(first, r &* m.columns &+ c)
+                    panel.atoms[i][j] = builtin.raw_gpu_matrix_load<Fragment<T, Role>,
+                        T>(base, m.columns, Transposed)
+                }
+            }
+        }
+    } else {
+        let r = if Transposed { column } else { row }
+        let c = if Transposed { row } else { column }
+        const for i in 0..<R {
+            const for j in 0..<C {
+                panel.atoms[i][j] = edge_fragment<Role, Transposed, T>(
+                    m,
+                    m.rows(),
+                    r + i * side,
+                    c + j * side
+                )
+            }
+        }
+    }
+    return panel
+}
+
+func attention_weights<T: core.Floating, const D: Int, const B: Int,
+    const Full: Bool>(
+        _ query: borrowing RegisterTile<T, Left, 1,
+            D>,
+        _ k: borrowing Matrix<T>,
+        _ row: Int,
+        _ start: Int,
+        _ column: Int,
+        _ scale: f32,
+        _ causal: Bool,
+        _ state: inout OnlineSoftmax<1>
+    ) -> (RegisterTile<f32, Accumulator, 1, B>, RegisterTile<f32, Accumulator, 1, 1>) {
+    let key = attention_load<T, Right, D, B, true, Full>(k, start, column)
+    var scores = RegisterTile<f32, Accumulator, 1, B>.zeros()
+    mma(query, key, &scores)
+    scores = scores.scale(scale)
+    let negative = core.f32_from_bits(0xff800000)
+    if !Full && start + B * side > k.rows() {
+        scores = scores.mask_outside(
+            rows: k.rows(),
+            columns: k.rows(),
+            row: row,
+            column: start,
+            negative
+        )
+    }
+    if causal && start + B * side > row {
+        scores = scores.mask_causal(query: row, key: start, negative)
+    }
+    return state.update<B, FastExp>(scores)
+}
+
+// One subgroup owns eight query rows of one head for the entire reduction.
+// Keep the exponentials and the running numerator in f32 even for f16 inputs.
+@kernel
+func attention_kernel<T: core.Floating, const D: Int,
+    const B: Int>(
+        _ t: gpu.ThreadInfo,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ out: BlockWrite<f32, 1, 1, 1, D>,
+        _ scale: f32,
+        _ causal: Bool
+    ) {
+    let (row, col) = out.block_origin(t.group_index)
+    let kv = col / (D * side) / (q.columns / k.columns) * (D * side)
+    let query = attention_load<T, Left, 1, D, false, false>(q, row, col)
+    var state = OnlineSoftmax<1>.start()
+    var result = RegisterTile<f32, Accumulator, 1, D>.zeros()
+    let end = if causal { row + side } else { k.rows() }
+    var start = 0
+    while start < end {
+        let (p, prior) = attention_weights<T, D, B,
+            false>(query, k, row, start, kv, scale, causal, &state)
+        result = result.multiply_rows(prior)
+        let value = attention_load<T, Right, B, D, false, false>(v, start, kv)
+        mma(p.convert<f32, Left>(), value.convert<f32, Right>(), &result)
+        start += B * side
+    }
+    out.store_tile(state.finish(result), local: t.local_index, group: t.group_index)
+}
+
+const log2_e: f32 = 1.4426950408889634
+
+public func encode_attention<T: core.Floating,
+    const Head: Int>(
+        _ batch: inout gpu.Batch,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ out: MatrixWrite<f32>,
+        causal: Bool = false
+    ) {
+    let threads = attention_grid<T, Head>(q, k, v, out)
+    if threads == 0 {
+        return
+    }
+    let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
+    batch.run(
+        attention_kernel<T, Head / 8,
+            4>,
+        grid: (threads, 1, 1),
+        group: (target.gpu_simd_width, 1, 1),
+        (q, k, v, consume out, scale, causal)
+    )
+}
+
+public func attention<T: core.Floating,
+    const Head: Int>(
+        _ device: gpu.Device,
+        _ q: Matrix<T>,
+        _ k: Matrix<T>,
+        _ v: Matrix<T>,
+        _ out: MatrixWrite<f32>,
+        causal: Bool = false
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [q, k, v, consume out, causal] batch in
+        encode_attention<T, Head>(&batch, q, k, v, consume out, causal: causal)
+    }
+    return gpu.wait(consume pending)
+}

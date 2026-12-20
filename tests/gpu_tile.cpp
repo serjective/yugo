@@ -158,6 +158,55 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",
+          "[tile][attention][simulator]") {
+    const std::string source = R"(import gpu
+import tile
+func sofia() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f32>(count: 32)?
+    let b = device.buffer<f32>(count: 16)?
+    var dq = device.buffer<f32>(count: 32)?
+    var dk = device.buffer<f32>(count: 16)?
+    var dv = device.buffer<f32>(count: 16)?
+    var tmp = device.buffer<f32>(count: 12)?
+    let q = tile.Matrix<f32>.of(a.read(), columns: 16)
+    let k = tile.Matrix<f32>.of(b.read(), columns: 8)
+    let pending = device.submit { [q, k, dq = inout dq, dk = inout dk,
+        dv = inout dv, tmp = inout tmp] batch in
+        tile.encode_attention_backward<f32, 8>(&batch, q, k, k, q,
+            tile.MatrixWrite<f32>.of(dq.pointee.write(), columns: 16),
+            tile.MatrixWrite<f32>.of(dk.pointee.write(), columns: 8),
+            tile.MatrixWrite<f32>.of(dv.pointee.write(), columns: 8), tmp.pointee.write())
+    }
+    gpu.wait(consume pending)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch sofia() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
+    SECTION("unsupported head width") {
+        auto compilation =
+            compile_source(replace_all(source, "<f32, 8>", "<f32, 13>"), on("metal3.1"));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message ==
+              "attention head width must be a multiple of 8 from 8 through 128");
+    }
+    auto check_error = [&](const char* from, const char* to, const char* message) {
+        auto result = run_on(replace_all(source, from, to), "metal3.1");
+        INFO(result.error);
+        CHECK(result.error.find(message) != std::string::npos);
+    };
+    check_error("b.read(), columns: 8", "b.read(), columns: 7", "attention needs complete");
+    check_error("q, k, k, q,", "q, k, q, q,", "attention needs complete");
+    check_error("q, k, k, q,", "q, k, k, k,", "attention gradients must match");
+    check_error("dv.pointee.write(), columns: 8", "dv.pointee.write(), columns: 4",
+                "attention gradients must match");
+    check_error("count: 12", "count: 11", "attention backward needs three scratch values");
+}
+
 TEST_CASE("the simulator catches fragment stores that race and lanes that disagree",
           "[tile][simulator]") {
     auto racing = compile_source(R"(import gpu
