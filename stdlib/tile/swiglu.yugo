@@ -3,6 +3,9 @@ import core
 import gpu
 import math
 
+// On M2 Pro, pairing 16-bit inputs starts paying off around this many elements.
+const swiglu_pair_threshold = 32768
+
 // Apply SiLU to the gate projection and multiply by the up projection.
 public func swiglu<G: core.Floating, U: core.Floating,
     Out: core.Floating>(
@@ -28,11 +31,23 @@ public func encode_swiglu<G: core.Floating, U: core.Floating,
     if count == 0 {
         return
     }
-    // Each element is independent, including across row and group boundaries.
     let MatrixWrite(span: destination, columns: _) = consume out
+    const if G != f32 && U != f32 {
+        if count >= swiglu_pair_threshold {
+            let threads = (count - 1) / 2 + 1
+            batch.run(
+                swiglu_kernel<G, U, Out,
+                    2>,
+                grid: (threads, 1, 1),
+                group: (128, 1, 1),
+                (gate.span, up.span, consume destination)
+            )
+            return
+        }
+    }
     batch.run(
-        swiglu_kernel<G, U,
-            Out>,
+        swiglu_kernel<G, U, Out,
+            1>,
         grid: (count, 1, 1),
         group: (128, 1, 1),
         (gate.span, up.span, consume destination)
@@ -110,22 +125,41 @@ func swiglu_grid<G: core.Floating, U: core.Floating,
 }
 
 @kernel
-func swiglu_kernel<G: core.Floating, U: core.Floating,
-    Out: core.Floating>(
+func swiglu_kernel<G: core.Floating, U: core.Floating, Out: core.Floating,
+    const Items: Int>(
         _ t: gpu.ThreadInfo,
         _ gate: ReadSpan<G>,
         _ up: ReadSpan<U>,
-        _ out: gpu.GridWrite<Out>
+        _ out: gpu.UnsafeGridWrite<Out>
     ) {
-    let i = Int(t.global_index.value)
-    let g = f32(gate[i])
-    let u = f32(up[i])
+    // swiglu_grid checked equal lengths. The grid partitions them into disjoint
+    // chunks of one or two elements. Only the last pair can be short. Scalar
+    // accesses also work when a slice starts on an odd element.
+    let first = Int(t.global_index.value) &* Items
+    unsafe {
+        let gates = builtin.raw_span_base<G>(gate)
+        let values = builtin.raw_span_base<U>(up)
+        let dst = out.pointer()
+        const for lane in 0..<Items {
+            let i = first &+ lane
+            if lane == 0 || i < gate.count {
+                let g = f32(builtin.raw_read_copy<G>(builtin.raw_offset_const<G>(gates, i)))
+                let u = f32(builtin.raw_read_copy<U>(builtin.raw_offset_const<U>(values, i)))
+                builtin.raw_replace<Out>(
+                    builtin.raw_offset<Out>(dst, i),
+                    Out(swiglu_product(g, u))
+                )
+            }
+        }
+    }
+}
+
+func swiglu_product(_ g: f32, _ u: f32) -> f32 {
     // The exponent is nonpositive. For a negative gate, split exp(g)
     // between the two factors so a tiny sigmoid can still scale a large up value.
     let h = math.fast_exp(-0.5 * core.abs(g))
     let factor: f32 = if g < 0 { h } else { 1.0 }
-    let result = (g * factor / (1.0 + h * h)) * (u * factor)
-    out.write(t.global_index, Out(result))
+    return (g * factor / (1.0 + h * h)) * (u * factor)
 }
 
 @kernel

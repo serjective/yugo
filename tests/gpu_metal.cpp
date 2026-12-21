@@ -324,7 +324,7 @@ TEST_CASE("matmul_add fuses bias and residual before rounding the output",
     CHECK(result.result == 67);
 }
 
-TEST_CASE("SwiGLU matches scalar products in partial groups with only three bindings",
+TEST_CASE("SwiGLU matches scalar products for sliced matrices and partial groups",
           "[gpu][tile][simulator][swiglu]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -333,15 +333,20 @@ TEST_CASE("SwiGLU matches scalar products in partial groups with only three bind
     INFO(compilation->diagnostics.render_text(compilation->sources));
     REQUIRE(compilation->ok());
     const auto& module = compilation->module;
-    REQUIRE_FALSE(module.entries.empty());
+    bool edirne = false;
+    bool izmir = false;
     for (const auto& entry : module.entries) {
         using Kind = mir::EntryParameter::Kind;
         REQUIRE(entry.name.starts_with("tile.swiglu_kernel<"));
+        edirne |= entry.name == "tile.swiglu_kernel<f16, bf16, f32, 1>";
+        izmir |= entry.name == "tile.swiglu_kernel<f16, bf16, f32, 2>";
         REQUIRE(entry.parameters.size() == 3);
         CHECK(entry.parameters[0].kind == Kind::ReadSpan);
         CHECK(entry.parameters[1].kind == Kind::ReadSpan);
-        CHECK(entry.parameters[2].kind == Kind::GridWrite);
+        CHECK(entry.parameters[2].kind == Kind::UnsafeGridWrite);
     }
+    CHECK(edirne);
+    CHECK(izmir);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
     REQUIRE(result.ok());

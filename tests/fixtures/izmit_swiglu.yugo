@@ -4,14 +4,23 @@ import math
 import tile
 
 func izmit<G: core.Floating, U: core.Floating,
-    Out: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int, _ batch: Bool)
-    -> Result<Bool, gpu.Error> {
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ rows: Int,
+        _ width: Int,
+        _ batch: Bool,
+        gate_offset: Int = 0,
+        up_offset: Int = 0,
+        out_offset: Int = 0
+    ) -> Result<Bool, gpu.Error> {
     let count = rows * width
-    var edirne = device.buffer<G>(count: count)?
-    var nis = device.buffer<U>(count: count)?
-    var split = device.buffer<Out>(count: count + 1)?
-    let gates = edirne.write()
-    let values = nis.write()
+    var edirne = device.buffer<G>(count: gate_offset + count)?
+    var nis = device.buffer<U>(count: up_offset + count)?
+    var split = device.buffer<Out>(count: out_offset + count + 1)?
+    let gate_storage = edirne.write()
+    let up_storage = nis.write()
+    let gates = inout gate_storage[gate_offset..<gate_offset + count]
+    let values = inout up_storage[up_offset..<up_offset + count]
     for i in 0..<count {
         gates[i] = G((i * 7 + 9) % 97 - 48) / 8.0
         values[i] = U((i * 13 + 1) % 79 - 39) / 16.0
@@ -41,11 +50,17 @@ func izmit<G: core.Floating, U: core.Floating,
             }
         }
     }
-    let gate = tile.Matrix<G>.of(edirne.read(), columns: width)
-    let up = tile.Matrix<U>.of(nis.read(), columns: width)
+    let gate_input = edirne.read()
+    let up_input = nis.read()
+    let gate = tile.Matrix<G>.of(gate_input[gate_offset..<gate_offset + count], columns: width)
+    let up = tile.Matrix<U>.of(up_input[up_offset..<up_offset + count], columns: width)
     let destination = split.write()
-    destination[count] = 67
-    let out = tile.MatrixWrite<Out>.of(inout destination[0..<count], columns: width)
+    destination[0] = 67
+    destination[out_offset + count] = 67
+    let out = tile.MatrixWrite<Out>.of(
+        inout destination[out_offset..<out_offset + count],
+        columns: width
+    )
     if batch {
         let pending = device.submit { [gate, up, consume out] commands in
             tile.encode_swiglu(&commands, gate, up, consume out)
@@ -71,12 +86,12 @@ func izmit<G: core.Floating, U: core.Floating,
         let g = f64(gate.element(i / width, i % width))
         let u = f64(up.element(i / width, i % width))
         let expected = g * u / (1.0 + math.exp(-g))
-        let error = core.abs(f64(result[i]) - expected)
+        let error = core.abs(f64(result[out_offset + i]) - expected)
         if !(error <= core.maximum(floor, tolerance * core.abs(expected))) {
             return .ok(false)
         }
     }
-    return .ok(result[count] == 67)
+    return .ok((out_offset == 0 || result[0] == 67) && result[out_offset + count] == 67)
 }
 
 func skopje() -> Result<Int, gpu.Error> {
@@ -101,6 +116,14 @@ func skopje() -> Result<Int, gpu.Error> {
     }
     if !izmit<f32, f32, f32>(device, 1, 1, true)? {
         return .ok(7)
+    }
+    // The first paired launch is exactly full. Odd rows can share a pair,
+    // and an odd total leaves one live element in the last thread.
+    if !izmit<f16, bf16, f32>(device, 128, 256, true, gate_offset: 1)? {
+        return .ok(8)
+    }
+    if !izmit<bf16, f16, bf16>(device, 129, 255, false, up_offset: 1, out_offset: 1)? {
+        return .ok(9)
     }
     return .ok(67)
 }
