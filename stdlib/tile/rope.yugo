@@ -1,0 +1,151 @@
+import builtin
+import core
+import gpu
+import math
+
+func rope_table_rows(_ count: Int, _ width: Int) -> Int {
+    if width % 2 != 0 || count % width != 0 {
+        builtin.trap("RoPE table needs complete rows of even width")
+    }
+    return count / width
+}
+
+// One row per position, one (cos, sin) pair per rotation. Build the table
+// once on the host and reuse it for every head, projection and layer.
+public func fill_rope_table(
+    _ table: MatrixWrite<f32>,
+    start_position: Int = 0,
+    base: f64 = 10000.0
+) {
+    let width = table.columns
+    let rows = rope_table_rows(table.span.count, width)
+    if !(base > 0) || !core.is_finite(base) {
+        builtin.trap("RoPE base must be positive and finite")
+    }
+    // Keep consecutive integer positions distinct when forming f64 angles.
+    let limit: Int = 1 << 53
+    if start_position < 0 || start_position > limit || rows > limit - start_position + 1 {
+        builtin.trap("RoPE positions must be between 0 and 2^53 inclusive")
+    }
+    if rows == 0 {
+        return
+    }
+    let MatrixWrite(span: values, columns: _) = consume table
+    for j in 0..<(width / 2) {
+        let frequency = math.pow(base, -f64(2 * j) / f64(width))
+        if !core.is_finite(f64(start_position + rows - 1) * frequency) {
+            builtin.trap("RoPE base and positions must give finite angles")
+        }
+        for row in 0..<rows {
+            let angle = f64(start_position + row) * frequency
+            let at = row * width + 2 * j
+            values[at] = f32(math.cos(angle))
+            values[at + 1] = f32(math.sin(angle))
+        }
+    }
+}
+
+// Rotate one query or key projection. The table width is the head width.
+// offset selects the table row for the first input token.
+public func rope<T: core.Floating,
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ x: Matrix<T>,
+        _ table: Matrix<f32>,
+        _ out: MatrixWrite<Out>,
+        offset: Int = 0,
+        split_half: Bool = false
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [x, table, consume out, offset, split_half] batch in
+        encode_rope(&batch, x, table, consume out, offset: offset, split_half: split_half)
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_rope<T: core.Floating,
+    Out: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ x: Matrix<T>,
+        _ table: Matrix<f32>,
+        _ out: MatrixWrite<Out>,
+        offset: Int = 0,
+        split_half: Bool = false
+    ) {
+    const if T != f16 && T != bf16 && T != f32 {
+        #error("RoPE input must be f16, bf16 or f32")
+    }
+    const if Out != f16 && Out != bf16 && Out != f32 {
+        #error("RoPE output must be f16, bf16 or f32")
+    }
+    let available = rope_table_rows(table.span.count, table.columns)
+    if x.columns % table.columns != 0 || x.span.count % x.columns != 0 || out.columns !=
+        x.columns || out.span.count != x.span.count {
+        builtin.trap("RoPE needs complete token rows, whole heads and a matching output")
+    }
+    if offset < 0 || offset > available || x.rows() > available - offset {
+        builtin.trap("RoPE table must cover every token from the requested offset")
+    }
+    if x.span.count / 2 > Int(u32.max_value) {
+        builtin.trap("RoPE exceeds the grid limits")
+    }
+    if x.rows() == 0 {
+        return
+    }
+    // One thread per pair. Mapping heads and tokens to separate grid
+    // dimensions avoids division by the dynamic head width in the kernel.
+    let pairs = table.columns / 2
+    let heads = x.columns / table.columns
+    let lanes = core.min(pairs, 128)
+    let group_heads = core.min(heads, 128 / lanes)
+    // Bind just the rows in use. The coverage check bounds both products
+    // and their sum by table.span.count, even for a large decoding offset.
+    let start = offset * table.columns
+    let stop = start + x.rows() * table.columns
+    let MatrixWrite(span: destination, columns: _) = consume out
+    batch.run(
+        rope_kernel<T,
+            Out>,
+        grid: (pairs, heads, x.rows()),
+        group: (lanes, group_heads, 1),
+        (x.span, table.span[start..<stop], consume destination, split_half)
+    )
+}
+
+@kernel
+func rope_kernel<T: core.Floating,
+    Out: core.Floating>(
+        _ t: gpu.ThreadInfo,
+        _ x: ReadSpan<T>,
+        _ table: ReadSpan<f32>,
+        _ out: gpu.UnsafeGridWrite<Out>,
+        _ split_half: Bool
+    ) {
+    let j = Int(t.position.x)
+    let pairs = Int(t.grid_size.x)
+    // The table slice has exactly one row of 2*pairs per token. Each
+    // complete head in x and out also has 2*pairs elements. Subtracting
+    // j from the linear thread index finds its first pair. These bounds
+    // keep the index arithmetic in range without per-element checks.
+    let at = (Int(t.position.z) &* pairs &+ j) &* 2
+    let head = (Int(t.global_index.value) &- j) &* 2
+    let a = head &+ (if split_half { j } else { 2 &* j })
+    let b = a &+ (if split_half { pairs } else { 1 })
+    unsafe {
+        let phases = builtin.raw_span_base<f32>(table)
+        let cosine = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(phases, at))
+        let sine = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(phases, at &+ 1))
+        let input = builtin.raw_span_base<T>(x)
+        let first = f32(builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(input, a)))
+        let second = f32(builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(input, b)))
+        // Only thread j in this head writes (2j, 2j+1) or (j, j+pairs).
+        let dst = out.pointer()
+        builtin.raw_replace<Out>(
+            builtin.raw_offset<Out>(dst, a),
+            Out(first * cosine - second * sine)
+        )
+        builtin.raw_replace<Out>(
+            builtin.raw_offset<Out>(dst, b),
+            Out(first * sine + second * cosine)
+        )
+    }
+}

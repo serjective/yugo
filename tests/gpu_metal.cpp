@@ -348,6 +348,31 @@ TEST_CASE("SwiGLU matches scalar products in partial groups with only three bind
     CHECK(result.result == 67);
 }
 
+TEST_CASE("RoPE rotates each head independently in both pairing layouts",
+          "[gpu][tile][simulator][rope]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("ohrid_rope.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        using Kind = mir::EntryParameter::Kind;
+        REQUIRE(entry.name.starts_with("tile.rope_kernel<"));
+        REQUIRE(entry.parameters.size() == 4);
+        CHECK(entry.parameters[0].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[1].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[2].kind == Kind::UnsafeGridWrite);
+        CHECK(entry.parameters[3].kind == Kind::Value);
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("fused attention and its gradients match scalar references without staging buffers",
           "[gpu][tile][simulator][attention]") {
     CompileOptions options;
@@ -763,6 +788,12 @@ TEST_CASE("Metal SwiGLU matches the simulator across storage types and extreme g
           "[gpu][metal][tile][swiglu]") {
     REQUIRE_METAL();
     parity(metal_fixture("izmit_swiglu.yugo"), 67, 100000000);
+}
+
+TEST_CASE("Metal RoPE matches scalar rotations for partial groups and long positions",
+          "[gpu][metal][tile][rope]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("ohrid_rope.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal fused attention and gradients match the simulator",

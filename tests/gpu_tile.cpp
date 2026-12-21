@@ -424,6 +424,64 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("RoPE checks table generation, projection layouts and position ranges",
+          "[tile][rope][simulator][diagnostics]") {
+    const std::string edirne = R"(import gpu
+import tile
+func ankara() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var bursa = device.buffer<f32>(count: 16)?
+    let data = device.buffer<bf16>(count: 24)?
+    var result = device.buffer<f16>(count: 24)?
+    let angles = tile.MatrixWrite<f32>.of(bursa.write(), columns: 4)
+    tile.fill_rope_table(consume angles, start_position: 0, base: 10000.0)
+    let table = tile.Matrix<f32>.of(bursa.read(), columns: 4)
+    let x = tile.Matrix<bf16>.of(data.read(), columns: 8)
+    let out = tile.MatrixWrite<f16>.of(result.write(), columns: 8)
+    tile.rope(device, x, table, consume out, offset: 1)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch ankara() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    auto reject = [&](const char* type, const char* why) {
+        auto compilation = compile_source(replace_all(edirne, type, "<f64>"), on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == why);
+    };
+    auto trap = [&](const char* from, const char* to, const char* why) {
+        auto result = run_on(replace_all(edirne, from, to), "metal3.1");
+        INFO(result.error);
+        CHECK(result.error.find(why) != std::string::npos);
+    };
+    SECTION("storage") {
+        reject("<bf16>", "RoPE input must be f16, bf16 or f32");
+        reject("<f16>", "RoPE output must be f16, bf16 or f32");
+    }
+    SECTION("table") {
+        trap("bursa.write(), columns: 4", "bursa.write(), columns: 1", "RoPE table needs");
+        trap("bursa.read(), columns: 4", "bursa.read(), columns: 6", "RoPE table needs");
+        trap("count: 16", "count: 15", "RoPE table needs");
+        trap("base: 10000.0", "base: 0.0", "RoPE base must be positive and finite");
+        trap("base: 10000.0", "base: f64.infinity", "RoPE base must be positive and finite");
+        trap("base: 10000.0", "base: f64.nan", "RoPE base must be positive and finite");
+        trap("start_position: 0", "start_position: -1", "RoPE positions must be");
+        trap("start_position: 0", "start_position: 9007199254740991", "RoPE positions must be");
+    }
+    SECTION("token shapes and offsets") {
+        trap("count: 24", "count: 23", "RoPE needs complete token rows");
+        trap("columns: 8", "columns: 6", "RoPE needs complete token rows");
+        trap("result.write(), columns: 8", "result.write(), columns: 4", "RoPE needs complete");
+        trap("<f16>(count: 24)", "<f16>(count: 16)", "RoPE needs complete token rows");
+        trap("offset: 1", "offset: -1", "RoPE table must cover");
+        trap("offset: 1", "offset: 2", "RoPE table must cover");
+        trap("offset: 1", "offset: Int.max_value", "RoPE table must cover");
+    }
+}
+
 TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",
           "[tile][attention][simulator]") {
     const std::string source = R"(import gpu

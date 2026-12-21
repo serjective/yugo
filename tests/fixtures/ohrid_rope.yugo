@@ -1,0 +1,113 @@
+import core
+import gpu
+import math
+import tile
+
+func ohrid<T: core.Floating,
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ tokens: Int,
+        _ heads: Int,
+        _ width: Int,
+        _ start: Int,
+        _ offset: Int,
+        _ base: f64,
+        _ split: Bool,
+        _ batch: Bool
+    ) -> Result<Bool, gpu.Error> {
+    let columns = heads * width
+    let count = tokens * columns
+    let size = (tokens + offset) * width
+    var izmir = device.buffer<T>(count: count)?
+    var bursa = device.buffer<f32>(count: size + 1)?
+    var skopje = device.buffer<Out>(count: count + 1)?
+    let input = izmir.write()
+    for i in 0..<count {
+        input[i] = T((i * 13 + 9) % 97 - 48) / 16.0
+    }
+    let angles = bursa.write()
+    angles[size] = 67
+    tile.fill_rope_table(
+        tile.MatrixWrite<f32>.of(inout angles[0..<size], columns: width),
+        start_position: start,
+        base: base
+    )
+    let rotations = bursa.read()
+    let table = tile.Matrix<f32>.of(rotations[0..<size], columns: width)
+    let x = tile.Matrix<T>.of(izmir.read(), columns: columns)
+    let output = skopje.write()
+    output[count] = 67
+    let out = tile.MatrixWrite<Out>.of(inout output[0..<count], columns: columns)
+    if batch {
+        let pending = device.submit { [x, table, consume out, offset, split] commands in
+            tile.encode_rope(&commands, x, table, consume out, offset: offset, split_half: split)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.rope(device, x, table, consume out, offset: offset, split_half: split)?
+    }
+    let result = skopje.read()
+    var tolerance: f64 = 0.000001
+    const if Out == f16 {
+        tolerance = 0.0005
+    }
+    const if Out == bf16 {
+        tolerance = 0.004
+    }
+    // Compute each angle directly in f64 without consulting the generated table.
+    for j in 0..<(width / 2) {
+        let period = math.pow(base, f64(2 * j) / f64(width))
+        for row in 0..<tokens {
+            let angle = f64(start + offset + row) / period
+            let c = math.cos(angle)
+            let s = math.sin(angle)
+            for head in 0..<heads {
+                let a = head * width + (if split { j } else { 2 * j })
+                let b = head * width + (if split { j + width / 2 } else { 2 * j + 1 })
+                let u = f64(x.element(row, a))
+                let v = f64(x.element(row, b))
+                let first = u * c - v * s
+                let second = v * c + u * s
+                let dx = core.abs(f64(result[row * columns + a]) - first)
+                let dy = core.abs(f64(result[row * columns + b]) - second)
+                if !(dx <= tolerance * core.maximum(1.0, core.abs(first))) || !(
+                    dy <= tolerance * core.maximum(1.0, core.abs(second))
+                ) {
+                    return .ok(false)
+                }
+            }
+        }
+    }
+    return .ok(result[count] == 67 && rotations[size] == 67)
+}
+
+func bitola() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    for split in [false, true] {
+        if !ohrid<f32, f32>(device, 67, 3, 8, 0, 0, 10000.0, split, split)? {
+            return .ok(1)
+        }
+        if !ohrid<bf16, f32>(device, 3, 7, 48, 16777216, 1, 500000.0, split, !split)? {
+            return .ok(2)
+        }
+        if !ohrid<f16, bf16>(device, 1, 2, 128, 0, 3, 10000.0, split, true)? {
+            return .ok(3)
+        }
+        if !ohrid<f32, f16>(device, 2, 1, 258, 67, 0, 256.0, split, false)? {
+            return .ok(4)
+        }
+        if !ohrid<bf16, f32>(device, 0, 1, 2, 0, 0, 10000.0, split, true)? {
+            return .ok(5)
+        }
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch bitola() {
+        case .ok(let n):
+            return n
+        case .err(_):
+            return 1
+    }
+}
