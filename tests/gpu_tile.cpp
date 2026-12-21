@@ -129,6 +129,77 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("RMSNorm validates storage, epsilon and complete row shapes before dispatch",
+          "[tile][rms-norm][simulator][diagnostics]") {
+    const std::string tirana = R"(import core
+import gpu
+import tile
+func shkoder() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f16>(count: 12)?
+    let w = device.buffer<f32>(count: 3)?
+    let r = device.buffer<bf16>(count: 12)?
+    var y = device.buffer<f32>(count: 12)?
+    let x = tile.Matrix<f16>.of(a.read(), columns: 3)
+    let skip = tile.Matrix<bf16>.of(r.read(), columns: 3)
+    let out = tile.MatrixWrite<f32>.of(y.write(), columns: 3)
+    tile.add_rms_norm(device, x, w.read(), consume out, residual: skip, epsilon: 0.00001)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch shkoder() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    auto reject = [&](const std::string& source, const CompileOptions& options, const char* why) {
+        auto compilation = compile_source(source, options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == why);
+    };
+    SECTION("no subgroup width") {
+        CompileOptions options;
+        options.default_devices = false;
+        reject(tirana, options, "RMSNorm needs a GPU target with a fixed subgroup width");
+    }
+    SECTION("unsupported input") {
+        reject(replace_all(tirana, "<f16>", "<f64>"), on("metal3.1"),
+               "RMSNorm input must be f16, bf16 or f32");
+    }
+    SECTION("unsupported residual") {
+        reject(replace_all(tirana, "<bf16>", "<f64>"), on("metal3.1"),
+               "RMSNorm residual must be f16, bf16 or f32");
+    }
+    SECTION("unsupported weight") {
+        reject(replace_all(tirana, "<f32>(count: 3)", "<f64>(count: 3)"), on("metal3.1"),
+               "RMSNorm weight must be f16, bf16 or f32");
+    }
+    SECTION("unsupported output") {
+        auto berat = replace_all(tirana, "<f32>(count: 12)", "<f64>(count: 12)");
+        reject(replace_all(berat, "MatrixWrite<f32>", "MatrixWrite<f64>"), on("metal3.1"),
+               "RMSNorm output must be f16, bf16 or f32");
+    }
+    auto trap = [&](const char* from, const char* to, const char* why) {
+        auto result = run_on(replace_all(tirana, from, to), "metal3.1");
+        INFO(result.error);
+        CHECK(result.error.find(why) != std::string::npos);
+    };
+    for (const auto* epsilon : {"0.0", "-1.0", "f32.infinity", "f32.nan"}) {
+        DYNAMIC_SECTION(epsilon) {
+            trap("0.00001", epsilon, "RMSNorm epsilon must be positive and finite");
+        }
+    }
+    SECTION("row shapes") {
+        trap("count: 12", "count: 11", "RMSNorm needs complete rows");
+        trap("<f32>(count: 12)", "<f32>(count: 9)", "RMSNorm needs complete rows");
+        trap("y.write(), columns: 3", "y.write(), columns: 4", "RMSNorm needs complete rows");
+        trap("count: 3", "count: 2", "RMSNorm needs one weight per column");
+        trap("count: 3", "count: 4", "RMSNorm needs one weight per column");
+        trap("r.read(), columns: 3", "r.read(), columns: 4", "RMSNorm residual must match");
+        trap("<bf16>(count: 12)", "<bf16>(count: 9)", "RMSNorm residual must match");
+    }
+}
+
 TEST_CASE("matrix products and attention reject unsupported precision before dispatch",
           "[tile][panels][attention][diagnostics]") {
     const std::string sofia = R"(import gpu

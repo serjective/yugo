@@ -198,6 +198,36 @@ TEST_CASE("matvec handles partial rows in direct and batched calls",
     }
 }
 
+TEST_CASE("RMSNorm and residual RMSNorm match scalar rows without staging buffers",
+          "[gpu][tile][simulator][rms-norm]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("shkoder_rms_norm.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        const bool fused = entry.name.starts_with("tile.add_rms_kernel<");
+        REQUIRE((fused || entry.name.starts_with("tile.rms_kernel<")));
+        using Kind = mir::EntryParameter::Kind;
+        REQUIRE(entry.parameters.size() == (fused ? 6 : 5));
+        CHECK(entry.parameters[0].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[1].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[2].kind == Kind::BlockWrite);
+        if (fused) {
+            CHECK(entry.parameters[3].kind == Kind::ReadSpan);
+        }
+        CHECK(entry.parameters[fused ? 4 : 3].kind == Kind::Value);
+        CHECK(entry.parameters.back().kind == Kind::GroupWrite);
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("matmul handles multiple tile sizes and storage orders without group buffers",
           "[gpu][tile][simulator][panels]") {
     CompileOptions options;
@@ -660,6 +690,12 @@ TEST_CASE("Metal mixed precision products and matvec match the simulator",
     parity(bursa, 67, 100000000);
     parity(tile_test::replace_all(bursa, "f16", "bf16"), 67, 100000000);
     parity(metal_fixture("mostar_matvec.yugo"));
+}
+
+TEST_CASE("Metal RMSNorm matches the simulator across row widths and storage types",
+          "[gpu][metal][tile][rms-norm]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("shkoder_rms_norm.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
