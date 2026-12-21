@@ -1,0 +1,75 @@
+import builtin
+import core
+import gpu
+import math
+
+// Apply SiLU to the gate projection and multiply by the up projection.
+public func swiglu<G: core.Floating, U: core.Floating,
+    Out: core.Floating>(
+        _ device: gpu.Device,
+        _ gate: Matrix<G>,
+        _ up: Matrix<U>,
+        _ out: MatrixWrite<Out>
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [gate, up, consume out] batch in
+        encode_swiglu(&batch, gate, up, consume out)
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_swiglu<G: core.Floating, U: core.Floating,
+    Out: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ gate: Matrix<G>,
+        _ up: Matrix<U>,
+        _ out: MatrixWrite<Out>
+    ) {
+    const if G != f16 && G != bf16 && G != f32 {
+        #error("SwiGLU gate must be f16, bf16 or f32")
+    }
+    const if U != f16 && U != bf16 && U != f32 {
+        #error("SwiGLU up projection must be f16, bf16 or f32")
+    }
+    const if Out != f16 && Out != bf16 && Out != f32 {
+        #error("SwiGLU output must be f16, bf16 or f32")
+    }
+    let count = gate.span.count
+    if count % gate.columns != 0 || up.columns != gate.columns || up.span.count != count ||
+        out.columns != gate.columns || out.span.count != count {
+        builtin.trap("SwiGLU needs complete rows and matching gate, up and output shapes")
+    }
+    if count > Int(u32.max_value) {
+        builtin.trap("SwiGLU exceeds the grid limits")
+    }
+    if count == 0 {
+        return
+    }
+    // Each element is independent, including across row and group boundaries.
+    let MatrixWrite(span: destination, columns: _) = consume out
+    batch.run(
+        swiglu_kernel<G, U,
+            Out>,
+        grid: (count, 1, 1),
+        group: (128, 1, 1),
+        (gate.span, up.span, consume destination)
+    )
+}
+
+@kernel
+func swiglu_kernel<G: core.Floating, U: core.Floating,
+    Out: core.Floating>(
+        _ t: gpu.ThreadInfo,
+        _ gate: ReadSpan<G>,
+        _ up: ReadSpan<U>,
+        _ out: gpu.GridWrite<Out>
+    ) {
+    let i = Int(t.global_index.value)
+    let g = f32(gate[i])
+    let u = f32(up[i])
+    // The exponent is nonpositive. For a negative gate, split exp(g)
+    // between the two factors so a tiny sigmoid can still scale a large up value.
+    let h = math.fast_exp(-0.5 * core.abs(g))
+    let factor: f32 = if g < 0 { h } else { 1.0 }
+    let result = (g * factor / (1.0 + h * h)) * (u * factor)
+    out.write(t.global_index, Out(result))
+}

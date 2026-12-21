@@ -228,6 +228,34 @@ TEST_CASE("RMSNorm and residual RMSNorm match scalar rows without staging buffer
     CHECK(result.result == 67);
 }
 
+TEST_CASE("residual RMSNorm writes the sum and normalized rows from one kernel",
+          "[gpu][tile][simulator][rms-norm][rms-sum]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("prizren_rms_sum.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        using Kind = mir::EntryParameter::Kind;
+        REQUIRE(entry.name.starts_with("tile.add_rms_sum_kernel<"));
+        REQUIRE(entry.parameters.size() == 7);
+        CHECK(entry.parameters[0].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[1].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[2].kind == Kind::BlockWrite);
+        CHECK(entry.parameters[3].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[4].kind == Kind::BlockWrite);
+        CHECK(entry.parameters[5].kind == Kind::Value);
+        CHECK(entry.parameters[6].kind == Kind::GroupWrite);
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("matmul handles multiple tile sizes and storage orders without group buffers",
           "[gpu][tile][simulator][panels]") {
     CompileOptions options;
@@ -289,6 +317,30 @@ TEST_CASE("matmul_add fuses bias and residual before rounding the output",
         CHECK(entry.parameters[2].kind == Kind::ReadSpan);
         CHECK(entry.parameters[3].kind == Kind::Matrix);
         CHECK(entry.parameters[4].kind == Kind::BlockWrite);
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
+TEST_CASE("SwiGLU matches scalar products in partial groups with only three bindings",
+          "[gpu][tile][simulator][swiglu]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("izmit_swiglu.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        using Kind = mir::EntryParameter::Kind;
+        REQUIRE(entry.name.starts_with("tile.swiglu_kernel<"));
+        REQUIRE(entry.parameters.size() == 3);
+        CHECK(entry.parameters[0].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[1].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[2].kind == Kind::GridWrite);
     }
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
@@ -696,6 +748,7 @@ TEST_CASE("Metal RMSNorm matches the simulator across row widths and storage typ
           "[gpu][metal][tile][rms-norm]") {
     REQUIRE_METAL();
     parity(metal_fixture("shkoder_rms_norm.yugo"), 67, 100000000);
+    parity(metal_fixture("prizren_rms_sum.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
@@ -704,6 +757,12 @@ TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
     parity(metal_fixture("ankara_matmul.yugo"), 67, 200000000);
     parity(metal_fixture("plovdiv_matmul.yugo"), 67, 100000000);
     parity(metal_fixture("varna_matmul_add.yugo"), 67, 100000000);
+}
+
+TEST_CASE("Metal SwiGLU matches the simulator across storage types and extreme gates",
+          "[gpu][metal][tile][swiglu]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("izmit_swiglu.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal fused attention and gradients match the simulator",

@@ -1,0 +1,115 @@
+import core
+import gpu
+import math
+import tile
+
+func izmit<G: core.Floating, U: core.Floating,
+    Out: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int, _ batch: Bool)
+    -> Result<Bool, gpu.Error> {
+    let count = rows * width
+    var edirne = device.buffer<G>(count: count)?
+    var nis = device.buffer<U>(count: count)?
+    var split = device.buffer<Out>(count: count + 1)?
+    let gates = edirne.write()
+    let values = nis.write()
+    for i in 0..<count {
+        gates[i] = G((i * 7 + 9) % 97 - 48) / 8.0
+        values[i] = U((i * 13 + 1) % 79 - 39) / 16.0
+    }
+    if count >= 8 {
+        gates[0] = 0
+        values[0] = 67
+        gates[1] = 1
+        values[1] = -2
+        gates[2] = -1
+        values[2] = 2
+        gates[3] = -18
+        values[3] = 60000.0
+        gates[4] = 100
+        values[4] = 0.125
+        const if U != f16 {
+            // exp(90) overflows f32. Even exp(-160) underflows before
+            // multiplication, although the final f32 result is representable.
+            gates[5] = -90
+            values[5] = U(1.0e38)
+            gates[6] = -160
+            values[6] = U(-1.0e38)
+            const if Out != f16 {
+                // Multiplying gate and up before applying the sigmoid overflows.
+                gates[7] = 1.5
+                values[7] = U(2.5e38)
+            }
+        }
+    }
+    let gate = tile.Matrix<G>.of(edirne.read(), columns: width)
+    let up = tile.Matrix<U>.of(nis.read(), columns: width)
+    let destination = split.write()
+    destination[count] = 67
+    let out = tile.MatrixWrite<Out>.of(inout destination[0..<count], columns: width)
+    if batch {
+        let pending = device.submit { [gate, up, consume out] commands in
+            tile.encode_swiglu(&commands, gate, up, consume out)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.swiglu(device, gate, up, consume out)?
+    }
+
+    // Independent scalar formula over the actual stored inputs. Only the
+    // destination's precision contributes a storage rounding tolerance.
+    var tolerance: f64 = 0.00002
+    var floor: f64 = 0
+    const if Out == f16 {
+        tolerance = 0.0005
+        floor = 0.00000006
+    }
+    const if Out == bf16 {
+        tolerance = 0.004
+    }
+    let result = split.read()
+    for i in 0..<count {
+        let g = f64(gate.element(i / width, i % width))
+        let u = f64(up.element(i / width, i % width))
+        let expected = g * u / (1.0 + math.exp(-g))
+        let error = core.abs(f64(result[i]) - expected)
+        if !(error <= core.maximum(floor, tolerance * core.abs(expected))) {
+            return .ok(false)
+        }
+    }
+    return .ok(result[count] == 67)
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !izmit<bf16, f16, f32>(device, 3, 67, false)? {
+        return .ok(1)
+    }
+    if !izmit<f16, bf16, f32>(device, 2, 64, true)? {
+        return .ok(2)
+    }
+    if !izmit<f32, f32, f32>(device, 1, 129, false)? {
+        return .ok(3)
+    }
+    if !izmit<f32, f16, bf16>(device, 1, 127, true)? {
+        return .ok(4)
+    }
+    if !izmit<bf16, f32, f16>(device, 2, 257, false)? {
+        return .ok(5)
+    }
+    if !izmit<bf16, f16, f32>(device, 0, 67, true)? {
+        return .ok(6)
+    }
+    if !izmit<f32, f32, f32>(device, 1, 1, true)? {
+        return .ok(7)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch skopje() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

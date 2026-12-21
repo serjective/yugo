@@ -1,0 +1,136 @@
+import core
+import gpu
+import tile
+
+// Compare both stores against the same f32 sum. The scalar normalization
+// uses f64 so that it does not depend on the GPU reduction order.
+func prizren<T: core.Floating, W: core.Floating, Out: core.Floating, R: core.Floating,
+    Sum: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int, _ batch: Bool)
+    -> Result<Bool, gpu.Error> {
+    let count = rows * width
+    var x = device.buffer<T>(count: count)?
+    var z = device.buffer<R>(count: count)?
+    var w = device.buffer<W>(count: width)?
+    var y = device.buffer<Out>(count: count + 1)?
+    var s = device.buffer<Sum>(count: count + 1)?
+    let input = x.write()
+    let skip = z.write()
+    let gain = w.write()
+    for c in 0..<width {
+        gain[c] = W((c * 7 + 3) % 17 - 8) / 8.0
+    }
+    for i in 0..<count {
+        let row = i / width
+        let c = i % width
+        if row == 0 {
+            input[i] = T((c * 13 + 7) % 59 - 29) / 1024.0
+            skip[i] = R((c * 17 + 9) % 53 - 26) / 2048.0
+        } else if row == 1 {
+            input[i] = 2
+            skip[i] = -2
+        } else if row == 2 {
+            // Both narrow formats round away these residuals at 1024.
+            input[i] = 1024
+            skip[i] = if c % 2 == 0 { R(0.25) } else { R(-0.25) }
+        } else {
+            // Saving the original sum must also work on rescaled rows.
+            const if T == f16 {
+                input[i] = T(60000)
+            } else {
+                input[i] = if c % 2 == 0 { T(1.0e25) } else { T(-2.0e25) }
+            }
+            skip[i] = 0
+        }
+    }
+    let a = tile.Matrix<T>.of(x.read(), columns: width)
+    let residual = tile.Matrix<R>.of(z.read(), columns: width)
+    let weight = w.read()
+    let output = y.write()
+    let saved = s.write()
+    output[count] = 67
+    saved[count] = -67
+    let out = tile.MatrixWrite<Out>.of(inout output[0..<count], columns: width)
+    let sum = tile.MatrixWrite<Sum>.of(inout saved[0..<count], columns: width)
+    if batch {
+        let pending = device.submit { [a, weight, consume out, residual, consume sum] commands in
+            tile.encode_add_rms_norm_with_sum(
+                &commands,
+                a,
+                weight,
+                consume out,
+                residual: residual,
+                sum: consume sum,
+                epsilon: 0.125
+            )
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.add_rms_norm_with_sum(
+            device,
+            a,
+            weight,
+            consume out,
+            residual: residual,
+            sum: consume sum
+        )?
+    }
+    let epsilon: f32 = if batch { 0.125 } else { 0.00001 }
+    let result = y.read()
+    let next = s.read()
+    var tolerance: f64 = 0.00001
+    const if Out == f16 {
+        tolerance = 0.0005
+    }
+    const if Out == bf16 {
+        tolerance = 0.004
+    }
+    for i in 0..<rows {
+        var total: f64 = 0
+        for c in 0..<width {
+            let v = f32(a.element(i, c)) + f32(residual.element(i, c))
+            if next[i * width + c] != Sum(v) {
+                return .ok(false)
+            }
+            total += f64(v) * f64(v)
+        }
+        let scale = 1.0 / core.sqrt(total / f64(width) + f64(epsilon))
+        for c in 0..<width {
+            let v = f32(a.element(i, c)) + f32(residual.element(i, c))
+            let expected = f64(v) * scale * f64(weight[c])
+            let error = core.abs(f64(result[i * width + c]) - expected)
+            if !(error <= tolerance * core.maximum(1.0, core.abs(expected))) {
+                return .ok(false)
+            }
+        }
+    }
+    return .ok(result[count] == 67 && next[count] == -67)
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !prizren<f16, bf16, f32, f32, bf16>(device, 4, 67, false)? {
+        return .ok(1)
+    }
+    if !prizren<bf16, f32, f32, f16, f16>(device, 3, 257, true)? {
+        return .ok(2)
+    }
+    if !prizren<f32, f16, bf16, bf16, f32>(device, 4, 2048, false)? {
+        return .ok(3)
+    }
+    if !prizren<bf16, f32, f16, f16, bf16>(device, 4, 4097, true)? {
+        return .ok(4)
+    }
+    if !prizren<f16, bf16, f32, f32, bf16>(device, 0, 31, true)? {
+        return .ok(5)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch skopje() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

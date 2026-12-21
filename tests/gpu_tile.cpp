@@ -200,6 +200,54 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("saved RMSNorm sums require a distinct matching destination",
+          "[tile][rms-norm][rms-sum][simulator][diagnostics]") {
+    const std::string prizren = R"(import gpu
+import tile
+func gjakova() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f16>(count: 12)?
+    let w = device.buffer<f32>(count: 3)?
+    var y = device.buffer<f32>(count: 12)?
+    var s = device.buffer<bf16>(count: 12)?
+    let x = tile.Matrix<f16>.of(a.read(), columns: 3)
+    let out = tile.MatrixWrite<f32>.of(y.write(), columns: 3)
+    let sum = tile.MatrixWrite<bf16>.of(s.write(), columns: 3)
+    tile.add_rms_norm_with_sum(device, x, w.read(), consume out, residual: x, sum: consume sum)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch gjakova() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    SECTION("unsupported sum storage") {
+        auto compilation = compile_source(replace_all(prizren, "<bf16>", "<f64>"), on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == "RMSNorm sum output must be f16, bf16 or f32");
+    }
+    SECTION("overlapping writes") {
+        auto berat =
+            replace_all(prizren, "MatrixWrite<bf16>.of(s.write()", "MatrixWrite<f32>.of(y.write()");
+        auto compilation = compile_source(berat, on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        CHECK(find(*compilation, "E0211"));
+    }
+    SECTION("sum shape is checked even for an empty batch") {
+        auto mismatch = [](const std::string& source) {
+            auto result = run_on(source, "metal3.1");
+            INFO(result.error);
+            CHECK(result.error.find("RMSNorm sum output must match the input shape") !=
+                  std::string::npos);
+        };
+        mismatch(replace_all(prizren, "<bf16>(count: 12)", "<bf16>(count: 9)"));
+        auto peja = replace_all(prizren, "s.write(), columns: 3", "s.write(), columns: 4");
+        mismatch(peja);
+        mismatch(replace_all(peja, "count: 12", "count: 0"));
+    }
+}
+
 TEST_CASE("matrix products and attention reject unsupported precision before dispatch",
           "[tile][panels][attention][diagnostics]") {
     const std::string sofia = R"(import gpu
@@ -323,6 +371,56 @@ func main() -> Int {
         auto result =
             run_on(replace_all(varna, "<bf16>(count: 20)", "<bf16>(count: 19)"), "metal3.1");
         CHECK(result.error.find("residual must match the output shape") != std::string::npos);
+    }
+}
+
+TEST_CASE("SwiGLU checks projection types and matrix shapes before dispatch",
+          "[tile][swiglu][simulator][diagnostics]") {
+    const std::string istanbul = R"(import gpu
+import tile
+func edirne() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f16>(count: 12)?
+    let b = device.buffer<bf16>(count: 12)?
+    var y = device.buffer<f32>(count: 12)?
+    let gate = tile.Matrix<f16>.of(a.read(), columns: 3)
+    let up = tile.Matrix<bf16>.of(b.read(), columns: 3)
+    let out = tile.MatrixWrite<f32>.of(y.write(), columns: 3)
+    tile.swiglu(device, gate, up, consume out)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch edirne() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    auto reject = [&](const char* type, const char* why) {
+        auto source = replace_all(istanbul, type, "<f64>");
+        auto compilation = compile_source(source, on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        auto* diagnostic = find(*compilation, "E0354");
+        REQUIRE(diagnostic);
+        CHECK(diagnostic->message == why);
+    };
+    SECTION("unsupported storage") {
+        reject("<f16>", "SwiGLU gate must be f16, bf16 or f32");
+        reject("<bf16>", "SwiGLU up projection must be f16, bf16 or f32");
+        reject("<f32>", "SwiGLU output must be f16, bf16 or f32");
+    }
+    SECTION("incomplete or mismatched shapes") {
+        auto mismatch = [](const std::string& source) {
+            auto result = run_on(source, "metal3.1");
+            INFO(result.error);
+            CHECK(result.error.find(
+                      "SwiGLU needs complete rows and matching gate, up and output shapes") !=
+                  std::string::npos);
+        };
+        mismatch(replace_all(istanbul, "count: 12", "count: 11"));
+        mismatch(replace_all(istanbul, "<bf16>(count: 12)", "<bf16>(count: 9)"));
+        mismatch(replace_all(istanbul, "<f32>(count: 12)", "<f32>(count: 15)"));
+        mismatch(replace_all(istanbul, "b.read(), columns: 3", "b.read(), columns: 4"));
+        auto bursa = replace_all(istanbul, "y.write(), columns: 3", "y.write(), columns: 4");
+        mismatch(bursa);
+        mismatch(replace_all(bursa, "count: 12", "count: 0"));
     }
 }
 

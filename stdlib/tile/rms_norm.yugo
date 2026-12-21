@@ -109,6 +109,16 @@ public func add_rms_norm<T: core.Floating, W: core.Floating, Out: core.Floating,
     return gpu.wait(consume pending)
 }
 
+func validate_rms_residual<T: core.Floating,
+    R: core.Floating>(_ x: borrowing Matrix<T>, _ residual: borrowing Matrix<R>) {
+    const if R != f16 && R != bf16 && R != f32 {
+        #error("RMSNorm residual must be f16, bf16 or f32")
+    }
+    if residual.columns != x.columns || residual.span.count != x.span.count {
+        builtin.trap("RMSNorm residual must match the input shape")
+    }
+}
+
 public func encode_add_rms_norm<T: core.Floating, W: core.Floating, Out: core.Floating,
     R: core.Floating>(
         _ batch: inout gpu.Batch,
@@ -118,16 +128,11 @@ public func encode_add_rms_norm<T: core.Floating, W: core.Floating, Out: core.Fl
         residual: Matrix<R>,
         epsilon: f32 = 0.00001
     ) {
-    const if R != f16 && R != bf16 && R != f32 {
-        #error("RMSNorm residual must be f16, bf16 or f32")
-    }
     const if target.gpu_simd_width == 0 {
         #error("RMSNorm needs a GPU target with a fixed subgroup width")
     }
     let (threads, group_size) = rms_grid(x, weight, out, epsilon)
-    if residual.columns != x.columns || residual.span.count != x.span.count {
-        builtin.trap("RMSNorm residual must match the input shape")
-    }
+    validate_rms_residual(x, residual)
     if threads == 0 {
         return
     }
@@ -150,6 +155,81 @@ public func encode_add_rms_norm<T: core.Floating, W: core.Floating, Out: core.Fl
     }
 }
 
+// Carry the unnormalized residual sum forward in a second destination.
+// Its storage precision never feeds back into the f32 normalization.
+public func add_rms_norm_with_sum<T: core.Floating, W: core.Floating, Out: core.Floating,
+    R: core.Floating,
+    Sum: core.Floating>(
+        _ device: gpu.Device,
+        _ x: Matrix<T>,
+        _ weight: ReadSpan<W>,
+        _ out: MatrixWrite<Out>,
+        residual: Matrix<R>,
+        sum: MatrixWrite<Sum>,
+        epsilon: f32 = 0.00001
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [x, weight, consume out, residual, consume sum, epsilon] batch in
+        encode_add_rms_norm_with_sum(
+            &batch,
+            x,
+            weight,
+            consume out,
+            residual: residual,
+            sum: consume sum,
+            epsilon: epsilon
+        )
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_add_rms_norm_with_sum<T: core.Floating, W: core.Floating, Out: core.Floating,
+    R: core.Floating,
+    Sum: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ x: Matrix<T>,
+        _ weight: ReadSpan<W>,
+        _ out: MatrixWrite<Out>,
+        residual: Matrix<R>,
+        sum: MatrixWrite<Sum>,
+        epsilon: f32 = 0.00001
+    ) {
+    const if Sum != f16 && Sum != bf16 && Sum != f32 {
+        #error("RMSNorm sum output must be f16, bf16 or f32")
+    }
+    const if target.gpu_simd_width == 0 {
+        #error("RMSNorm needs a GPU target with a fixed subgroup width")
+    }
+    let (threads, group_size) = rms_grid(x, weight, out, epsilon)
+    validate_rms_residual(x, residual)
+    if sum.columns != x.columns || sum.span.count != x.span.count {
+        builtin.trap("RMSNorm sum output must match the input shape")
+    }
+    if threads == 0 {
+        return
+    }
+    if group_size == rms_wide_threads {
+        batch.run(
+            add_rms_sum_kernel<T, W, Out, R, Sum,
+                rms_wide_threads>,
+            grid: (threads, 1, 1),
+            group: (rms_wide_threads, 1, 1),
+            (x.span, weight, consume out, residual.span, consume sum, epsilon)
+        )
+    } else {
+        batch.run(
+            add_rms_sum_kernel<T, W, Out, R, Sum,
+                target.gpu_simd_width>,
+            grid: (threads, 1, 1),
+            group: (target.gpu_simd_width, 1, 1),
+            (x.span, weight, consume out, residual.span, consume sum, epsilon)
+        )
+    }
+}
+
+// The single-output kernels bind no second destination.
+struct DiscardRmsSum {
+}
+
 @kernel
 func rms_kernel<T: core.Floating, W: core.Floating, Out: core.Floating,
     const Threads: Int>(
@@ -160,7 +240,8 @@ func rms_kernel<T: core.Floating, W: core.Floating, Out: core.Floating,
         _ epsilon: f32,
         _ scratch: gpu.GroupWrite<f32, Threads>
     ) {
-    rms_row<false, T, W, Out, T, Threads>(t, x, weight, out, x, epsilon, consume scratch)
+    rms_row<false, T, W, Out, T, DiscardRmsSum,
+        Threads>(t, x, weight, out, x, DiscardRmsSum(), epsilon, consume scratch)
 }
 
 @kernel
@@ -174,7 +255,25 @@ func add_rms_kernel<T: core.Floating, W: core.Floating, Out: core.Floating, R: c
         _ epsilon: f32,
         _ scratch: gpu.GroupWrite<f32, Threads>
     ) {
-    rms_row<true, T, W, Out, R, Threads>(t, x, weight, out, residual, epsilon, consume scratch)
+    rms_row<true, T, W, Out, R, DiscardRmsSum,
+        Threads>(t, x, weight, out, residual, DiscardRmsSum(), epsilon, consume scratch)
+}
+
+@kernel
+func add_rms_sum_kernel<T: core.Floating, W: core.Floating, Out: core.Floating, R: core.Floating,
+    Sum: core.Floating,
+    const Threads: Int>(
+        _ t: gpu.ThreadInfo,
+        _ x: ReadSpan<T>,
+        _ weight: ReadSpan<W>,
+        _ out: RowWrite<Out>,
+        _ residual: ReadSpan<R>,
+        _ sum: RowWrite<Sum>,
+        _ epsilon: f32,
+        _ scratch: gpu.GroupWrite<f32, Threads>
+    ) {
+    rms_row<true, T, W, Out, R, RowWrite<Sum>,
+        Threads>(t, x, weight, out, residual, sum, epsilon, consume scratch)
 }
 
 // rms_grid proves that all rows are complete and all operands cover their
@@ -196,9 +295,16 @@ func rms_value<const Add: Bool, T: core.Floating,
     }
 }
 
-func rms_store<W: core.Floating,
-    Out: core.Floating>(
+func rms_write<T: core.Floating>(_ out: RowWrite<T>, _ at: Int, _ value: f32) {
+    unsafe {
+        builtin.raw_replace<T>(builtin.raw_offset<T>(out.base, at), T(value))
+    }
+}
+
+func rms_store<W: core.Floating, Out: core.Floating,
+    Saved>(
         _ out: RowWrite<Out>,
+        _ sum: Saved,
         _ weight: ReadSpan<W>,
         _ start: Int,
         _ c: Int,
@@ -207,20 +313,22 @@ func rms_store<W: core.Floating,
         _ scale: f32
     ) {
     let unit = if divisor == 1 { value } else { value / divisor }
-    let result = Out(unit * scale * rms_read(weight, c))
-    unsafe {
-        builtin.raw_replace<Out>(builtin.raw_offset<Out>(out.base, start &+ c), result)
+    let at = start &+ c
+    rms_write(out, at, unit * scale * rms_read(weight, c))
+    const if Saved != DiscardRmsSum {
+        rms_write(sum, at, value)
     }
 }
 
 func rms_row<const Add: Bool, T: core.Floating, W: core.Floating, Out: core.Floating,
-    R: core.Floating,
+    R: core.Floating, Saved: Copyable,
     const Threads: Int>(
         _ t: gpu.ThreadInfo,
         _ x: ReadSpan<T>,
         _ weight: ReadSpan<W>,
         _ out: RowWrite<Out>,
         _ residual: ReadSpan<R>,
+        _ sum: Saved,
         _ epsilon: f32,
         _ scratch: gpu.GroupWrite<f32, Threads>
     ) {
@@ -276,13 +384,13 @@ func rms_row<const Add: Bool, T: core.Floating, W: core.Floating, Out: core.Floa
     c = lane
     const for j in 0..<rms_cached {
         if c < width {
-            rms_store(out, weight, start, c, cache[j], divisor, scale)
+            rms_store(out, sum, weight, start, c, cache[j], divisor, scale)
         }
         c = c &+ Threads
     }
     while c < width {
         let v = rms_value<Add, T, R>(x, residual, start &+ c)
-        rms_store(out, weight, start, c, v, divisor, scale)
+        rms_store(out, sum, weight, start, c, v, divisor, scale)
         c = c &+ Threads
     }
 }
