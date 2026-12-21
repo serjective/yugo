@@ -5,6 +5,25 @@ import target
 
 // A G by G grid of subgroups. Each accumulates F by F fragments,
 // advancing K fragments at a time along the reduction dimension.
+func product_sum<T: core.Floating, const LeftT: Bool, const RightT: Bool, const G: Int,
+    const F: Int,
+    const K: Int>(
+        _ t: gpu.ThreadInfo,
+        _ a: borrowing Matrix<T>,
+        _ b: borrowing Matrix<T>,
+        _ r: Int,
+        _ c: Int
+    ) -> RegisterTile<f32, Accumulator, F, F> {
+    var sum = RegisterTile<f32, Accumulator, F, F>.zeros()
+    // Only the general four-subgroup 32 by 32 kernel handles partial panels.
+    const if G == 2 && F == 2 {
+        let _ = accumulate_product<G, G, K, LeftT, RightT, false, T, F, F>(a, b, r, c, 0, t, &sum)
+    } else {
+        let _ = accumulate_product<G, G, K, LeftT, RightT, true, T, F, F>(a, b, r, c, 0, t, &sum)
+    }
+    return sum
+}
+
 @kernel
 func product_kernel<T: core.Floating, Out: core.Floating, const LeftT: Bool, const RightT: Bool,
     const G: Int, const F: Int,
@@ -15,13 +34,7 @@ func product_kernel<T: core.Floating, Out: core.Floating, const LeftT: Bool, con
         _ out: BlockWrite<Out, G, G, F, F>
     ) {
     let (r, c) = out.block_origin(t.group_index)
-    var sum = RegisterTile<f32, Accumulator, F, F>.zeros()
-    // Only the general four-subgroup 32 by 32 kernel handles partial panels.
-    const if G == 2 && F == 2 {
-        let _ = accumulate_product<G, G, K, LeftT, RightT, false, T, F, F>(a, b, r, c, 0, t, &sum)
-    } else {
-        let _ = accumulate_product<G, G, K, LeftT, RightT, true, T, F, F>(a, b, r, c, 0, t, &sum)
-    }
+    let sum = product_sum<T, LeftT, RightT, G, F, K>(t, a, b, r, c)
     // Narrow only the completed f32 sum, including on partial output tiles.
     out.store_tile(sum, local: t.local_index, group: t.group_index)
 }
@@ -57,13 +70,18 @@ func matmul_shape<T: core.Floating,
     return (m, k, n)
 }
 
-func encode_product<T: core.Floating, Out: core.Floating, const LeftT: Bool, const RightT: Bool,
-    const G: Int, const F: Int,
+// Specialize the launch at compile time. Plain products bind no extra buffers.
+struct PlainProduct {
+}
+
+func encode_product<T: core.Floating, Out: core.Floating, Extra: ?Owned, const LeftT: Bool,
+    const RightT: Bool, const G: Int, const F: Int,
     const K: Int>(
         _ batch: inout gpu.Batch,
         _ a: Matrix<T>,
         _ b: Matrix<T>,
         _ out: MatrixWrite<Out>,
+        _ extra: borrowing Extra,
         _ m: Int,
         _ n: Int
     ) {
@@ -82,35 +100,44 @@ func encode_product<T: core.Floating, Out: core.Floating, const LeftT: Bool, con
     if groups == 0 {
         return
     }
-    batch.run(
-        product_kernel<T, Out, LeftT, RightT, G, F,
-            K>,
-        grid: grid,
-        group: group,
-        (a, b, consume out)
-    )
+    const if Extra == PlainProduct {
+        batch.run(
+            product_kernel<T, Out, LeftT, RightT, G, F,
+                K>,
+            grid: grid,
+            group: group,
+            (a, b, consume out)
+        )
+    } else {
+        launch_product_add<T, Out, LeftT, RightT, G, F, K, _,
+            _>(&batch, a, b, consume out, extra.bias, extra.residual, grid, group)
+    }
 }
 
 // The general four-subgroup kernels support all four storage orders.
-func encode_layout<T: core.Floating, Out: core.Floating,
+func encode_layout<T: core.Floating, Out: core.Floating, Extra: ?Owned,
     const F: Int>(
         _ batch: inout gpu.Batch,
         _ a: Matrix<T>,
         _ b: Matrix<T>,
         _ out: MatrixWrite<Out>,
+        _ extra: borrowing Extra,
         _ m: Int,
         _ n: Int,
         _ left: Bool,
         _ right: Bool
     ) {
     if left && right {
-        encode_product<T, Out, true, true, 2, F, 4>(&batch, a, b, consume out, m, n)
+        encode_product<T, Out, Extra, true, true, 2, F, 4>(&batch, a, b, consume out, extra, m, n)
     } else if left {
-        encode_product<T, Out, true, false, 2, F, 4>(&batch, a, b, consume out, m, n)
+        encode_product<T, Out, Extra, true, false, 2, F,
+            4>(&batch, a, b, consume out, extra, m, n)
     } else if right {
-        encode_product<T, Out, false, true, 2, F, 4>(&batch, a, b, consume out, m, n)
+        encode_product<T, Out, Extra, false, true, 2, F,
+            4>(&batch, a, b, consume out, extra, m, n)
     } else {
-        encode_product<T, Out, false, false, 2, F, 4>(&batch, a, b, consume out, m, n)
+        encode_product<T, Out, Extra, false, false, 2, F,
+            4>(&batch, a, b, consume out, extra, m, n)
     }
 }
 
@@ -147,25 +174,58 @@ public func encode_matmul<T: core.Floating,
         transpose_left: Bool = false,
         transpose_right: Bool = false
     ) {
+    encode_matmul_impl(
+        &batch,
+        a,
+        b,
+        consume out,
+        PlainProduct(),
+        transpose_left,
+        transpose_right
+    )
+}
+
+func encode_matmul_impl<T: core.Floating, Out: core.Floating,
+    Extra: ?Owned>(
+        _ batch: inout gpu.Batch,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<Out>,
+        _ extra: borrowing Extra,
+        _ transpose_left: Bool,
+        _ transpose_right: Bool
+    ) {
     let (m, k, n) = matmul_shape(a, b, out, transpose_left, transpose_right)
+    const if Extra != PlainProduct {
+        if extra.bias.count != n {
+            builtin.trap("matmul_add needs one bias value per output column")
+        }
+        if extra.residual.columns != n || extra.residual.span.count != out.span.count {
+            builtin.trap("matmul_add residual must match the output shape")
+        }
+    }
     if !transpose_left && !transpose_right {
         // Avoid padding narrow outputs such as a 48-wide attention head.
         // For wider outputs the saved edge work rarely offsets smaller blocks.
         let narrow = (m < 512 && m % 32 == 16) || (n < 512 && n % 32 == 16)
         if narrow && m % 16 == 0 && n % 16 == 0 && k % 32 == 0 {
-            encode_product<T, Out, false, false, 1, 2, 4>(&batch, a, b, consume out, m, n)
+            encode_product<T, Out, Extra, false, false, 1, 2,
+                4>(&batch, a, b, consume out, extra, m, n)
             return
         }
         // Keep 32 by 32 outputs but load complete 16-wide reduction panels.
         if m % 32 == 0 && n % 32 == 0 && k % 32 == 16 {
-            encode_product<T, Out, false, false, 1, 4, 2>(&batch, a, b, consume out, m, n)
+            encode_product<T, Out, Extra, false, false, 1, 4,
+                2>(&batch, a, b, consume out, extra, m, n)
             return
         }
     }
     // Use 64 by 64 blocks only when at least 32 complete groups fit.
     if m % 64 == 0 && n % 64 == 0 && k % 32 == 0 && out.span.count >= 32 * 64 * 64 {
-        encode_layout<T, Out, 4>(&batch, a, b, consume out, m, n, transpose_left, transpose_right)
+        encode_layout<T, Out, Extra,
+            4>(&batch, a, b, consume out, extra, m, n, transpose_left, transpose_right)
     } else {
-        encode_layout<T, Out, 2>(&batch, a, b, consume out, m, n, transpose_left, transpose_right)
+        encode_layout<T, Out, Extra,
+            2>(&batch, a, b, consume out, extra, m, n, transpose_left, transpose_right)
     }
 }

@@ -1,0 +1,135 @@
+import core
+import gpu
+import tile
+
+func varna<T: core.Floating, Out: core.Floating, B: core.Floating,
+    R: core.Floating>(
+        _ device: gpu.Device,
+        _ m: Int,
+        _ k: Int,
+        _ n: Int,
+        _ left: Bool,
+        _ right: Bool,
+        _ batch: Bool
+    ) -> Result<Bool, gpu.Error> {
+    var a = device.buffer<T>(count: m * k)?
+    var b = device.buffer<T>(count: k * n)?
+    var z = device.buffer<B>(count: n)?
+    var r = device.buffer<R>(count: m * n)?
+    var y = device.buffer<Out>(count: m * n + 1)?
+    y.write()[m * n] = 67
+    // Columns 0 and 1 catch premature rounding of the product and of
+    // the biased sum respectively. Each finished value is one ulp above 1.
+    var half: f32 = 0.00048828125
+    const if Out == bf16 {
+        half = 0.00390625
+    }
+    let wa = a.write()
+    let wb = b.write()
+    let wz = z.write()
+    let wr = r.write()
+    for i in 0..<m {
+        for p in 0..<k {
+            let at = if left { p * m + i } else { i * k + p }
+            wa[at] = if p == 0 || p == k - 1 {
+                T(1)
+            } else { T((i * 7 + p * 3) % 11 - 5) / 8.0 }
+        }
+        for j in 0..<n {
+            let at = i * n + j
+            let delta = if j == 0 { half / 2.0 } else { half }
+            wr[at] = if j < 2 { R(delta) } else { R((at * 13 + 3) % 23 - 11) / 32.0 }
+        }
+    }
+    for j in 0..<n {
+        let delta = if j == 0 { half / 2.0 } else { half }
+        wz[j] = if j < 2 { B(delta) } else { B(j % 13 - 6) / 16.0 }
+        for p in 0..<k {
+            let at = if right { j * k + p } else { p * n + j }
+            if j < 2 {
+                let tail: f32 = if j == 0 && p == k - 1 { half } else { 0.0 }
+                wb[at] = if p == 0 { T(1) } else { T(tail) }
+            } else {
+                wb[at] = T((p * 5 + j * 3) % 17 - 8) / 8.0
+            }
+        }
+    }
+    let x = tile.Matrix<T>.of(a.read(), columns: if left { m } else { k })
+    let w = tile.Matrix<T>.of(b.read(), columns: if right { k } else { n })
+    let bias = z.read()
+    let skip = tile.Matrix<R>.of(r.read(), columns: n)
+    let dst = y.write()
+    let out = tile.MatrixWrite<Out>.of(inout dst[0..<m * n], columns: n)
+    if batch {
+        let pending = device.submit { [x, w, consume out, bias, skip, left, right] commands in
+            tile.encode_matmul_add(
+                &commands,
+                x,
+                w,
+                consume out,
+                bias: bias,
+                residual: skip,
+                transpose_left: left,
+                transpose_right: right
+            )
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.matmul_add(
+            device,
+            x,
+            w,
+            consume out,
+            bias: bias,
+            residual: skip,
+            transpose_left: left,
+            transpose_right: right
+        )?
+    }
+    let result = y.read()
+    for i in 0..<m {
+        for j in 0..<n {
+            var sum: f32 = 0
+            for p in 0..<k {
+                let u = if left { x.element(p, i) } else { x.element(i, p) }
+                let v = if right { w.element(j, p) } else { w.element(p, j) }
+                sum += f32(u) * f32(v)
+            }
+            let expected = sum + f32(bias[j]) + f32(skip.element(i, j))
+            if result[i * n + j] != Out(expected) {
+                return .ok(false)
+            }
+        }
+    }
+    return .ok(result[m * n] == 67)
+}
+
+func sofia() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    for layout in 0..<4 {
+        let left = layout >= 2
+        let right = layout % 2 == 1
+        if !varna<bf16, f16, f32, bf16>(device, 19, 35, 21, left, right, left)? {
+            return .ok(1 + layout)
+        }
+    }
+    if !varna<f16, bf16, f16, f32>(device, 16, 32, 16, false, false, true)? {
+        return .ok(5)
+    }
+    if !varna<f32, f32, bf16, f16>(device, 32, 48, 32, false, false, false)? {
+        return .ok(6)
+    }
+    if !varna<f16, bf16, f16, f32>(device, 0, 32, 16, false, false, true)? {
+        return .ok(7)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch sofia() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

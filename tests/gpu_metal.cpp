@@ -242,6 +242,30 @@ TEST_CASE("matmul rounds once into the requested 16-bit destination",
     CHECK(result.result == 67);
 }
 
+TEST_CASE("matmul_add fuses bias and residual before rounding the output",
+          "[gpu][tile][simulator][panels]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("varna_matmul_add.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    const auto& module = compilation->module;
+    REQUIRE_FALSE(module.entries.empty());
+    for (const auto& entry : module.entries) {
+        using Kind = mir::EntryParameter::Kind;
+        REQUIRE(entry.name.starts_with("tile.product_add_kernel<"));
+        REQUIRE(entry.parameters.size() == 5);
+        CHECK(entry.parameters[2].kind == Kind::ReadSpan);
+        CHECK(entry.parameters[3].kind == Kind::Matrix);
+        CHECK(entry.parameters[4].kind == Kind::BlockWrite);
+    }
+    auto result = gpu_test::interpret_both(module, 100000000);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
 TEST_CASE("fused attention and its gradients match scalar references without staging buffers",
           "[gpu][tile][simulator][attention]") {
     CompileOptions options;
@@ -643,6 +667,7 @@ TEST_CASE("Metal matmul matches the simulator across tile sizes and layouts",
     REQUIRE_METAL();
     parity(metal_fixture("ankara_matmul.yugo"), 67, 200000000);
     parity(metal_fixture("plovdiv_matmul.yugo"), 67, 100000000);
+    parity(metal_fixture("varna_matmul_add.yugo"), 67, 100000000);
 }
 
 TEST_CASE("Metal fused attention and gradients match the simulator",

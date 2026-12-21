@@ -1,0 +1,151 @@
+import builtin
+import core
+import gpu
+
+// The bias is shared by all rows. Both additions precede the output conversion.
+public func matmul_add<T: core.Floating, Out: core.Floating, B: core.Floating,
+    R: core.Floating>(
+        _ device: gpu.Device,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<Out>,
+        bias: ReadSpan<B>,
+        residual: Matrix<R>,
+        transpose_left: Bool = false,
+        transpose_right: Bool = false
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [
+        a,
+        b,
+        consume out,
+        bias,
+        residual,
+        transpose_left,
+        transpose_right
+    ] batch in
+        encode_matmul_add(
+            &batch,
+            a,
+            b,
+            consume out,
+            bias: bias,
+            residual: residual,
+            transpose_left: transpose_left,
+            transpose_right: transpose_right
+        )
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_matmul_add<T: core.Floating, Out: core.Floating, B: core.Floating,
+    R: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<Out>,
+        bias: ReadSpan<B>,
+        residual: Matrix<R>,
+        transpose_left: Bool = false,
+        transpose_right: Bool = false
+    ) {
+    const if B != f16 && B != bf16 && B != f32 {
+        #error("matmul_add bias must be f16, bf16 or f32")
+    }
+    const if R != f16 && R != bf16 && R != f32 {
+        #error("matmul_add residual must be f16, bf16 or f32")
+    }
+    let extra = ProductAdd<B, R>(bias: bias, residual: residual)
+    encode_matmul_impl(&batch, a, b, consume out, extra, transpose_left, transpose_right)
+}
+
+scoped struct ProductAdd<B: core.Floating, R: core.Floating> {
+    let bias: ReadSpan<B>
+    let residual: Matrix<R>
+}
+
+func launch_product_add<T: core.Floating, Out: core.Floating, const LeftT: Bool, const RightT: Bool,
+    const G: Int, const F: Int, const K: Int, B: core.Floating,
+    R: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ out: MatrixWrite<Out>,
+        _ bias: ReadSpan<B>,
+        _ residual: Matrix<R>,
+        _ grid: (Int, Int, Int),
+        _ group: (Int, Int, Int)
+    ) {
+    batch.run(
+        product_add_kernel<T, Out, LeftT, RightT, G, F, K, B,
+            R>,
+        grid: grid,
+        group: group,
+        (a, b, bias, residual, consume out)
+    )
+}
+
+@kernel
+func product_add_kernel<T: core.Floating, Out: core.Floating, const LeftT: Bool, const RightT: Bool,
+    const G: Int, const F: Int, const K: Int, B: core.Floating,
+    R: core.Floating>(
+        _ t: gpu.ThreadInfo,
+        _ a: Matrix<T>,
+        _ b: Matrix<T>,
+        _ bias: ReadSpan<B>,
+        _ residual: Matrix<R>,
+        _ out: BlockWrite<Out, G, G, F, F>
+    ) {
+    let (r, c) = out.block_origin(t.group_index)
+    let sum = product_sum<T, LeftT, RightT, G, F, K>(t, a, b, r, c)
+    store_product_add(sum, bias, residual, out, r, c, t.subgroup_index)
+}
+
+// Share the unrolled store across transpose choices and reduction depths.
+func store_product_add<Out: core.Floating, B: core.Floating, R: core.Floating, const G: Int,
+    const F: Int>(
+        _ sum: borrowing RegisterTile<f32, Accumulator, F,
+            F>,
+        _ bias: ReadSpan<B>,
+        _ residual: borrowing Matrix<R>,
+        _ out: borrowing BlockWrite<Out, G, G, F, F>,
+        _ r: Int,
+        _ c: Int,
+        _ subgroup: u32
+    ) {
+    let (sr, sc) = out.tile_position(subgroup)
+    let row = r &+ sr &* (F * side)
+    let col = c &+ sc &* (F * side)
+    let rows = residual.rows()
+    let columns = residual.columns
+    // As in product_sum, only the general 32 by 32 kernel can cross an edge.
+    // The host checked the bias length, residual shape and rounded grid bounds.
+    let full = G != 2 || F != 2
+    // A lane owns the same coordinates in every accumulator fragment. Reuse
+    // its column bias across rows and write each owned element exactly once.
+    const for j in 0..<F {
+        const for lane in 0..<lane_elements {
+            unsafe {
+                let pos = builtin.raw_gpu_matrix_coordinate<Fragment<f32, Accumulator>>(lane)
+                let x = col &+ j * side &+ Int(pos & 0xffff)
+                if full || x < columns {
+                    let ptr = builtin.raw_offset_const<B>(builtin.raw_span_base<B>(bias), x)
+                    let offset = f32(builtin.raw_read_copy<B>(ptr))
+                    const for i in 0..<F {
+                        let y = row &+ i * side &+ Int(pos >> 16)
+                        if full || y < rows {
+                            // The residual and output have identical row-major offsets.
+                            let at = y &* columns &+ x
+                            let base = builtin.raw_span_base<R>(residual.span)
+                            let skip = builtin.raw_read_copy<R>(
+                                builtin.raw_offset_const<R>(base, at)
+                            )
+                            let value = sum.atoms[i][j].lanes[lane] + offset + f32(skip)
+                            let dst = builtin.raw_offset<Out>(out.base, at)
+                            builtin.raw_replace<Out>(dst, Out(value))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

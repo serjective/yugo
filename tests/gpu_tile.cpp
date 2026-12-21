@@ -208,6 +208,53 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("matmul_add validates bias and residual against the logical output",
+          "[tile][panels][simulator][diagnostics]") {
+    const std::string varna = R"(import gpu
+import tile
+func ruse() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<f32>(count: 12)?
+    let b = device.buffer<f32>(count: 15)?
+    let bias = device.buffer<f16>(count: 5)?
+    let skip = device.buffer<bf16>(count: 20)?
+    var y = device.buffer<f32>(count: 20)?
+    tile.matmul_add(device, tile.Matrix<f32>.of(a.read(), columns: 3),
+        tile.Matrix<f32>.of(b.read(), columns: 3),
+        tile.MatrixWrite<f32>.of(y.write(), columns: 5), bias: bias.read(),
+        residual: tile.Matrix<bf16>.of(skip.read(), columns: 5), transpose_right: true)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch ruse() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
+    for (const auto& [type, message] :
+         {std::pair{"<f16>", "matmul_add bias must be f16, bf16 or f32"},
+          std::pair{"<bf16>", "matmul_add residual must be f16, bf16 or f32"}}) {
+        DYNAMIC_SECTION(message) {
+            auto compilation = compile_source(replace_all(varna, type, "<f64>"), on("metal3.1"));
+            auto* diagnostic = find(*compilation, "E0354");
+            REQUIRE(diagnostic);
+            CHECK(diagnostic->message == message);
+        }
+    }
+    SECTION("bias has the reduction width") {
+        auto result = run_on(replace_all(varna, "count: 5", "count: 3"), "metal3.1");
+        CHECK(result.error.find("one bias value per output column") != std::string::npos);
+    }
+    SECTION("residual has the same element count but a different shape") {
+        auto result = run_on(
+            replace_all(varna, "skip.read(), columns: 5", "skip.read(), columns: 4"), "metal3.1");
+        CHECK(result.error.find("residual must match the output shape") != std::string::npos);
+    }
+    SECTION("residual has a partial row") {
+        auto result =
+            run_on(replace_all(varna, "<bf16>(count: 20)", "<bf16>(count: 19)"), "metal3.1");
+        CHECK(result.error.find("residual must match the output shape") != std::string::npos);
+    }
+}
+
 TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",
           "[tile][attention][simulator]") {
     const std::string source = R"(import gpu
