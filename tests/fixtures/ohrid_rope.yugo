@@ -3,6 +3,72 @@ import gpu
 import math
 import tile
 
+// Pair contribution to the scalar loss, using the forward transform.
+func prespa(_ a: f64, _ b: f64, _ c: f64, _ s: f64, _ u: f64, _ v: f64) -> f64 {
+    return (a * c - b * s) * u + (a * s + b * c) * v
+}
+
+func struga<T: core.Floating>(
+    _ device: gpu.Device,
+    _ table: tile.Matrix<f32>,
+    _ tokens: Int,
+    _ columns: Int,
+    _ offset: Int,
+    _ split: Bool,
+    _ batch: Bool
+) -> Result<Bool, gpu.Error> {
+    let width = table.column_count()
+    let count = tokens * columns
+    var varna = device.buffer<T>(count: count)?
+    var bitlis = device.buffer<f32>(count: count + 1)?
+    let input = varna.write()
+    let output = bitlis.write()
+    for i in 0..<count {
+        input[i] = T(f32((i * 11 + 7) % 67 - 33) / 13.0)
+        output[i] = 67
+    }
+    output[count] = -67
+    let dy = tile.Matrix<T>.of(varna.read(), columns: columns)
+    let dx = tile.MatrixWrite<f32>.of(inout output[0..<count], columns: columns)
+    if batch {
+        let pending = device.submit { [dy, table, consume dx, offset, split] commands in
+            tile.encode_rope_backward(
+                &commands,
+                dy,
+                table,
+                consume dx,
+                offset: offset,
+                split_half: split
+            )
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.rope_backward(device, dy, table, consume dx, offset: offset, split_half: split)?
+    }
+    let result = bitlis.read()
+    // Differentiate both input channels independently with the stored coefficients.
+    let h: f64 = 0.0001
+    for row in 0..<tokens {
+        for j in 0..<(width / 2) {
+            let c = f64(table.element(row + offset, 2 * j))
+            let s = f64(table.element(row + offset, 2 * j + 1))
+            for head in 0..<(columns / width) {
+                let a = head * width + (if split { j } else { 2 * j })
+                let b = head * width + (if split { j + width / 2 } else { 2 * j + 1 })
+                let u = f64(dy.element(row, a))
+                let v = f64(dy.element(row, b))
+                let da = (prespa(1 + h, 2, c, s, u, v) - prespa(1 - h, 2, c, s, u, v)) / (2 * h)
+                let db = (prespa(1, 2 + h, c, s, u, v) - prespa(1, 2 - h, c, s, u, v)) / (2 * h)
+                if !(core.abs(f64(result[row * columns + a]) - da) < 0.000001) ||
+                    !(core.abs(f64(result[row * columns + b]) - db) < 0.000001) {
+                    return .ok(false)
+                }
+            }
+        }
+    }
+    return .ok(result[count] == -67)
+}
+
 func ohrid<T: core.Floating,
     Out: core.Floating>(
         _ device: gpu.Device,
@@ -78,11 +144,22 @@ func ohrid<T: core.Floating,
             }
         }
     }
-    return .ok(result[count] == 67 && rotations[size] == 67)
+    if result[count] != 67 || rotations[size] != 67 {
+        return .ok(false)
+    }
+    return struga<Out>(device, table, tokens, columns, offset, split, batch)
 }
 
 func bitola() -> Result<Int, gpu.Error> {
     let device = gpu.Device.system()?
+    // A non-unit pair and a zero pair distinguish the transpose from an inverse.
+    var kotor = device.buffer<f32>(count: 4)?
+    let values = kotor.write()
+    values[0] = -2
+    values[1] = 0.5
+    values[2] = 0
+    values[3] = 0
+    let table = tile.Matrix<f32>.of(kotor.read(), columns: 4)
     for split in [false, true] {
         if !ohrid<f32, f32>(device, 67, 3, 8, 0, 0, 10000.0, split, split)? {
             return .ok(1)
@@ -98,6 +175,9 @@ func bitola() -> Result<Int, gpu.Error> {
         }
         if !ohrid<bf16, f32>(device, 0, 1, 2, 0, 0, 10000.0, split, true)? {
             return .ok(5)
+        }
+        if !struga<f32>(device, table, 1, 8, 0, split, split)? {
+            return .ok(6)
         }
     }
     return .ok(67)

@@ -534,6 +534,28 @@ func main() -> Int {
         trap("offset: 1", "offset: 2", "RoPE table must cover");
         trap("offset: 1", "offset: Int.max_value", "RoPE table must cover");
     }
+    SECTION("backward requires a separate matching f32 destination and a valid table window") {
+        auto struga = replace_all(edirne, "tile.rope(", "tile.rope_backward(");
+        auto narrow = compile_source(struga, on("metal3.1"));
+        INFO(narrow->diagnostics.render_text(narrow->sources));
+        CHECK(find(*narrow, "E0203"));
+        auto ohrid = replace_all(replace_all(struga, "<bf16>", "<f32>"), "<f16>", "<f32>");
+        auto unsupported = compile_source(
+            replace_all(replace_all(struga, "<bf16>", "<f64>"), "<f16>", "<f32>"), on("metal3.1"));
+        CHECK(find(*unsupported, "E0354"));
+        auto alias = replace_all(replace_all(ohrid, "let data", "var data"), "result.write()",
+                                 "data.write()");
+        auto compilation = compile_source(alias, on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        CHECK(find(*compilation, "E0211"));
+
+        auto shape =
+            run_on(replace_all(ohrid, "result.write(), columns: 8", "result.write(), columns: 4"),
+                   "metal3.1");
+        CHECK(shape.error.find("RoPE needs complete token rows") != std::string::npos);
+        auto offset = run_on(replace_all(ohrid, "offset: 1", "offset: 2"), "metal3.1");
+        CHECK(offset.error.find("RoPE table must cover") != std::string::npos);
+    }
 }
 
 TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",

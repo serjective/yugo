@@ -71,6 +71,52 @@ public func encode_rope<T: core.Floating,
         offset: Int = 0,
         split_half: Bool = false
     ) {
+    encode_rotation<T, Out, false>(&batch, x, table, consume out, offset, split_half)
+}
+
+// Apply the transpose of the forward rotation to the incoming gradient.
+// The original projection is unnecessary. Use the same table, offset and layout.
+public func rope_backward<T: core.Floating>(
+    _ device: gpu.Device,
+    _ dy: Matrix<T>,
+    _ table: Matrix<f32>,
+    _ dx: MatrixWrite<f32>,
+    offset: Int = 0,
+    split_half: Bool = false
+) -> Result<(), gpu.Error> {
+    let pending = device.submit { [dy, table, consume dx, offset, split_half] batch in
+        encode_rope_backward(
+            &batch,
+            dy,
+            table,
+            consume dx,
+            offset: offset,
+            split_half: split_half
+        )
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_rope_backward<T: core.Floating>(
+    _ batch: inout gpu.Batch,
+    _ dy: Matrix<T>,
+    _ table: Matrix<f32>,
+    _ dx: MatrixWrite<f32>,
+    offset: Int = 0,
+    split_half: Bool = false
+) {
+    encode_rotation<T, f32, true>(&batch, dy, table, consume dx, offset, split_half)
+}
+
+func encode_rotation<T: core.Floating, Out: core.Floating,
+    const Transpose: Bool>(
+        _ batch: inout gpu.Batch,
+        _ x: Matrix<T>,
+        _ table: Matrix<f32>,
+        _ out: MatrixWrite<Out>,
+        _ offset: Int,
+        _ split_half: Bool
+    ) {
     const if T != f16 && T != bf16 && T != f32 {
         #error("RoPE input must be f16, bf16 or f32")
     }
@@ -103,8 +149,8 @@ public func encode_rope<T: core.Floating,
     let stop = start + x.rows() * table.columns
     let MatrixWrite(span: destination, columns: _) = consume out
     batch.run(
-        rope_kernel<T,
-            Out>,
+        rope_kernel<T, Out,
+            Transpose>,
         grid: (pairs, heads, x.rows()),
         group: (lanes, group_heads, 1),
         (x.span, table.span[start..<stop], consume destination, split_half)
@@ -112,8 +158,8 @@ public func encode_rope<T: core.Floating,
 }
 
 @kernel
-func rope_kernel<T: core.Floating,
-    Out: core.Floating>(
+func rope_kernel<T: core.Floating, Out: core.Floating,
+    const Transpose: Bool>(
         _ t: gpu.ThreadInfo,
         _ x: ReadSpan<T>,
         _ table: ReadSpan<f32>,
@@ -133,7 +179,10 @@ func rope_kernel<T: core.Floating,
     unsafe {
         let phases = builtin.raw_span_base<f32>(table)
         let cosine = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(phases, at))
-        let sine = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(phases, at &+ 1))
+        var sine = builtin.raw_read_copy<f32>(builtin.raw_offset_const<f32>(phases, at &+ 1))
+        const if Transpose {
+            sine = -sine
+        }
         let input = builtin.raw_span_base<T>(x)
         let first = f32(builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(input, a)))
         let second = f32(builtin.raw_read_copy<T>(builtin.raw_offset_const<T>(input, b)))

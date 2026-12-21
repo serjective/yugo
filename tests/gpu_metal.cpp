@@ -380,7 +380,7 @@ TEST_CASE("SwiGLU backward matches finite differences with two direct gradient w
     CHECK(result.result == 67);
 }
 
-TEST_CASE("RoPE rotates each head independently in both pairing layouts",
+TEST_CASE("RoPE rotates each head and differentiates both pairing layouts",
           "[gpu][tile][simulator][rope]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -389,16 +389,18 @@ TEST_CASE("RoPE rotates each head independently in both pairing layouts",
     INFO(compilation->diagnostics.render_text(compilation->sources));
     REQUIRE(compilation->ok());
     const auto& module = compilation->module;
-    REQUIRE_FALSE(module.entries.empty());
+    bool struga = false;
     for (const auto& entry : module.entries) {
         using Kind = mir::EntryParameter::Kind;
         REQUIRE(entry.name.starts_with("tile.rope_kernel<"));
+        struga |= entry.name == "tile.rope_kernel<f32, f32, 1>";
         REQUIRE(entry.parameters.size() == 4);
         CHECK(entry.parameters[0].kind == Kind::ReadSpan);
         CHECK(entry.parameters[1].kind == Kind::ReadSpan);
         CHECK(entry.parameters[2].kind == Kind::UnsafeGridWrite);
         CHECK(entry.parameters[3].kind == Kind::Value);
     }
+    CHECK(struga);
     auto result = gpu_test::interpret_both(module, 100000000);
     INFO(result.error);
     REQUIRE(result.ok());
@@ -823,7 +825,7 @@ TEST_CASE("Metal SwiGLU matches the simulator across storage types and extreme g
     parity(metal_fixture("kavala_swiglu_backward.yugo"), 67, 100000000);
 }
 
-TEST_CASE("Metal RoPE matches scalar rotations for partial groups and long positions",
+TEST_CASE("Metal RoPE matches scalar rotations and gradients for partial groups and long positions",
           "[gpu][metal][tile][rope]") {
     REQUIRE_METAL();
     parity(metal_fixture("ohrid_rope.yugo"), 67, 100000000);
