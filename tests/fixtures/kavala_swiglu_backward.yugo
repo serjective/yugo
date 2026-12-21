@@ -1,0 +1,134 @@
+import core
+import gpu
+import math
+import tile
+
+// Scalar contribution to the loss, evaluated without rounding the activation.
+func thasos(_ g: f64, _ u: f64, _ dy: f64) -> f64 {
+    return dy * g * u / (1.0 + math.exp(-g))
+}
+
+func kavala<G: core.Floating,
+    U: core.Floating>(_ device: gpu.Device, _ rows: Int, _ width: Int, _ batch: Bool)
+    -> Result<Bool, gpu.Error> {
+    let count = rows * width
+    var edirne = device.buffer<G>(count: count)?
+    var izmit = device.buffer<U>(count: count)?
+    var varna = device.buffer<f32>(count: count)?
+    var bursa = device.buffer<f32>(count: count + 1)?
+    var sofia = device.buffer<f32>(count: count + 1)?
+    let gates = edirne.write()
+    let values = izmit.write()
+    let grads = varna.write()
+    let dg = bursa.write()
+    let du = sofia.write()
+    for i in 0..<count {
+        gates[i] = G((i * 7 + 9) % 97 - 48) / 8.0
+        values[i] = U((i * 13 + 1) % 79 - 39) / 16.0
+        grads[i] = f32((i * 5 + 3) % 37 - 18) / 11.0
+        dg[i] = 67
+        du[i] = 67
+    }
+    if count >= 7 {
+        gates[0] = 0
+        values[0] = 67
+        gates[1] = 100
+        values[2] = 0
+        grads[3] = 0
+        // A tiny sigmoid can still produce two representable gradients.
+        gates[4] = -160
+        values[4] = 60000.0
+        grads[4] = 1.0e38
+        gates[5] = -18
+        values[5] = -60000.0
+        gates[6] = -90
+        values[6] = 1
+        grads[6] = 1
+        const if U != f16 {
+            values[4] = U(-1.0e38)
+            gates[5] = -90
+            values[5] = U(1.0e38)
+            grads[5] = -1
+        }
+    }
+    dg[count] = 67
+    du[count] = -67
+    let gate = tile.Matrix<G>.of(edirne.read(), columns: width)
+    let up = tile.Matrix<U>.of(izmit.read(), columns: width)
+    let dy = tile.Matrix<f32>.of(varna.read(), columns: width)
+    let dgate = tile.MatrixWrite<f32>.of(inout dg[0..<count], columns: width)
+    let dup = tile.MatrixWrite<f32>.of(inout du[0..<count], columns: width)
+    if batch {
+        let pending = device.submit { [gate, up, dy, consume dgate, consume dup] commands in
+            tile.encode_swiglu_backward(&commands, gate, up, dy, consume dgate, consume dup)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.swiglu_backward(device, gate, up, dy, consume dgate, consume dup)?
+    }
+
+    // Center the finite differences on the actual stored projection values.
+    let left = bursa.read()
+    let right = sofia.read()
+    for i in 0..<count {
+        let g = f64(gate.element(i / width, i % width))
+        let u = f64(up.element(i / width, i % width))
+        let d = f64(dy.element(i / width, i % width))
+        let h: f64 = 0.00001
+        let k = h * core.maximum(1.0, core.abs(u))
+        let expected_g = (thasos(g + h, u, d) - thasos(g - h, u, d)) / (2 * h)
+        let expected_u = (thasos(g, u + k, d) - thasos(g, u - k, d)) / (2 * k)
+        if !(core.abs(f64(left[i]) - expected_g) <= 0.00002 * core.abs(expected_g)) ||
+            !(core.abs(f64(right[i]) - expected_u) <= 0.00002 * core.abs(expected_u)) {
+            return .ok(false)
+        }
+    }
+    return .ok(left[count] == 67 && right[count] == -67)
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    if !kavala<bf16, f16>(device, 3, 67, false)? {
+        return .ok(1)
+    }
+    if !kavala<f16, bf16>(device, 2, 64, true)? {
+        return .ok(2)
+    }
+    if !kavala<f32, f32>(device, 1, 129, false)? {
+        return .ok(3)
+    }
+    if !kavala<f32, f16>(device, 1, 127, true)? {
+        return .ok(4)
+    }
+    if !kavala<bf16, f32>(device, 2, 67, false)? {
+        return .ok(5)
+    }
+    if !kavala<f16, f32>(device, 1, 67, true)? {
+        return .ok(6)
+    }
+    if !kavala<f32, bf16>(device, 1, 67, false)? {
+        return .ok(7)
+    }
+    if !kavala<bf16, bf16>(device, 1, 67, true)? {
+        return .ok(8)
+    }
+    if !kavala<f16, f16>(device, 1, 67, false)? {
+        return .ok(9)
+    }
+    if !kavala<bf16, f16>(device, 0, 67, true)? {
+        return .ok(10)
+    }
+    if !kavala<f32, f32>(device, 1, 1, true)? {
+        return .ok(11)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch skopje() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

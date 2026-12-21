@@ -24,6 +24,71 @@ public func encode_swiglu<G: core.Floating, U: core.Floating,
         _ up: Matrix<U>,
         _ out: MatrixWrite<Out>
     ) {
+    let count = swiglu_grid(gate, up, out)
+    if count == 0 {
+        return
+    }
+    // Each element is independent, including across row and group boundaries.
+    let MatrixWrite(span: destination, columns: _) = consume out
+    batch.run(
+        swiglu_kernel<G, U,
+            Out>,
+        grid: (count, 1, 1),
+        group: (128, 1, 1),
+        (gate.span, up.span, consume destination)
+    )
+}
+
+// Overwrite both input gradients in one dispatch using the original projections.
+public func swiglu_backward<G: core.Floating,
+    U: core.Floating>(
+        _ device: gpu.Device,
+        _ gate: Matrix<G>,
+        _ up: Matrix<U>,
+        _ dy: Matrix<f32>,
+        _ dgate: MatrixWrite<f32>,
+        _ dup: MatrixWrite<f32>
+    ) -> Result<(), gpu.Error> {
+    let pending = device.submit { [gate, up, dy, consume dgate, consume dup] batch in
+        encode_swiglu_backward(&batch, gate, up, dy, consume dgate, consume dup)
+    }
+    return gpu.wait(consume pending)
+}
+
+public func encode_swiglu_backward<G: core.Floating,
+    U: core.Floating>(
+        _ batch: inout gpu.Batch,
+        _ gate: Matrix<G>,
+        _ up: Matrix<U>,
+        _ dy: Matrix<f32>,
+        _ dgate: MatrixWrite<f32>,
+        _ dup: MatrixWrite<f32>
+    ) {
+    let count = swiglu_grid(gate, up, dgate)
+    if dy.columns != gate.columns || dy.span.count != count || dup.columns != gate.columns ||
+        dup.span.count != count {
+        builtin.trap("SwiGLU gradients must match the projection shape")
+    }
+    if count == 0 {
+        return
+    }
+    let MatrixWrite(span: gate_grad, columns: _) = consume dgate
+    let MatrixWrite(span: up_grad, columns: _) = consume dup
+    batch.run(
+        swiglu_backward_kernel<G,
+            U>,
+        grid: (count, 1, 1),
+        group: (128, 1, 1),
+        (gate.span, up.span, dy.span, consume gate_grad, consume up_grad)
+    )
+}
+
+func swiglu_grid<G: core.Floating, U: core.Floating,
+    Out: core.Floating>(
+        _ gate: borrowing Matrix<G>,
+        _ up: borrowing Matrix<U>,
+        _ out: borrowing MatrixWrite<Out>
+    ) -> Int {
     const if G != f16 && G != bf16 && G != f32 {
         #error("SwiGLU gate must be f16, bf16 or f32")
     }
@@ -41,18 +106,7 @@ public func encode_swiglu<G: core.Floating, U: core.Floating,
     if count > Int(u32.max_value) {
         builtin.trap("SwiGLU exceeds the grid limits")
     }
-    if count == 0 {
-        return
-    }
-    // Each element is independent, including across row and group boundaries.
-    let MatrixWrite(span: destination, columns: _) = consume out
-    batch.run(
-        swiglu_kernel<G, U,
-            Out>,
-        grid: (count, 1, 1),
-        group: (128, 1, 1),
-        (gate.span, up.span, consume destination)
-    )
+    return count
 }
 
 @kernel
@@ -72,4 +126,30 @@ func swiglu_kernel<G: core.Floating, U: core.Floating,
     let factor: f32 = if g < 0 { h } else { 1.0 }
     let result = (g * factor / (1.0 + h * h)) * (u * factor)
     out.write(t.global_index, Out(result))
+}
+
+@kernel
+func swiglu_backward_kernel<G: core.Floating,
+    U: core.Floating>(
+        _ t: gpu.ThreadInfo,
+        _ gate: ReadSpan<G>,
+        _ up: ReadSpan<U>,
+        _ dy: ReadSpan<f32>,
+        _ dgate: gpu.GridWrite<f32>,
+        _ dup: gpu.GridWrite<f32>
+    ) {
+    let i = Int(t.global_index.value)
+    let g = f32(gate[i])
+    let u = f32(up[i])
+    // Split the sigmoid across dy and each projection as in the forward pass.
+    // SiLU'(g) = sigmoid(g) * (1 + g * sigmoid(-g)).
+    let h = math.fast_exp(-0.5 * core.abs(g))
+    let factor: f32 = if g < 0 { h } else { 1.0 }
+    let inv = 1.0 / (1.0 + h * h)
+    let complement = if g < 0 { inv } else { h * h * inv }
+    let scaled = dy[i] * factor * inv
+    // Apply the derivative before joining the halves. At g = -90 the
+    // sigmoid alone is subnormal but the derivative is still normal.
+    dgate.write(t.global_index, (scaled * (1.0 + g * complement)) * (u * factor))
+    dup.write(t.global_index, scaled * (g * factor))
 }

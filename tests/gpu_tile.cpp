@@ -424,6 +424,60 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("SwiGLU backward validates all gradient shapes and requires disjoint writes",
+          "[tile][swiglu][simulator][diagnostics]") {
+    const std::string kavala = R"(import gpu
+import tile
+func edirne() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let a = device.buffer<bf16>(count: 12)?
+    let b = device.buffer<f16>(count: 12)?
+    let varna = device.buffer<f32>(count: 12)?
+    var bursa = device.buffer<f32>(count: 12)?
+    var sofia = device.buffer<f32>(count: 12)?
+    let gate = tile.Matrix<bf16>.of(a.read(), columns: 3)
+    let up = tile.Matrix<f16>.of(b.read(), columns: 3)
+    let dy = tile.Matrix<f32>.of(varna.read(), columns: 3)
+    let dg = tile.MatrixWrite<f32>.of(bursa.write(), columns: 3)
+    let du = tile.MatrixWrite<f32>.of(sofia.write(), columns: 3)
+    tile.swiglu_backward(device, gate, up, dy, consume dg, consume du)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch edirne() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    SECTION("overlapping writes") {
+        auto source = replace_all(kavala, "sofia.write()", "bursa.write()");
+        auto compilation = compile_source(source, on("metal3.1"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        CHECK(find(*compilation, "E0211"));
+    }
+    SECTION("mismatched rows or widths, including empty inputs") {
+        auto mismatch = [](const std::string& source, const char* reason) {
+            auto result = run_on(source, "metal3.1");
+            INFO(result.error);
+            CHECK(result.error.find(reason) != std::string::npos);
+        };
+        const auto* shapes = "SwiGLU needs complete rows";
+        const auto* gradients = "SwiGLU gradients must match the projection shape";
+        mismatch(replace_all(kavala, "count: 12", "count: 11"), shapes);
+        mismatch(replace_all(kavala, "bursa.write(), columns: 3", "bursa.write(), columns: 4"),
+                 shapes);
+        mismatch(replace_all(kavala, "varna.read(), columns: 3", "varna.read(), columns: 4"),
+                 gradients);
+        mismatch(replace_all(kavala, "varna = device.buffer<f32>(count: 12)",
+                             "varna = device.buffer<f32>(count: 9)"),
+                 gradients);
+        mismatch(replace_all(kavala, "sofia = device.buffer<f32>(count: 12)",
+                             "sofia = device.buffer<f32>(count: 15)"),
+                 gradients);
+        auto empty = replace_all(kavala, "count: 12", "count: 0");
+        mismatch(replace_all(empty, "sofia.write(), columns: 3", "sofia.write(), columns: 4"),
+                 gradients);
+    }
+}
+
 TEST_CASE("RoPE checks table generation, projection layouts and position ranges",
           "[tile][rope][simulator][diagnostics]") {
     const std::string edirne = R"(import gpu
