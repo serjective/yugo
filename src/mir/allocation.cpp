@@ -4,7 +4,7 @@
 namespace yugo::mir {
 using cfg::RawOp;
 namespace {
-static_assert(static_cast<unsigned>(RawOp::GpuWaitProfiled) == 203,
+static_assert(static_cast<unsigned>(RawOp::GpuTimingRange) == 206,
               "classify new raw operations in raw_allocates");
 bool raw_allocates(RawOp op) {
     if (cfg::raw_gpu_host(op)) {

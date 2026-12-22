@@ -1,5 +1,7 @@
 #include "gpu_support.h"
+#include "yugo/detail/gpu_timing.h"
 #include "yugo/mir.h"
+#include <cmath>
 #include <optional>
 
 using namespace yugo;
@@ -48,6 +50,9 @@ TEST_CASE("a pending submission keeps its captured buffers borrowed", "[gpu][bat
          std::string(submit) +
              "    print(ys.read()[0])\n    let _ = gpu.wait_profiled(consume p)?\n",
          "ys"},
+        {"read before range wait",
+         std::string(submit) + "    print(ys.read()[0])\n    let _ = gpu.wait_ranges(consume p)?\n",
+         "ys"},
         {"write",
          std::string(submit) + "    let w = ys.write()\n    w[0] = 1.0\n    gpu.wait(consume p)?\n",
          "ys"},
@@ -76,6 +81,9 @@ TEST_CASE("a pending submission keeps its captured buffers borrowed", "[gpu][bat
         {"after profiled wait",
          std::string(submit) +
              "    let _ = gpu.wait_profiled(consume p)?\n    print(ys.read()[0])\n"},
+        {"after range wait",
+         std::string(submit) +
+             "    let _ = gpu.wait_ranges(consume p)?\n    print(ys.read()[0])\n"},
         {"after drop", std::string(submit) + "    drop(p)\n    print(ys.read()[0])\n"},
         {"after scope",
          "    if xs.count() > 0 {\n" + std::string(submit) + "    }\n    print(ys.read()[0])\n"},
@@ -293,6 +301,36 @@ func main() {}
     REQUIRE(diagnostic);
 }
 
+TEST_CASE("timing ranges are bounded even without device samples", "[gpu][batch][gpu-timing]") {
+    gpu::TimingRanges varna;
+    CHECK_FALSE(varna.mark(false));
+    REQUIRE(varna.mark(true));
+    CHECK_FALSE(varna.mark(true));
+    REQUIRE(varna.mark(false));
+    for (uint32_t i = 1; i < gpu::TimingRanges::limit; ++i) {
+        if (!varna.mark(true) || !varna.mark(false)) {
+            FAIL("range limit reached too early");
+        }
+    }
+    CHECK(varna.count == gpu::TimingRanges::limit);
+    CHECK_FALSE(varna.mark(true));
+}
+
+TEST_CASE("counter timestamps use the calibrated host clock", "[gpu][batch][gpu-timing]") {
+    constexpr uint64_t nis = uint64_t{1} << 60;
+    gpu::ClockPair before{1000000000, nis}, after{1000002000, nis + 1000};
+    auto interval = gpu::convert_timing(before, after, nis + 1, nis + 67);
+    CHECK(std::abs(interval.start_seconds - 1.000000002) < 1e-12);
+    CHECK(std::abs(interval.end_seconds - 1.000000134) < 1e-12);
+    CHECK(gpu::convert_timing(before, after, nis, nis).start_seconds == 1.0);
+    CHECK(gpu::convert_timing(before, after, nis - 1, nis).start_seconds == 0);
+    CHECK(gpu::convert_timing(before, after, nis + 1, nis).start_seconds == 0);
+    CHECK(gpu::convert_timing(before, after, nis, nis + 1001).start_seconds == 0);
+    CHECK(gpu::convert_timing({}, after, nis, nis).start_seconds == 0);
+    CHECK(gpu::convert_timing(before, before, nis, nis).start_seconds == 0);
+    CHECK(gpu::convert_timing(before, {before.cpu, after.gpu}, nis, nis).start_seconds == 0);
+}
+
 TEST_CASE("MIR rejects malformed submission contracts", "[gpu][batch][mir][hardening]") {
     auto build = [] {
         auto compilation = compile_source(program("", std::string(submit) +
@@ -397,6 +435,25 @@ TEST_CASE("MIR rejects malformed submission contracts", "[gpu][batch][mir][harde
         auto wait = locate(module, mir::Op::Raw, cfg::RawOp::GpuWait).second;
         wait->raw = cfg::RawOp::GpuWaitProfiled;
         rejected(module, "raw operation differs");
+    }
+    SECTION("a timing marker requires a boolean and a range read requires a u32 index") {
+        auto compilation = compile_source(program("", R"(
+    let p = device.submit { [] batch in
+        batch.begin_timing()
+        batch.end_timing()
+    }
+    let _ = gpu.wait_ranges(consume p)?
+)"));
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        auto& module = compilation->module;
+        for (auto op : {cfg::RawOp::GpuTimingMark, cfg::RawOp::GpuTimingRange}) {
+            auto in = locate(module, mir::Op::Raw, op).second;
+            auto saved = in->operands.at(1);
+            in->operands[1] = in->operands[0];
+            rejected(module, "raw operation differs");
+            in->operands[1] = saved;
+        }
     }
     SECTION("an encoded dispatch's arguments match its kernel") {
         auto compilation = build();

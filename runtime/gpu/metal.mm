@@ -1,6 +1,7 @@
 // The resource lock is never held while waiting; completion handlers use only their
 // own lock. Every Metal entry point needs an autorelease pool because Yugo threads
 // have none. Resources must still have strong owners until submissions finish.
+#include "yugo/detail/gpu_timing.h"
 #include "yugo/gpu_profiles.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -47,6 +49,22 @@ struct Queue {
 };
 // Trap records per chunk. Each dispatch binds its own record at an offset into the buffer.
 constexpr uint32_t chunk_records = 64;
+
+// Pack only nonempty ranges into counter buffers. An ordinal indexes the
+// caller's complete list, so a missing sample never shifts later results.
+struct SampleChunk {
+    static constexpr uint32_t capacity = 64;
+    id<MTLCounterSampleBuffer> buffer;
+    uint32_t used = 0;
+    uint32_t ordinals[capacity];
+};
+struct Samples {
+    std::vector<SampleChunk> chunks;
+    bool exhausted = false;
+    yugo::gpu::ClockPair before;
+    std::vector<YugoGpuTiming> intervals;
+};
+
 // One submission's commands and everything they use, alive until the batch finishes.
 struct Batch {
     uint64_t serial = 0;
@@ -55,6 +73,8 @@ struct Batch {
     id<MTLComputeCommandEncoder> encoder;
     int32_t status = YUGO_GPU_SUCCESS;
     bool committed = false;
+    yugo::gpu::TimingRanges ranges;
+    std::unique_ptr<Samples> samples;
     std::vector<id<MTLResource>> retained;
     struct Record {
         const YugoGpuLibrary* library;
@@ -415,10 +435,66 @@ int32_t report_trap(const YugoGpuLibrary* descriptor, const YugoGpuTrapRecord& t
     _yugo_rt_assert_failed_at(site.file, site.line, site.column, site.message, kind, left, right,
                               suffix.c_str());
 }
-// Requires lock. A batch records every dispatch in the same compute encoder.
+// Requires lock. The selected device is fixed once the first batch opens.
+id<MTLCounterSet> timestamp_counters() {
+    static id<MTLCounterSet> counters = []() -> id<MTLCounterSet> {
+        if ([device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+            for (id<MTLCounterSet> set in device.counterSets) {
+                if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) {
+                    return set;
+                }
+            }
+        }
+        return nil;
+    }();
+    return counters;
+}
+
+// Requires lock. A sampled compute pass measures all dispatches in the range.
+id<MTLComputeCommandEncoder> sampled_encoder(Batch& batch) {
+    auto& samples = *batch.samples;
+    if (samples.chunks.empty() || samples.chunks.back().used == SampleChunk::capacity) {
+        auto descriptor = [MTLCounterSampleBufferDescriptor new];
+        descriptor.counterSet = timestamp_counters();
+        descriptor.sampleCount = 2 * SampleChunk::capacity;
+        descriptor.storageMode = MTLStorageModeShared;
+        auto buffer = [device newCounterSampleBufferWithDescriptor:descriptor error:nil];
+        if (!buffer) {
+            return nil;
+        }
+        samples.chunks.emplace_back().buffer = buffer;
+    }
+    auto& chunk = samples.chunks.back();
+    auto pass = [MTLComputePassDescriptor computePassDescriptor];
+    auto attachment = pass.sampleBufferAttachments[0];
+    attachment.sampleBuffer = chunk.buffer;
+    attachment.startOfEncoderSampleIndex = 2 * chunk.used;
+    attachment.endOfEncoderSampleIndex = 2 * chunk.used + 1;
+    auto encoder = [batch.commands computeCommandEncoderWithDescriptor:pass];
+    if (encoder) {
+        chunk.ordinals[chunk.used++] = batch.ranges.count - 1;
+    }
+    return encoder;
+}
+
+void end_encoder(Batch& batch) {
+    if (batch.encoder) {
+        [batch.encoder endEncoding];
+        batch.encoder = nil;
+    }
+}
+
+// Requires lock. An unmarked batch keeps one encoder for all dispatches.
 id<MTLComputeCommandEncoder> compute_encoder(Batch& batch) {
     if (!batch.commands) {
         batch.commands = [batch.queue commandBuffer];
+    }
+    if (!batch.encoder && batch.ranges.active && batch.samples && !batch.samples->exhausted) {
+        batch.encoder = sampled_encoder(batch);
+        if (!batch.encoder) {
+            // Counter allocation is optional. Continue encoding the same work.
+            batch.samples->exhausted = true;
+        }
     }
     if (!batch.encoder) {
         batch.encoder = [batch.commands computeCommandEncoder];
@@ -565,13 +641,36 @@ extern "C" int32_t _yugo_gpu_bundle_encode(void* opaque, const YugoGpuBundle* bu
     return encode(opaque, nullptr, bundle, kernel, grid, group, arguments);
 }
 
+extern "C" void _yugo_gpu_timing_mark(void* opaque, uint32_t begin) {
+    @autoreleasepool {
+        auto& batch = *static_cast<Batch*>(opaque);
+        if (batch.committed) {
+            _yugo_rt_trap("<gpu>", 0, 0, "GPU timing marker after submission");
+        }
+        if (batch.status != YUGO_GPU_SUCCESS) {
+            return;
+        }
+        if (!batch.ranges.mark(begin != 0)) {
+            batch.status = YUGO_GPU_EXECUTION_FAILED;
+            return;
+        }
+        std::lock_guard<std::mutex> guard(lock);
+        if (begin && batch.ranges.count == 1 && timestamp_counters()) {
+            batch.samples = std::make_unique<Samples>();
+        }
+        if (batch.samples && !batch.samples->exhausted) {
+            end_encoder(batch);
+        }
+    }
+}
+
 extern "C" void _yugo_gpu_commit(void* opaque) {
     @autoreleasepool {
         auto batch = static_cast<Batch*>(opaque);
         batch->committed = true;
-        if (batch->encoder) {
-            [batch->encoder endEncoding];
-            batch->encoder = nil;
+        end_encoder(*batch);
+        if (batch->status == YUGO_GPU_SUCCESS && batch->ranges.active) {
+            batch->status = YUGO_GPU_EXECUTION_FAILED;
         }
         if (batch->status != YUGO_GPU_SUCCESS || !batch->commands) {
             batch->commands = nil;
@@ -592,6 +691,10 @@ extern "C" void _yugo_gpu_commit(void* opaque) {
               finish(*batch);
           }
         }];
+        if (batch->samples && !batch->samples->chunks.empty()) {
+            auto& before = batch->samples->before;
+            [device sampleTimestamps:&before.cpu gpuTimestamp:&before.gpu];
+        }
         [batch->commands commit];
     }
 }
@@ -644,6 +747,52 @@ extern "C" int32_t _yugo_gpu_wait_profiled(void* opaque, YugoGpuTiming* timing) 
         }
         return status;
     }
+}
+
+extern "C" uint32_t _yugo_gpu_timing_count(void* opaque) {
+    @autoreleasepool {
+        auto& batch = *static_cast<Batch*>(opaque);
+        auto count = batch.ranges.count;
+        auto* samples = batch.samples.get();
+        if (!samples || samples->chunks.empty() || !samples->intervals.empty()) {
+            return count;
+        }
+        // The profiled wait has already settled the batch and checked traps.
+        yugo::gpu::ClockPair after;
+        [device sampleTimestamps:&after.cpu gpuTimestamp:&after.gpu];
+        samples->intervals.resize(count);
+        for (const auto& chunk : samples->chunks) {
+            if (!chunk.used) {
+                continue;
+            }
+            auto data = [chunk.buffer resolveCounterRange:NSMakeRange(0, 2 * chunk.used)];
+            if (data.length != 2 * chunk.used * sizeof(MTLCounterResultTimestamp)) {
+                continue;
+            }
+            auto times = static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+            for (uint32_t i = 0; i < chunk.used; ++i) {
+                auto start = times[2 * i].timestamp;
+                auto end = times[2 * i + 1].timestamp;
+                if (start != MTLCounterErrorValue && end != MTLCounterErrorValue) {
+                    samples->intervals[chunk.ordinals[i]] =
+                        yugo::gpu::convert_timing(samples->before, after, start, end);
+                }
+            }
+        }
+        return count;
+    }
+}
+
+extern "C" int32_t _yugo_gpu_timing_range(void* opaque, uint32_t index, YugoGpuTiming* timing) {
+    const auto& batch = *static_cast<Batch*>(opaque);
+    *timing = {};
+    if (index >= batch.ranges.count) {
+        return YUGO_GPU_EXECUTION_FAILED;
+    }
+    if (batch.samples && index < batch.samples->intervals.size()) {
+        *timing = batch.samples->intervals[index];
+    }
+    return batch.status;
 }
 
 extern "C" int32_t _yugo_gpu_finished(void* opaque) {

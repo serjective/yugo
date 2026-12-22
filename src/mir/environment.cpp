@@ -17,7 +17,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::GpuWaitProfiled) == 203,
+static_assert(static_cast<unsigned>(RawOp::GpuTimingRange) == 206,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (cfg::raw_gpu_host(op)) {

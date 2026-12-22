@@ -31,6 +31,16 @@ func plovdiv_add(_ t: gpu.ThreadInfo, _ x: ReadSpan<i32>, _ y: gpu.GridWrite<i32
     test.expect_equal(zs.read()[10], 87)
     test.expect_equal(ys.read()[299], (598 + 67) * 2)
 }
+@test func varna_range_limit_includes_empty_ranges() {
+    let device = test.expect_ok(gpu.Device.system())
+    let pending = device.submit { [] batch in
+        for _ in 0..<4097 {
+            batch.begin_timing()
+            batch.end_timing()
+        }
+    }
+    test.expect_equal(test.expect_err(gpu.wait(consume pending)), gpu.Error.execution_failed)
+}
 @test func a_failed_batch_runs_nothing() {
     let device = test.expect_ok(gpu.Device.system())
     let xs = test.expect_ok(device.buffer<i32>(count: 4))
@@ -138,7 +148,9 @@ func first_element(_ buffer: gpu.DeviceBuffer<i32>) -> i32 {
     let w = xs.write()
     for i in 0..<8 { w[i] = i32(i) }
     let pending = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
+        batch.begin_timing()
         batch.run(plovdiv_add, grid: (8, 1, 1), group: (8, 1, 1), (x.pointee.read(), y.pointee.write()))
+        batch.end_timing()
     })
     test.expect_ok(task.block_on(gpu.finished(consume pending)))
     test.expect_equal(ys.read()[0], 67)

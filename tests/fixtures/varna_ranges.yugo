@@ -1,0 +1,129 @@
+import core
+import gpu
+
+@kernel
+func nis(_ t: gpu.ThreadInfo, _ data: gpu.GridWrite<i32>) {
+    let i = t.global_index
+    data.write(i, data.read(i) + 1)
+}
+
+@kernel(.group(subgroups: 1))
+func ohrid(_ group: gpu.GroupInfo, _ data: gpu.UnsafeGridWrite<i32>) {
+    unsafe {
+        let i = Int(gpu.group_thread(group).global_index.value)
+        data.write(i, data.read(i) + 1)
+    }
+}
+
+func edirne(_ batch: inout gpu.Batch, _ data: WriteSpan<i32>, _ count: Int) {
+    batch.run(nis, grid: (count, 1, 1), group: (32, 1, 1), consume data)
+}
+
+func varna() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let queue = device.queue()?
+    var data = device.buffer<i32>(count: 32)?
+
+    let empty = device.submit { [] batch in
+        batch.begin_timing()
+        batch.end_timing()
+    }
+    let empty_times = gpu.wait_ranges(consume empty)?
+    assert(core.is_none(empty_times.submission))
+    assert(empty_times.ranges.count() == 1 && core.is_none(empty_times.ranges[0]))
+
+    // Malformed markers discard earlier dispatches. Keep the first encoding error.
+    for mode in 0..<4 {
+        let invalid = device.submit { [x = inout data, mode = mode] batch in
+            edirne(&batch, x.pointee.write(), 32)
+            if mode == 0 {
+                batch.end_timing()
+            } else {
+                batch.begin_timing()
+                if mode == 1 {
+                    batch.begin_timing()
+                }
+                if mode == 3 {
+                    edirne(&batch, x.pointee.write(), -1)
+                }
+            }
+        }
+        switch gpu.wait_ranges(consume invalid) {
+            case .err(let e):
+                if mode == 3 {
+                    assert(e == gpu.Error.invalid_grid)
+                } else {
+                    assert(e == gpu.Error.execution_failed)
+                }
+            case .ok(_):
+                return .ok(1)
+        }
+    }
+    assert(data.read()[0] == 0)
+
+    let pending = queue.submit { [x = inout data] batch in
+        batch.begin_timing()
+        edirne(&batch, x.pointee.write(), 32)
+        batch.end_timing()
+        batch.begin_timing()
+        edirne(&batch, x.pointee.write(), 0)
+        batch.end_timing()
+        edirne(&batch, x.pointee.write(), 32)
+        batch.begin_timing()
+        batch.run_groups(ohrid, groups: (1, 1, 1), x.pointee.write())
+        edirne(&batch, x.pointee.write(), 32)
+        batch.end_timing()
+        // Cross a counter buffer boundary with adjacent ranges.
+        for _ in 0..<65 {
+            batch.begin_timing()
+            edirne(&batch, x.pointee.write(), 1)
+            batch.end_timing()
+        }
+    }
+    while !gpu.is_finished(pending) {
+    }
+    let times = gpu.wait_ranges(consume pending)?
+    assert(data.read()[0] == 69 && data.read()[31] == 4)
+    assert(times.ranges.count() == 68 && core.is_none(times.ranges[1]))
+
+    // A later submission can use the same storage while the results stay live.
+    let plain = device.submit { [x = inout data] batch in
+        edirne(&batch, x.pointee.write(), 32)
+    }
+    let plain_times = gpu.wait_ranges(consume plain)?
+    assert(plain_times.ranges.count() == 0)
+    assert(data.read()[31] == 5)
+    let dropped = device.submit { [x = inout data] batch in
+        batch.begin_timing()
+        edirne(&batch, x.pointee.write(), 32)
+        batch.end_timing()
+    }
+    drop(dropped)
+    assert(data.read()[31] == 6)
+
+    var measured = 0
+    var last: f64 = 0
+    for i in 0..<times.ranges.count() {
+        if let interval = times.ranges[i] {
+            assert(interval.start_seconds > 0 && interval.start_seconds >= last)
+            assert(interval.elapsed_seconds() >= 0)
+            last = interval.end_seconds
+            measured += 1
+        }
+    }
+    if let whole = times.submission {
+        assert(whole.start_seconds > 0 && whole.elapsed_seconds() >= 0)
+    } else {
+        assert(measured == 0 && core.is_none(plain_times.submission))
+    }
+    return .ok(measured)
+}
+
+func main() -> Int {
+    switch varna() {
+        case .ok(let count):
+            return count
+        case .err(_):
+            return 1
+    }
+}

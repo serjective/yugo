@@ -260,3 +260,7 @@ YUGO_RAW(ReverseBits, "raw_reverse_bits", "public const func raw_reverse_bits<T:
 YUGO_RAW(MetalSimdSum, "raw_metal_simd_sum", "public unsafe func raw_metal_simd_sum(_ value: f32) -> f32", 0, None, false, F32, F32)
 // Completion status and Metal host-clock seconds. A zero pair means timing is unavailable.
 YUGO_RAW(GpuWaitProfiled, "raw_gpu_wait_profiled", "public unsafe func raw_gpu_wait_profiled(_ batch: UInt) -> (u32, f64, f64)", 0, None, false, U32F64F64, UInt)
+// Mark while encoding. Read the range count and individual timings after a profiled wait.
+YUGO_RAW(GpuTimingMark, "raw_gpu_timing_mark", "public unsafe func raw_gpu_timing_mark(_ batch: UInt, _ begin: Bool)", 0, None, false, Void, UInt, Bool)
+YUGO_RAW(GpuTimingCount, "raw_gpu_timing_count", "public unsafe func raw_gpu_timing_count(_ batch: UInt) -> u32", 0, None, false, U32, UInt)
+YUGO_RAW(GpuTimingRange, "raw_gpu_timing_range", "public unsafe func raw_gpu_timing_range(_ batch: UInt, _ index: u32) -> (u32, f64, f64)", 0, None, false, U32F64F64, UInt, U32)

@@ -103,6 +103,8 @@ int32_t _yugo_gpu_bundle_dispatch(const YugoGpuBundle* bundle, uint32_t kernel,
 int32_t _yugo_gpu_bundle_encode(void* batch, const YugoGpuBundle* bundle, uint32_t kernel,
                                 const int64_t grid[3], const int64_t group[3],
                                 const void* arguments);
+// Non-nesting ranges in recording order. Invalid markers fail the whole batch.
+void _yugo_gpu_timing_mark(void* batch, uint32_t begin);
 void _yugo_gpu_commit(void* batch);
 // Blocks until the batch has finished and returns its status. A device trap does not
 // return: the first trapping dispatch, in recording order, reports like a CPU trap.
@@ -113,6 +115,10 @@ typedef struct {
     double start_seconds, end_seconds;
 } YugoGpuTiming;
 int32_t _yugo_gpu_wait_profiled(void* batch, YugoGpuTiming* timing);
+// After a successful profiled wait and before pending release. Read the count
+// first to resolve samples. Empty or unavailable ranges keep their zero pair.
+uint32_t _yugo_gpu_timing_count(void* batch);
+int32_t _yugo_gpu_timing_range(void* batch, uint32_t index, YugoGpuTiming* timing);
 int32_t _yugo_gpu_finished(void* batch);
 // 0 when the batch has finished; otherwise its serial, which _yugo_gpu_next_completion
 // returns once it finishes.

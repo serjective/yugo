@@ -7,6 +7,7 @@
 #include "yugo/cfg/matrix.h"
 #include "yugo/cfg/raw.h"
 #include "yugo/cfg/scalar_evaluation.h"
+#include "yugo/detail/gpu_timing.h"
 #include "yugo/detail/utf8.h"
 #include "yugo/entropy.h"
 #include "yugo/float_text.h"
@@ -2752,11 +2753,30 @@ class Interpreter {
         case GpuWait:
             result.integer = gpu_batch(in.span, operand(0).integer).status;
             break;
-        case GpuWaitProfiled:
-            // Execution is simulated. Never substitute interpreter time for device time.
-            result.elements.resize(3);
-            result.elements[0].integer = gpu_batch(in.span, operand(0).integer).status;
+        case GpuTimingMark: {
+            auto& batch = gpu_batch(in.span, operand(0).integer);
+            if (!batch.open) {
+                trap(in.span, "GPU timing marker after submission");
+            }
+            if (batch.status == YUGO_GPU_SUCCESS && !batch.ranges.mark(operand(1).integer != 0)) {
+                batch.status = YUGO_GPU_EXECUTION_FAILED;
+            }
             break;
+        }
+        case GpuTimingCount:
+            result.integer = gpu_batch(in.span, operand(0).integer).ranges.count;
+            break;
+        case GpuWaitProfiled:
+        case GpuTimingRange: {
+            // Execution is simulated. Never substitute interpreter time for device time.
+            auto& batch = gpu_batch(in.span, operand(0).integer);
+            result.elements.resize(3);
+            result.elements[0].integer = batch.status;
+            if (in.raw == GpuTimingRange && operand(1).integer >= batch.ranges.count) {
+                result.elements[0].integer = YUGO_GPU_EXECUTION_FAILED;
+            }
+            break;
+        }
         case GpuFinished:
             gpu_batch(in.span, operand(0).integer);
             result.integer = 1;
@@ -3572,6 +3592,7 @@ class Interpreter {
     struct GpuBatch {
         uint32_t status = YUGO_GPU_SUCCESS;
         bool open = true;
+        gpu::TimingRanges ranges;
         std::vector<PreparedDispatch> dispatches;
     };
     GpuBatch& gpu_batch(SourceSpan span, uint64_t id) {
@@ -3616,6 +3637,9 @@ class Interpreter {
              depth + 1);
         auto& batch = gpu_batch(in.span, id);
         batch.open = false;
+        if (batch.status == YUGO_GPU_SUCCESS && batch.ranges.active) {
+            batch.status = YUGO_GPU_EXECUTION_FAILED;
+        }
         if (batch.status == YUGO_GPU_SUCCESS) {
             for (const auto& prepared : batch.dispatches) {
                 execute_dispatch(prepared, depth);

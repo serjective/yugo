@@ -142,7 +142,8 @@ inline bool raw_atomic_update(RawOp op) {
     return op >= RawOp::AtomicExchange && op <= RawOp::AtomicFetchMin;
 }
 inline bool raw_gpu_host(RawOp op) {
-    return (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) || op == RawOp::GpuWaitProfiled;
+    return (op >= RawOp::GpuAvailable && op <= RawOp::GpuPointer) ||
+           (op >= RawOp::GpuWaitProfiled && op <= RawOp::GpuTimingRange);
 }
 inline bool raw_gpu_atomic(RawOp op) {
     return op >= RawOp::GpuAtomic && op <= RawOp::GpuAtomicStore;

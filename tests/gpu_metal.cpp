@@ -629,6 +629,7 @@ TEST_CASE("attention narrows the normalized result directly into the destination
 TEST_CASE("simulated profiled waits complete without device timestamps",
           "[gpu][simulator][batch][gpu-timing]") {
     gpu_test::simulate(metal_fixture("edirne_timing.yugo"), 0);
+    gpu_test::simulate(metal_fixture("varna_ranges.yugo"), 0);
 }
 
 #if defined(YUGO_HAS_LLVM) && defined(__APPLE__)
@@ -1172,14 +1173,31 @@ TEST_CASE("Metal profiled waits return ordered timestamps for completed submissi
     }
 }
 
+TEST_CASE("Metal timestamps ranges in recording order across counter buffers",
+          "[gpu][metal][batch][gpu-timing]") {
+    REQUIRE_METAL();
+    auto source = metal_fixture("varna_ranges.yugo");
+    for (auto profile : {"--profile=debug", "--profile=release"}) {
+        auto optimization = std::string_view(profile) == "--profile=debug" ? "-O0" : "-O2";
+        INFO(profile);
+        auto run = native(source, {profile, optimization, "--gpu-library=source",
+                                   "--overflow-checks=on", "--borrow-check=on"});
+        INFO(run.err);
+        if (run.exit_code == 0) {
+            SKIP("Metal range timestamps unavailable");
+        }
+        CHECK(run.exit_code == 67);
+    }
+}
+
 TEST_CASE("a trapping Metal batch reports its first trap when waited on or dropped",
           "[gpu][metal][batch][diagnostics]") {
     REQUIRE_METAL();
     // Dispatches 2 and 3 each have one trapping thread; the first in recording order wins.
     // The host continues past the submission (it prints) and learns of the trap at the wait
     // or the drop; the simulator reports it at the submission.
-    for (std::string ending :
-         {"gpu.wait(consume p)?", "let _ = gpu.wait_profiled(consume p)?", "drop(p)"}) {
+    for (std::string ending : {"gpu.wait(consume p)?", "let _ = gpu.wait_profiled(consume p)?",
+                               "let _ = gpu.wait_ranges(consume p)?", "drop(p)"}) {
         auto source = std::string(R"(import gpu
 @kernel
 func bitola(_ t: gpu.ThreadInfo, _ at: u32, _ x: ReadSpan<Int>, _ y: gpu.GridWrite<Int>) {
@@ -1193,7 +1211,9 @@ func mostar() -> Result<Int, gpu.Error> {
     var ys = device.buffer<Int>(count: 67)?
     let p = device.submit({ [x = borrow xs, y = inout ys] consuming (batch: inout gpu.Batch) -> Void in
         batch.run(bitola, grid: (67, 1, 1), group: (16, 1, 1), (u32(1000), x.pointee.read(), y.pointee.write()))
+        batch.begin_timing()
         batch.run(bitola, grid: (67, 1, 1), group: (16, 1, 1), (u32(41), x.pointee.read(), y.pointee.write()))
+        batch.end_timing()
         batch.run(bitola, grid: (67, 1, 1), group: (16, 1, 1), (u32(13), x.pointee.read(), y.pointee.write()))
     })
     print(1)

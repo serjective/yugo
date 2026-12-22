@@ -662,6 +662,14 @@ public struct Device {
 public scoped struct Batch {
     let handle: UInt
     let anchor: WriteSpan<u8>
+    // Request one interval for the enclosed dispatches. Ranges cannot nest
+    // and must end before the encoding closure returns.
+    public mutating func begin_timing() {
+        unsafe { builtin.raw_gpu_timing_mark(self.handle, true) }
+    }
+    public mutating func end_timing() {
+        unsafe { builtin.raw_gpu_timing_mark(self.handle, false) }
+    }
     public mutating func run<A: ?Owned>(_ kernel: Kernel<A>, grid: (Int, Int, Int), group: (Int, Int, Int),
         _ arguments: A) {
         unsafe {
@@ -703,14 +711,47 @@ public struct SubmissionTiming {
     public func elapsed_seconds() -> f64 { return self.end_seconds - self.start_seconds }
 }
 
+func timing(_ start: f64, _ end: f64) -> Optional<SubmissionTiming> {
+    if start == 0 { return .none }
+    return .some(SubmissionTiming(start_seconds: start, end_seconds: end))
+}
+
 // Consumes the submission and reports errors and traps just like wait. A
 // successful wait has no timing in the simulator or without device timestamps.
 public func wait_profiled(_ pending: Pending) -> Result<Optional<SubmissionTiming>, Error> {
     unsafe {
         let (code, start, end) = builtin.raw_gpu_wait_profiled(builtin.gpu_pending_handle(pending))
         if code != 0 { return .err(error(code)) }
-        if start == 0 { return .ok(.none) }
-        return .ok(.some(SubmissionTiming(start_seconds: start, end_seconds: end)))
+        return .ok(timing(start, end))
+    }
+}
+
+// Each begin_timing has one entry in recording order, even for empty ranges.
+public struct BatchTiming {
+    public let submission: Optional<SubmissionTiming>
+    public let ranges: core.Array<Optional<SubmissionTiming>>
+}
+
+// Wait once and copy the resolved timestamps before releasing the Pending.
+public func wait_ranges(_ pending: Pending) -> Result<BatchTiming, Error> {
+    unsafe {
+        let handle = builtin.gpu_pending_handle(pending)
+        let (code, start, end) = builtin.raw_gpu_wait_profiled(handle)
+        if code != 0 { return .err(error(code)) }
+        let count = Int(builtin.raw_gpu_timing_count(handle))
+        let allocator = core.allocator()
+        guard var ranges = core.try_buffer<Optional<SubmissionTiming>>(capacity: count,
+            allocator: allocator) else { return .err(.out_of_memory) }
+        for i in 0..<count {
+            let (status, first, last) = builtin.raw_gpu_timing_range(handle, u32(i))
+            if status != 0 { return .err(error(status)) }
+            ranges.append(timing(first, last))
+        }
+        switch core.try_freeze(consume ranges) {
+        case .ok(let values):
+            return .ok(BatchTiming(submission: timing(start, end), ranges: consume values))
+        case .err(_): return .err(.out_of_memory)
+        }
     }
 }
 

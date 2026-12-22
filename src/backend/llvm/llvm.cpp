@@ -3846,13 +3846,25 @@ class Emitter {
         case GpuWait:
             return runtime("_yugo_gpu_wait", builder_.getInt32Ty(),
                            {builder_.CreateIntToPtr(operand(0), builder_.getPtrTy())});
-        case GpuWaitProfiled: {
+        case GpuTimingMark:
+            runtime("_yugo_gpu_timing_mark", builder_.getVoidTy(),
+                    {builder_.CreateIntToPtr(operand(0), builder_.getPtrTy()),
+                     builder_.CreateZExt(operand(1), builder_.getInt32Ty())});
+            return nullptr;
+        case GpuTimingCount:
+            return runtime("_yugo_gpu_timing_count", builder_.getInt32Ty(),
+                           {builder_.CreateIntToPtr(operand(0), builder_.getPtrTy())});
+        case GpuWaitProfiled:
+        case GpuTimingRange: {
             auto seconds = builder_.getDoubleTy();
             auto timing_type = llvm::StructType::get(context_, {seconds, seconds});
             auto timing = entry_alloca(timing_type);
             auto batch = builder_.CreateIntToPtr(operand(0), builder_.getPtrTy());
             auto status =
-                runtime("_yugo_gpu_wait_profiled", builder_.getInt32Ty(), {batch, timing});
+                in.raw == GpuWaitProfiled
+                    ? runtime("_yugo_gpu_wait_profiled", builder_.getInt32Ty(), {batch, timing})
+                    : runtime("_yugo_gpu_timing_range", builder_.getInt32Ty(),
+                              {batch, operand(1), timing});
             auto times = builder_.CreateLoad(timing_type, timing);
             llvm::Value* result = llvm::UndefValue::get(type(result_type));
             result = builder_.CreateInsertValue(result, status, field_element(result_type, 0));
