@@ -1,0 +1,68 @@
+import gpu
+import simd
+
+struct Vardar {
+    let rgb: simd.Vector<f32, 3>
+    let bytes: simd.Vector<i8, 4>
+    let words: simd.Vector<u16, 2>
+}
+
+func edirne(_ lane: inout f32) {
+    lane += 67
+}
+
+@kernel
+func varna(_ t: gpu.ThreadInfo, _ x: simd.Vector<f32, 3>, _ out: gpu.GridWrite<Vardar>) {
+    let i = Int(t.global_index.value)
+    let scale = f32(i + 1)
+    var rgb = (scale * x - -x) / 2.0
+    // The result still has addressable lanes, including at dynamic indices.
+    edirne(&rgb.lanes[i % 3])
+    let a: simd.Vector<i8, 4> = [127, -128, -67, i8(i)]
+    let b: simd.Vector<i8, 4> = [1, -1, 3, -7]
+    let bytes = ((a &+ b) ^ (a &- b)) &* ~a
+    let c: simd.Vector<u16, 2> = [65535, u16(i)]
+    let words = (c &* [65535, 67]) | (c & [8, 1])
+    out.write(t.global_index, Vardar(rgb: rgb, bytes: bytes, words: words))
+}
+
+func kotor() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    let x: simd.Vector<f32, 3> = [-0.5, 1.25, 2.0]
+    var output = device.buffer<Vardar>(count: 67)?
+    device.run(varna, grid: (67, 1, 1), group: (32, 1, 1), (x, output.write()))?
+    let rows = output.read()
+    for i in 0..<67 {
+        let row = rows[i]
+        for j in 0..<3 {
+            var expected = f32(i + 2) * x.lanes[j] / 2.0
+            if j == i % 3 {
+                expected += 67
+            }
+            if row.rgb.lanes[j] != expected {
+                return .ok(1)
+            }
+        }
+        let a: [i8; 4] = [127, -128, -67, i8(i)]
+        let b: [i8; 4] = [1, -1, 3, -7]
+        for j in 0..<4 {
+            let expected = ((a[j] &+ b[j]) ^ (a[j] &- b[j])) &* ~a[j]
+            if row.bytes.lanes[j] != expected {
+                return .ok(2)
+            }
+        }
+        if row.words.lanes[0] != 9 || row.words.lanes[1] != u16(i * 67) {
+            return .ok(3)
+        }
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch kotor() {
+        case .ok(let code):
+            return code
+        case .err(_):
+            return 1
+    }
+}

@@ -521,6 +521,7 @@ class Emitter {
     bool brain_ = false;
     bool matrices_ = false;
     std::set<std::string> io_;
+    std::set<std::string> vector_helpers_;
 
     struct Cursor {
         const std::vector<Space>* spaces = nullptr;
@@ -1108,22 +1109,50 @@ class Emitter {
             return;
         }
     }
+    // Keep addressable lane arrays in storage, including kernel arguments. Convert
+    // only the live components so three-lane vectors never read their padding.
+    void vector_helpers(LocalId result, const std::string& name, uint64_t count) {
+        if (!vector_helpers_.insert(name).second) {
+            return;
+        }
+        auto storage = local_type(*current_->instance, fn(), result.value);
+        std::string lanes, components;
+        for (uint64_t i = 0; i < count; ++i) {
+            auto index = "[" + std::to_string(i) + "]";
+            lanes += (i ? ", v.f0.e" : "v.f0.e") + index;
+            components += (i ? ", v" : "v") + index;
+        }
+        native_helpers_ += "static " + name + " yugo_pack(" + storage + " v) { return " + name +
+                           "(" + lanes + "); }\nstatic " + storage + " yugo_unpack(" + name +
+                           " v) { return " + storage + "{{{" + components + "}}}; }\n";
+    }
     void lanewise(const mir::Instruction& in) {
         using B = mir::Binary;
         const auto& types = module_.types;
         auto vector = type_of(in.result);
-        auto lanes = types.array(types.record(vector).fields[0].type);
-        auto lane = lanes.element;
-        auto at = [&](size_t i) {
-            return local(in.operands[i]) + (type_of(in.operands[i]) == vector ? ".f0.e[_k]" : "");
+        auto lane = types.array(types.record(vector).fields[0].type).element;
+        auto [name, count] = native(vector);
+        vector_helpers(in.result, name, count);
+
+        // MIR keeps checked integer operations and narrow float rounding scalar.
+        // Use unsigned vectors for wrapping arithmetic, including signed negation.
+        bool unary = in.op == mir::Op::LaneUnary;
+        bool signed_wrap = types.integer(lane) && types.numeric(lane).is_signed &&
+                           (unary ? in.unary == mir::Unary::Negate : in.binary <= B::Multiply);
+        auto carrier = signed_wrap ? unsigned_scalar(lane) + std::to_string(count) : name;
+        auto operand = [&](size_t i) {
+            auto id = in.operands[i];
+            if (type_of(id) != vector) {
+                return carrier + "(" + local(id) + ")";
+            }
+            auto value = "yugo_pack(" + local(id) + ")";
+            return signed_wrap ? "as_type<" + carrier + ">(" + value + ")" : value;
         };
-        auto t = scalar(lane);
         std::string value;
-        if (in.op == mir::Op::LaneUnary) {
-            value = in.unary == mir::Unary::Complement ? "(" + t + ")~" + at(0)
-                    : types.floating(lane) ? "-" + at(0)
-                                           : "(" + t + ")((" + unsigned_scalar(lane) + ")0 - (" +
-                                                 unsigned_scalar(lane) + ")" + at(0) + ")";
+        if (unary) {
+            value = in.unary == mir::Unary::Complement ? "~" + operand(0)
+                    : types.floating(lane)             ? "-" + operand(0)
+                                                       : carrier + "(0) - " + operand(0);
         } else {
             auto op = in.binary;
             const char* symbol = op == B::Add        ? " + "
@@ -1133,17 +1162,12 @@ class Emitter {
                                  : op == B::BitAnd   ? " & "
                                  : op == B::BitOr    ? " | "
                                                      : " ^ ";
-            if (types.floating(lane)) {
-                value = at(0) + symbol + at(1);
-            } else if (op <= B::Multiply) {
-                auto u = unsigned_scalar(lane);
-                value = "(" + t + ")((" + u + ")" + at(0) + symbol + "(" + u + ")" + at(1) + ")";
-            } else {
-                value = "(" + t + ")(" + at(0) + symbol + at(1) + ")";
-            }
+            value = operand(0) + symbol + operand(1);
         }
-        line("for (uint _k = 0; _k < " + std::to_string(lanes.count) + "u; ++_k) { " +
-             local(in.result) + ".f0.e[_k] = " + value + "; }");
+        if (signed_wrap) {
+            value = "as_type<" + name + ">(" + value + ")";
+        }
+        assign(in.result, "yugo_unpack(" + value + ")");
     }
     // Metal miscompiles Clang overflow builtins in divergent code. Compute narrow
     // values in 64 bits; use sign tests and mulhi for 64-bit operands.

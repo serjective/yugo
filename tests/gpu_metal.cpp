@@ -57,6 +57,66 @@ TEST_CASE("Metal forwards read-only layouts from the argument buffer through hel
     CHECK(simulated.result == 67);
 }
 
+TEST_CASE("Metal uses native vectors for nontrapping lane arithmetic", "[gpu][msl][vector]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    auto compilation = gpu_test::compile_source(metal_fixture("varna_vectors.yugo"), options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    const auto& module = compilation->module;
+    auto emitted = msl::emit(module, *compilation->device, compilation->sources);
+    const auto& text = emitted.source;
+    CHECK(text.find("float3 yugo_pack(") != std::string::npos);
+    CHECK(text.find("yugo_unpack(-yugo_pack(") != std::string::npos);
+    CHECK(text.find("as_type<char4>(as_type<uchar4>(") != std::string::npos);
+    CHECK(text.find("ushort2 yugo_pack(") != std::string::npos);
+    CHECK(text.find("for (uint _k") == std::string::npos);
+    auto result = gpu_test::interpret_both(module);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+}
+
+TEST_CASE("Metal keeps checked vector arithmetic and narrow rounding scalar",
+          "[gpu][msl][vector]") {
+    CompileOptions options;
+    options.target.triple = "arm64-macos";
+    options.overflow_checks = true;
+    const auto bitola = R"(import gpu
+import simd
+@kernel
+func bitola(_ t: gpu.ThreadInfo, _ x: simd.Vector<i32, 2>, _ h: simd.Vector<f16, 2>,
+            _ b: simd.Vector<bf16, 2>, _ out: gpu.GridWrite<f32>) {
+    let sum = -x + x * -3
+    let half = h * h
+    let brain = b + b
+    out.write(t.global_index, f32(sum.x) + f32(half.y) + f32(brain.x))
+}
+func main() {}
+)";
+    auto compilation = gpu_test::compile_source(bitola, options);
+    INFO(compilation->diagnostics.render_text(compilation->sources));
+    REQUIRE(compilation->ok());
+    REQUIRE(compilation->device);
+    auto emitted = msl::emit(compilation->module, *compilation->device, compilation->sources);
+    CHECK(emitted.source.find("yugo_pack(") == std::string::npos);
+    CHECK(emitted.source.find("yugo_bfloat(") != std::string::npos);
+    CHECK(std::any_of(emitted.sites.begin(), emitted.sites.end(),
+                      [](const auto& site) { return site.message == "integer overflow"; }));
+
+    options.overflow_checks = false;
+    auto unchecked = gpu_test::compile_source(bitola, options);
+    INFO(unchecked->diagnostics.render_text(unchecked->sources));
+    REQUIRE(unchecked->ok());
+    REQUIRE(unchecked->device);
+    auto fast = msl::emit(unchecked->module, *unchecked->device, unchecked->sources);
+    CHECK(fast.source.find("uint2(0) - as_type<uint2>(") != std::string::npos);
+    CHECK(fast.source.find("half2 yugo_pack(") == std::string::npos);
+    CHECK(fast.source.find("bfloat2 yugo_pack(") == std::string::npos);
+}
+
 TEST_CASE("Metal keeps trap reporting out of nested checked loads", "[gpu][msl][gpu-trap]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -2048,6 +2108,11 @@ func mostar() -> Result<Int, gpu.Error> {
     }
 }
 
+TEST_CASE("Metal vector operators preserve wrapping and addressable lanes",
+          "[gpu][metal][vector]") {
+    REQUIRE_METAL();
+    parity(metal_fixture("varna_vectors.yugo"));
+}
 TEST_CASE("Metal vectors match the simulator in buffers, records and group memory",
           "[gpu][metal][vector]") {
     REQUIRE_METAL();
