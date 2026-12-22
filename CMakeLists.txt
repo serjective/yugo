@@ -84,6 +84,7 @@ add_library(yugo_mir src/mir/types.cpp src/mir/mir.cpp src/mir/borrow.cpp src/mi
     src/mir/traps.cpp)
 target_link_libraries(yugo_mir PUBLIC yugo_support PRIVATE yugo_options Threads::Threads)
 add_library(yugo_device src/device/device.cpp src/device/structure.cpp src/device/host.cpp
+    src/device/offsets.cpp
     src/device/uniformity.cpp src/device/backends.cpp src/device/reflection.cpp src/device/export.cpp
     src/backend/msl/msl.cpp)
 target_link_libraries(yugo_device PUBLIC yugo_mir PRIVATE yugo_options)

@@ -57,6 +57,106 @@ TEST_CASE("Metal forwards read-only layouts from the argument buffer through hel
     CHECK(simulated.result == 67);
 }
 
+TEST_CASE("Metal proves checked scan offsets across short-circuit assertions",
+          "[gpu][msl][gpu-offsets]") {
+    const auto nis = metal_fixture("nis_scan.yugo");
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        options.profile = profile;
+        options.overflow_checks = true;
+        auto compilation = gpu_test::compile_source(nis, options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        REQUIRE(compilation->device);
+        auto emitted = msl::emit(compilation->module, *compilation->device, compilation->sources);
+        const auto& text = emitted.source;
+        auto start = text.find("// Main.nis\n");
+        REQUIRE(start != std::string::npos);
+        auto loop = text.find("while (true)", start);
+        REQUIRE(loop != std::string::npos);
+        auto body = text.substr(loop, text.find("\n}", loop) - loop);
+        CHECK(body.find("mulhi(") == std::string::npos);
+        CHECK(body.find(" ^ ") == std::string::npos);
+        CHECK(body.find(".count)") != body.rfind(".count)"));
+        bool nis_product = false, nis_assertion = false;
+        for (const auto& site : emitted.sites) {
+            nis_product |= site.message == "integer overflow" &&
+                           compilation->sources.text(site.span) == "rows * width";
+            nis_assertion |= site.message == "assertion failed";
+        }
+        CHECK(nis_product);
+        CHECK(nis_assertion);
+        auto result = gpu_test::interpret_both(compilation->module);
+        INFO(result.error);
+        REQUIRE(result.ok());
+        CHECK(result.result == 67);
+    }
+}
+
+TEST_CASE("Metal preserves overflow tests when a scan proof is incomplete",
+          "[gpu][msl][gpu-offsets]") {
+    const auto nis = metal_fixture("nis_scan.yugo");
+    using tile_test::replace_all;
+    auto bursa = [&](const std::string& source, const char* guard) {
+        INFO(source);
+        REQUIRE(source != nis);
+        CompileOptions options;
+        options.target.triple = "arm64-macos";
+        options.overflow_checks = true;
+        auto compilation = gpu_test::compile_source(source, options);
+        INFO(compilation->diagnostics.render_text(compilation->sources));
+        REQUIRE(compilation->ok());
+        REQUIRE(compilation->device);
+        auto emitted = msl::emit(compilation->module, *compilation->device, compilation->sources);
+        auto loop = emitted.source.rfind("while (true)");
+        REQUIRE(loop != std::string::npos);
+        auto body = emitted.source.substr(loop, emitted.source.find("continue;", loop) - loop);
+        CHECK(body.find(guard) != std::string::npos);
+    };
+    bursa(replace_all(nis, "rows * width", "rows &* width"), "mulhi(");
+    bursa(
+        replace_all(nis, "rows * width == src.count", "(width == 67 || rows * width == src.count)"),
+        "mulhi(");
+    bursa(replace_all(nis, "Int(t.group_position.y)", "-Int.max_value"), "mulhi(");
+    bursa(replace_all(nis, "j += 1", "j = -1"), "mulhi(");
+    bursa(replace_all(nis, "j * width + col", "j * rows + col"), "mulhi(");
+    bursa(replace_all(nis, "col < width", "col < rows"), " ^ ");
+    bursa(replace_all(nis, "j += 1", "j += 2"), " ^ ");
+    bursa(replace_all(nis, "j < rows", "j <= rows"), " ^ ");
+    auto izmir = replace_all(nis, "_ width: Int", "_ stride: Int");
+    izmir = replace_all(izmir, "let col =", "var width = stride\n    let col =");
+    bursa(replace_all(izmir, "if wrapping", "width = rows\n    if wrapping"), "mulhi(");
+    bursa(replace_all(izmir, "j += 1", "width = rows\n            j += 1"), "mulhi(");
+    auto kotor = replace_all(nis, "@kernel", "func ruse(_ v: inout Int) { v = -1 }\n@kernel");
+    bursa(replace_all(kotor, "j += 1", "ruse(&j)"), "mulhi(");
+}
+
+TEST_CASE("MIR rejects a scan branching on the index instead of its comparison",
+          "[gpu][mir][gpu-offsets]") {
+    auto nis = gpu_test::compile_source(metal_fixture("nis_scan.yugo"));
+    REQUIRE(nis->ok());
+    auto& module = nis->module;
+    REQUIRE(module.entries.size() == 1);
+    auto& edirne = module.functions[module.entries.front().function.value];
+    for (auto& block : edirne.blocks) {
+        if (block.terminator.kind != mir::TermKind::Branch || block.instructions.empty()) {
+            continue;
+        }
+        const auto& cmp = block.instructions.back();
+        if (cmp.op == mir::Op::Binary && cmp.binary == mir::Binary::Less) {
+            block.terminator.value = cmp.operands[0];
+            Diagnostics diagnostics;
+            CHECK_FALSE(mir::verify(module, diagnostics));
+            REQUIRE_FALSE(diagnostics.all().empty());
+            CHECK(diagnostics.all().front().message.find("branch condition requires Bool") !=
+                  std::string::npos);
+            return;
+        }
+    }
+    FAIL("missing scan header");
+}
+
 TEST_CASE("Metal uses native vectors for nontrapping lane arithmetic", "[gpu][msl][vector]") {
     CompileOptions options;
     options.target.triple = "arm64-macos";
@@ -844,6 +944,21 @@ TEST_CASE("Metal layout helpers preserve dense and indexed results and bounds tr
 TEST_CASE("Metal writes gradients with an unused strided load path", "[gpu][metal][gpu-trap]") {
     REQUIRE_METAL();
     parity(metal_fixture("bitola_gradient.yugo"));
+}
+
+TEST_CASE("Metal checked scans preserve results and genuine failures",
+          "[gpu][metal][gpu-offsets]") {
+    REQUIRE_METAL();
+    using tile_test::replace_all;
+    const auto nis = metal_fixture("nis_scan.yugo");
+    parity(nis);
+    const auto edirne = replace_all(nis, "grid: (4, 4, 1)", "grid: (1, 1, 1)");
+    trap_parity(replace_all(edirne, "3, 4, side", "Int.max_value, 4, side"),
+                "integer overflow (GPU thread (0, 0, 0))");
+    trap_parity(replace_all(edirne, "Int(t.group_position.y)", "-Int.max_value"),
+                "integer overflow (GPU thread (0, 0, 0))");
+    trap_parity(replace_all(edirne, "Int(t.local_index.value)", "-1"),
+                "span index out of bounds (GPU thread (0, 0, 0))");
 }
 
 TEST_CASE("Metal f32 products match the simulator across full and partial panels",

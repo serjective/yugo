@@ -1,4 +1,5 @@
 #include "yugo/msl.h"
+#include "../../device/offsets.h"
 #include "yugo/cfg/device_builtins.h"
 #include "yugo/cfg/gpu_native.h"
 #include "yugo/cfg/raw.h"
@@ -823,6 +824,7 @@ class Emitter {
         FileId file;
         bool jumps = false;
         std::vector<std::optional<uint64_t>> constants;
+        device::ProvenOffsets offsets;
         struct Construct {
             bool loop = false;
             uint32_t id = 0;
@@ -1005,7 +1007,7 @@ class Emitter {
             return "{}";
         }
     }
-    void arithmetic(const mir::Instruction& in) {
+    void arithmetic(const mir::Instruction& in, bool proven) {
         auto operand_type = type_of(in.operands[0]);
         auto a = local(in.operands[0]), b = local(in.operands[1]);
         auto result = in.result;
@@ -1052,7 +1054,7 @@ class Emitter {
         }
         auto t = scalar(operand_type), u = unsigned_scalar(operand_type);
         auto numeric = types.numeric(operand_type);
-        if (in.checked && (op == B::Add || op == B::Subtract || op == B::Multiply)) {
+        if (in.checked && !proven && (op == B::Add || op == B::Subtract || op == B::Multiply)) {
             checked(in.span, op, operand_type, a, b, result);
             return;
         }
@@ -1923,9 +1925,11 @@ class Emitter {
         case mir::Op::Unary:
             unary(in);
             break;
-        case mir::Op::Binary:
-            arithmetic(in);
+        case mir::Op::Binary: {
+            const auto& offsets = current_->offsets;
+            arithmetic(in, !offsets.empty() && !offsets[block].empty() && offsets[block][index]);
             break;
+        }
         case mir::Op::LaneUnary:
         case mir::Op::LaneBinary:
             lanewise(in);
@@ -2196,6 +2200,7 @@ class Emitter {
         f.mir = &function;
         f.index = index;
         f.constants = device::constant_locals(function);
+        f.offsets = device::prove_offsets(function);
         current_ = &f;
         LocalId returned;
         for (const auto& block : function.blocks) {
