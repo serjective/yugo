@@ -577,6 +577,58 @@ func plan(_ b: inout build.Builder) {
     REQUIRE(built.ok());
     CHECK(built.out.find("native_abi: passed") != std::string::npos);
 }
+#if defined(__APPLE__) && defined(__aarch64__)
+TEST_CASE("Darwin shared libraries and clients stay separate across targets",
+          "[build-cli][macos]") {
+    if (!native_builds) {
+        SKIP("native host compiler required");
+    }
+    TempDirectory edirne;
+    auto root = edirne.path();
+    write(root / "yugo.toml", manifest("varna", "[build]\nscript = \"build.yugo\"\n"));
+    write(root / "varna.yugo", "@export(\"C\") func varna_value() -> i32 {return 60}\n");
+    write(root / "bursa.mm", R"(extern "C" int varna_value();
+extern "C" int bursa_value() { return varna_value() + 7; }
+)");
+    write(root / "skopje.c", "int bursa_value(void);\nint main(void) {return bursa_value();}\n");
+    write(root / "build.yugo", R"(import build
+func plan(_ b: inout build.Builder) {
+    let varna = b.add(build.yugo_object("varna", "varna.yugo").output("varna.o"))
+    let bursa = b.add(build.shared_library("bursa").source("bursa.mm").link_file(varna)
+        .link_file("{runtime}").install_name("@rpath/libbursa.dylib")
+        .output("libbursa.dylib").publish_as("libbursa.dylib"))
+    let skopje = b.add(build.native_program("skopje").source("skopje.c")
+        .link_file(bursa).rpaths([bursa.directory()]).publish())
+    b.add_test(build.test("ohrid", skopje).expect_exit(67))
+})");
+    auto build = [&](bool intel, bool warm) {
+        auto target = intel ? "--target=x86_64-macos" : "--target=arm64-macos";
+        auto result = yugoc(root, {"build", target, "--explain"});
+        INFO(result.error << result.err);
+        REQUIRE(result.ok());
+        if (warm) {
+            CHECK(result.err.find("skopje: inputs and outputs match") != std::string::npos);
+        }
+        auto dir = root / "build" / (intel ? "x86_64-apple-macosx/debug" : "debug");
+        for (auto name : {"libbursa.dylib", "skopje"}) {
+            auto arch = run_process({"/usr/bin/lipo", "-archs", (dir / name).string()}, 30);
+            INFO(arch.err);
+            REQUIRE(arch.ok());
+            CHECK(arch.out == (intel ? "x86_64\n" : "arm64\n"));
+        }
+    };
+    build(true, false);
+    build(false, false);
+    build(true, true);
+    if (run_process({"/usr/bin/arch", "-x86_64", "/usr/bin/true"}, 10).ok()) {
+        auto result = yugoc(root, {"test", "--target=x86_64-macos", "ohrid"});
+        INFO(result.error << result.err);
+        REQUIRE(result.ok());
+        CHECK(result.out.find("ohrid: passed") != std::string::npos);
+    }
+}
+#endif
+
 TEST_CASE("binding graph artifacts supply private generated modules and native helpers",
           "[build-cli]") {
     if (!native_builds) {

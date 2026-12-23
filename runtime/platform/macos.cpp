@@ -1,6 +1,9 @@
 #include "../crash.h"
 #include "../platform.h"
 #include "../trace.h"
+#if defined(__x86_64__)
+#include "x86_detect.h"
+#endif
 #include "yugo/detail/host_files.h"
 #include "yugo/system.h"
 #include "yugo/system_options.h"
@@ -81,11 +84,17 @@ const char* signal_name(int signal) {
 }
 void fatal(int signal, siginfo_t* info, void* context) {
     auto& state = static_cast<ucontext_t*>(context)->uc_mcontext->__ss;
+#if defined(__x86_64__)
+    auto pc = state.__rip;
+    auto fp = state.__rbp;
+    auto sp = state.__rsp;
+#else
+    auto pc = __darwin_arm_thread_state64_get_pc(state);
+    auto fp = __darwin_arm_thread_state64_get_fp(state);
+    auto sp = __darwin_arm_thread_state64_get_sp(state);
+#endif
     crash_fatal(signal_name(signal), signal, signal == SIGSEGV || signal == SIGBUS,
-                reinterpret_cast<uint64_t>(info->si_addr),
-                static_cast<uint64_t>(__darwin_arm_thread_state64_get_pc(state)),
-                static_cast<uint64_t>(__darwin_arm_thread_state64_get_fp(state)),
-                static_cast<uint64_t>(__darwin_arm_thread_state64_get_sp(state)));
+                reinterpret_cast<uint64_t>(info->si_addr), pc, fp, sp);
     // Returning re-executes the fault under the reset default disposition.
 }
 }
@@ -638,6 +647,12 @@ int64_t _yugo_rt_available_parallelism() {
     auto count = sysconf(_SC_NPROCESSORS_ONLN);
     return count > 0 ? count : 1;
 }
+#if defined(__x86_64__)
+uint64_t _yugo_rt_cpu_features() {
+    return yugo::rt::detect_x86_features();
+}
+void _yugo_rt_abi_6_macos_x86_64_hosted() {}
+#else
 static bool cpu_reports(const char* key) {
     int value = 0;
     size_t size = sizeof(value);
@@ -663,4 +678,5 @@ uint64_t _yugo_rt_cpu_features() {
     return features;
 }
 void _yugo_rt_abi_6_macos_arm64_hosted() {}
+#endif
 }

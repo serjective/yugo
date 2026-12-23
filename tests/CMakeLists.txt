@@ -281,6 +281,7 @@ add_executable(yugo_platform_tests platform.cpp conditional_declarations.cpp)
 target_link_libraries(yugo_platform_tests PRIVATE yugo_driver yugo_lsp Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_platform_tests PRIVATE CATCH_CONFIG_NO_COUNTER
     YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"
+    YUGO_TEST_RUNTIME="$<TARGET_FILE:yugo_runtime>"
     YUGO_TEST_PLATFORM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/platform")
 add_dependencies(yugo_platform_tests yugoc)
 add_test(NAME yugo_platform_tests COMMAND yugo_platform_tests)

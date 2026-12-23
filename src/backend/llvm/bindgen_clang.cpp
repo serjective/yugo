@@ -1,5 +1,6 @@
 #include "yugo/c_bindings.h"
 #include "yugo/sha256.h"
+#include "yugo/target.h"
 #include <algorithm>
 #include <charconv>
 #include <clang/AST/ASTContext.h>
@@ -799,7 +800,13 @@ Module import_clang(const Request& request) {
             arguments.push_back("--target=x86_64-pc-windows-msvc");
             arguments.push_back("-ffreestanding");
         } else {
-            arguments.push_back("--target=" + request.target);
+            // Clang reads the short macOS spelling as an unknown vendor and
+            // defaults to the SDK version. Keep explicit versioned triples intact.
+            TargetInfo target;
+            target.triple = request.target;
+            bool darwin = resolve_target(target).empty() && target.os == OperatingSystem::MacOS;
+            arguments.push_back("--target=" +
+                                (darwin ? target_llvm_triple(target) : request.target));
         }
     }
     arguments.insert(arguments.end(), request.arguments.begin(), request.arguments.end());

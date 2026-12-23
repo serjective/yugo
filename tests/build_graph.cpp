@@ -570,7 +570,8 @@ TEST_CASE("Yugo consumers receive only the link interface of native libraries", 
       {"name":"bundle","kind":"archive","sources":["{artifact:native}"],"outputs":["libbundle.a"],"uses":["system","archive"]},
       {"name":"tool","kind":"native-executable","sources":["tool.c"],"outputs":["tool"],"uses":["bundle"]},
       {"name":"bindings_default","kind":"bindgen","target":"arm64-apple-macosx","sources":["mostar.h"],"outputs":["a.yugo","a.c","a.json"]},
-      {"name":"bindings_15","kind":"bindgen","target":"arm64-apple-macosx","deployment-target":"15.0","sources":["mostar.h"],"outputs":["a.yugo","a.c","a.json"]}
+      {"name":"bindings_15","kind":"bindgen","target":"arm64-apple-macosx","deployment-target":"15.0","sources":["mostar.h"],"outputs":["a.yugo","a.c","a.json"]},
+      {"name":"bindings_intel","kind":"bindgen","target":"x86_64-macos","deployment-target":"15.2","sources":["mostar.h"],"outputs":["a.yugo","a.c","a.json"]}
     ]})",
                       context);
     auto arguments = [&](std::string_view name) {
@@ -619,6 +620,7 @@ TEST_CASE("Yugo consumers receive only the link interface of native libraries", 
     CHECK(has(arguments("bindings_default"),
               {"--target", "arm64-apple-macosx" + std::string(default_macos_deployment_target())}));
     CHECK(has(arguments("bindings_15"), {"--target", "arm64-apple-macosx15.0"}));
+    CHECK(has(arguments("bindings_intel"), {"--target", "x86_64-apple-macosx15.2"}));
     for (const auto& action : plan.actions) {
         if (action.name == "bindings") {
             CHECK(std::find(action.inputs.begin(), action.inputs.end(),

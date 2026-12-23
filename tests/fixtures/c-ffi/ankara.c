@@ -26,6 +26,14 @@ struct SkopjeFloats skopje_spill(double a, double b, double c, double d, double 
     value.a += a + b + c + d + e + f + g + h;
     return value;
 }
+// SysV must spill both halves of the record once the integer registers are full.
+// The trailing double still has its own SSE register.
+struct SkopjeMixed skopje_mixed(long a, long b, long c, long d, long e, long f,
+                                struct SkopjeMixed value, double extra) {
+    value.count += a + b + c + d + e + f;
+    value.scale += extra;
+    return value;
+}
 int ankara_variadic(int count, ...) {
     __builtin_va_list args;
     __builtin_va_start(args, count);

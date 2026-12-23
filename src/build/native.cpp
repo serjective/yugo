@@ -502,15 +502,24 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                                  windows && !context.clang.empty() ? context.clang
                                  : cpp                             ? context.cxx
                                                                    : context.cc)};
+            auto deployment = field(p, "deployment-target");
             if (!target.empty()) {
                 TargetInfo t;
                 t.triple = target;
                 if (auto problem = resolve_target(t); !problem.empty()) {
                     diagnostics.error("E0561", a.span, problem);
-                } else if (!target_is_host(t)) {
+                    continue;
+                }
+                if (!target_is_host(t)) {
                     // The native host driver may be GCC, whose driver has no
                     // --target flag. Cross actions select a Clang-compatible tool.
                     a.arguments.push_back("--target=" + t.triple);
+                }
+                // Keep Intel C and Objective-C++ helpers on the same minimum
+                // as Yugo objects, even when the host SDK defaults to a newer OS.
+                if (t.os == OperatingSystem::MacOS && t.architecture == Architecture::X86_64 &&
+                    deployment.empty() && context.macos_deployment_target.empty()) {
+                    deployment = default_macos_deployment_target();
                 }
             }
             // The macOS SDK found for the invocation is only a default for macOS actions; a
@@ -520,8 +529,7 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                 a.arguments.insert(a.arguments.end(), {"-isysroot", sysroot});
                 a.inputs.push_back(sysroot_identity(sysroot));
             }
-            if (auto deployment = field(p, "deployment-target");
-                !deployment.empty() && macos_target(target)) {
+            if (!deployment.empty() && macos_target(target)) {
                 a.arguments.push_back("-mmacosx-version-min=" + deployment);
             }
             a.arguments.push_back("-O" + optimization);
@@ -751,10 +759,15 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
             if (!target.empty()) {
                 // Bindings see the API availability of the code that calls them: a macOS
                 // triple without a version gets the deployment target Yugo code builds for.
+                TargetInfo info;
+                info.triple = target;
                 auto triple = target;
-                if (triple.ends_with("-apple-macosx") || triple.ends_with("-apple-macos")) {
-                    triple += field(p, "deployment-target",
-                                    std::string(default_macos_deployment_target()));
+                auto deployment = field(p, "deployment-target", context.macos_deployment_target);
+                if (resolve_target(info).empty() && info.os == OperatingSystem::MacOS) {
+                    info.macos_deployment_target = deployment;
+                    triple = target_llvm_triple(info);
+                } else if (triple.ends_with("-apple-macos")) {
+                    triple += deployment.empty() ? default_macos_deployment_target() : deployment;
                 }
                 a.arguments.insert(a.arguments.end(), {"--target", triple});
             }

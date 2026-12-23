@@ -89,6 +89,7 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
 void render(const Diagnostics& diagnostics, const Sources& sources, bool json, std::ostream& err);
 bool apply_deployment_target(TargetInfo& target, const EnvironmentLookup& lookup,
                              Diagnostics& diagnostics);
+bool check_native_execution(const TargetInfo& target, Diagnostics& diagnostics, bool tests);
 struct Prelude {
     const Diagnostics& diagnostics;
     const Sources& sources;

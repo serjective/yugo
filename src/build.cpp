@@ -447,7 +447,10 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         return result;
     }
     const auto& target = c.module.target;
-    if (target.uses_libc() && target.os != OperatingSystem::Windows && !target_is_host(target)) {
+    const bool darwin_link =
+        target.os == OperatingSystem::MacOS && host_operating_system() == OperatingSystem::MacOS;
+    if (target.uses_libc() && target.os != OperatingSystem::Windows && !target_is_host(target) &&
+        !darwin_link) {
         c.diagnostics.error("E0301", {},
                             "hosted executables must be linked on their target OS; emit an "
                             "object with -c or use Linux --link-libc=off");
@@ -520,6 +523,8 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             command.push_back("-pthread");
         }
         if (target.os == OperatingSystem::MacOS) {
+            command.insert(command.end(),
+                           {"-arch", std::string(architecture_info(target.architecture).name)});
             // The executable's minimum macOS is its objects': without this the driver
             // takes MACOSX_DEPLOYMENT_TARGET or, unset, the SDK's own version.
             command.push_back("-mmacosx-version-min=" +
@@ -566,6 +571,14 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         std::vector<std::string> notes;
         if (!linked.error.empty()) {
             notes.push_back(linked.error);
+        }
+        if (target.os == OperatingSystem::MacOS &&
+            (linked.err.find("_yugo_rt_abi_") != std::string::npos ||
+             linked.err.find("incompatible architecture") != std::string::npos ||
+             linked.err.find("ignoring file") != std::string::npos)) {
+            notes.emplace_back("Use a matching Yugo runtime and native libraries with a macOS " +
+                               std::string(architecture_info(target.architecture).name) +
+                               " slice. Check each archive with lipo -archs.");
         }
         if (target.os == OperatingSystem::Windows) {
             if (linked.err.find("undefined symbol: _yugo_sys_") != std::string::npos) {

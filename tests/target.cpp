@@ -53,18 +53,21 @@ TEST_CASE("macOS objects declare their platform and deployment target", "[target
     CHECK(target_llvm_triple(linux_target) == "aarch64-unknown-linux-gnu");
 #ifdef YUGO_HAS_LLVM
     auto expected_default = "1:" + std::string(default_macos_deployment_target());
-    for (auto [deployment, expected] :
-         {std::pair<std::string, std::string>{"", expected_default}, {"15.2", "1:15.2"}}) {
-        CompileOptions ohrid_options;
-        ohrid_options.target.triple = "arm64-macos";
-        ohrid_options.target.macos_deployment_target = deployment;
-        auto ohrid = compile({{"ohrid.yugo", "func main() -> Int { return 67 }\n"}}, ohrid_options);
-        INFO(ohrid->diagnostics.render_text(ohrid->sources));
-        REQUIRE(ohrid->ok());
-        auto object = emit_llvm(ohrid->module, ohrid->sources, ohrid->diagnostics,
-                                {OutputKind::Object, 0, true});
-        REQUIRE(object.success);
-        CHECK(build_version(object.bytes) == expected);
+    for (auto triple : {"arm64-macos", "x86_64-macos"}) {
+        for (auto [deployment, expected] :
+             {std::pair<std::string, std::string>{"", expected_default}, {"15.2", "1:15.2"}}) {
+            CompileOptions ohrid_options;
+            ohrid_options.target.triple = triple;
+            ohrid_options.target.macos_deployment_target = deployment;
+            auto ohrid =
+                compile({{"ohrid.yugo", "func main() -> Int { return 67 }\n"}}, ohrid_options);
+            INFO(ohrid->diagnostics.render_text(ohrid->sources));
+            REQUIRE(ohrid->ok());
+            auto object = emit_llvm(ohrid->module, ohrid->sources, ohrid->diagnostics,
+                                    {OutputKind::Object, 0, true});
+            REQUIRE(object.success);
+            CHECK(build_version(object.bytes) == expected);
+        }
     }
     TempDirectory struga;
     auto source = struga.path() / "struga.yugo";
@@ -184,11 +187,16 @@ TEST_CASE("unsupported targets empty selections and reserved target modules diag
 }
 
 TEST_CASE("MIR rejects inconsistent target identities", "[target][mir][hardening]") {
-    auto belgrade = compile({{"ankara.yugo", "func main() -> Int { return 67 }"}});
+    CompileOptions ankara;
+    ankara.target.triple = "x86_64-macos";
+    auto belgrade = compile({{"ankara.yugo", "func main() -> Int { return 67 }"}}, ankara);
     REQUIRE(belgrade->ok());
-    belgrade->module.target.os = belgrade->module.target.os == OperatingSystem::Linux
-                                     ? OperatingSystem::MacOS
-                                     : OperatingSystem::Linux;
+    SECTION("wrong OS") {
+        belgrade->module.target.os = OperatingSystem::Linux;
+    }
+    SECTION("wrong architecture") {
+        belgrade->module.target.architecture = Architecture::Arm64;
+    }
     Diagnostics izmir;
     CHECK_FALSE(mir::verify(belgrade->module, izmir));
     REQUIRE(!izmir.all().empty());
@@ -442,11 +450,12 @@ TEST_CASE("the driver checks recognized architectures and refuses their native c
     TempDirectory sarajevo;
     auto source = sarajevo.path() / "kotor.yugo";
     std::string error;
-    REQUIRE(write_file(source,
-                       "import core\nfunc main() -> Int { let tirana: Int? = .some(67); "
-                       "return tirana ?? 0 }",
-                       error));
-    for (auto triple : {"x86_64-macos", "riscv64-linux"}) {
+    REQUIRE(write_file(
+        source,
+        "import core\n@export(\"C\") func kotor() -> Int { let tirana: Int? = .some(67); "
+        "return tirana ?? 0 }",
+        error));
+    for (auto triple : {"x86_64-none", "riscv64-linux"}) {
         INFO(triple);
         std::ostringstream out, err;
         CHECK(run_driver({std::vector<std::string>{std::string("--target=") + triple, "--check",

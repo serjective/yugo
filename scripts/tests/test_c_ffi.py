@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--compiler', type=Path, default=ROOT / 'build/release/yugoc')
-parser.add_argument('--target', choices=('arm64-macos', 'arm64-linux'), required=True)
+parser.add_argument('--target', choices=('arm64-macos', 'x86_64-macos', 'arm64-linux'), required=True)
 parser.add_argument('--linker', default='ld.lld')
 parser.add_argument('--runner-json', default='[]')
 parser.add_argument('--build-only', action='store_true')
@@ -42,10 +42,10 @@ allow = ["ANKARA_VALUE", "Belgrade*", "Sarajevo*", "Izmir*", "Ankara*", "Skopje*
          "Ohrid*", "Nis*", "Edirne*", "ankara_*", "belgrade_*", "sarajevo_*", "izmir_*", "skopje_*", "ohrid_*"]
 sources = ["ankara.c"]
 ''')
-    for optimization in ('-O0', '-O2'):
+    for profile, optimization in (('debug', '-O0'), ('release', '-O2')):
         command = [args.compiler.resolve(), 'build', '--manifest-path', root / 'yugo.toml',
-                   '--target=' + args.target, optimization, '--linker', args.linker]
+                   '--target=' + args.target, '--profile=' + profile, optimization, '--linker', args.linker]
         run(command)
         if not args.build_only:
-            run(runner + [str(root / 'build/debug/ankara')])
+            run(runner + [str(root / 'build' / profile / 'ankara')])
     print(f'C FFI {args.target}: O0/O2 ' + ('cross-builds passed' if args.build_only else 'execution passed'))

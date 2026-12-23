@@ -93,6 +93,7 @@ struct Context {
     // that write dependency records (`--dependency-record`); others write Make rules.
     std::set<std::string> recording_compilers;
     std::string target, profile = "debug", runtime, sysroot, optimization;
+    std::string macos_deployment_target;
     std::vector<std::string> compiler_flags;
     std::map<std::string, std::string> paths;
     // A graph can contain Windows products even on a host-target invocation.

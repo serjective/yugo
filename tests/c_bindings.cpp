@@ -34,8 +34,8 @@ extern const unsigned long edirne_limit;
 enum BalkanNumber { BALKAN_VALUE = 67 };
 )",
                        error));
-    for (auto target :
-         {"aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"}) {
+    for (auto target : {"aarch64-apple-darwin", "aarch64-unknown-linux-gnu",
+                        "x86_64-unknown-linux-gnu", "x86_64-apple-macosx14.0"}) {
         Request request;
         request.headers = {header.string()};
         request.allow = {"*"};
@@ -147,8 +147,8 @@ typedef long i32;
                      "BelgradePacket", "BelgradeNode",   "Sarajevo",
                      "SARAJEVO_VALUE", "AnkaraKeywords", "i32"};
     request.arguments = {"-nostdinc"};
-    for (const auto& target :
-         {"aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"}) {
+    for (const auto& target : {"aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
+                               "x86_64-unknown-linux-gnu", "x86_64-macos", "amd64-apple-darwin"}) {
         request.target = target;
         auto module = import_clang(request);
         auto generated = generate(module, request);
@@ -172,6 +172,16 @@ typedef long i32;
         auto compilation = compile({{"bindings.yugo", generated.source}}, options);
         INFO(compilation->diagnostics.render_text(compilation->sources));
         REQUIRE(compilation->ok());
+        if (compilation->module.target.triple == "x86_64-apple-macosx") {
+            CHECK(module.target.starts_with("x86_64-apple-macosx"));
+            CHECK(generated.source.find("@c_target(\"x86_64-macos\")") != std::string::npos);
+            for (auto wrong : {"x86_64-linux", "arm64-macos", "x86_64-windows"}) {
+                options.target.triple = wrong;
+                auto rejected = compile({{"bindings.yugo", generated.source}}, options);
+                REQUIRE_FALSE(rejected->ok());
+                CHECK(rejected->diagnostics.all().front().code == "E0803");
+            }
+        }
     }
 }
 

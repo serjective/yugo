@@ -134,8 +134,8 @@ Options:
   --steps N               With --interpret: the step budget (default: 1000000)
   --leaks=warn|fail       With --test --interpret: unreleased owners warn or fail
   --profile=debug|release  Defaults: O0/checked or O2/wrapping arithmetic
-  --target TARGET         arm64-macos, arm64-linux, x86_64-linux or x86_64-windows (default: host);
-                          x86_64-macos and riscv64-linux are checking-only
+  --target TARGET         arm64-macos, x86_64-macos, arm64-linux, x86_64-linux or x86_64-windows
+                          (default: host). riscv64-linux is checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86-64
   --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
@@ -310,6 +310,29 @@ bool apply_deployment_target(TargetInfo& target, const EnvironmentLookup& lookup
     }
     target.macos_deployment_target = *value;
     return true;
+}
+bool check_native_execution(const TargetInfo& target, Diagnostics& diagnostics, bool tests) {
+    if (target_is_host(target)) {
+        return true;
+    }
+    // Translation is an execution capability only. The planner, publish directory
+    // and native compiler flags still need to distinguish the two architectures.
+    if (host_operating_system() == OperatingSystem::MacOS &&
+        host_architecture() == Architecture::Arm64 && target.os == OperatingSystem::MacOS &&
+        target.architecture == Architecture::X86_64 && target.has_runtime()) {
+        if (run_process({"/usr/bin/arch", "-x86_64", "/usr/bin/true"}, 5, 4096).ok()) {
+            return true;
+        }
+        diagnostics.error("E0302", {},
+                          "cannot run x86_64-macos programs on this Mac. Check Rosetta "
+                          "availability or build without running");
+        return false;
+    }
+    diagnostics.error("E0302", {},
+                      tests ? "cannot run foreign-target tests; use --interpret or a suite runner"
+                            : "cannot run a foreign-target executable; build it and run it on "
+                              "the target OS");
+    return false;
 }
 bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& options,
                 Diagnostics& diagnostics) {
@@ -1807,9 +1830,8 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         if (native && (options.tests.steps != 50'000'000 || options.leaks)) {
             diagnostics.error("E0001", {}, "--test-steps and --leaks apply to --test --interpret");
         }
-        if (native && !options.test_list && !target_is_host(options.compile.target)) {
-            diagnostics.error("E0302", {},
-                              "cannot run a foreign-target test binary; use --test --interpret");
+        if (native && !options.test_list) {
+            check_native_execution(options.compile.target, diagnostics, true);
         }
         options.compile.test = true;
         options.tests.fail_on_leaks = options.leaks == "fail";
@@ -1832,10 +1854,8 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         render(diagnostics, sources, options.json, err);
         return 1;
     }
-    if (options.action == Action::Run && !target_is_host(options.compile.target)) {
-        diagnostics.error(
-            "E0302", {},
-            "cannot run a foreign-target executable; build with -o and run it on the target OS");
+    if (options.action == Action::Run &&
+        !check_native_execution(options.compile.target, diagnostics, false)) {
         render(diagnostics, sources, options.json, err);
         return 1;
     }

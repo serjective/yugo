@@ -1193,10 +1193,7 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
                                    out, err, executable, prelude);
         }
         if (command.name == "run" && options.runner.empty() &&
-            !target_is_host(options.compile.target)) {
-            diagnostics.error("E0302", {},
-                              "cannot run a foreign-target executable; use yugoc build and run it "
-                              "on the target OS");
+            !check_native_execution(options.compile.target, diagnostics, false)) {
             return fail(diagnostics, sources, json, err);
         }
         std::filesystem::create_directories(output.parent_path(), ec);
@@ -1214,14 +1211,13 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
                                err, executable, prelude);
     }
     bool native = options.action != Action::Interpret;
-    if (native && !target_is_host(options.compile.target)) {
-        diagnostics.error("E0302", {},
-                          "cannot run foreign-target tests; use yugoc test --interpret");
-        return fail(diagnostics, sources, json, err);
-    }
     if (project.manifest.test.mode == std::optional<std::string>("interpret") &&
         command.options.action != Action::Interpret) {
         native = false;
+    }
+    if (native && !options.test_list &&
+        !check_native_execution(options.compile.target, diagnostics, true)) {
+        return fail(diagnostics, sources, json, err);
     }
     options.action = native ? Action::Executable : Action::Interpret;
     options.test = true;
@@ -1521,10 +1517,8 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
             diagnostics.error("E0561", {},
                               "@test sources belong in a test suite, not an executable target");
         }
-        if (options.tests.mode == TestMode::Native && !target_is_host(options.compile.target)) {
-            diagnostics.error("E0302", {},
-                              "native @test suites need a host compiler; run a cross-built "
-                              "executable with a suite runner instead");
+        if (options.tests.mode == TestMode::Native && !options.test_list) {
+            check_native_execution(options.compile.target, diagnostics, true);
         }
         if (diagnostics.has_errors()) {
             return fail(diagnostics, sources, options.json, err);

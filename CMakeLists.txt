@@ -188,6 +188,12 @@ if(APPLE)
     # Preserve the runtime availability checks for newer Metal language versions.
     target_compile_options(yugo_gpu_metal PRIVATE -fobjc-arc -Wall -Wextra -g
         -mmacosx-version-min=${YUGO_MACOS_DEPLOYMENT_TARGET})
+    if(YUGO_ENABLE_LLVM)
+        # The same archives ship in toolchain snapshots and link into either Darwin
+        # target. Keep the compiler, its LLVM dependencies and build tools host-native.
+        set_target_properties(yugo_runtime yugo_runtime_instrumented yugo_gpu_metal
+            PROPERTIES OSX_ARCHITECTURES "arm64;x86_64")
+    endif()
 endif()
 target_compile_definitions(yugo_runtime_instrumented PRIVATE YUGO_INSTRUMENTED=1)
 

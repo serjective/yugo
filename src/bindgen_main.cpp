@@ -2,6 +2,7 @@
 #include "yugo/executable.h"
 #include "yugo/json.h"
 #include "yugo/sha256.h"
+#include "yugo/target.h"
 #include <iostream>
 #include <sstream>
 
@@ -115,6 +116,18 @@ int run(int argc, char** argv) {
     }
     if (output.empty() && !dump_model) {
         throw std::runtime_error("--out-dir is required");
+    }
+    if (auto version = process_environment("MACOSX_DEPLOYMENT_TARGET");
+        version && !version->empty() && !request.target.empty()) {
+        TargetInfo target;
+        target.triple = request.target;
+        if (resolve_target(target).empty() && target.os == OperatingSystem::MacOS) {
+            if (!valid_macos_version(*version)) {
+                throw std::runtime_error("invalid MACOSX_DEPLOYMENT_TARGET: " + *version);
+            }
+            target.macos_deployment_target = *version;
+            request.target = target_llvm_triple(target);
+        }
     }
     request.directory = std::filesystem::absolute(request.directory).lexically_normal();
     for (const auto& file : allow_files) {

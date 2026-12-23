@@ -65,7 +65,7 @@ TEST_CASE("Platform bindings follow the compiler target and require unsafe calls
                                  8);
             }
         }
-        if (!native_builds || std::string_view(triple) == "x86_64-macos") {
+        if (!native_builds) {
             continue;
         }
         TargetInfo info;
@@ -150,4 +150,99 @@ TEST_CASE("Editor import completions follow the project target", "[platform][lsp
             CHECK(names.contains(name) == (name == platform.module));
         }
     }
+}
+
+TEST_CASE("Intel Darwin emits Mach-O using the macOS runtime and SysV ABI", "[platform][macos]") {
+    if (!native_builds) {
+        SKIP("native backend required");
+    }
+    TempDirectory edirne;
+    auto root = edirne.path();
+    write(root / "edirne.yugo", R"(import target
+import x86_64
+import system
+@export("C") func varna(_ nis: Int) -> Int { return nis + 7 }
+func main() -> Int {
+    assert(target.is_macos && target.is_x86_64 && target.link_libc)
+    assert(target.cpu_has_sse2 && !target.cpu_has_avx && !target.has_gpu)
+    assert(x86_64.is_supported(.sse2) && !x86_64.is_supported(.dotprod))
+    assert(system.page_size() == 4096)
+    guard case .ok(let belgrade) = system.map_anonymous(size: 67, protection: .read_write)
+        else { return 1 }
+    assert(belgrade.count() == 4096)
+    unsafe {
+        let skopje = asm("call {function}", function: sym varna, value: in("rdi") 60,
+                         result: lateout("rax") Int, clobber_abi: .c)
+        return skopje
+    }
+}
+)");
+    const std::string target = "--target=x86_64-macos";
+    auto compile_edirne = [&](std::vector<std::string> args) {
+        args.insert(args.end(), {target, "edirne.yugo"});
+        auto result = yugoc(root, args, 90, {{"MACOSX_DEPLOYMENT_TARGET", "15.0"}});
+        INFO(result.error << result.err);
+        REQUIRE(result.ok());
+    };
+    compile_edirne({"--emit-llvm", "-o", "edirne.ll"});
+    auto ir = read(root / "edirne.ll");
+    CHECK(ir.find("x86_64-apple-macosx15.0") != std::string::npos);
+    CHECK(ir.find("_yugo_rt_abi_6_macos_x86_64_hosted") != std::string::npos);
+    compile_edirne({"-S", "-o", "edirne.s"});
+    CHECK(read(root / "edirne.s").find("_varna") != std::string::npos);
+    auto check_macho = [&](std::string_view name) {
+        auto bytes = read(root / name);
+        // MH_MAGIC_64, CPU_TYPE_X86_64. An arm64 or ELF object cannot pass.
+        CHECK(bytes.starts_with(std::string_view("\xcf\xfa\xed\xfe\x07\0\0\x01", 8)));
+    };
+    compile_edirne({"-c", "-o", "edirne.o"});
+    check_macho("edirne.o");
+#ifdef __APPLE__
+    bool runnable = run_process({"/usr/bin/arch", "-x86_64", "/usr/bin/true"}, 10).ok();
+    auto thin = run_process({"/usr/bin/lipo", YUGO_TEST_RUNTIME, "-thin", "arm64", "-output",
+                             (root / "libankara.a").string()},
+                            30);
+    INFO(thin.err);
+    REQUIRE(thin.ok());
+    auto wrong = yugoc(root, {target, "--runtime", "libankara.a", "--diagnostics=json",
+                              "edirne.yugo", "-o", "ohrid"});
+    INFO(wrong.err);
+    REQUIRE_FALSE(wrong.ok());
+    CHECK(json::parse(wrong.err).value.has_value());
+    CHECK(wrong.err.find("E0301") != std::string::npos);
+    CHECK(wrong.err.find("macOS x86_64 slice") != std::string::npos);
+    for (bool release : {false, true}) {
+        CAPTURE(release);
+        compile_edirne({release ? "--profile=release" : "--profile=debug", release ? "-O2" : "-O0",
+                        release ? "--instrument=runtime" : "--instrument=functions", "-g", "-o",
+                        "edirne"});
+        check_macho("edirne");
+        auto version = run_process({"/usr/bin/otool", "-l", (root / "edirne").string()}, 30);
+        REQUIRE(version.ok());
+        CHECK(version.out.find("minos 15.0") != std::string::npos);
+        CHECK(std::filesystem::exists(root / "edirne.dSYM/Contents/Resources/DWARF/edirne"));
+        if (runnable) {
+            auto result = run_process({(root / "edirne").string()}, 30);
+            INFO(result.error << result.err);
+            REQUIRE(result.exit_code == 67);
+        }
+    }
+    auto direct = yugoc(root, {target, "--run", "edirne.yugo"});
+    INFO(direct.error << direct.err);
+    if (!runnable) {
+        CHECK(direct.err.find("E0302") != std::string::npos);
+        CHECK(direct.err.find("Rosetta") != std::string::npos);
+        return;
+    }
+    REQUIRE(direct.exit_code == 67);
+    write(root / "ankara.test.yugo",
+          "import target\n@test func ankara() { assert(target.is_macos && target.is_x86_64) }\n");
+    auto tests = yugoc(root, {target, "--test", "ankara.test.yugo"});
+    INFO(tests.out << tests.err);
+    REQUIRE(tests.ok());
+#else
+    auto refused = yugoc(root, {target, "edirne.yugo", "-o", "edirne"});
+    CHECK_FALSE(refused.ok());
+    CHECK(refused.err.find("E0301") != std::string::npos);
+#endif
 }

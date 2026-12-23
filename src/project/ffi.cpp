@@ -112,6 +112,9 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                                         Sources& sources, Diagnostics& diagnostics) {
     FfiArtifacts result;
     const bool windows = options.target.os == OperatingSystem::Windows;
+    const auto triple = options.target.os == OperatingSystem::MacOS
+                            ? target_llvm_triple(options.target)
+                            : options.target.triple;
     const auto platform_flag = windows ? "-ffreestanding" : "-fPIC";
     if (graph.packages.empty()) {
         return result;
@@ -129,8 +132,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
     }
     auto clang = options.clang.empty() ? default_clang() : options.clang;
     std::vector<std::pair<size_t, ModuleFiles>> modules;
-    auto cache =
-        graph.packages[0].root / "build" / "ffi" / sha256_hex(options.target.triple).substr(0, 16);
+    auto cache = graph.packages[0].root / "build" / "ffi" / sha256_hex(triple).substr(0, 16);
     auto error = [&](SourceSpan span, std::string message) {
         diagnostics.error("E0807", span, std::move(message));
     };
@@ -161,7 +163,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                              unit.name;
             std::vector<std::string> command{
                 generator,   "--json",           "--directory", package.root.string(),
-                "--out-dir", directory.string(), "--target",    options.target.triple,
+                "--out-dir", directory.string(), "--target",    triple,
                 "--std",     unit.standard,      "--clang",     clang};
             command.insert(command.end(), {"--c-arg", platform_flag, "--c-arg",
                                            "-O" + std::to_string(options.optimization), "--c-arg",
@@ -234,7 +236,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     generator,       "--json",
                     "--directory",   package.root.string(),
                     "--out-dir",     scan_directory.string(),
-                    "--target",      options.target.triple,
+                    "--target",      triple,
                     "--std",         unit.standard,
                     "--clang",       clang,
                     "--scan-source", path.string(),
@@ -270,7 +272,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                 }
                 auto identity = path.string() + "\n" + std::string(*generation) + "\n" +
                                 toolchain.out + "\n" + clang + "\n" + unit.standard + "\n" +
-                                options.target.triple + "\n" + std::to_string(options.optimization);
+                                triple + "\n" + std::to_string(options.optimization);
                 identity += "\n" + scan_publication->dump();
                 for (const auto& argument : c_arguments) {
                     identity += "\n" + argument;
@@ -284,7 +286,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                     auto output = temporary.path() / "foreign.o";
                     std::vector<std::string> compile{clang,
                                                      "--no-default-config",
-                                                     "--target=" + options.target.triple,
+                                                     "--target=" + triple,
                                                      "-x",
                                                      "c",
                                                      "-std=" + unit.standard,

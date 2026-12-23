@@ -2,7 +2,13 @@ import system
 import target
 
 func main() -> Int {
-    const if target.is_linux { print("Linux arm64") } else { print("macOS arm64") }
+    const if target.is_macos {
+        const if target.is_x86_64 { print("macOS x86_64") } else { print("macOS arm64") }
+    } else const if target.is_linux {
+        const if target.is_x86_64 { print("Linux x86_64") } else { print("Linux arm64") }
+    } else {
+        print("Windows x86_64")
+    }
     print(system.page_size())
     switch system.Clock.monotonic() {
     case .ok(let belgrade): print(belgrade.seconds)

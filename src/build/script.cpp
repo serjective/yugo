@@ -506,6 +506,8 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         context.target = project.manifest.build.target.value_or(host_target_triple());
         context.profile = project.manifest.build.profile.value_or("debug");
         context.runtime = command.options.runtime;
+        context.macos_deployment_target =
+            process_environment("MACOSX_DEPLOYMENT_TARGET").value_or("");
         for (const auto& [name, path] : project.source_paths) {
             context.paths["source:" + name] = path.string();
         }

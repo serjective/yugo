@@ -7736,9 +7736,7 @@ class Emitter {
         });
         const auto& architecture = architecture_info(source_.target.architecture);
         if (!architecture.native_codegen || (source_.target.architecture == Architecture::X86_64 &&
-                                             ((source_.target.os != OperatingSystem::Linux &&
-                                               source_.target.os != OperatingSystem::Windows) ||
-                                              !source_.target.has_runtime()))) {
+                                             !source_.target.has_runtime())) {
             diagnostics_.error("E0300", {},
                                std::string(architecture.name) +
                                    " is recognized for checking, but native code generation "
@@ -7751,7 +7749,7 @@ class Emitter {
              !triple.isOSWindows())) {
             diagnostics_.error(
                 "E0300", {},
-                "this backend supports x86-64 Linux/Windows and arm64 macOS, Linux and "
+                "this backend supports x86-64 macOS/Linux/Windows and arm64 macOS, Linux and "
                 "environments without the Yugo runtime");
             return {};
         }

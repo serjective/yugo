@@ -121,6 +121,24 @@ jobs:
           cmake --build build/release --target yugo_platform_tests --parallel 2
           ctest --test-dir build/release -R '^yugo_platform_tests$' --output-on-failure --no-tests=error
 
+      - name: Test installed Intel macOS target
+        if: matrix.target == 'macos-arm64'
+        run: |
+          stage="$GITHUB_WORKSPACE/build/stage/$YUGO_PACKAGE_NAME"
+          for lib in yugo_runtime yugo_runtime_instrumented yugo_gpu_metal; do
+            lipo "$stage/lib/lib$lib.a" -verify_arch arm64 x86_64
+          done
+          "$stage/bin/yugoc" --target=x86_64-macos tests/fixtures/platform/skopje.yugo -o build/skopje
+          lipo build/skopje -verify_arch x86_64
+          options=()
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            options+=(--build-only)
+          fi
+          python3 scripts/tests/test_c_ffi.py --compiler "$stage/bin/yugoc" --target x86_64-macos "${options[@]}"
+          cmake --build build/release --target yugo_build_cli_tests yugo_bindgen_tests --parallel 2
+          build/release/tests/yugo_build_cli_tests '[macos]'
+          ctest --test-dir build/release -R '^yugo_bindgen_tests$' --output-on-failure --no-tests=error
+
       - name: Test Windows x64 cross-compilation and execution under Wine
         if: matrix.target == 'linux-x64'
         run: |

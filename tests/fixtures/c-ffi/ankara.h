@@ -16,6 +16,10 @@ struct __attribute__((packed)) AnkaraFloats {
 struct SkopjeFloats {
     float a, b, c, d;
 };
+struct SkopjeMixed {
+    long count;
+    double scale;
+};
 struct OhridChoice {
     union {
         unsigned long word;
@@ -41,6 +45,7 @@ struct IzmirAligned izmir_spill(long, long, long, long, long, long, long, struct
                                 long);
 struct SkopjeFloats skopje_spill(double, double, double, double, double, double, double, double,
                                  struct SkopjeFloats);
+struct SkopjeMixed skopje_mixed(long, long, long, long, long, long, struct SkopjeMixed, double);
 int ankara_variadic(int, ...);
 int belgrade_callback(struct BelgradePacket (*)(struct BelgradePacket, int));
 struct SarajevoCell* sarajevo_mutable(void);
