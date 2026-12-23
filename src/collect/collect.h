@@ -568,6 +568,7 @@ class Collector {
         std::vector<sem::Argument> arguments;
         bool unsafe = false;
         bool variadic = false;
+        bool stdcall = false;
         std::vector<sem::EvidenceSource> evidence;
         std::optional<sem::Module::RowArguments> row;
     };
@@ -1123,5 +1124,5 @@ class Collector {
     void check_instance_literals(sem::FunctionId function, const sem::Substitution& substitutions,
                                  const std::vector<SourceSpan>& requested);
 };
-}
+} // namespace yugo::detail
 #endif

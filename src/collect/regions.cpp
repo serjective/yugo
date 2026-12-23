@@ -68,8 +68,8 @@ bool Collector::static_region(NodeId id, const std::function<void(NodeId)>* walk
     uint64_t count = 0;
     meta::ConstantId source;
     if (integer_range) {
-        auto low = evaluate_constant(range.lhs(), builtin(mir::Builtin::I64));
-        auto high = evaluate_constant(range.rhs(), builtin(mir::Builtin::I64));
+        auto low = evaluate_constant(range.lhs(), sem_.types.named("Int"));
+        auto high = evaluate_constant(range.rhs(), sem_.types.named("Int"));
         if (!low || !high) {
             return false;
         }
@@ -115,7 +115,7 @@ bool Collector::static_region(NodeId id, const std::function<void(NodeId)>* walk
         meta::ConstantId element;
         if (integer_range) {
             meta::Value number;
-            number.type = builtin(mir::Builtin::I64);
+            number.type = sem_.types.named("Int");
             number.integer = std::bit_cast<uint64_t>(value);
             element = state.intern(number, syntax.span);
         } else {
@@ -242,4 +242,4 @@ sem::FunctionId Collector::expand(sem::FunctionId source,
     expansion_parameters_ = std::move(saved_parameters);
     return result;
 }
-}
+} // namespace yugo::detail

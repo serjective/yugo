@@ -13,7 +13,7 @@ template <class... Cases> Overloaded(Cases...) -> Overloaded<Cases...>;
 std::string flag(bool value) {
     return value ? "1" : "0";
 }
-}
+} // namespace
 const std::string& TypeIdentities::of(sem::TypeId type, unsigned depth) {
     if (auto found = memo_.find(type.value); found != memo_.end()) {
         return found->second;
@@ -91,8 +91,9 @@ std::string TypeIdentities::describe(sem::TypeId id, unsigned depth) {
                 return "parameter(" + types.parameter(parameter).display_name + ")";
             },
             [&](const sem::FunctionType& signature) {
-                std::string function =
-                    "function(" + flag(signature.unsafe) + "," + flag(signature.variadic) + ";";
+                std::string function = "function(" + flag(signature.unsafe) + "," +
+                                       flag(signature.variadic) +
+                                       (signature.stdcall ? ",stdcall;" : ";");
                 for (size_t i = 0; i < signature.parameters.size(); ++i) {
                     function += child(signature.parameters[i]) + ":" +
                                 std::to_string(static_cast<int>(signature.convention(i))) + ",";
@@ -151,4 +152,4 @@ std::string TypeIdentities::describe(sem::TypeId id, unsigned depth) {
         type.data);
     return text;
 }
-}
+} // namespace yugo::detail

@@ -1,0 +1,14 @@
+// The syscall wrapper preserves the i386 PIC and frame registers.
+@extern("C") unsafe func _yugo_linux_syscall(_ number: Int, _ a: Int, _ b: Int, _ c: Int,
+    _ d: Int, _ e: Int, _ f: Int) -> Int
+
+public unsafe func getpid() -> pid_t {
+    return _yugo_linux_syscall(20, 0, 0, 0, 0, 0, 0)
+}
+
+public unsafe func gettid() -> pid_t {
+    return _yugo_linux_syscall(224, 0, 0, 0, 0, 0, 0)
+}
+
+@extern("C", name: "_yugo_linux_clock_gettime64")
+public unsafe func clock_gettime(_ clock: clockid_t, _ value: *mut timespec) -> Int

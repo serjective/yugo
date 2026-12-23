@@ -51,7 +51,7 @@ void Collector::check_primitive(const sem::Function& function) {
     auto void_type = builtin(mir::Builtin::Void);
     auto allocator = types.owner(O::Allocator);
     auto raw = types.pointer(void_type, true);
-    auto uint = builtin(mir::Builtin::U64);
+    auto uint = sem_.types.named("UInt");
     bool storage =
         (function.primitive >= P::StorageAllocate && function.primitive <= P::StorageWrite) ||
         function.primitive == P::StorageExtendUninit;
@@ -208,7 +208,7 @@ void Collector::check_primitive(const sem::Function& function) {
     }
     case P::SplitWrite:
         add(types.span(payload, true));
-        add(builtin(mir::Builtin::I64));
+        add(sem_.types.named("Int"));
         result = types.tuple({types.span(payload, true), types.span(payload, true)});
         break;
     case P::ReadOnly:
@@ -217,14 +217,14 @@ void Collector::check_primitive(const sem::Function& function) {
         break;
     case P::StorageAllocate:
     case P::StorageAllocateZeroed:
-        add(builtin(mir::Builtin::I64));
+        add(sem_.types.named("Int"));
         add(allocator, borrowing);
         result = types.optional(types.owner(O::Storage, payload));
         break;
     case P::StorageCount:
     case P::StorageCapacity:
         add(types.owner(O::Storage, payload), borrowing);
-        result = builtin(mir::Builtin::I64);
+        result = sem_.types.named("Int");
         break;
     case P::StorageAllocator:
         add(types.owner(O::Storage, payload), borrowing);
@@ -247,12 +247,12 @@ void Collector::check_primitive(const sem::Function& function) {
         break;
     case P::StorageTruncate:
         add(types.owner(O::Storage, payload), mir::Convention::Inout);
-        add(builtin(mir::Builtin::I64));
+        add(sem_.types.named("Int"));
         result = builtin(mir::Builtin::Bool);
         break;
     case P::StorageExtendUninit:
         add(types.owner(O::Storage, types.manual_storage(payload, false)), mir::Convention::Inout);
-        add(builtin(mir::Builtin::I64));
+        add(sem_.types.named("Int"));
         result = builtin(mir::Builtin::Bool);
         break;
     case P::StorageAppendBytes: {
@@ -321,7 +321,7 @@ void Collector::check_primitive(const sem::Function& function) {
     case P::None:
         break;
     case P::ArenaCreate:
-        add(builtin(mir::Builtin::I64));
+        add(sem_.types.named("Int"));
         result = types.optional(types.owner(O::Arena));
         break;
     case P::ArenaAllocator:

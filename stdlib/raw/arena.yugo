@@ -18,7 +18,7 @@ public noncopyable struct ManualArena {
 }
 func arena_allocate(_ context: *mut Void, _ size: UInt, _ alignment: UInt) -> *mut Void {
     let state = from_void<ArenaState>(context)
-    if size > 9223372036854775807 || alignment == 0 || alignment > UInt(state.pointee.alignment) { return nil }
+    if size > UInt(Int(~UInt(0) >> 1)) || alignment == 0 || alignment > UInt(state.pointee.alignment) { return nil }
     if (alignment & (alignment - 1)) != 0 { return nil }
     let align = Int(alignment)
     var count = Int(size)

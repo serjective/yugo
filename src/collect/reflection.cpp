@@ -171,7 +171,7 @@ sem::TypeId Collector::directive(NodeId id) {
         if (!info(arguments[0]).place) {
             return fail("#case_payload inspects a stored enum; bind the value first");
         }
-        auto index = evaluate_constant(arguments[1], builtin(mir::Builtin::I64));
+        auto index = evaluate_constant(arguments[1], sem_.types.named("Int"));
         if (!index) {
             return {};
         }
@@ -197,14 +197,14 @@ sem::TypeId Collector::directive(NodeId id) {
         info(id).receiver = arguments[0];
         info(id).resolution = spelling == "case_name" ? sem::Resolution::ReflectedCaseName
                                                       : sem::Resolution::ReflectedCaseIndex;
-        return info(id).type =
-                   builtin(spelling == "case_name" ? mir::Builtin::String : mir::Builtin::I64);
+        return info(id).type = (spelling == "case_name" ? builtin(mir::Builtin::String)
+                                                        : sem_.types.named("Int"));
     }
     if (spelling == "case") {
         if (kind != sem::TypeKind::Enum || arguments.size() < 2) {
             return fail("#case requires an enum type and a case index");
         }
-        auto index = evaluate_constant(arguments[1], builtin(mir::Builtin::I64));
+        auto index = evaluate_constant(arguments[1], sem_.types.named("Int"));
         if (!index) {
             return {};
         }
@@ -220,7 +220,7 @@ sem::TypeId Collector::directive(NodeId id) {
         return construct_variant(id, member_id, subject, c_.ast.children(id).subspan(2));
     }
     meta::Value answer;
-    answer.type = builtin(mir::Builtin::I64);
+    answer.type = sem_.types.named("Int");
     auto string = [&](std::string text) {
         answer.type = builtin(mir::Builtin::String);
         answer.text = std::move(text);
@@ -237,7 +237,7 @@ sem::TypeId Collector::directive(NodeId id) {
         if (position >= arguments.size()) {
             throw meta::Failure(syntax.span, "missing reflection index");
         }
-        auto value = evaluate_constant(arguments[position], builtin(mir::Builtin::I64));
+        auto value = evaluate_constant(arguments[position], sem_.types.named("Int"));
         if (!value) {
             throw meta::Failure(syntax.span, "reflection index must be a constant Int");
         }
@@ -274,7 +274,7 @@ sem::TypeId Collector::directive(NodeId id) {
     };
     auto integer_value = [&](uint64_t integer) {
         meta::Value value;
-        value.type = builtin(mir::Builtin::I64);
+        value.type = sem_.types.named("Int");
         value.integer = integer;
         return c_.metaprogramming.intern(std::move(value), syntax.span);
     };
@@ -355,15 +355,15 @@ sem::TypeId Collector::directive(NodeId id) {
         auto count = field ? members.size() : variants.size();
         auto element = builtin(mir::Builtin::String);
         if (!names_only) {
-            element = field ? descriptor_type("$meta.Field",
-                                              {{"index", builtin(mir::Builtin::I64)},
-                                               {"name", builtin(mir::Builtin::String)},
-                                               {"type", sem_.types.type_value_type()},
-                                               {"is_mutable", builtin(mir::Builtin::Bool)}})
-                            : descriptor_type("$meta.Case",
-                                              {{"index", builtin(mir::Builtin::I64)},
-                                               {"name", builtin(mir::Builtin::String)},
-                                               {"payload_count", builtin(mir::Builtin::I64)}});
+            element =
+                field
+                    ? descriptor_type("$meta.Field", {{"index", sem_.types.named("Int")},
+                                                      {"name", builtin(mir::Builtin::String)},
+                                                      {"type", sem_.types.type_value_type()},
+                                                      {"is_mutable", builtin(mir::Builtin::Bool)}})
+                    : descriptor_type("$meta.Case", {{"index", sem_.types.named("Int")},
+                                                     {"name", builtin(mir::Builtin::String)},
+                                                     {"payload_count", sem_.types.named("Int")}});
             sem_.types.record(element).metadata =
                 field ? sem::MetadataKind::Field : sem::MetadataKind::Case;
         }
@@ -475,7 +475,8 @@ sem::TypeId Collector::directive(NodeId id) {
     } else if (spelling == "array_type") {
         arity = 2;
         auto count = index(1);
-        if (count > INT64_MAX || subject == builtin(mir::Builtin::Void)) {
+        if (count > c_.module.target.layout.object_size_limit() ||
+            subject == builtin(mir::Builtin::Void)) {
             return fail("invalid computed array shape");
         }
         type(sem_.types.array(subject, count));
@@ -765,4 +766,4 @@ sem::TypeId Collector::directive(NodeId id) {
     c_.metaprogramming.resolved[id.value] = value;
     return info(id).type = c_.metaprogramming[value].type;
 }
-}
+} // namespace yugo::detail

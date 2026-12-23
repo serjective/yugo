@@ -314,7 +314,7 @@ sem::TypeId Collector::member(NodeId id, sem::TypeId expected) {
         }
         const auto& selector = c_.metaprogramming[index];
         auto slot = selector.integer;
-        if (selector.type != builtin(mir::Builtin::I64)) {
+        if (selector.type != sem_.types.named("Int")) {
             if (!check_descriptor(selector, syntax.rhs())) {
                 return {};
             }
@@ -380,7 +380,7 @@ sem::TypeId Collector::member(NodeId id, sem::TypeId expected) {
     complete_type_headers(type);
     if (sem_.types[type].kind == sem::TypeKind::Span && name(syntax.name) == "count") {
         info(id).resolution = sem::Resolution::SpanCount;
-        return info(id).type = builtin(mir::Builtin::I64);
+        return info(id).type = sem_.types.named("Int");
     }
     if (sem_.types[type].kind == sem::TypeKind::Span && name(syntax.name) == "extent" &&
         sem_.types.brand(sem_.types.span(type).brand)) {
@@ -1424,7 +1424,7 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
             auto parameter = generic_parameter(syntax.name);
             if (parameter && sem_.types.parameter(parameter).size) {
                 bool flag = sem_.types.parameter(parameter).boolean;
-                auto value_type = builtin(flag ? mir::Builtin::Bool : mir::Builtin::I64);
+                auto value_type = flag ? builtin(mir::Builtin::Bool) : sem_.types.named("Int");
                 if (auto found = expansion_substitutions_.find(parameter.value);
                     found != expansion_substitutions_.end()) {
                     info(id).constant = true;
@@ -1545,7 +1545,7 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
             }
             break;
         }
-        auto index = expression(syntax.rhs(), builtin(mir::Builtin::I64));
+        auto index = expression(syntax.rhs(), sem_.types.named("Int"));
         if (auto brand = index ? index_brand(index) : sem::TypeId{}) {
             auto span_brand = base && base_kind == sem::TypeKind::Span ? sem_.types.span(base).brand
                                                                        : sem::TypeId{};
@@ -1584,7 +1584,7 @@ sem::TypeId Collector::expression_impl(NodeId id, sem::TypeId expected) {
                     sem_.in_range_indexes.insert(id.value);
                 }
                 sem_.branded_indexes.insert(id.value);
-                index = builtin(mir::Builtin::I64);
+                index = sem_.types.named("Int");
             }
         }
         if (base && index && !sem_.types.integer(index)) {
@@ -2073,4 +2073,4 @@ void Collector::out_target(NodeId place) {
     }
     mark_written(place);
 }
-}
+} // namespace yugo::detail

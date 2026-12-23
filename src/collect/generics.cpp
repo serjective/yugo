@@ -218,7 +218,7 @@ std::optional<sem::SizeOperator> size_operator(TokenKind op) {
         return std::nullopt;
     }
 }
-}
+} // namespace
 bool Collector::size_arithmetic(NodeId id) const {
     const auto& syntax = c_.ast[id];
     if (syntax.kind != NodeKind::Binary || !size_operator(syntax.op)) {
@@ -367,7 +367,7 @@ sem::Size Collector::resolve_size(NodeId id) {
         }
         if (owner && select_constant(owner, member, id, false)) {
             auto type = associated_constant_reference(id, owner, member);
-            if (type != builtin(mir::Builtin::I64)) {
+            if (type != sem_.types.named("Int")) {
                 error(id, "E0215", "an associated size constant must have type Int");
                 return {};
             }
@@ -436,7 +436,7 @@ sem::Size Collector::resolve_size(NodeId id) {
                 checking_size_ = true;
                 sem::TypeId type;
                 try {
-                    type = expression(id, builtin(mir::Builtin::I64));
+                    type = expression(id, sem_.types.named("Int"));
                 } catch (...) {
                     constant_context_ = saved;
                     checking_size_ = saved_size;
@@ -447,7 +447,7 @@ sem::Size Collector::resolve_size(NodeId id) {
                 if (c_.diagnostics.error_count() != errors) {
                     return {};
                 }
-                mismatch(id, builtin(mir::Builtin::I64), type);
+                mismatch(id, sem_.types.named("Int"), type);
                 if (c_.diagnostics.error_count() != errors) {
                     return {};
                 }
@@ -462,7 +462,7 @@ sem::Size Collector::resolve_size(NodeId id) {
                     return constant_extent(id, environment);
                 }
             }
-            result = evaluate_constant(id, builtin(mir::Builtin::I64));
+            result = evaluate_constant(id, sem_.types.named("Int"));
         } catch (const meta::Failure& failure) {
             c_.diagnostics.emit(
                 {Severity::Error, "E0215", failure.what(), failure.span, failure.trace, {}, {}});
@@ -495,7 +495,7 @@ sem::Size Collector::constant_extent(NodeId id, const sem::Substitution& environ
     auto term = predicate_term(id);
     if (term.value && !term.symbolic) {
         auto value = c_.metaprogramming[term.value];
-        if (value.type != builtin(mir::Builtin::I64)) {
+        if (value.type != sem_.types.named("Int")) {
             throw meta::Failure(node(id).span, "a size must be an Int");
         }
         if (value.integer > INT64_MAX) {
@@ -955,4 +955,4 @@ void Collector::check_inline_types() {
         }
     }
 }
-}
+} // namespace yugo::detail

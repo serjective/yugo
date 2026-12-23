@@ -188,7 +188,8 @@ enum NodeModifier : uint32_t {
     Immovable = 1u << 18,
     Suspend = 1u << 19,
     Package = 1u << 20,
-    Become = 1u << 21
+    Become = 1u << 21,
+    Stdcall = 1u << 22
 };
 inline constexpr uint32_t AccessModifiers = Public | Private | Internal | Package;
 // 0 private (file), 1 internal (module, the default), 2 package, 3 public.
@@ -647,5 +648,5 @@ struct ParseLayout {
 void parse(const std::vector<Token>& tokens, const Sources& sources, Atoms& atoms, Ast& ast,
            Diagnostics& diagnostics, ParseLayout* layout = nullptr);
 std::vector<std::string_view> contextual_words();
-}
+} // namespace yugo
 #endif

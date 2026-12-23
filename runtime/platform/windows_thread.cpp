@@ -32,7 +32,7 @@ void release_state(YugoThread* state) {
         free_state(state);
     }
 }
-Word worker(void* context) {
+Word __stdcall worker(void* context) {
     auto state = static_cast<YugoThread*>(context);
     state->invoke(state->function, state->input, state->output);
     deallocate(state->input);

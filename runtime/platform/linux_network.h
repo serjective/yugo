@@ -5,18 +5,18 @@
 namespace yugo::rt::linux_abi {
 struct SocketVector {
     void* base;
-    uint64_t length;
+    uintptr_t length;
 };
 struct SocketMessage {
     void* name;
-    uint32_t name_length, padding;
+    uint32_t name_length;
     SocketVector* vectors;
-    uint64_t vector_count;
+    uintptr_t vector_count;
     void* control;
-    uint64_t control_length;
-    int32_t flags, padding2;
+    uintptr_t control_length;
+    int32_t flags;
 };
-static_assert(sizeof(SocketMessage) == 56);
+static_assert(sizeof(SocketMessage) == 7 * sizeof(void*));
 struct LinuxSockets {
     static constexpr int ipv4 = 2, ipv6 = 10, unix_family = 1;
     static constexpr int invalid = 22, bad_descriptor = 9, unsupported = 95;
@@ -112,7 +112,7 @@ struct LinuxSockets {
     }
     static int64_t receive(int fd, void* bytes, int64_t capacity, bool datagram, Storage& source,
                            int32_t& truncated) {
-        SocketVector vector{bytes, static_cast<uint64_t>(capacity)};
+        SocketVector vector{bytes, static_cast<uintptr_t>(capacity)};
         SocketMessage message{};
         message.vectors = &vector;
         message.vector_count = 1;
@@ -129,7 +129,7 @@ struct LinuxSockets {
                                  const Storage& destination) {
         SocketVector native[16]{};
         for (int64_t i = 0; i < count; ++i) {
-            native[i] = {vectors[i].base, static_cast<uint64_t>(vectors[i].count)};
+            native[i] = {vectors[i].base, static_cast<uintptr_t>(vectors[i].count)};
         }
         SocketMessage message{};
         message.vectors = native;
@@ -142,7 +142,7 @@ struct LinuxSockets {
                                     bool datagram, Storage& source, int32_t& truncated) {
         SocketVector native[16]{};
         for (int64_t i = 0; i < count; ++i) {
-            native[i] = {vectors[i].base, static_cast<uint64_t>(vectors[i].count)};
+            native[i] = {vectors[i].base, static_cast<uintptr_t>(vectors[i].count)};
         }
         SocketMessage message{};
         message.vectors = native;
@@ -178,5 +178,5 @@ struct LinuxSockets {
     }
 };
 using LinuxNetwork = yugo::system_detail::SocketOperations<LinuxSockets>;
-}
+} // namespace yugo::rt::linux_abi
 #endif

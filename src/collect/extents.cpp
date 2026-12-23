@@ -303,11 +303,11 @@ sem::TypeId Collector::extent_make(NodeId id) {
     const auto& made = extent_hidden_.at(id.value);
     auto arguments = c_.ast.children(id);
     auto value = node(arguments[0]).operand();
-    auto count = expression(value, builtin(mir::Builtin::I64));
+    auto count = expression(value, sem_.types.named("Int"));
     if (!count) {
         return {};
     }
-    if (count != builtin(mir::Builtin::I64)) {
+    if (count != sem_.types.named("Int")) {
         c_.diagnostics.emit({Severity::Error,
                              "E0292",
                              "an extent's count is an Int, found '" + type_name(count) + "'",
@@ -349,7 +349,7 @@ bool Collector::check_extent_iteration(NodeId id, NodeId source) {
     const auto counter = c_.atoms.intern("$extent_index_" + std::to_string(id.value));
     Node zero{NodeKind::Integer, span};
     auto lower = add(std::move(zero));
-    info(lower).type = sem::builtin(mir::Builtin::I64);
+    info(lower).type = sem_.types.named("Int");
     info(lower).constant = true;
     info(lower).integer = 0;
     inferred_inputs_.insert(lower.value);
@@ -526,4 +526,4 @@ sem::TypeId Collector::extent_view(NodeId id, NodeId receiver, sem::TypeId brand
                                        ".count == " + extent_name + ".count"};
     return info(id).type = sem_.types.span(element, writable, brand);
 }
-}
+} // namespace yugo::detail

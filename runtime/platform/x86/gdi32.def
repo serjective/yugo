@@ -1,0 +1,26 @@
+LIBRARY gdi32.dll
+EXPORTS
+    CreateCompatibleDC@4
+    DeleteDC@4
+    SaveDC@4
+    RestoreDC@8
+    SelectObject@8
+    GetStockObject@4
+    DeleteObject@4
+    CreateSolidBrush@4
+    CreatePen@12
+    MoveToEx@16
+    LineTo@12
+    Rectangle@20
+    Ellipse@20
+    SetTextColor@8
+    SetBkColor@8
+    SetBkMode@8
+    TextOutW@20
+    GetTextExtentPoint32W@16
+    GetPixel@12
+    CreateCompatibleBitmap@12
+    CreateDIBSection@24
+    GdiFlush@0
+    BitBlt@36
+    StretchDIBits@52

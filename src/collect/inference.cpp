@@ -380,7 +380,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
                 x.row ? std::get<sem::ParameterId>(sem_.types[x.row].data) : sem::ParameterId{};
             if (row && variables.contains(row.value)) {
                 auto declared = x.parameters.size() - x.evidence;
-                if (x.variadic != y.variadic || x.unsafe != y.unsafe ||
+                if (x.stdcall != y.stdcall || x.variadic != y.variadic || x.unsafe != y.unsafe ||
                     y.parameters.size() - y.evidence != declared) {
                     incompatible();
                     return;
@@ -425,8 +425,9 @@ std::vector<sem::Argument> Collector::infer_arguments(
                 }
                 return;
             }
-            if (x.variadic != y.variadic || x.unsafe != y.unsafe || x.row != y.row ||
-                x.parameters.size() != y.parameters.size() || x.conventions != y.conventions) {
+            if (x.stdcall != y.stdcall || x.variadic != y.variadic || x.unsafe != y.unsafe ||
+                x.row != y.row || x.parameters.size() != y.parameters.size() ||
+                x.conventions != y.conventions) {
                 incompatible();
                 return;
             }
@@ -614,7 +615,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
                 if (family.floats && (!family.integers || floating)) {
                     expected = builtin(mir::Builtin::F64);
                 } else if (family.integers) {
-                    expected = builtin(family.sign < 0 ? mir::Builtin::U64 : mir::Builtin::I64);
+                    expected = sem_.types.named(family.sign < 0 ? "UInt" : "Int");
                 }
             }
             bool literal = node(input.expression).kind == NodeKind::Closure;
@@ -640,7 +641,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
             if (bindings.contains(parameter.value)) {
                 continue;
             }
-            sem::Substitution probe{{parameter.value, {builtin(mir::Builtin::I64), {}}}};
+            sem::Substitution probe{{parameter.value, {sem_.types.named("Int"), {}}}};
             if (sem_.types.substitute(type, probe) != type) {
                 return parameter;
             }
@@ -898,4 +899,4 @@ sem::TypeId Collector::infer_construction(sem::TypeId type, NodeId use,
     }
     return sem_.types.substitute(type, substitution);
 }
-}
+} // namespace yugo::detail

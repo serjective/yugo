@@ -72,7 +72,7 @@ struct ChannelState<T: Send> {
         }
     }
     // A negative deadline waits indefinitely; zero only polls.
-    func receive(_ deadline: Int) -> Optional<T> {
+    func receive(_ deadline: i64) -> Optional<T> {
         acquire_word(self.word)
         while true {
             switch self.pop() {
@@ -88,7 +88,7 @@ struct ChannelState<T: Send> {
             }
             let observed = self.items.load(ordering: .relaxed)
             release_word(self.word)
-            var timeout = -1
+            var timeout: i64 = -1
             if deadline > 0 {
                 timeout = deadline - now()
                 if timeout <= 0 {
@@ -149,7 +149,7 @@ public struct Receiver<T: Send> {
     public func try_recv() -> Optional<T> {
         return self.state.pointee.receive(0)
     }
-    public func recv_timeout(nanoseconds: Int) -> Optional<T> {
+    public func recv_timeout(nanoseconds: i64) -> Optional<T> {
         var deadline = now() + nanoseconds
         if deadline <= 0 {
             deadline = 1
@@ -185,5 +185,5 @@ public func channel<T: Send>(capacity: Int) -> (Sender<T>, Receiver<T>) {
     return make_channel<T>(capacity, reserve)
 }
 public func unbounded_channel<T: Send>() -> (Sender<T>, Receiver<T>) {
-    return make_channel<T>(0x7FFF_FFFF_FFFF_FFFF, 16)
+    return make_channel<T>(Int.max_value, 16)
 }

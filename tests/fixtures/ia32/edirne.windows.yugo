@@ -1,0 +1,1 @@
+@export("stdcall") public func edirne(_ skopje: i32) -> i32 { return skopje + 7 }

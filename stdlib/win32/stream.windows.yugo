@@ -33,15 +33,15 @@ public struct IStream {
 @repr("C")
 public struct IStreamVtbl {
     public let base: IUnknownVtbl
-    public let Read: unsafe (*mut IStream, *mut Void, ULONG, *mut ULONG) -> HRESULT
-    public let Write: unsafe (*mut IStream, *Void, ULONG, *mut ULONG) -> HRESULT
-    public let Seek: unsafe (*mut IStream, i64, DWORD, *mut u64) -> HRESULT
-    public let SetSize: unsafe (*mut IStream, u64) -> HRESULT
-    public let CopyTo: unsafe (*mut IStream, *mut IStream, u64, *mut u64, *mut u64) -> HRESULT
-    public let Commit: unsafe (*mut IStream, DWORD) -> HRESULT
-    public let Revert: unsafe (*mut IStream) -> HRESULT
-    public let LockRegion: unsafe (*mut IStream, u64, u64, DWORD) -> HRESULT
-    public let UnlockRegion: unsafe (*mut IStream, u64, u64, DWORD) -> HRESULT
-    public let Stat: unsafe (*mut IStream, *mut STATSTG, DWORD) -> HRESULT
-    public let Clone: unsafe (*mut IStream, *mut *mut IStream) -> HRESULT
+    public let Read: unsafe stdcall (*mut IStream, *mut Void, ULONG, *mut ULONG) -> HRESULT
+    public let Write: unsafe stdcall (*mut IStream, *Void, ULONG, *mut ULONG) -> HRESULT
+    public let Seek: unsafe stdcall (*mut IStream, i64, DWORD, *mut u64) -> HRESULT
+    public let SetSize: unsafe stdcall (*mut IStream, u64) -> HRESULT
+    public let CopyTo: unsafe stdcall (*mut IStream, *mut IStream, u64, *mut u64, *mut u64) -> HRESULT
+    public let Commit: unsafe stdcall (*mut IStream, DWORD) -> HRESULT
+    public let Revert: unsafe stdcall (*mut IStream) -> HRESULT
+    public let LockRegion: unsafe stdcall (*mut IStream, u64, u64, DWORD) -> HRESULT
+    public let UnlockRegion: unsafe stdcall (*mut IStream, u64, u64, DWORD) -> HRESULT
+    public let Stat: unsafe stdcall (*mut IStream, *mut STATSTG, DWORD) -> HRESULT
+    public let Clone: unsafe stdcall (*mut IStream, *mut *mut IStream) -> HRESULT
 }

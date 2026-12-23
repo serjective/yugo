@@ -636,6 +636,10 @@ class Parser {
         if (accept(TokenKind::Unsafe)) {
             node.modifiers |= Unsafe;
         }
+        if (word("stdcall") && current(1).kind == TokenKind::LParen) {
+            take();
+            node.modifiers |= Stdcall;
+        }
         if (word("any")) {
             take();
             node.kind = NodeKind::DynamicType;
@@ -767,6 +771,8 @@ class Parser {
                     node.set_effects(effects);
                     node.span = joined(node.span, ast_[effects].span);
                 }
+            } else if (node.modifiers & Stdcall) {
+                fail(start, "stdcall requires a function signature");
             } else if (node.marks & CVariadic) {
                 fail(start, "C variadics require a function signature");
             } else if (std::any_of(parts.begin(), parts.end(), [&](NodeId id) {
@@ -4368,9 +4374,9 @@ class Parser {
         declaration_list(ast_.declarations, false);
     }
 };
-}
+} // namespace
 void parse(const std::vector<Token>& tokens, const Sources& sources, Atoms& atoms, Ast& ast,
            Diagnostics& diagnostics, ParseLayout* layout) {
     Parser(tokens, sources, atoms, ast, diagnostics, layout).run();
 }
-}
+} // namespace yugo

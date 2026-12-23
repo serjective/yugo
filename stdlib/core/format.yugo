@@ -67,11 +67,11 @@ func put_text(_ text: StaticString, _ sink: inout any Sink) -> Result<(), Format
 func format_i8(_ value: borrowing i8, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_i16(_ value: borrowing i16, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_i32(_ value: borrowing i32, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
-func format_int(_ value: borrowing Int, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_int(_ value: borrowing i64, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_u8(_ value: borrowing u8, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_u16(_ value: borrowing u16, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_u32(_ value: borrowing u32, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
-func format_uint(_ value: borrowing UInt, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
+func format_uint(_ value: borrowing u64, _ sink: inout any Sink) -> Result<(), FormatError> { return format_integer(value, 10, false, &sink) }
 func format_bool(_ value: borrowing Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
     if value { return put_text("true", &sink) }
     return put_text("false", &sink)
@@ -108,13 +108,13 @@ func encode_scalar(_ value: u32, _ output: inout [u8; 4]) -> Int {
     return 4
 }
 
-func integer_bits<T: Integer>(_ value: T) -> UInt {
-    return UInt(truncating: value) & (UInt.max_value >> UInt(64 - T.bit_width))
+func integer_bits<T: Integer>(_ value: T) -> u64 {
+    return u64(truncating: value) & (u64.max_value >> u64(64 - T.bit_width))
 }
 
 // The buffer holds every binary digit or every decimal digit plus sign. Constant
 // division and shifts avoid trapping arithmetic in integer formatting.
-func put_digits(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+func put_digits(_ magnitude: u64, _ negative: Bool, _ radix: u64, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
     var digits: [u8; 64] = [0; 64]
     let cursor = integer_text(magnitude, negative, radix, upper, &digits)
     unsafe {
@@ -124,7 +124,7 @@ func put_digits(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: Boo
 }
 
 // Keep this reference-free so borrow analysis need not explore its branches.
-func integer_text(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: Bool, _ digits: inout [u8; 64]) -> Int {
+func integer_text(_ magnitude: u64, _ negative: Bool, _ radix: u64, _ upper: Bool, _ digits: inout [u8; 64]) -> Int {
     var cursor = 64
     var remaining = magnitude
     if radix == 10 {
@@ -142,8 +142,8 @@ func integer_text(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: B
         }
         return cursor
     }
-    let shift: UInt = if radix == 2 { 1 } else if radix == 8 { 3 } else { 4 }
-    let mask = (UInt(1) << (shift & 7)) &- 1
+    let shift: u64 = if radix == 2 { 1 } else if radix == 8 { 3 } else { 4 }
+    let mask = (u64(1) << (shift & 7)) &- 1
     while true {
         let digit = u8(truncating: remaining & mask)
         cursor &-= 1
@@ -163,15 +163,15 @@ func integer_text(_ magnitude: UInt, _ negative: Bool, _ radix: UInt, _ upper: B
 }
 
 // Negate the sign-extended bit pattern to obtain the magnitude, including MIN.
-func format_integer<T: Integer>(_ value: T, _ radix: UInt, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
+func format_integer<T: Integer>(_ value: T, _ radix: u64, _ upper: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
     if radix != 10 { return put_digits(integer_bits(value), false, radix, upper, &sink) }
-    if value < 0 { return put_digits(0 &- UInt(truncating: value), true, 10, false, &sink) }
-    return put_digits(UInt(truncating: value), false, 10, false, &sink)
+    if value < 0 { return put_digits(0 &- u64(truncating: value), true, 10, false, &sink) }
+    return put_digits(u64(truncating: value), false, 10, false, &sink)
 }
 
 public struct Radix<T: Integer>: Format {
     let value: T
-    let radix: UInt
+    let radix: u64
     let upper: Bool
     public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
         return format_integer(self.value, self.radix, self.upper, &sink)
@@ -246,7 +246,7 @@ public func scientific<T: Floating>(_ value: T, digits: Int) -> Fixed<T> {
 }
 
 func format_rounded(_ value: f64, _ requested: Int, _ scientific: Bool, _ sink: inout any Sink) -> Result<(), FormatError> {
-    let bits = UInt(bit_pattern(value))
+    let bits = u64(bit_pattern(value))
     let negative = (bits >> 63) != 0
     if ((bits >> 52) & 0x7FF) == 0x7FF { return write_special(negative, (bits & 0xF_FFFF_FFFF_FFFF) == 0, &sink) }
     // An exact f64 has at most 767 significant digits and 1074 decimals: rounding further
@@ -281,7 +281,7 @@ func put_fixed(_ decimal: borrowing Decimal, _ digits: Int, _ sink: inout any Si
     return put_digit_run(decimal, decimal.point, digits, &sink)
 }
 
-func rounded_digits(_ decimal: inout Decimal, _ bits: UInt, _ digits: Int, _ scientific: Bool) {
+func rounded_digits(_ decimal: inout Decimal, _ bits: u64, _ digits: Int, _ scientific: Bool) {
     let mantissa = bits & 0xF_FFFF_FFFF_FFFF
     let exponent = Int((bits >> 52) & 0x7FF)
     decimal.negative = (bits >> 63) != 0
@@ -289,7 +289,7 @@ func rounded_digits(_ decimal: inout Decimal, _ bits: UInt, _ digits: Int, _ sci
         assign_decimal(&decimal, mantissa)
         shift_decimal(&decimal, -1074)
     } else {
-        assign_decimal(&decimal, mantissa | (UInt(1) << 52))
+        assign_decimal(&decimal, mantissa | (u64(1) << 52))
         shift_decimal(&decimal, exponent - 1075)
     }
     var kept = digits + 1

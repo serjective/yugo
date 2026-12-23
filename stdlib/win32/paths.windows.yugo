@@ -1,8 +1,8 @@
 import core
 
-@extern("C") public unsafe func GetCurrentDirectoryW(_ capacity: DWORD,
+@extern("stdcall") public unsafe func GetCurrentDirectoryW(_ capacity: DWORD,
     _ path: *mut WCHAR) -> DWORD
-@extern("C") public unsafe func GetFullPathNameW(_ name: *WCHAR, _ capacity: DWORD,
+@extern("stdcall") public unsafe func GetFullPathNameW(_ name: *WCHAR, _ capacity: DWORD,
     _ path: *mut WCHAR, _ file_part: *mut *mut WCHAR) -> DWORD
 
 // GetModuleFileNameW returns capacity on truncation. The directory and

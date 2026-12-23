@@ -1,7 +1,7 @@
 #ifndef YUGO_RT_WINDOWS_ABI_H
 #define YUGO_RT_WINDOWS_ABI_H
 
-// Minimal Win32 x64 declarations. Keep the corresponding module definitions
+// Minimal Win32 declarations. Keep the corresponding module definitions
 // beside the runtime. LONG and DWORD are 32 bits even on 64-bit Windows.
 #include "yugo/system.h"
 #include <stdint.h>
@@ -9,7 +9,7 @@ namespace yugo::rt::win {
 using Handle = void*;
 using Word = uint32_t;
 using Boolean = int32_t;
-static_assert(sizeof(void*) == 8 && sizeof(wchar_t) == 2 && sizeof(long) == 4);
+static_assert(sizeof(wchar_t) == 2 && sizeof(long) == 4);
 struct FileTime {
     Word low, high;
 };
@@ -29,8 +29,9 @@ struct ProcessInfo {
     Handle process, thread;
     Word pid, tid;
 };
-static_assert(sizeof(StartupInfo) == 104 && sizeof(StartupInfoEx) == 112 &&
-              sizeof(ProcessInfo) == 24);
+static_assert(sizeof(StartupInfo) == (sizeof(void*) == 4 ? 68 : 104) &&
+              sizeof(StartupInfoEx) == sizeof(StartupInfo) + sizeof(void*) &&
+              sizeof(ProcessInfo) == 8 + 2 * sizeof(void*));
 struct SrwLock {
     void* state;
 };
@@ -56,8 +57,10 @@ struct MemoryInfo {
     void* base;
     void* allocation;
     Word allocation_protection;
+#ifdef _WIN64
     uint16_t partition;
-    uint64_t size;
+#endif
+    uintptr_t size;
     Word state, protection, type;
 };
 struct BasicInfo {
@@ -69,24 +72,26 @@ struct StandardInfo {
     Word links;
     uint8_t delete_pending, directory;
 };
-static_assert(sizeof(Overlapped) == 32 && sizeof(SystemInfo) == 48 && sizeof(MemoryInfo) == 48);
+static_assert(sizeof(Overlapped) == 8 + 3 * sizeof(void*) &&
+              sizeof(SystemInfo) == 24 + 3 * sizeof(void*) &&
+              sizeof(MemoryInfo) == (sizeof(void*) == 4 ? 28 : 48));
 static_assert(sizeof(BasicInfo) == 40 && sizeof(StandardInfo) == 24 && sizeof(FileInfo) == 52);
 inline Handle invalid() {
     return reinterpret_cast<Handle>(~uintptr_t(0));
 }
 extern "C" {
-#define WIN_API __declspec(dllimport)
+#define WIN_API __declspec(dllimport) __stdcall
 WIN_API Handle GetProcessHeap();
-WIN_API void* HeapAlloc(Handle, Word, uint64_t);
+WIN_API void* HeapAlloc(Handle, Word, uintptr_t);
 WIN_API Boolean HeapFree(Handle, Word, void*);
-WIN_API void* VirtualAlloc(void*, uint64_t, Word, Word);
-WIN_API Boolean VirtualFree(void*, uint64_t, Word);
-WIN_API Boolean VirtualProtect(void*, uint64_t, Word, Word*);
+WIN_API void* VirtualAlloc(void*, uintptr_t, Word, Word);
+WIN_API Boolean VirtualFree(void*, uintptr_t, Word);
+WIN_API Boolean VirtualProtect(void*, uintptr_t, Word, Word*);
 WIN_API void GetSystemInfo(SystemInfo*);
-WIN_API uint64_t VirtualQuery(const void*, MemoryInfo*, uint64_t);
+WIN_API uintptr_t VirtualQuery(const void*, MemoryInfo*, uintptr_t);
 WIN_API Handle CreateFileMappingW(Handle, void*, Word, Word, Word, const wchar_t*);
-WIN_API void* MapViewOfFile(Handle, Word, Word, Word, uint64_t);
-WIN_API Boolean FlushViewOfFile(const void*, uint64_t);
+WIN_API void* MapViewOfFile(Handle, Word, Word, Word, uintptr_t);
+WIN_API Boolean FlushViewOfFile(const void*, uintptr_t);
 WIN_API Boolean UnmapViewOfFile(const void*);
 WIN_API Word GetLastError();
 WIN_API Handle GetCurrentProcess();
@@ -129,17 +134,17 @@ WIN_API Boolean CreatePipe(Handle*, Handle*, void*, Word);
 WIN_API Boolean SetHandleInformation(Handle, Word, Word);
 WIN_API Boolean SetNamedPipeHandleState(Handle, Word*, Word*, Word*);
 WIN_API Boolean PeekNamedPipe(Handle, void*, Word, Word*, Word*, Word*);
-WIN_API Boolean InitializeProcThreadAttributeList(void*, Word, Word, uint64_t*);
-WIN_API Boolean UpdateProcThreadAttribute(void*, Word, uintptr_t, void*, uint64_t, void*,
-                                          uint64_t*);
+WIN_API Boolean InitializeProcThreadAttributeList(void*, Word, Word, uintptr_t*);
+WIN_API Boolean UpdateProcThreadAttribute(void*, Word, uintptr_t, void*, uintptr_t, void*,
+                                          uintptr_t*);
 WIN_API void DeleteProcThreadAttributeList(void*);
-WIN_API Handle CreateThread(void*, uint64_t, Word (*)(void*), void*, Word, Word*);
+WIN_API Handle CreateThread(void*, uintptr_t, Word(__stdcall*)(void*), void*, Word, Word*);
 WIN_API Word WaitForSingleObject(Handle, Word);
 WIN_API Boolean CloseHandle(Handle);
 WIN_API void AcquireSRWLockExclusive(SrwLock*);
 WIN_API void ReleaseSRWLockExclusive(SrwLock*);
 WIN_API uint8_t TryAcquireSRWLockExclusive(SrwLock*);
-WIN_API Boolean WaitOnAddress(const volatile void*, const void*, uint64_t, Word);
+WIN_API Boolean WaitOnAddress(const volatile void*, const void*, uintptr_t, Word);
 WIN_API void WakeByAddressSingle(const void*);
 WIN_API void WakeByAddressAll(const void*);
 WIN_API Handle GetStdHandle(Word);

@@ -981,18 +981,18 @@ class Collector {
                 result.kind = ExprKind::Count;
                 result.type = p_.types[type.value].kind == TypeKind::Sequence
                                   ? math_type
-                                  : native(sem::builtin(mir::Builtin::I64));
+                                  : native(c_.semantics.types.named("Int"));
             } else if (name(syntax.name) == "remaining" && native_base &&
                        c_.semantics.types[native_base].kind == sem::TypeKind::Record &&
                        (c_.semantics.types[native_base].name == "core.FixedRegion" ||
                         c_.semantics.types[native_base].name == "core.Region")) {
                 result.kind = ExprKind::RegionRemaining;
-                result.type = native(sem::builtin(mir::Builtin::I64));
+                result.type = native(c_.semantics.types.named("Int"));
             } else if (name(syntax.name) == "capacity" &&
                        (storage(native_base) || local_vector_element(native_base) ||
                         detail::growable_column_element(c_.semantics.types, native_base))) {
                 result.kind = ExprKind::Capacity;
-                result.type = native(sem::builtin(mir::Builtin::I64));
+                result.type = native(c_.semantics.types.named("Int"));
             } else {
                 auto t = native_type(type);
                 if (!t || (c_.semantics.types[t].kind != sem::TypeKind::Record &&
@@ -1048,7 +1048,7 @@ class Collector {
                 }
                 Expression field;
                 field.kind = ExprKind::Field;
-                field.type = native(sem::builtin(mir::Builtin::I64));
+                field.type = native(c_.semantics.types.named("Int"));
                 field.span = node(syntax.rhs()).span;
                 field.arguments = {index};
                 index = add(std::move(field));
@@ -3010,7 +3010,7 @@ class Collector {
                 if (generic.size) {
                     Expression reference;
                     reference.kind = ExprKind::Size;
-                    reference.type = native(sem::builtin(mir::Builtin::I64));
+                    reference.type = native(c_.semantics.types.named("Int"));
                     reference.index = parameter.value;
                     reference.span = runtime.span;
                     bind(generic.display_name, add(std::move(reference)), declaration);

@@ -134,16 +134,17 @@ Options:
   --steps N               With --interpret: the step budget (default: 1000000)
   --leaks=warn|fail       With --test --interpret: unreleased owners warn or fail
   --profile=debug|release  Defaults: O0/checked or O2/wrapping arithmetic
-  --target TARGET         arm64-macos, x86_64-macos, arm64-linux, x86_64-linux or x86_64-windows
+  --target TARGET         arm64-macos, x86_64-macos, arm64-linux, x86_64-linux, x86_64-windows,
+                            x86-linux, x86-windows or x86-macos (objects only)
                           (default: host). riscv64-linux is checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
-                          +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86-64
+                          +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86. Use -sse2 for scalar IA-32
   --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
                           (metal defaults to 3.1 on arm64 macOS), or none.
                           sm_80, sm_86, sm_90 and vulkan1.3 support checks and simulation.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
-                          Windows builds can opt into the dynamic UCRT with on.
+                          Windows x64 builds can opt into the dynamic UCRT with on.
   -O0|-O1|-O2|-O3         Override optimization independently of profile
   -g, -g=none|lines|full  Debug information (default: full for debug builds, lines for
                           debug --run, none for release); -g0 disables it
@@ -302,7 +303,8 @@ bool apply_deployment_target(TargetInfo& target, const EnvironmentLookup& lookup
     if (!value || value->empty() || target.os != OperatingSystem::MacOS || !target.has_runtime()) {
         return true;
     }
-    if (!valid_macos_version(*value)) {
+    if (target.architecture == Architecture::X86 ? *value != "10.14"
+                                                 : !valid_macos_version(*value)) {
         diagnostics.error("E0300", {},
                           "MACOSX_DEPLOYMENT_TARGET must be a macOS version such as 14.0, found '" +
                               *value + "'");
@@ -928,7 +930,7 @@ ModuleLoadResult read_module_path(const std::filesystem::path& path) {
     }
     return result;
 }
-}
+} // namespace
 bool standard_module(std::string_view name) {
     return standard_module_name(name);
 }
@@ -967,7 +969,7 @@ std::filesystem::path module_directory(std::string_view path) {
     }
     return result;
 }
-}
+} // namespace
 namespace {
 void split_search(const std::vector<std::filesystem::path>& entries,
                   std::vector<std::filesystem::path>& roots, std::vector<ModuleAlias>& aliases) {
@@ -979,7 +981,7 @@ void split_search(const std::vector<std::filesystem::path>& entries,
         }
     }
 }
-}
+} // namespace
 ModuleLoadResult discover_module(std::string_view name,
                                  const std::vector<std::filesystem::path>& search,
                                  const std::string& executable,
@@ -1674,7 +1676,7 @@ int run_attached_program(Compilation& c, const Options& options,
     }
     return run.exit_code;
 }
-}
+} // namespace
 static int run_driver_impl(std::span<const std::string> arguments, std::ostream& out,
                            std::ostream& err, const std::string& executable, bool cli) {
     if (!arguments.empty() && arguments[0] == "query") {
@@ -1726,9 +1728,10 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
     if (options.emit_dll && (!windows || options.action != Action::Executable || options.test ||
                              (!options.output.empty() &&
                               std::filesystem::path(options.output).extension() != ".dll"))) {
-        diagnostics.error("E0001", {},
-                          "--emit-dll requires --target=x86_64-windows, a .dll output and no "
-                          "other output mode");
+        diagnostics.error(
+            "E0001", {},
+            "--emit-dll requires --target=x86_64-windows or x86-windows, a .dll output and no "
+            "other output mode");
         render(diagnostics, sources, options.json, err);
         return 1;
     }
@@ -2766,4 +2769,4 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     }
     return finish(c.ok() ? 0 : 1);
 }
-}
+} // namespace yugo

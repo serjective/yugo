@@ -115,16 +115,16 @@ public func yield_thread() {
     builtin.raw_thread_yield()
 }
 // This bypasses the Clock effect and must remain unsafe.
-public unsafe func monotonic_nanoseconds() -> Int {
+public unsafe func monotonic_nanoseconds() -> i64 {
     return builtin.raw_monotonic_nanoseconds()
 }
-func now() -> Int { return builtin.raw_monotonic_nanoseconds() }
+func now() -> i64 { return builtin.raw_monotonic_nanoseconds() }
 public func available_parallelism() -> Int {
     return builtin.raw_available_parallelism()
 }
 
 // Waits may return spuriously; always recheck the condition.
-public func wait(_ word: borrowing Atomic<u32>, expected: u32, timeout_nanoseconds: Int) -> Bool {
+public func wait(_ word: borrowing Atomic<u32>, expected: u32, timeout_nanoseconds: i64) -> Bool {
     return builtin.raw_atomic_wait(word.storage, expected, timeout_nanoseconds)
 }
 public func wake_one(_ word: borrowing Atomic<u32>) {

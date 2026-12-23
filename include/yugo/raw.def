@@ -55,7 +55,7 @@ YUGO_RAW(SliceRead, "slice_read", "public func slice_read<T>(_ view: ReadSpan<T>
 // caller keeps every access inside the view while it lives.
 YUGO_RAW(SpanBase, "raw_span_base", "public unsafe func raw_span_base<T: ?Storable>(_ view: ReadSpan<T>) -> *T", 1, None, false, ConstPointerT, ReadSpanT)
 
-YUGO_RAW(CollectionRandomWord, "collection_random_word", "public func collection_random_word() -> UInt", 0, None, true, UInt)
+YUGO_RAW(CollectionRandomWord, "collection_random_word", "public func collection_random_word() -> u64", 0, None, true, U64)
 // Context slots are thread-local Optionals: initially none, at most 32 bytes and
 // 16-byte aligned. Taking one claims it for that thread.
 YUGO_RAW(ContextSlot, "raw_context_slot", "public unsafe func raw_context_slot<T>(_ slot: Int) -> *mut T", 1, None, false, PointerT, Int)
@@ -82,11 +82,11 @@ YUGO_RAW(AtomicFetchMin, "raw_atomic_fetch_min", "public func raw_atomic_fetch_m
 YUGO_RAW(AtomicFence, "raw_atomic_fence", "public func raw_atomic_fence(_ ordering: u32)", 0, None, true, Void, U32)
 // Returns true when a finite timeout (nanoseconds; negative waits indefinitely)
 // expires. Spurious wakeups return false; callers recheck their condition.
-YUGO_RAW(AtomicWait, "raw_atomic_wait", "public func raw_atomic_wait(_ cell: borrowing AtomicStorage<u32>, _ expected: u32, _ timeout: Int) -> Bool", 0, None, true, Bool, BorrowAtomicU32, U32, Int)
+YUGO_RAW(AtomicWait, "raw_atomic_wait", "public func raw_atomic_wait(_ cell: borrowing AtomicStorage<u32>, _ expected: u32, _ timeout: i64) -> Bool", 0, None, true, Bool, BorrowAtomicU32, U32, I64)
 YUGO_RAW(AtomicWake, "raw_atomic_wake", "public func raw_atomic_wake(_ cell: borrowing AtomicStorage<u32>, _ all: Bool)", 0, None, true, Void, BorrowAtomicU32, Bool)
 YUGO_RAW(SpinHint, "raw_spin_hint", "public func raw_spin_hint()", 0, None, true, Void)
 YUGO_RAW(ThreadYield, "raw_thread_yield", "public func raw_thread_yield()", 0, None, true, Void)
-YUGO_RAW(MonotonicNanoseconds, "raw_monotonic_nanoseconds", "public func raw_monotonic_nanoseconds() -> Int", 0, None, true, Int)
+YUGO_RAW(MonotonicNanoseconds, "raw_monotonic_nanoseconds", "public func raw_monotonic_nanoseconds() -> i64", 0, None, true, I64)
 YUGO_RAW(AvailableParallelism, "raw_available_parallelism", "public func raw_available_parallelism() -> Int", 0, None, true, Int)
 YUGO_RAW(CellNew, "raw_cell", "public func raw_cell<T>(_ value: T) -> UnsafeCell<T>", 1, None, true, CellT, T)
 YUGO_RAW(CellTake, "raw_cell_take", "public func raw_cell_take<T>(_ cell: UnsafeCell<T>) -> T", 1, None, true, T, CellT)
@@ -154,8 +154,8 @@ YUGO_RAW(FloatMinimum, "raw_float_minimum", "public const func raw_float_minimum
 YUGO_RAW(FloatMaximum, "raw_float_maximum", "public const func raw_float_maximum<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
 YUGO_RAW(FloatMinimumNumber, "raw_float_minimum_number", "public const func raw_float_minimum_number<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
 YUGO_RAW(FloatMaximumNumber, "raw_float_maximum_number", "public const func raw_float_maximum_number<T: FloatingBits>(_ x: T, _ y: T) -> T", 1, Floating, true, T, T, T)
-YUGO_RAW(FloatBits, "raw_float_bits", "public const func raw_float_bits<T: FloatingBits>(_ x: T) -> UInt", 1, Floating, true, UInt, T)
-YUGO_RAW(FloatFromBits, "raw_float_from_bits", "public const func raw_float_from_bits<T: FloatingBits>(_ bits: UInt) -> T", 1, Floating, true, T, UInt)
+YUGO_RAW(FloatBits, "raw_float_bits", "public const func raw_float_bits<T: FloatingBits>(_ x: T) -> u64", 1, Floating, true, U64, T)
+YUGO_RAW(FloatFromBits, "raw_float_from_bits", "public const func raw_float_from_bits<T: FloatingBits>(_ bits: u64) -> T", 1, Floating, true, T, U64)
 YUGO_RAW(CpuSupports, "raw_cpu_supports", "public func raw_cpu_supports(_ feature: u32) -> Bool", 0, None, true, Bool, U32)
 // Keep arm64 operations contiguous for raw_arm64. Required CPU features must be enabled
 // before LLVM instruction selection; generic vectors avoid a builtin-to-simd dependency.
@@ -221,9 +221,9 @@ YUGO_RAW(CountUtf8Leads, "count_utf8_leads", "public func count_utf8_leads(_ byt
 YUGO_RAW(LaneBits, "raw_lane_bits", "public func raw_lane_bits<T>(_ mask: T) -> UInt", 1, None, true, UInt, T)
 // Group masks use bit 4*i for byte i, leaving other bits clear; arm64 forms this nibble
 // layout directly. Both operations require 16 readable bytes.
-YUGO_RAW(ByteGroup, "byte_group", "public func byte_group(_ bytes: ReadSpan<u8>, _ at: Int, _ byte: u8) -> UInt", 0, None, true, UInt, ByteSpan, Int, Byte)
-YUGO_RAW(ByteGroupHigh, "byte_group_high", "public func byte_group_high(_ bytes: ReadSpan<u8>, _ at: Int) -> UInt", 0, None, true, UInt, ByteSpan, Int)
-YUGO_RAW(MultiplyHigh, "raw_multiply_high", "public func raw_multiply_high(_ a: UInt, _ b: UInt) -> UInt", 0, None, true, UInt, UInt, UInt)
+YUGO_RAW(ByteGroup, "byte_group", "public func byte_group(_ bytes: ReadSpan<u8>, _ at: Int, _ byte: u8) -> u64", 0, None, true, U64, ByteSpan, Int, Byte)
+YUGO_RAW(ByteGroupHigh, "byte_group_high", "public func byte_group_high(_ bytes: ReadSpan<u8>, _ at: Int) -> u64", 0, None, true, U64, ByteSpan, Int)
+YUGO_RAW(MultiplyHigh, "raw_multiply_high", "public func raw_multiply_high(_ a: u64, _ b: u64) -> u64", 0, None, true, U64, U64, U64)
 // Whether any thread has taken context slot `slot` (0 to 3) with raw_context_slot. Until one
 // has, every thread's slot holds none, so readers need not look at this thread's block.
 YUGO_RAW(ContextClaimed, "raw_context_claimed", "public func raw_context_claimed(_ slot: Int) -> Bool", 0, None, true, Bool, Int)
@@ -242,7 +242,7 @@ YUGO_RAW(X86Pause, "raw_x86_pause", "public func raw_x86_pause()", 0, None, true
 YUGO_RAW(X86Lfence, "raw_x86_lfence", "public func raw_x86_lfence()", 0, None, true, Void)
 YUGO_RAW(X86Sfence, "raw_x86_sfence", "public func raw_x86_sfence()", 0, None, true, Void)
 YUGO_RAW(X86Mfence, "raw_x86_mfence", "public func raw_x86_mfence()", 0, None, true, Void)
-YUGO_RAW(X86Rdtsc, "raw_x86_rdtsc", "public unsafe func raw_x86_rdtsc() -> u64", 0, None, false, UInt)
+YUGO_RAW(X86Rdtsc, "raw_x86_rdtsc", "public unsafe func raw_x86_rdtsc() -> u64", 0, None, false, U64)
 YUGO_RAW(X86Rdtscp, "raw_x86_rdtscp", "public unsafe func raw_x86_rdtscp() -> (u64, u32)", 0, None, false, UIntU32)
 YUGO_RAW(Arm64Sha256h, "raw_arm64_sha256h", "public func raw_arm64_sha256h<T: BitwiseCopyable>(_ abcd: T, _ efgh: T, _ words: T) -> T", 1, Bitwise, true, T, T, T, T)
 YUGO_RAW(Arm64Sha256h2, "raw_arm64_sha256h2", "public func raw_arm64_sha256h2<T: BitwiseCopyable>(_ efgh: T, _ abcd: T, _ words: T) -> T", 1, Bitwise, true, T, T, T, T)

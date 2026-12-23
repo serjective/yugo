@@ -171,6 +171,12 @@ sem::TypeId Collector::resolve_type_impl(NodeId id, NodeId initializer, bool exp
         sem::FunctionType signature;
         signature.unsafe = syntax.modifiers & Unsafe;
         signature.variadic = syntax.marks & CVariadic;
+        if (syntax.modifiers & Stdcall) {
+            if (c_.module.target.os != OperatingSystem::Windows || signature.variadic) {
+                error(id, "E0212", "stdcall requires a nonvariadic Windows function type");
+            }
+            signature.stdcall = c_.module.target.architecture == Architecture::X86;
+        }
         signature.result = resolve_type(syntax.annotation());
         std::unordered_map<uint32_t, uint32_t> names;
         for (auto parameter : c_.ast.children(id)) {

@@ -378,8 +378,13 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
                 error(argument, "E0212", "linkage attributes require strings");
             } else if (name(node(argument).name) == "name") {
                 function.symbol = name(value.name);
+            } else if (name(value.name) == "stdcall") {
+                if (c_.module.target.os != OperatingSystem::Windows || (syntax.marks & CVariadic)) {
+                    error(argument, "E0212", "stdcall requires a nonvariadic Windows function");
+                }
+                function.stdcall = c_.module.target.architecture == Architecture::X86;
             } else if (name(value.name) != "C") {
-                error(argument, "E0212", "only the C calling convention is supported");
+                error(argument, "E0212", "use C or Windows stdcall linkage");
             }
         }
     }
@@ -686,7 +691,7 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
             if (!function.parameters.empty() || !function.generics.empty() ||
                 (function.result != sem::builtin(mir::Builtin::Void) &&
                  function.result != sem::builtin(mir::Builtin::I32) &&
-                 function.result != sem::builtin(mir::Builtin::I64))) {
+                 function.result != sem_.types.named("Int"))) {
                 error(id, "E0213", "main takes no parameters and returns Void, i32, or Int");
             }
         }
@@ -1784,4 +1789,4 @@ void Collector::check_body_impl(sem::FunctionId id) {
               "contain static regions");
     }
 }
-}
+} // namespace yugo::detail

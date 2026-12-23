@@ -3,14 +3,14 @@ import win32
 
 func main() -> Int {
     assert(raw.size_of<win32.BOOL>() == 4 && raw.size_of<win32.LONG>() == 4)
-    assert(raw.size_of<win32.WCHAR>() == 2 && raw.size_of<win32.HANDLE>() == 8)
-    assert(raw.size_of<win32.SIZE_T>() == 8 && raw.size_of<win32.GUID>() == 16)
+    assert(raw.size_of<win32.WCHAR>() == 2 && raw.size_of<win32.HANDLE>() == raw.size_of<UInt>())
+    assert(raw.size_of<win32.SIZE_T>() == raw.size_of<UInt>() && raw.size_of<win32.GUID>() == 16)
     assert(raw.alignment_of<win32.GUID>() == 4 && raw.size_of<win32.FILETIME>() == 8)
     assert(raw.size_of<win32.LARGE_INTEGER>() == 8 && raw.alignment_of<win32.LARGE_INTEGER>() == 8)
-    assert(raw.size_of<win32.SYSTEM_INFO>() == 48)
+    assert(raw.size_of<win32.SYSTEM_INFO>() == 24 + 3 * raw.size_of<UInt>())
     unsafe {
         assert(raw.offset_of<win32.GUID>("Data4") == 8)
-        assert(raw.offset_of<win32.SYSTEM_INFO>("dwNumberOfProcessors") == 32)
+        assert(raw.offset_of<win32.SYSTEM_INFO>("dwNumberOfProcessors") == 8 + 3 * raw.size_of<UInt>())
         assert(win32.GetCurrentProcess() != nil && win32.GetCurrentProcessId() != 0)
         assert(win32.GetCurrentThreadId() != 0)
         win32.SetLastError(67)

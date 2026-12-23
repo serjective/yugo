@@ -52,7 +52,7 @@ std::string register_text(Architecture architecture, const AsmRegisterUse& use) 
     }
     return text;
 }
-}
+} // namespace
 
 std::string arm64_step_problem(const AsmBlock& block, const AsmStep& step,
                                const std::vector<AsmRegisterClass>& classes) {
@@ -157,6 +157,7 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
     switch (architecture) {
     case Architecture::Arm64:
         return arm64_step_problem(block, step, classes);
+    case Architecture::X86:
     case Architecture::X86_64:
     case Architecture::RiscV64:
         return "typed asm steps are not defined for this architecture";
@@ -284,4 +285,4 @@ std::vector<AsmLoopRange> asm_loop_ranges(const AsmBlock& block, std::string& pr
     }
     return ranges;
 }
-}
+} // namespace yugo::cfg

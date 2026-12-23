@@ -154,7 +154,7 @@ sem::TypeId Collector::column_element(sem::TypeId type) {
 
 sem::TypeId Collector::column_row(NodeId id, sem::TypeId base) {
     const auto syntax = node(id);
-    auto index = expression(syntax.rhs(), builtin(mir::Builtin::I64));
+    auto index = expression(syntax.rhs(), sem_.types.named("Int"));
     if (!index) {
         return {};
     }

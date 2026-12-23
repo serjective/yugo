@@ -3,7 +3,7 @@ import raw
 
 func main() -> Int {
     assert(raw.size_of<linux.pid_t>() == 4 && raw.size_of<linux.clockid_t>() == 4)
-    assert(raw.size_of<linux.timespec>() == 16 && raw.alignment_of<linux.timespec>() == 8)
+    assert(raw.size_of<linux.timespec>() == 16 && raw.alignment_of<linux.timespec>() == raw.alignment_of<i64>())
     unsafe {
         assert(raw.offset_of<linux.timespec>("tv_nsec") == 8)
         let izmir: linux.pid_t = linux.getpid()

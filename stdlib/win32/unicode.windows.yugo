@@ -4,9 +4,9 @@ import raw
 public const CP_UTF8: UINT = 65001
 public const MB_ERR_INVALID_CHARS: DWORD = 0x00000008
 public const WC_ERR_INVALID_CHARS: DWORD = 0x00000080
-@extern("C") public unsafe func MultiByteToWideChar(_ code_page: UINT, _ flags: DWORD,
+@extern("stdcall") public unsafe func MultiByteToWideChar(_ code_page: UINT, _ flags: DWORD,
     _ input: *u8, _ bytes: i32, _ output: *mut WCHAR, _ capacity: i32) -> i32
-@extern("C") public unsafe func WideCharToMultiByte(_ code_page: UINT, _ flags: DWORD,
+@extern("stdcall") public unsafe func WideCharToMultiByte(_ code_page: UINT, _ flags: DWORD,
     _ input: *WCHAR, _ units: i32, _ output: *mut u8, _ capacity: i32,
     _ default_char: *u8, _ used_default: *mut BOOL) -> i32
 

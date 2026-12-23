@@ -12,42 +12,42 @@ const func exponent_bias<T: Floating>() -> Int {
     else { const if T == f16 { return 15 } else { return 127 } }
 }
 const func float_nan<T: Floating>() -> T {
-    return builtin.raw_float_from_bits<T>(exponent_mask<T>() | (UInt(1) << UInt(fraction_width<T>() - 1)))
+    return builtin.raw_float_from_bits<T>(exponent_mask<T>() | (u64(1) << u64(fraction_width<T>() - 1)))
 }
 
 struct BinarySignificand {
-    var significand: UInt
+    var significand: u64
     var exponent: Int
 }
 // Nonzero finite magnitude: significand has its leading bit at fraction_width, and
 // value = significand * 2^exponent, including the smallest subnormal input.
-const func binary_significand<T: Floating>(_ magnitude: UInt) -> BinarySignificand {
+const func binary_significand<T: Floating>(_ magnitude: u64) -> BinarySignificand {
     let width = fraction_width<T>()
-    let hidden = UInt(1) << UInt(width)
-    let biased = Int(magnitude >> UInt(width))
+    let hidden = u64(1) << u64(width)
+    let biased = Int(magnitude >> u64(width))
     if biased != 0 {
         return BinarySignificand(significand: (magnitude & (hidden - 1)) | hidden,
             exponent: biased - exponent_bias<T>() - width)
     }
     let shift = leading_zeros(magnitude) - (63 - width)
-    return BinarySignificand(significand: magnitude << UInt(shift),
+    return BinarySignificand(significand: magnitude << u64(shift),
         exponent: 1 - exponent_bias<T>() - width - shift)
 }
 
 // Only used for exact, finite remainders: the dyadic value is representable in T.
-const func exact_significand<T: Floating>(_ value: UInt, _ exponent: Int, _ sign: UInt) -> T {
+const func exact_significand<T: Floating>(_ value: u64, _ exponent: Int, _ sign: u64) -> T {
     if value == 0 { return builtin.raw_float_from_bits<T>(sign) }
     let width = fraction_width<T>()
     let top = 63 - leading_zeros(value)
     let biased = exponent + top + exponent_bias<T>()
     if biased > 0 {
-        let fraction = (value << UInt(width - top)) & ((UInt(1) << UInt(width)) - 1)
-        return builtin.raw_float_from_bits<T>(sign | (UInt(biased) << UInt(width)) | fraction)
+        let fraction = (value << u64(width - top)) & ((u64(1) << u64(width)) - 1)
+        return builtin.raw_float_from_bits<T>(sign | (u64(biased) << u64(width)) | fraction)
     }
     let shift = exponent - (1 - exponent_bias<T>() - width)
     var fraction = value
-    if shift >= 0 { fraction = fraction << UInt(shift) }
-    else { fraction = fraction >> UInt(-shift) }
+    if shift >= 0 { fraction = fraction << u64(shift) }
+    else { fraction = fraction >> u64(-shift) }
     return builtin.raw_float_from_bits<T>(sign | fraction)
 }
 
@@ -89,8 +89,8 @@ public const func frexp<T: Floating>(_ x: T) -> FloatParts<T> {
     let parts = binary_significand<T>(magnitude)
     let width = fraction_width<T>()
     let fraction = (bits & sign_mask<T>()) |
-        (UInt(exponent_bias<T>() - 1) << UInt(width)) |
-        (parts.significand & ((UInt(1) << UInt(width)) - 1))
+        (u64(exponent_bias<T>() - 1) << u64(width)) |
+        (parts.significand & ((u64(1) << u64(width)) - 1))
     return FloatParts<T>(fraction: builtin.raw_float_from_bits<T>(fraction),
         exponent: parts.exponent + width + 1)
 }
@@ -112,18 +112,18 @@ public const func ldexp<T: Real>(_ x: T, _ exponent: Int) -> T {
         let parts = binary_significand<T>(magnitude)
         let width = fraction_width<T>()
         let biased = parts.exponent + width + exponent_bias<T>() + exponent
-        if biased >= Int(exponent_mask<T>() >> UInt(width)) {
+        if biased >= Int(exponent_mask<T>() >> u64(width)) {
             return builtin.raw_float_from_bits<T>(sign | exponent_mask<T>())
         }
         if biased > 0 {
-            return builtin.raw_float_from_bits<T>(sign | (UInt(biased) << UInt(width)) |
-                    (parts.significand & ((UInt(1) << UInt(width)) - 1)))
+            return builtin.raw_float_from_bits<T>(sign | (u64(biased) << u64(width)) |
+                    (parts.significand & ((u64(1) << u64(width)) - 1)))
         }
         let shift = 1 - biased
         if shift > width + 1 { return builtin.raw_float_from_bits<T>(sign) }
-        var fraction = parts.significand >> UInt(shift)
-        let discarded = parts.significand & ((UInt(1) << UInt(shift)) - 1)
-        let halfway = UInt(1) << UInt(shift - 1)
+        var fraction = parts.significand >> u64(shift)
+        let discarded = parts.significand & ((u64(1) << u64(shift)) - 1)
+        let halfway = u64(1) << u64(shift - 1)
         if discarded > halfway || (discarded == halfway && (fraction & 1) != 0) {
             fraction += 1
         }
@@ -161,7 +161,7 @@ const func binary_remainder<T: Floating>(_ x: T, _ y: T, _ nearest: Bool) -> T {
     while distance > 0 {
         var count = stride
         if distance < count { count = distance }
-        let dividend = residue << UInt(count)
+        let dividend = residue << u64(count)
         residue = dividend % denominator.significand
         odd = (dividend / denominator.significand) & 1
         distance -= count

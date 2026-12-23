@@ -29,7 +29,7 @@ sem::TypeId Collector::subscript(NodeId id, sem::TypeId base) {
     auto index_node = node(id).rhs();
     bool keyed = operator_available(OperatorKind::AtKey, base);
     if (!keyed && !operator_available(OperatorKind::At, base)) {
-        expression(index_node, builtin(mir::Builtin::I64));
+        expression(index_node, sem_.types.named("Int"));
         if (!silence(incomplete(base))) {
             subscript_error(id, base);
         }
@@ -47,7 +47,7 @@ sem::TypeId Collector::subscript(NodeId id, sem::TypeId base) {
             key_mismatch(id, base, key, index);
             return {};
         }
-    } else if (auto index = expression(index_node, builtin(mir::Builtin::I64));
+    } else if (auto index = expression(index_node, sem_.types.named("Int"));
                index && !sem_.types.integer(index)) {
         index_error(id, base, index);
     }

@@ -22,7 +22,7 @@ func trim_decimal(_ value: inout Decimal) {
 
 // Keep this out of line to avoid duplicating decimal conversion in every formatter.
 @inline(.never)
-func assign_decimal(_ value: inout Decimal, _ integer: UInt) {
+func assign_decimal(_ value: inout Decimal, _ integer: u64) {
     var reversed: [u8; 20] = [0; 20]
     var length = 0
     var remaining = integer
@@ -41,10 +41,10 @@ func assign_decimal(_ value: inout Decimal, _ integer: UInt) {
     while value.count > 0 && value.digits[value.count - 1] == 0 { value.count -= 1 }
 }
 
-func shift_right(_ value: inout Decimal, _ shift: UInt) {
+func shift_right(_ value: inout Decimal, _ shift: u64) {
     var read = 0
     var write = 0
-    var n: UInt = 0
+    var n: u64 = 0
     while n >> shift == 0 {
         if read >= value.count {
             if n == 0 {
@@ -57,17 +57,17 @@ func shift_right(_ value: inout Decimal, _ shift: UInt) {
             }
             break
         }
-        n = n * 10 + UInt(value.digits[read])
+        n = n * 10 + u64(value.digits[read])
         read += 1
     }
     value.point -= read - 1
-    let mask = (UInt(1) << shift) - 1
+    let mask = (u64(1) << shift) - 1
     while read < value.count {
         let digit = n >> shift
         n = n & (mask)
         value.digits[write] = u8(digit)
         write += 1
-        n = n * 10 + UInt(value.digits[read])
+        n = n * 10 + u64(value.digits[read])
         read += 1
     }
     while n > 0 {
@@ -86,14 +86,14 @@ func shift_right(_ value: inout Decimal, _ shift: UInt) {
     if value.count == 0 { value.point = 0 }
 }
 
-func shift_left(_ value: inout Decimal, _ shift: UInt) {
+func shift_left(_ value: inout Decimal, _ shift: u64) {
     var scratch: [u8; 820] = [0; 820]
     var write = 820
-    var n: UInt = 0
+    var n: u64 = 0
     var read = value.count
     while read > 0 {
         read -= 1
-        n += UInt(value.digits[read]) << shift
+        n += u64(value.digits[read]) << shift
         let quotient = n / 10
         write -= 1
         scratch[write] = u8(n - 10 * quotient)
@@ -131,8 +131,8 @@ func shift_decimal(_ value: inout Decimal, _ shift: Int) {
         shift_right(&value, 60)
         remaining += 60
     }
-    if remaining > 0 { shift_left(&value, UInt(remaining)) }
-    if remaining < 0 { shift_right(&value, UInt(-remaining)) }
+    if remaining > 0 { shift_left(&value, u64(remaining)) }
+    if remaining < 0 { shift_right(&value, u64(-remaining)) }
 }
 
 func rounds_up(_ value: borrowing Decimal, _ count: Int) -> Bool {
@@ -165,12 +165,12 @@ func round_decimal(_ value: inout Decimal, _ count: Int) {
     value.point += 1
 }
 
-func rounded_integer(_ value: borrowing Decimal) -> UInt {
+func rounded_integer(_ value: borrowing Decimal) -> u64 {
     if value.point > 20 { return 18446744073709551615 }
-    var result: UInt = 0
+    var result: u64 = 0
     var i = 0
     while i < value.point && i < value.count {
-        result = result * 10 + UInt(value.digits[i])
+        result = result * 10 + u64(value.digits[i])
         i += 1
     }
     while i < value.point {
@@ -202,14 +202,14 @@ func normalize_decimal(_ value: inout Decimal) -> Int {
     return exponent
 }
 
-func pack_bits(_ mantissa: UInt, _ biased: Int, _ negative: Bool, _ mantissa_bits: Int, _ exponent_bits: Int) -> UInt {
-    var bits = mantissa & ((UInt(1) << UInt(mantissa_bits)) - 1)
-    bits = bits | (UInt(biased) << UInt(mantissa_bits))
-    if negative { bits = bits | (UInt(1) << UInt(mantissa_bits + exponent_bits)) }
+func pack_bits(_ mantissa: u64, _ biased: Int, _ negative: Bool, _ mantissa_bits: Int, _ exponent_bits: Int) -> u64 {
+    var bits = mantissa & ((u64(1) << u64(mantissa_bits)) - 1)
+    bits = bits | (u64(biased) << u64(mantissa_bits))
+    if negative { bits = bits | (u64(1) << u64(mantissa_bits + exponent_bits)) }
     return bits
 }
 
-func decimal_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits: Int) -> UInt {
+func decimal_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits: Int) -> u64 {
     let bias = -(1 << (exponent_bits - 1)) + 1
     let limit = (1 << exponent_bits) - 1
     let infinity = pack_bits(0, limit, value.negative, mantissa_bits, exponent_bits)
@@ -224,23 +224,23 @@ func decimal_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits:
     if exponent - bias >= limit { return infinity }
     shift_decimal(&value, 1 + mantissa_bits)
     var mantissa = rounded_integer(value)
-    if mantissa == UInt(2) << UInt(mantissa_bits) {
+    if mantissa == u64(2) << u64(mantissa_bits) {
         mantissa = mantissa >> (1)
         exponent += 1
         if exponent - bias >= limit { return infinity }
     }
-    if (mantissa & (UInt(1) << UInt(mantissa_bits))) == 0 { exponent = bias }
+    if (mantissa & (u64(1) << u64(mantissa_bits))) == 0 { exponent = bias }
     return pack_bits(mantissa, exponent - bias, value.negative, mantissa_bits, exponent_bits)
 }
 
-func special_bits(_ count: Int, _ first: u8, _ a: u8, _ b: u8, _ c: u8, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<UInt> {
+func special_bits(_ count: Int, _ first: u8, _ a: u8, _ b: u8, _ c: u8, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<u64> {
     if count == 4 && first != 43 && first != 45 { return .none }
     let limit = (1 << exponent_bits) - 1
     if (a | 32) == 105 && (b | 32) == 110 && (c | 32) == 102 {
         return .some(pack_bits(0, limit, count == 4 && first == 45, mantissa_bits, exponent_bits))
     }
     if (a | 32) == 110 && (b | 32) == 97 && (c | 32) == 110 {
-        return .some(pack_bits(UInt(1) << UInt(mantissa_bits - 1), limit, false, mantissa_bits, exponent_bits))
+        return .some(pack_bits(u64(1) << u64(mantissa_bits - 1), limit, false, mantissa_bits, exponent_bits))
     }
     return .none
 }
@@ -299,7 +299,7 @@ func finish_scan(_ scan: inout FloatScan) -> Bool {
     return true
 }
 
-func parse_float_bits(_ text: ReadSpan<u8>, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<UInt> {
+func parse_float_bits(_ text: ReadSpan<u8>, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<u64> {
     if let special = parse_special(text, mantissa_bits, exponent_bits) { return .some(special) }
     var scan = FloatScan(decimal: empty_decimal(), phase: 0, fraction: false, digits: 0, exponent: 0, exponent_sign: 1)
     scan_text(text, &scan)
@@ -307,7 +307,7 @@ func parse_float_bits(_ text: ReadSpan<u8>, _ mantissa_bits: Int, _ exponent_bit
     return .some(nearest_bits(&scan.decimal, mantissa_bits, exponent_bits))
 }
 
-func parse_special(_ text: ReadSpan<u8>, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<UInt> {
+func parse_special(_ text: ReadSpan<u8>, _ mantissa_bits: Int, _ exponent_bits: Int) -> Optional<u64> {
     let count = text.count
     if count != 3 && count != 4 { return .none }
     return special_bits(count, text[0], text[count - 3], text[count - 2], text[count - 1], mantissa_bits, exponent_bits)
@@ -319,7 +319,7 @@ func scan_text(_ text: ReadSpan<u8>, _ scan: inout FloatScan) {
 
 // The 16-bit formats need the exact decimal path: conversion through f32 or f64
 // would round twice.
-func nearest_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits: Int) -> UInt {
+func nearest_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits: Int) -> u64 {
     trim_decimal(&value)
     if value.truncated || value.count == 0 || value.count > 19 || mantissa_bits < 23 {
         return decimal_bits(&value, mantissa_bits, exponent_bits)
@@ -327,7 +327,7 @@ func nearest_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits:
     let mantissa = mantissa_digits_value(value)
     let exponent10 = value.point - value.count
     let small = mantissa_bits == 23
-    if mantissa <= UInt(1) << UInt(mantissa_bits + 1) {
+    if mantissa <= u64(1) << u64(mantissa_bits + 1) {
         var limit = 22
         if small { limit = 10 }
         if exponent10 >= -limit && exponent10 <= limit {
@@ -338,13 +338,13 @@ func nearest_bits(_ value: inout Decimal, _ mantissa_bits: Int, _ exponent_bits:
     return decimal_bits(&value, mantissa_bits, exponent_bits)
 }
 
-func eisel_lemire(_ mantissa: UInt, _ exponent10: Int, _ negative: Bool, _ small: Bool) -> Optional<UInt> {
+func eisel_lemire(_ mantissa: u64, _ exponent10: Int, _ negative: Bool, _ small: Bool) -> Optional<u64> {
     if exponent10 < -348 || exponent10 > 347 { return .none }
     var bits = 52
     var bias = 1023
     var limit = 0x7FF
-    var mask: UInt = 0x1FF
-    var shift: UInt = 9
+    var mask: u64 = 0x1FF
+    var shift: u64 = 9
     if small {
         bits = 23
         bias = 127
@@ -353,7 +353,7 @@ func eisel_lemire(_ mantissa: UInt, _ exponent10: Int, _ negative: Bool, _ small
         shift = 38
     }
     let zeros = leading_zeros(mantissa)
-    let normalized = mantissa << UInt(zeros)
+    let normalized = mantissa << u64(zeros)
     var exponent2 = ((217706 * exponent10) >> 16) + 64 + bias - zeros
     let table = eisel_lemire_powers()
     let index = exponent10 + 348
@@ -377,28 +377,28 @@ func eisel_lemire(_ mantissa: UInt, _ exponent10: Int, _ negative: Bool, _ small
     if low == 0 && (high & mask) == 0 && (result & 3) == 1 { return .none }
     result += result & 1
     result = result >> 1
-    if (result >> UInt(bits + 1)) > 0 {
+    if (result >> u64(bits + 1)) > 0 {
         result = result >> 1
         exponent2 += 1
     }
     if exponent2 <= 0 || exponent2 >= limit { return .none }
-    var encoded = (UInt(exponent2) << UInt(bits)) | (result & ((UInt(1) << UInt(bits)) - 1))
+    var encoded = (u64(exponent2) << u64(bits)) | (result & ((u64(1) << u64(bits)) - 1))
     if negative {
         var sign_shift = bits + 11
         if small { sign_shift = bits + 8 }
-        encoded = encoded | (UInt(1) << UInt(sign_shift))
+        encoded = encoded | (u64(1) << u64(sign_shift))
     }
     return .some(encoded)
 }
 
-func mantissa_digits_value(_ value: borrowing Decimal) -> UInt {
-    var result: UInt = 0
-    for i in 0..<value.count { result = result * 10 + UInt(value.digits[i]) }
+func mantissa_digits_value(_ value: borrowing Decimal) -> u64 {
+    var result: u64 = 0
+    for i in 0..<value.count { result = result * 10 + u64(value.digits[i]) }
     return result
 }
 
 // One IEEE multiplication or division of exact operands rounds correctly.
-func fast_bits(_ mantissa: UInt, _ exponent: Int, _ negative: Bool, _ small: Bool) -> UInt {
+func fast_bits(_ mantissa: u64, _ exponent: Int, _ negative: Bool, _ small: Bool) -> u64 {
     let powers: [f64; 23] = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0,
         100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0,
         10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0,
@@ -408,12 +408,12 @@ func fast_bits(_ mantissa: UInt, _ exponent: Int, _ negative: Bool, _ small: Boo
         var result = f32(mantissa)
         if exponent >= 0 { result = result * f32(powers[exponent]) } else { result = result / f32(powers[-exponent]) }
         if negative { result = -result }
-        return UInt(bit_pattern32(result))
+        return u64(bit_pattern32(result))
     }
     var result = f64(mantissa)
     if exponent >= 0 { result = result * powers[exponent] } else { result = result / powers[-exponent] }
     if negative { result = -result }
-    return UInt(bit_pattern(result))
+    return u64(bit_pattern(result))
 }
 
 public func parse_float64(_ text: ReadSpan<u8>) -> Optional<f64> {

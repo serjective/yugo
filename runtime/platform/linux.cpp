@@ -1,4 +1,4 @@
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
 #include "x86_detect.h"
 #endif
 #include "../crash.h"
@@ -74,7 +74,7 @@ struct DirectoryCursor {
     bool ended;
     unsigned char bytes[4096];
 };
-}
+} // namespace
 extern "C" {
 uint64_t _yugo_rt_linux_page_size = 0;
 uintptr_t _yugo_rt_linux_phdr = 0;
@@ -168,13 +168,14 @@ int32_t _yugo_sys_filesystem_info(int64_t fd, YugoFilesystemInfo* output) {
         return 9;
     }
     struct StatFs {
-        int64_t type, block_size;
+        long type, block_size;
         uint64_t blocks, free, available, files, files_free;
         int32_t id[2];
-        int64_t name_max, fragment_size, flags, spare[4];
+        long name_max, fragment_size, flags, spare[4];
     } value{};
-    static_assert(sizeof(StatFs) == 120);
-    auto result = call(FileSystemInfo, fd, address(&value));
+    static_assert(sizeof(StatFs) == (sizeof(long) == 4 ? 84 : 120));
+    auto result =
+        call(FileSystemInfo, fd, sizeof(long) == 4 ? 84 : address(&value), address(&value));
     if (result < 0) {
         return static_cast<int32_t>(-result);
     }
@@ -474,7 +475,7 @@ int64_t _yugo_sys_read_at(int64_t fd, void* bytes, int64_t count, int64_t offset
     }
     long result;
     do {
-        result = call(ReadAt, fd, address(bytes), count, offset);
+        result = call(ReadAt, fd, address(bytes), count, offset, offset >> 32);
     } while (result == -4);
     return result;
 }
@@ -494,7 +495,7 @@ int64_t _yugo_sys_write_at(int64_t fd, const void* bytes, int64_t count, int64_t
     }
     long result;
     do {
-        result = call(WriteAt, fd, address(bytes), count, offset);
+        result = call(WriteAt, fd, address(bytes), count, offset, offset >> 32);
     } while (result == -4);
     return result;
 }
@@ -507,7 +508,7 @@ int32_t _yugo_sys_resize(int64_t fd, int64_t size) {
     }
     long result;
     do {
-        result = call(Resize, fd, size);
+        result = call(Resize, fd, size, size >> 32);
     } while (result == -4);
     return static_cast<int32_t>(-result);
 }
@@ -574,7 +575,13 @@ int64_t _yugo_sys_seek(int64_t fd, int64_t offset, int32_t origin) {
     if (origin < 0 || origin > 4) {
         return -22;
     }
+#if defined(__i386__)
+    int64_t result = 0;
+    long status = call(LongSeek, fd, offset >> 32, offset, address(&result), origin);
+    return status ? status : result;
+#else
     return call(Seek, fd, offset, origin);
+#endif
 }
 int32_t _yugo_sys_file_metadata(int64_t fd, YugoFileMetadata* output) {
     if (fd < 0 || fd > INT32_MAX) {
@@ -696,8 +703,8 @@ int32_t _yugo_sys_file_map(int64_t descriptor, int64_t offset, uint64_t size, in
         size > static_cast<uint64_t>(info.size - offset)) {
         return 22;
     }
-    auto result =
-        call(Map, 0, size, native_protection(protection), shared ? 1 : 2, descriptor, offset);
+    auto result = call(Map, 0, size, native_protection(protection), shared ? 1 : 2, descriptor,
+                       offset / (sizeof(long) == 4 ? 4096 : 1));
     if (error(result)) {
         return static_cast<int32_t>(-result);
     }
@@ -801,7 +808,8 @@ int32_t _yugo_sys_sleep(int64_t seconds, int64_t nanoseconds) {
     }
     YugoTime value{seconds, nanoseconds}, remaining{};
     for (;;) {
-        auto result = call(Sleep, address(&value), address(&remaining));
+        auto result = sizeof(long) == 4 ? call(Sleep, 1, 0, address(&value), address(&remaining))
+                                        : call(Sleep, address(&value), address(&remaining));
         if (result != -4) {
             return static_cast<int32_t>(-result);
         }
@@ -898,7 +906,9 @@ int32_t _yugo_sys_error_kind(int32_t code) {
 }
 // Private futexes in both modes; hosted libc does not own these words.
 }
-#if defined(__x86_64__)
+#if defined(__i386__)
+// Restorer is in linux_x86.S.
+#elif defined(__x86_64__)
 __asm__(".text\n"
         ".p2align 4\n"
         ".global _yugo_linux_sigreturn\n"
@@ -931,13 +941,19 @@ struct KernelAction {
 struct KernelStack {
     void* pointer;
     int32_t flags;
-    uint64_t size;
+    uintptr_t size;
 };
+#if defined(__i386__)
+struct ProgramHeader {
+    uint32_t type, offset, address, physical, file_size, memory_size, flags, alignment;
+};
+#else
 struct ProgramHeader {
     uint32_t type, flags;
     uint64_t offset, address, physical, file_size, memory_size, alignment;
 };
 static_assert(sizeof(ProgramHeader) == 56);
+#endif
 char executable_path[1024];
 const char* signal_name(int signal) {
     switch (signal) {
@@ -957,8 +973,13 @@ const char* signal_name(int signal) {
 // Kernel and glibc ucontext layouts agree on arm64: the machine context begins at
 // byte 176 with the fault address, x0-x30, sp and pc.
 void fatal(int signal, void* info, void* context) {
-    auto fault = *reinterpret_cast<const uint64_t*>(static_cast<char*>(info) + 16);
-#if defined(__x86_64__)
+    auto fault = *reinterpret_cast<const uintptr_t*>(static_cast<char*>(info) +
+                                                     (sizeof(void*) == 4 ? 12 : 16));
+#if defined(__i386__)
+    auto machine = reinterpret_cast<const uint32_t*>(static_cast<char*>(context) + 20);
+    crash_fatal(signal_name(signal), signal, signal == 11 || signal == 7, fault, machine[14],
+                machine[6], machine[7]);
+#elif defined(__x86_64__)
     // uc_mcontext follows flags, link and stack_t. Its gregs follow Linux sigcontext.
     auto machine = reinterpret_cast<const uint64_t*>(static_cast<char*>(context) + 40);
     crash_fatal(signal_name(signal), signal, signal == 11 || signal == 7, fault, machine[16],
@@ -969,7 +990,7 @@ void fatal(int signal, void* info, void* context) {
                 machine[30], machine[32]);
 #endif
 }
-}
+} // namespace
 void platform_image(Image& image) {
     auto length = call(ReadLinkAt, -100, address("/proc/self/exe"), address(executable_path),
                        sizeof(executable_path) - 1);
@@ -1050,7 +1071,7 @@ void platform_release_alternate_stack(void* token) {
 uint64_t platform_thread_id() {
     return static_cast<uint64_t>(call(GetTid));
 }
-}
+} // namespace yugo::rt
 extern "C" {
 int32_t _yugo_rt_wait(const uint32_t* word, uint32_t expected, int64_t timeout) {
     YUGO_COUNT(waits, 1);
@@ -1081,7 +1102,7 @@ int64_t _yugo_rt_monotonic_nanoseconds() {
     return now.seconds * 1000000000 + now.nanoseconds;
 }
 uint64_t _yugo_rt_cpu_features() {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
     return yugo::rt::detect_x86_features();
 #else
 #if !defined(YUGO_FREESTANDING)
@@ -1111,7 +1132,16 @@ int64_t _yugo_rt_available_parallelism() {
     }
     return count ? count : 1;
 }
-#if defined(__x86_64__)
+#if defined(__i386__)
+#if defined(__SSE2__)
+void _yugo_rt_abi_6_linux_x86_freestanding_sse2() {}
+#else
+void _yugo_rt_abi_6_linux_x86_freestanding_x87() {}
+#endif
+long _yugo_linux_clock_gettime64(int32_t clock, void* value) {
+    return call(Clock, clock, address(value));
+}
+#elif defined(__x86_64__)
 #if defined(YUGO_FREESTANDING)
 void _yugo_rt_abi_6_linux_x86_64_freestanding() {}
 #else

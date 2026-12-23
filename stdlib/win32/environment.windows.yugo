@@ -1,8 +1,8 @@
 import core
 
-@extern("C") public unsafe func GetEnvironmentVariableW(_ name: *WCHAR,
+@extern("stdcall") public unsafe func GetEnvironmentVariableW(_ name: *WCHAR,
     _ value: *mut WCHAR, _ capacity: DWORD) -> DWORD
-@extern("C") public unsafe func SetEnvironmentVariableW(_ name: *WCHAR, _ value: *WCHAR) -> BOOL
+@extern("stdcall") public unsafe func SetEnvironmentVariableW(_ name: *WCHAR, _ value: *WCHAR) -> BOOL
 
 private func valid_environment_name(_ name: ReadSpan<u8>) -> Bool {
     if name.count == 0 || name.count > 32767 * 3 { return false }

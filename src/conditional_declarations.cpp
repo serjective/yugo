@@ -32,6 +32,7 @@ std::string target_module_source(const Compilation& c, TargetFlags& flags) {
     flag("is_macos", target.os == OperatingSystem::MacOS);
     flag("is_windows", target.os == OperatingSystem::Windows);
     flag("is_arm64", target.architecture == Architecture::Arm64);
+    flag("is_x86", target.architecture == Architecture::X86);
     flag("is_x86_64", target.architecture == Architecture::X86_64);
     flag("is_riscv64", target.architecture == Architecture::RiscV64);
     flag("link_libc", target.uses_libc());

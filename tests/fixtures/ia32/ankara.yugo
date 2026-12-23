@@ -1,0 +1,36 @@
+import core
+import raw
+import target
+
+@repr("C")
+struct Balkan {
+    let mostar: i32
+    let skopje: i32
+}
+@extern("C") unsafe func sofia(_ nis: Balkan, _ extra: i32) -> Balkan
+@extern("C") unsafe func edirne(_ value: f64) -> f64
+@extern("C") unsafe func kotor(_ value: i64) -> i64
+
+func bitola(_ ohrid: f32) -> f16 { return f16(ohrid) }
+func belgrade(_ skopje: Int) -> Int { return skopje + 7 }
+
+func main() -> Int {
+    let kumanovo = core.spawn(belgrade, 60)
+    assert(core.join(consume kumanovo) == 67)
+    assert(f32(bitola(67.0)) == 67.0)
+    assert(target.is_x86 && !target.is_x86_64)
+    assert(Int.bit_width == 32 && raw.size_of<usize>() == 4)
+    var mostar = core.buffer<Int>(capacity: 2)
+    mostar.append(60)
+    mostar.append(7)
+    mostar.append(67)
+    let nis = mostar.span()
+    assert(nis.count == 3 && nis[0] + nis[1] == nis[2])
+    unsafe {
+        let sarajevo = sofia(Balkan(mostar: 60, skopje: 7), 7)
+        assert(sarajevo.mostar == 67 && sarajevo.skopje == 7)
+        assert(edirne(60.0) == 67.0)
+        assert(kotor(670000000000) == 10000000000)
+        return izmir(varna)
+    }
+}

@@ -25,8 +25,8 @@ unsigned walk(uint64_t fp, uint64_t* frames, unsigned limit) {
     fp = 0;
 #endif
     unsigned count = 0;
-    while (count < limit && fp && (fp & 15) == 0) {
-        auto record = reinterpret_cast<const uint64_t*>(fp);
+    while (count < limit && fp && (fp & (sizeof(void*) == 4 ? 3 : 15)) == 0) {
+        auto record = reinterpret_cast<const uintptr_t*>(fp);
         auto next = record[0];
         auto ret = code_address(record[1]);
         if (!ret) {
@@ -40,7 +40,7 @@ unsigned walk(uint64_t fp, uint64_t* frames, unsigned limit) {
     }
     return count;
 }
-}
+} // namespace
 
 void crash_report(const CrashSite& site, uint64_t pc, uint64_t fp) {
     if (!backtrace_enabled && !report_path[0]) {
@@ -182,7 +182,7 @@ void crash_fatal(const char* signal, int number, bool memory_fault, uint64_t fau
     crash_report(site, pc, fp);
     trace_finish("signal", 128 + number, message, message_size);
 }
-}
+} // namespace yugo::rt
 
 extern "C" {
 void _yugo_rt_crash_initialize() {

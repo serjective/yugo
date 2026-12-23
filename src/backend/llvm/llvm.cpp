@@ -395,6 +395,19 @@ class Emitter {
     // directly as literals then lower to a single instruction even at O0.
     std::vector<std::optional<uint64_t>> constants_;
 
+    llvm::IntegerType* word_type() {
+        return builder_.getIntNTy(source_.target.layout.integers.size_bits);
+    }
+    llvm::ConstantInt* word_constant(uint64_t value) {
+        return llvm::ConstantInt::get(word_type(), value);
+    }
+    // Runtime sizes and byte helpers keep their fixed-width ABI on ILP32.
+    llvm::Value* wide_count(llvm::Value* value) {
+        return builder_.CreateSExtOrTrunc(value, builder_.getInt64Ty());
+    }
+    llvm::Value* native_count(llvm::Value* value) {
+        return builder_.CreateTruncOrBitCast(value, word_type());
+    }
     unsigned field_element(mir::TypeId id, size_t field) {
         const auto& positions = layouts_.field_positions(id);
         return field < positions.size() ? positions[field] : static_cast<unsigned>(field);
@@ -426,7 +439,7 @@ class Emitter {
                 // X86 legalization promotes bfloat arguments and copies through f32,
                 // quieting signalling NaNs and losing copysign bits. Keep storage and
                 // the private Yugo ABI as bits; arithmetic widens explicitly below.
-                result = source_.target.architecture == Architecture::X86_64
+                result = is_x86(source_.target.architecture)
                              ? static_cast<llvm::Type*>(builder_.getInt16Ty())
                              : builder_.getBFloatTy();
                 break;
@@ -987,7 +1000,7 @@ class Emitter {
         builder_.CreateCondBr(builder_.CreateICmpEQ(allocator, system_allocator_record()), system,
                               other);
         builder_.SetInsertPoint(system);
-        auto block = libc("malloc", builder_.getPtrTy(), {builder_.getInt64(offset + layout.size)});
+        auto block = libc("malloc", builder_.getPtrTy(), {word_constant(offset + layout.size)});
         builder_.CreateCondBr(builder_.CreateIsNotNull(block), control, done);
         builder_.SetInsertPoint(control);
         control_store(block, YUGO_SHARED_STRONG_OFFSET, builder_.getInt32(1));
@@ -1657,7 +1670,8 @@ class Emitter {
                 auto index = builder_.CreateIntCast(value(projection.index), builder_.getInt64Ty(),
                                                     scalar.is_signed);
                 if (!projection.in_range) {
-                    guard(builder_.CreateICmpUGE(index, builder_.CreateExtractValue(descriptor, 1)),
+                    guard(builder_.CreateICmpUGE(
+                              index, wide_count(builder_.CreateExtractValue(descriptor, 1))),
                           span, YUGO_TRAP_BOUNDS, "span index out of bounds");
                 }
                 current = source_.types.span(current).element;
@@ -1807,8 +1821,7 @@ class Emitter {
                cfg::narrow_float(cfg::float_format_of(source_.types, type));
     }
     bool brain_bits(mir::TypeId id) const {
-        return source_.target.architecture == Architecture::X86_64 &&
-               id == mir::builtin(mir::Builtin::BF16);
+        return is_x86(source_.target.architecture) && id == mir::builtin(mir::Builtin::BF16);
     }
     llvm::Type* lane_shape(llvm::Type* scalar, llvm::Type* shape) {
         if (auto vector = llvm::dyn_cast<llvm::VectorType>(shape)) {
@@ -2796,7 +2809,7 @@ class Emitter {
         return moved;
     }
     llvm::Value* storage_truncate(const mir::Instruction& in, llvm::Value* storage) {
-        auto keep = value(in.operands[1]);
+        auto keep = wide_count(value(in.operands[1]));
         if (source_.types.needs_drop(storage_element(in))) {
             auto result = runtime("_yugo_rt_storage_truncate", builder_.getInt8Ty(),
                                   {storage, keep, owner_type_global(storage_element(in))});
@@ -2816,7 +2829,7 @@ class Emitter {
     llvm::Value* storage_append_bytes(const mir::Instruction& in, llvm::Value* storage) {
         auto bytes = value(in.operands[1]);
         auto source = builder_.CreateExtractValue(bytes, 0);
-        auto length = builder_.CreateExtractValue(bytes, 1);
+        auto length = wide_count(builder_.CreateExtractValue(bytes, 1));
         auto function = builder_.GetInsertBlock()->getParent();
         auto fast = llvm::BasicBlock::Create(context_, "storage.copy", function);
         auto slow = llvm::BasicBlock::Create(context_, "storage.compact", function);
@@ -2846,7 +2859,7 @@ class Emitter {
         return moved;
     }
     llvm::Value* storage_extend_uninit(const mir::Instruction& in, llvm::Value* storage) {
-        auto extra = value(in.operands[1]);
+        auto extra = wide_count(value(in.operands[1]));
         auto function = builder_.GetInsertBlock()->getParent();
         auto fast = llvm::BasicBlock::Create(context_, "storage.extend", function);
         auto slow = llvm::BasicBlock::Create(context_, "storage.extend.compact", function);
@@ -2881,8 +2894,9 @@ class Emitter {
             storage = builder_.CreateLoad(ptr, value(in.operands[0]));
         }
         if (in.op == Op::StorageCount || in.op == Op::StorageCapacity) {
-            return storage_word(storage, in.op == Op::StorageCount ? YUGO_STORAGE_COUNT_OFFSET
-                                                                   : YUGO_STORAGE_CAPACITY_OFFSET);
+            return native_count(storage_word(storage, in.op == Op::StorageCount
+                                                          ? YUGO_STORAGE_COUNT_OFFSET
+                                                          : YUGO_STORAGE_CAPACITY_OFFSET));
         }
         if (in.op == Op::StorageAllocator) {
             return runtime("_yugo_rt_storage_allocator", ptr, {storage});
@@ -2894,8 +2908,8 @@ class Emitter {
                 element, storage_data(storage_element(in), storage), begin);
             llvm::Value* descriptor = llvm::UndefValue::get(type(result_type));
             descriptor = builder_.CreateInsertValue(descriptor, data, 0);
-            return builder_.CreateInsertValue(descriptor,
-                                              storage_word(storage, YUGO_STORAGE_COUNT_OFFSET), 1);
+            return builder_.CreateInsertValue(
+                descriptor, native_count(storage_word(storage, YUGO_STORAGE_COUNT_OFFSET)), 1);
         }
         if (in.op == Op::StorageMove) {
             auto target = builder_.CreateLoad(ptr, value(in.operands[1]));
@@ -2924,10 +2938,10 @@ class Emitter {
             auto storage_type = source_.types.record(payload_type).fields[0].type;
             auto element = source_.types.owner(storage_type).element;
             auto allocator = builder_.CreateLoad(ptr, value(in.operands[1]));
-            auto handle =
-                runtime(in.op == Op::StorageAllocateZeroed ? "_yugo_rt_storage_allocate_zeroed"
-                                                           : "_yugo_rt_storage_allocate",
-                        ptr, {allocator, value(in.operands[0]), owner_type_global(element)});
+            auto handle = runtime(
+                in.op == Op::StorageAllocateZeroed ? "_yugo_rt_storage_allocate_zeroed"
+                                                   : "_yugo_rt_storage_allocate",
+                ptr, {allocator, wide_count(value(in.operands[0])), owner_type_global(element)});
             success = builder_.CreateIsNotNull(handle);
             builder_.CreateStore(handle, payload);
         } else if (in.op == Op::StoragePop || in.op == Op::StoragePopFront) {
@@ -3200,7 +3214,7 @@ class Emitter {
             return runtime("_yugo_rt_collection_random_word", builder_.getInt64Ty(), {});
         case ContextSlot:
         case ContextClaimed: {
-            auto slot = operand(0);
+            auto slot = wide_count(operand(0));
             guard(builder_.CreateICmpUGE(slot, builder_.getInt64(4)), in.span, YUGO_TRAP_RUNTIME,
                   "context slot out of range");
             auto installed = context_installed();
@@ -3234,7 +3248,7 @@ class Emitter {
         }
         case ConsoleWrite:
             runtime("_yugo_rt_console_write", builder_.getVoidTy(),
-                    {operand(0), operand(1), operand(2)});
+                    {wide_count(operand(0)), operand(1), wide_count(operand(2))});
             return nullptr;
         case ManualCopy: {
             auto pointer = operand(0);
@@ -3248,10 +3262,10 @@ class Emitter {
             return builder_.CreateLoad(builder_.getPtrTy(), operand(0));
         case AllocatorAllocate:
             return runtime("_yugo_rt_allocator_raw_allocate", builder_.getPtrTy(),
-                           {operand(0), operand(1), operand(2)});
+                           {operand(0), wide_count(operand(1)), wide_count(operand(2))});
         case AllocatorDeallocate:
             runtime("_yugo_rt_allocator_raw_deallocate", builder_.getVoidTy(),
-                    {operand(0), operand(1), operand(2), operand(3)});
+                    {operand(0), operand(1), wide_count(operand(2)), wide_count(operand(3))});
             return nullptr;
         case Ref:
         case MutRef:
@@ -3279,12 +3293,12 @@ class Emitter {
                                               1);
         }
         case OffsetOf:
-            return builder_.getInt64(layouts_.field_offsets(element).at(in.variant));
+            return word_constant(layouts_.field_offsets(element).at(in.variant));
         case Size:
         case Stride:
-            return builder_.getInt64(layout->size);
+            return word_constant(layout->size);
         case Alignment:
-            return builder_.getInt64(layout->alignment);
+            return word_constant(layout->alignment);
         case Cast:
         case CastConst:
         case Erase:
@@ -3339,10 +3353,11 @@ class Emitter {
             }
             return nullptr;
         case SystemAllocate:
-            return runtime("_yugo_rt_raw_allocate", builder_.getPtrTy(), {operand(0), operand(1)});
+            return runtime("_yugo_rt_raw_allocate", builder_.getPtrTy(),
+                           {wide_count(operand(0)), wide_count(operand(1))});
         case SystemDeallocate:
             runtime("_yugo_rt_raw_deallocate", builder_.getVoidTy(),
-                    {operand(0), operand(1), operand(2)});
+                    {operand(0), wide_count(operand(1)), wide_count(operand(2))});
             return nullptr;
         case FillBytes:
             builder_.CreateMemSet(operand(0), operand(1), operand(2), llvm::MaybeAlign(1));
@@ -3370,32 +3385,35 @@ class Emitter {
         case BytesEqual:
         case CompareBytes: {
             auto a = operand(0), b = operand(1);
-            return builder_.CreateCall(byte_helper(in.raw), {builder_.CreateExtractValue(a, 0),
-                                                             builder_.CreateExtractValue(a, 1),
-                                                             builder_.CreateExtractValue(b, 0),
-                                                             builder_.CreateExtractValue(b, 1)});
+            auto result = builder_.CreateCall(
+                byte_helper(in.raw),
+                {builder_.CreateExtractValue(a, 0), wide_count(builder_.CreateExtractValue(a, 1)),
+                 builder_.CreateExtractValue(b, 0), wide_count(builder_.CreateExtractValue(b, 1))});
+            return in.raw == BytesEqual ? result : native_count(result);
         }
         case IsUtf8: {
             auto view = operand(0);
-            return builder_.CreateCall(utf8_helper(), {builder_.CreateExtractValue(view, 0),
-                                                       builder_.CreateExtractValue(view, 1)});
+            return builder_.CreateCall(utf8_helper(),
+                                       {builder_.CreateExtractValue(view, 0),
+                                        wide_count(builder_.CreateExtractValue(view, 1))});
         }
         case CountUtf8Leads: {
             auto view = operand(0);
-            return builder_.CreateCall(utf8_count_helper(), {builder_.CreateExtractValue(view, 0),
-                                                             builder_.CreateExtractValue(view, 1)});
+            return native_count(builder_.CreateCall(
+                utf8_count_helper(), {builder_.CreateExtractValue(view, 0),
+                                      wide_count(builder_.CreateExtractValue(view, 1))}));
         }
         case FindByte:
         case FindNonAscii: {
-            auto view = operand(0), from = operand(1);
-            auto count = builder_.CreateExtractValue(view, 1);
+            auto view = operand(0), from = wide_count(operand(1));
+            auto count = wide_count(builder_.CreateExtractValue(view, 1));
             guard(builder_.CreateICmpUGT(from, count), in.span, YUGO_TRAP_BOUNDS,
                   "byte search start out of bounds");
             std::vector<llvm::Value*> arguments{builder_.CreateExtractValue(view, 0), count, from};
             if (in.raw == FindByte) {
                 arguments.push_back(operand(2));
             }
-            return builder_.CreateCall(byte_helper(in.raw), arguments);
+            return native_count(builder_.CreateCall(byte_helper(in.raw), arguments));
         }
         case MultiplyHigh: {
             auto wide = builder_.getInt128Ty();
@@ -3411,7 +3429,7 @@ class Emitter {
             auto i64 = builder_.getInt64Ty();
             guard(builder_.CreateOr(
                       builder_.CreateICmpUGT(at, count),
-                      builder_.CreateICmpULT(builder_.CreateSub(count, at), builder_.getInt64(16))),
+                      builder_.CreateICmpULT(builder_.CreateSub(count, at), word_constant(16))),
                   in.span, YUGO_TRAP_BOUNDS, "byte group out of bounds");
             auto base = builder_.CreateGEP(i8, builder_.CreateExtractValue(view, 0), at);
             bool match = in.raw == ByteGroup;
@@ -3521,7 +3539,7 @@ class Emitter {
             return nullptr;
         case AtomicWait: {
             auto timed_out = runtime("_yugo_rt_wait", builder_.getInt32Ty(),
-                                     {operand(0), operand(1), operand(2)});
+                                     {operand(0), operand(1), wide_count(operand(2))});
             return builder_.CreateICmpNE(timed_out, builder_.getInt32(0));
         }
         case AtomicWake:
@@ -3529,7 +3547,7 @@ class Emitter {
                     {operand(0), builder_.CreateZExt(operand(1), builder_.getInt8Ty())});
             return nullptr;
         case SpinHint:
-            if (source_.target.architecture == Architecture::X86_64) {
+            if (is_x86(source_.target.architecture)) {
                 builder_.CreateIntrinsic(llvm::Intrinsic::x86_sse2_pause,
                                          llvm::ArrayRef<llvm::Type*>{},
                                          llvm::ArrayRef<llvm::Value*>{});
@@ -3711,15 +3729,15 @@ class Emitter {
         case AssumeInitialized:
             return nullptr;
         case Address:
-            return builder_.CreatePtrToInt(operand(0), builder_.getInt64Ty());
+            return builder_.CreatePtrToInt(operand(0), word_type());
         case FromAddress:
             return builder_.CreateIntToPtr(operand(0), builder_.getPtrTy());
         case WithAddress:
         case WithAddressConst: {
             // A GEP from the pointer keeps its provenance (inttoptr would not).
             auto pointer = operand(0);
-            auto delta = builder_.CreateSub(
-                operand(1), builder_.CreatePtrToInt(pointer, builder_.getInt64Ty()));
+            auto delta =
+                builder_.CreateSub(operand(1), builder_.CreatePtrToInt(pointer, word_type()));
             return builder_.CreateGEP(builder_.getInt8Ty(), pointer, delta);
         }
         case ByteOffset:
@@ -3729,27 +3747,26 @@ class Emitter {
             auto alignment = operand(1);
             auto constant = constants_[in.operands[1].value];
             if (!constant || !*constant || (*constant & (*constant - 1))) {
-                auto mask = builder_.CreateSub(alignment, builder_.getInt64(1));
-                guard(builder_.CreateOr(builder_.CreateICmpEQ(alignment, builder_.getInt64(0)),
+                auto mask = builder_.CreateSub(alignment, word_constant(1));
+                guard(builder_.CreateOr(builder_.CreateICmpEQ(alignment, word_constant(0)),
                                         builder_.CreateICmpNE(builder_.CreateAnd(alignment, mask),
-                                                              builder_.getInt64(0))),
+                                                              word_constant(0))),
                       in.span, YUGO_TRAP_ARGUMENT, "raw.is_aligned needs a power-of-two alignment");
             }
-            auto address = builder_.CreatePtrToInt(operand(0), builder_.getInt64Ty());
+            auto address = builder_.CreatePtrToInt(operand(0), word_type());
             return builder_.CreateICmpEQ(
-                builder_.CreateAnd(address, builder_.CreateSub(alignment, builder_.getInt64(1))),
-                builder_.getInt64(0));
+                builder_.CreateAnd(address, builder_.CreateSub(alignment, word_constant(1))),
+                word_constant(0));
         }
         case Distance: {
             if (!layout->size) {
                 guard(builder_.getTrue(), in.span, YUGO_TRAP_ARGUMENT,
                       "raw.distance of zero-size elements");
-                return builder_.getInt64(0);
+                return word_constant(0);
             }
-            auto bytes =
-                builder_.CreateSub(builder_.CreatePtrToInt(operand(0), builder_.getInt64Ty()),
-                                   builder_.CreatePtrToInt(operand(1), builder_.getInt64Ty()));
-            return builder_.CreateExactSDiv(bytes, builder_.getInt64(layout->size));
+            auto bytes = builder_.CreateSub(builder_.CreatePtrToInt(operand(0), word_type()),
+                                            builder_.CreatePtrToInt(operand(1), word_type()));
+            return builder_.CreateExactSDiv(bytes, word_constant(layout->size));
         }
         case ContainerOf:
         case ContainerOfConst: {
@@ -3889,7 +3906,8 @@ class Emitter {
         case GpuPointer:
             return builder_.CreateIntToPtr(operand(0), builder_.getPtrTy());
         case AvailableParallelism:
-            return runtime("_yugo_rt_available_parallelism", builder_.getInt64Ty(), {});
+            return native_count(
+                runtime("_yugo_rt_available_parallelism", builder_.getInt64Ty(), {}));
         case GpuAtomic:
         case GpuAtomicCompareExchange:
         case GpuAtomicLoad:
@@ -3934,7 +3952,7 @@ class Emitter {
                 arguments.push_back(builder_.getFalse());
             }
             auto count = builder_.CreateIntrinsic(id, {type(element)}, arguments);
-            return builder_.CreateZExtOrTrunc(count, builder_.getInt64Ty());
+            return builder_.CreateZExtOrTrunc(count, word_type());
         }
         case ReverseBits:
             return builder_.CreateIntrinsic(llvm::Intrinsic::bitreverse, {type(element)},
@@ -4095,12 +4113,12 @@ class Emitter {
     };
     std::vector<FrameProblem> frame_problems_;
     char asm_default_modifier(mir::TypeId value, AsmRegisterClass kind) const {
-        if (source_.target.architecture == Architecture::X86_64) {
+        if (is_x86(source_.target.architecture)) {
             if (kind == AsmRegisterClass::Vector) {
                 return source_.types.layout(value, source_.target)->size == 32 ? 't' : 'x';
             }
             auto bits = source_.types[value].kind == mir::TypeKind::Pointer
-                            ? 64
+                            ? source_.target.layout.data_pointer.bits
                             : source_.types.numeric(value).bits;
             return bits == 8 ? 'b' : bits == 16 ? 'w' : bits == 32 ? 'k' : 'q';
         }
@@ -4120,13 +4138,13 @@ class Emitter {
     // A scratch operand has no value type: it prints as the whole register of its class.
     char asm_scratch_modifier(AsmRegisterClass kind) const {
         bool general = kind == AsmRegisterClass::General;
-        if (source_.target.architecture == Architecture::X86_64) {
-            return general ? 'q' : 'x';
+        if (is_x86(source_.target.architecture)) {
+            return general ? (source_.target.architecture == Architecture::X86 ? 'k' : 'q') : 'x';
         }
         return general ? 'x' : 'v';
     }
     std::string asm_register(AsmRegister reg, mir::TypeId value) const {
-        if (source_.target.architecture == Architecture::X86_64) {
+        if (is_x86(source_.target.architecture)) {
             if (reg.kind == AsmRegisterClass::Vector &&
                 source_.types.layout(value, source_.target)->size == 32) {
                 return "{ymm" + std::to_string(reg.number) + "}";
@@ -4580,7 +4598,7 @@ class Emitter {
         std::vector<unsigned> numbers(block.operands.size(), 0);
         std::vector<std::string> outputs, inputs;
         std::vector<llvm::Type*> output_machine, input_machine;
-        bool x86 = source_.target.architecture == Architecture::X86_64;
+        bool x86 = is_x86(source_.target.architecture);
         auto features = source_.target.cpu_features | function_->cpu_features;
         bool avx = x86 && features.contains(CpuFeature::Avx);
         auto register_name = [&](AsmRegisterClass kind, unsigned number) {
@@ -4588,7 +4606,7 @@ class Emitter {
                 return "ymm" + std::to_string(number);
             }
             return x86 ? asm_register_name({kind, static_cast<uint8_t>(number)},
-                                           Architecture::X86_64)
+                                           source_.target.architecture)
                        : (kind == AsmRegisterClass::General ? "x" : "q") + std::to_string(number);
         };
         std::vector<llvm::Value*> arguments;
@@ -4952,7 +4970,7 @@ class Emitter {
                     pointer = builder_.CreateGlobalString(bytes);
                 }
                 result = llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type(result_type)),
-                                                   {pointer, builder_.getInt64(bytes.size())});
+                                                   {pointer, word_constant(bytes.size())});
             } else if (type(result_type)->isPointerTy()) {
                 result = llvm::ConstantPointerNull::get(builder_.getPtrTy());
             } else if (brain_bits(result_type)) {
@@ -5375,7 +5393,8 @@ class Emitter {
                 break;
             }
             const auto& callee = source_.functions[in.callee.value];
-            auto plan = abi_signature(callee.result, callee.parameters, callee.variadic);
+            auto plan =
+                abi_signature(callee.result, callee.parameters, callee.variadic, callee.stdcall);
             for (size_t i = callee.parameters.size(); i < in.operands.size(); ++i) {
                 append_variadic(plan, function_->locals[in.operands[i].value].type);
             }
@@ -5404,7 +5423,8 @@ class Emitter {
             for (size_t i = 0; i < signature.parameters.size(); ++i) {
                 parameters.push_back({"", "_", signature.parameters[i], signature.convention(i)});
             }
-            auto plan = abi_signature(signature.result, parameters, signature.variadic);
+            auto plan =
+                abi_signature(signature.result, parameters, signature.variadic, signature.stdcall);
             for (size_t i = signature.parameters.size() + 1; i < in.operands.size(); ++i) {
                 append_variadic(plan, function_->locals[in.operands[i].value].type);
             }
@@ -5445,8 +5465,8 @@ class Emitter {
             break;
         }
         case mir::Op::ArenaCreate: {
-            auto handle =
-                runtime("_yugo_rt_arena_create", builder_.getPtrTy(), {value(in.operands[0])});
+            auto handle = runtime("_yugo_rt_arena_create", builder_.getPtrTy(),
+                                  {wide_count(value(in.operands[0]))});
             auto destination = locals_[in.result.value];
             builder_.CreateStore(llvm::Constant::getNullValue(type(result_type)), destination);
             builder_.CreateStore(handle, payload_address(result_type, destination));
@@ -5486,7 +5506,7 @@ class Emitter {
             auto array = source_.types.array(source_.types.pointer(input_type).element);
             result = llvm::UndefValue::get(type(result_type));
             result = builder_.CreateInsertValue(result, value(in.operands[0]), 0);
-            result = builder_.CreateInsertValue(result, builder_.getInt64(array.count), 1);
+            result = builder_.CreateInsertValue(result, word_constant(array.count), 1);
             break;
         }
         case mir::Op::SpanSplit: {
@@ -5581,7 +5601,7 @@ class Emitter {
                 auto bytes = builder_.CreatePtrToInt(builder_.CreateExtractValue(message, 0),
                                                      builder_.getInt64Ty());
                 environment_trap(trap_site(in.span, YUGO_TRAP_PANIC, YUGO_OPERANDS_BYTES, ""),
-                                 bytes, builder_.CreateExtractValue(message, 1));
+                                 bytes, wide_count(builder_.CreateExtractValue(message, 1)));
                 break;
             }
             auto position = sources_.position(in.span);
@@ -5595,7 +5615,7 @@ class Emitter {
                 trap_callee("_yugo_rt_trap_string", signature),
                 {builder_.CreateGlobalString(file), builder_.getInt32(position.line),
                  builder_.getInt32(position.column), builder_.CreateExtractValue(message, 0),
-                 builder_.CreateExtractValue(message, 1)});
+                 wide_count(builder_.CreateExtractValue(message, 1))});
             break;
         }
         case mir::Op::CompileTimeQuery:
@@ -5705,6 +5725,7 @@ class Emitter {
         uint32_t stack_alignment = 0;
     };
     struct ABISignature {
+        bool stdcall = false;
         ABIValue result;
         std::vector<ABIValue> parameters;
         llvm::FunctionType* type = nullptr;
@@ -5757,6 +5778,35 @@ class Emitter {
                 source_.types[source].kind != mir::TypeKind::Coroutine) {
                 value.indirect = value.by_address = true;
                 value.machine = builder_.getPtrTy();
+            }
+            return value;
+        }
+        if (source_.target.architecture == Architecture::X86) {
+            auto passed = llvm_backend::c_abi_type(source_.types, source);
+            if (source_.types[passed].kind != mir::TypeKind::Record) {
+                value.machine = type(passed);
+                if (value.machine->isIntegerTy() && value.machine->getIntegerBitWidth() < 32) {
+                    value.extension = source_.types.numeric(passed).is_signed
+                                          ? llvm::Attribute::SExt
+                                          : llvm::Attribute::ZExt;
+                }
+                return value;
+            }
+            // i386 arguments occupy consecutive four-byte stack slots. Linux returns
+            // records in memory, Darwin and Win32 have small register returns.
+            auto size = layouts_.layout(passed)->size;
+            if (result && target_c_abi(source_.target) != CAbi::SysV32 &&
+                (size == 1 || size == 2 || size == 4 || size == 8)) {
+                value.machine = builder_.getIntNTy(static_cast<unsigned>(size * 8));
+                auto record = llvm::cast<llvm::StructType>(type(passed));
+                if (target_c_abi(source_.target) == CAbi::DarwinX86 &&
+                    record->getNumElements() == 1 && record->getElementType(0)->isFloatingPointTy())
+                    value.machine = record->getElementType(0);
+            } else {
+                value.machine = builder_.getPtrTy();
+                value.indirect = true;
+                value.by_value = !result;
+                value.stack_alignment = result ? 0 : 4;
             }
             return value;
         }
@@ -5920,13 +5970,14 @@ class Emitter {
         plan.parameters.push_back(value);
     }
     ABISignature abi_signature(mir::TypeId result, const std::vector<mir::Parameter>& inputs,
-                               bool variadic = false) {
+                               bool variadic = false, bool stdcall = false) {
         bool compatible = llvm_backend::c_value(source_.types, result);
         for (auto input : inputs) {
             compatible &= input.convention == mir::Convention::Owned &&
                           llvm_backend::c_value(source_.types, input.type);
         }
         ABISignature plan;
+        plan.stdcall = stdcall;
         plan.result = abi_value(result, true, compatible);
         std::vector<llvm::Type*> parameters;
         if (plan.result.indirect) {
@@ -5969,6 +6020,9 @@ class Emitter {
         return plan;
     }
     template <class Callable> void abi_attributes(Callable* function, const ABISignature& plan) {
+        if (plan.stdcall) {
+            function->setCallingConv(llvm::CallingConv::X86_StdCall);
+        }
         unsigned offset = 0;
         if (plan.result.indirect) {
             function->addParamAttr(
@@ -6028,7 +6082,11 @@ class Emitter {
                 function->addParamAttr(
                     at,
                     llvm::Attribute::getWithAlignment(
-                        context_, llvm::Align(std::max(
+                        context_,
+                        llvm::Align(
+                            source_.target.architecture == Architecture::X86
+                                ? 4u
+                                : std::max(
                                       8u, layouts_.layout(plan.parameters[i].source)->alignment))));
             }
             if (plan.parameters[i].by_address) {
@@ -6278,7 +6336,9 @@ class Emitter {
                    : abi_coerce(call, type(plan.result.source), 0, plan.result.coerce_offset);
     }
     llvm::FunctionType* signature(const mir::Function& function) {
-        return abi_signature(function.result, function.parameters, function.variadic).type;
+        return abi_signature(function.result, function.parameters, function.variadic,
+                             function.stdcall)
+            .type;
     }
     // musttail cannot pass storage in the current frame. Reuse incoming argument/result
     // storage, staging overlapping moves so no destination destroys another source.
@@ -7157,14 +7217,14 @@ class Emitter {
     std::string llvm_cpu_features(CpuFeatures features) const {
         std::string text;
         for (const auto& info : cpu_feature_table()) {
-            if (source_.target.architecture != info.architecture || info.llvm.empty()) {
+            if (!info.available_on(source_.target.architecture) || info.llvm.empty()) {
                 continue;
             }
             text += text.empty() ? "" : ",";
             text += (features.contains(info.feature) ? "+" : "-") + std::string(info.llvm);
         }
         // LLVM models CRC32 separately from SSE4.2; the CPUID SSE4.2 bit promises both.
-        if (source_.target.architecture == Architecture::X86_64) {
+        if (is_x86(source_.target.architecture)) {
             text += features.contains(CpuFeature::Sse42) ? ",+crc32" : ",-crc32";
         }
         if (source_.target.architecture == Architecture::Arm64 &&
@@ -7172,7 +7232,13 @@ class Emitter {
             target_reserves_platform_register(source_.target)) {
             text += ",+reserve-x18";
         }
-        if (!source_.target.simd) {
+        if (source_.target.architecture == Architecture::X86) {
+            text += ",+cx8,+x87";
+            if (!features.contains(CpuFeature::Sse2)) {
+                text += ",-mmx,-sse,-sse2";
+            }
+        }
+        if (!source_.target.simd && source_.target.architecture == Architecture::Arm64) {
             text += ",-fp-armv8,-neon";
         }
         if (strict_align_) {
@@ -7661,7 +7727,8 @@ class Emitter {
             functions_[i]->addFnAttr(llvm::Attribute::Naked);
             functions_[i]->addFnAttr(llvm::Attribute::NoInline);
         }
-        abi_attributes(functions_[i], abi_signature(fn.result, fn.parameters, fn.variadic));
+        abi_attributes(functions_[i],
+                       abi_signature(fn.result, fn.parameters, fn.variadic, fn.stdcall));
         return declared_function(i, fn);
     }
     llvm::Function* declared_function(size_t i, const mir::Function& fn) {
@@ -7735,8 +7802,8 @@ class Emitter {
             LLVMInitializeX86AsmParser();
         });
         const auto& architecture = architecture_info(source_.target.architecture);
-        if (!architecture.native_codegen || (source_.target.architecture == Architecture::X86_64 &&
-                                             !source_.target.has_runtime())) {
+        if (!architecture.native_codegen ||
+            (is_x86(source_.target.architecture) && !source_.target.has_runtime())) {
             diagnostics_.error("E0300", {},
                                std::string(architecture.name) +
                                    " is recognized for checking, but native code generation "
@@ -7749,7 +7816,7 @@ class Emitter {
              !triple.isOSWindows())) {
             diagnostics_.error(
                 "E0300", {},
-                "this backend supports x86-64 macOS/Linux/Windows and arm64 macOS, Linux and "
+                "this backend supports x86 macOS/Linux/Windows and arm64 macOS, Linux and "
                 "environments without the Yugo runtime");
             return {};
         }
@@ -7809,7 +7876,9 @@ class Emitter {
                 expected_target.data_pointer.alignment ||
             llvm_layout.getIndexSizeInBits(0) != expected_target.data_pointer.index_bits ||
             expected_target.function_pointer != expected_target.data_pointer ||
-            (source_.target.has_runtime() && expected_target != runtime_data_layout())) {
+            (source_.target.has_runtime() &&
+             expected_target !=
+                 runtime_data_layout(source_.target.architecture, source_.target.os))) {
             diagnostics_.error("E0902", {},
                                "LLVM or the runtime ABI disagrees with the target data layout");
             return {};
@@ -8018,7 +8087,8 @@ class Emitter {
         cpu_attributes();
         static_symbols();
         branch_protection();
-        if (!source_.target.simd && !no_vector_types()) {
+        if (!source_.target.simd && source_.target.architecture != Architecture::X86 &&
+            !no_vector_types()) {
             return {};
         }
         if (debug_) {
@@ -8208,7 +8278,7 @@ class Emitter {
         return output;
     }
 };
-}
+} // namespace
 // SelectionDAG legalization can recurse once per block node, exhausting an 8 MiB stack
 // on long inlined functions. Run emission on a 256 MiB stack.
 BackendOutput emit_llvm(const mir::Module& module, const Sources& sources, Diagnostics& diagnostics,
@@ -8418,4 +8488,4 @@ UnitOutput emit_llvm_units(const mir::Module& module, const Sources& sources,
     }
     return output;
 }
-}
+} // namespace yugo

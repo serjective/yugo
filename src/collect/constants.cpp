@@ -366,7 +366,7 @@ std::optional<cfg::Binary> constant_binary(TokenKind op) {
         return std::nullopt;
     }
 }
-}
+} // namespace
 meta::ExpressionId Collector::constant_expression(NodeId id) {
     if (auto found = sem_.iteration_values.find(id.value); found != sem_.iteration_values.end()) {
         return constant_expression(found->second);
@@ -489,7 +489,7 @@ meta::ExpressionId Collector::constant_expression(NodeId id) {
     };
     auto lane_index = [&](uint64_t lane) {
         meta::Expression index;
-        index.type = builtin(mir::Builtin::I64);
+        index.type = sem_.types.named("Int");
         index.span = syntax.span;
         meta::Value value;
         value.type = index.type;
@@ -717,4 +717,4 @@ meta::ExpressionId Collector::constant_expression(NodeId id) {
     }
     return state.add(std::move(expression));
 }
-}
+} // namespace yugo::detail

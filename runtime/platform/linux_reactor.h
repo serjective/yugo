@@ -5,7 +5,7 @@
 #include "yugo/detail/reactor_registry.h"
 namespace yugo::rt::linux_abi {
 struct ReactorSystem {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
     struct __attribute__((packed)) Event {
         uint32_t events;
         uint64_t data;
@@ -59,5 +59,5 @@ struct ReactorSystem {
 };
 using ReactorPlatform = yugo::system_detail::EpollOperations<ReactorSystem>;
 inline yugo::system_detail::ReactorRegistry<ReactorPlatform> reactor_registry;
-}
+} // namespace yugo::rt::linux_abi
 #endif

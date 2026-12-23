@@ -19,20 +19,20 @@ public const WAIT_FAILED: DWORD = u32.max_value
 
 // Each successful creation returns an owned handle. Keep it open through every
 // pending wait. ReleaseMutex and ReleaseSemaphore do not close a handle.
-@extern("C") public unsafe func CreateEventW(_ attributes: *SECURITY_ATTRIBUTES,
+@extern("stdcall") public unsafe func CreateEventW(_ attributes: *SECURITY_ATTRIBUTES,
     _ manual_reset: BOOL, _ initial_state: BOOL, _ name: *WCHAR) -> HANDLE
-@extern("C") public unsafe func SetEvent(_ event: HANDLE) -> BOOL
-@extern("C") public unsafe func ResetEvent(_ event: HANDLE) -> BOOL
-@extern("C") public unsafe func CreateMutexW(_ attributes: *SECURITY_ATTRIBUTES,
+@extern("stdcall") public unsafe func SetEvent(_ event: HANDLE) -> BOOL
+@extern("stdcall") public unsafe func ResetEvent(_ event: HANDLE) -> BOOL
+@extern("stdcall") public unsafe func CreateMutexW(_ attributes: *SECURITY_ATTRIBUTES,
     _ initial_owner: BOOL, _ name: *WCHAR) -> HANDLE
-@extern("C") public unsafe func ReleaseMutex(_ mutex: HANDLE) -> BOOL
-@extern("C") public unsafe func CreateSemaphoreW(_ attributes: *SECURITY_ATTRIBUTES,
+@extern("stdcall") public unsafe func ReleaseMutex(_ mutex: HANDLE) -> BOOL
+@extern("stdcall") public unsafe func CreateSemaphoreW(_ attributes: *SECURITY_ATTRIBUTES,
     _ initial_count: LONG, _ maximum_count: LONG, _ name: *WCHAR) -> HANDLE
-@extern("C") public unsafe func ReleaseSemaphore(_ semaphore: HANDLE,
+@extern("stdcall") public unsafe func ReleaseSemaphore(_ semaphore: HANDLE,
     _ release_count: LONG, _ previous_count: *mut LONG) -> BOOL
-@extern("C") public unsafe func WaitForSingleObject(_ handle: HANDLE,
+@extern("stdcall") public unsafe func WaitForSingleObject(_ handle: HANDLE,
     _ milliseconds: DWORD) -> DWORD
-@extern("C") public unsafe func WaitForMultipleObjects(_ count: DWORD, _ handles: *HANDLE,
+@extern("stdcall") public unsafe func WaitForMultipleObjects(_ count: DWORD, _ handles: *HANDLE,
     _ wait_all: BOOL, _ milliseconds: DWORD) -> DWORD
 
 // Unnamed, non-inheritable. A manual-reset event stays set until ResetEvent.
@@ -112,7 +112,7 @@ public unsafe func wait_any(_ handles: ReadSpan<HANDLE>, timeout_ms: DWORD) -> W
 
 public const QS_ALLINPUT: DWORD = 0x04ff
 public const MWMO_INPUTAVAILABLE: DWORD = 0x0004
-@extern("C") public unsafe func MsgWaitForMultipleObjectsEx(_ count: DWORD, _ handles: *HANDLE,
+@extern("stdcall") public unsafe func MsgWaitForMultipleObjectsEx(_ count: DWORD, _ handles: *HANDLE,
     _ milliseconds: DWORD, _ wake_mask: DWORD, _ flags: DWORD) -> DWORD
 
 // The queue occupies one slot. Include unread input already seen by PeekMessageW.

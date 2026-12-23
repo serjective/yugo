@@ -44,7 +44,7 @@ sem::TypeId Collector::deferred_query(NodeId id) {
                spelling == "size_of" || spelling == "alignment_of" || spelling == "stride_of" ||
                spelling == "field_offset" || spelling == "generic_argument_count" ||
                spelling == "method_count" || spelling == "associated_type_count") {
-        result = builtin(mir::Builtin::I64);
+        result = sem_.types.named("Int");
     } else if (spelling == "field_is_mutable") {
         result = builtin(mir::Builtin::Bool);
     } else {
@@ -108,8 +108,8 @@ sem::TypeId Collector::deferred_query(NodeId id) {
                       "deferred type queries take unlabeled type/index values");
                 return {};
             }
-            auto type = expression(operand, builtin(mir::Builtin::I64));
-            mismatch(operand, builtin(mir::Builtin::I64), type);
+            auto type = expression(operand, sem_.types.named("Int"));
+            mismatch(operand, sem_.types.named("Int"), type);
             if (!sem_.functions[function_.value].type_function) {
                 constant_depends(operand);
             }
@@ -165,4 +165,4 @@ meta::ConstantId Collector::evaluate_query(NodeId id, const std::vector<meta::Co
     restore();
     return result;
 }
-}
+} // namespace yugo::detail

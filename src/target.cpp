@@ -4,9 +4,20 @@
 
 namespace yugo {
 namespace {
-constexpr std::array<ArchitectureInfo, 3> architectures{{
+constexpr TargetDataLayout ia32_layout(bool windows) {
+    TargetDataLayout model;
+    model.integers = {32, 32};
+    model.data_pointer = model.function_pointer = {32, 4, 32};
+    model.max_object_size = INT32_MAX;
+    if (!windows) {
+        model.integer_alignments[3] = model.float_alignments[3] = 4;
+    }
+    return model;
+}
+constexpr std::array<ArchitectureInfo, 4> architectures{{
     {Architecture::Arm64, "arm64", "aarch64", {}, "aarch64elf", true},
     {Architecture::X86_64, "x86_64", "x86_64", {}, "elf_x86_64", true},
+    {Architecture::X86, "x86", "i686", ia32_layout(false), "elf_i386", true},
     {Architecture::RiscV64, "riscv64", "riscv64", {}, "elf64lriscv", false},
 }};
 struct EnvironmentSpelling {
@@ -38,12 +49,15 @@ std::string canonical_triple(Architecture architecture, OperatingSystem os,
                std::string(environment_info(environment).canonical);
     }
     if (os == OperatingSystem::MacOS) {
+        if (architecture == Architecture::X86) {
+            return "i386-apple-macosx";
+        }
         // Apple spells AArch64 as arm64 in its triples.
         return std::string(architecture == Architecture::Arm64 ? info.name : info.triple_prefix) +
                "-apple-macosx";
     }
     if (os == OperatingSystem::Windows) {
-        return "x86_64-pc-windows-msvc";
+        return std::string(info.triple_prefix) + "-pc-windows-msvc";
     }
     return std::string(info.triple_prefix) + "-unknown-linux-gnu";
 }
@@ -80,7 +94,7 @@ constexpr CpuFeatureInfo cpu_features_table[] = {
 #undef YUGO_CPU_FEATURE
 };
 static_assert(std::size(cpu_features_table) <= 32, "CpuFeatures holds 32 features");
-}
+} // namespace
 // Kernel code cannot assume saved FP/SIMD registers. Its frame limit uses the 64-bit
 // CONFIG_FRAME_WARN default; trap sites omit messages but retain source locations.
 constexpr std::array<EnvironmentInfo, 3> environments{{
@@ -146,12 +160,15 @@ std::string cpu_feature_names(CpuFeatures features, std::string_view separator) 
 }
 // Generic CPU tuning performs better on ARC-heavy code; LSE remains opt-in
 // because its atomics measured slower under contention.
-std::string_view baseline_cpu(Architecture, OperatingSystem) {
+std::string_view baseline_cpu(Architecture arch, OperatingSystem) {
+    if (arch == Architecture::X86) {
+        return "i686";
+    }
     return "generic";
 }
 CpuFeatures baseline_cpu_features(Architecture architecture, OperatingSystem os) {
     CpuFeatures features;
-    if (architecture == Architecture::X86_64) {
+    if (is_x86(architecture)) {
         features.insert(CpuFeature::Sse2);
     }
     if (architecture == Architecture::Arm64 && os == OperatingSystem::MacOS) {
@@ -176,14 +193,17 @@ constexpr std::string_view x86_registers[][4] = {
 };
 }
 std::optional<AsmRegister> asm_register_named(Architecture architecture, std::string_view name) {
-    if (architecture == Architecture::X86_64) {
-        for (uint8_t i = 0; i < 16; ++i) {
+    if (is_x86(architecture)) {
+        for (uint8_t i = 0; i < (architecture == Architecture::X86 ? 8 : 16); ++i) {
             for (auto alias : x86_registers[i]) {
-                if (name == alias) {
+                if (name == alias &&
+                    (architecture != Architecture::X86 ||
+                     (alias != x86_registers[i][0] && !(i >= 4 && alias == x86_registers[i][3])))) {
                     return AsmRegister{AsmRegisterClass::General, i};
                 }
             }
-            if (name == "xmm" + std::to_string(i) || name == "ymm" + std::to_string(i)) {
+            if (name == "xmm" + std::to_string(i) ||
+                (architecture != Architecture::X86 && name == "ymm" + std::to_string(i))) {
                 return AsmRegister{AsmRegisterClass::Vector, i};
             }
         }
@@ -224,21 +244,28 @@ std::optional<AsmRegister> asm_register_named(Architecture architecture, std::st
     return std::nullopt;
 }
 std::string asm_register_name(AsmRegister reg, Architecture architecture) {
-    if (architecture == Architecture::X86_64) {
+    if (is_x86(architecture)) {
         return reg.kind == AsmRegisterClass::Vector ? "xmm" + std::to_string(reg.number)
-               : reg.number < 16                    ? std::string(x86_registers[reg.number][0])
-                                                    : "invalid";
+               : reg.number < 16
+                   ? std::string(x86_registers[reg.number][architecture == Architecture::X86])
+                   : "invalid";
     }
     return (reg.kind == AsmRegisterClass::Vector ? "v" : "x") + std::to_string(reg.number);
 }
 std::string asm_register_problem(AsmRegister reg, bool output_or_clobber,
                                  Architecture architecture) {
-    if (architecture == Architecture::X86_64) {
+    if (is_x86(architecture)) {
+        if (architecture == Architecture::X86 && reg.number >= 8) {
+            return "IA-32 registers are numbered 0 through 7";
+        }
         if (reg.number >= 16) {
             return "x86-64 operands use general registers or xmm0 through xmm15";
         }
         if (reg.kind == AsmRegisterClass::General &&
             (reg.number == 3 || reg.number == 4 || reg.number == 5)) {
+            if (architecture == Architecture::X86) {
+                return "esp, ebp and ebx are reserved for the stack, frame and base pointers";
+            }
             return "rsp, rbp and rbx are reserved for the stack, frame and base pointers";
         }
         return {};
@@ -265,7 +292,8 @@ std::string asm_register_problem(AsmRegister reg, bool output_or_clobber,
 std::string resolve_cpu_features(TargetInfo& target) {
     target.cpu = baseline_cpu(target.architecture, target.os);
     auto features = baseline_cpu_features(target.architecture, target.os);
-    bool simd = target.has_runtime();
+    bool scalar = false, request_has_sse2 = false;
+    bool simd = target.has_runtime() && target.architecture != Architecture::X86;
     std::string_view request = target.cpu_feature_request;
     while (!request.empty()) {
         auto comma = request.find(',');
@@ -277,21 +305,33 @@ std::string resolve_cpu_features(TargetInfo& target) {
         if (name.empty()) {
             continue;
         }
+        if (name == "-sse2" && target.architecture == Architecture::X86) {
+            scalar = true;
+            continue;
+        }
         auto feature = cpu_feature_named(name);
         if (!feature && name != "simd") {
             return "unknown CPU feature '" + std::string(name) + "'; known features: simd, " +
                    cpu_feature_names({~0u >> (32 - std::size(cpu_features_table))});
         }
-        if ((feature && cpu_feature_info(*feature).architecture != target.architecture) ||
+        if ((feature && !cpu_feature_info(*feature).available_on(target.architecture)) ||
             (!feature && target.architecture != Architecture::Arm64)) {
             return "CPU feature '" + std::string(name) + "' is not available on " +
                    std::string(architecture_info(target.architecture).name);
         }
         if (feature) {
+            request_has_sse2 |= *feature == CpuFeature::Sse2;
             features.insert(*feature);
         } else {
             simd = true;
         }
+    }
+    if (scalar) {
+        if (features.bits != baseline_cpu_features(target.architecture, target.os).bits ||
+            request_has_sse2) {
+            return "scalar i686 (-sse2) cannot be combined with additional CPU features";
+        }
+        features = {};
     }
     target.cpu_features = cpu_feature_closure(features);
     for (const auto& info : cpu_features_table) {
@@ -311,6 +351,9 @@ const ArchitectureInfo& architecture_info(Architecture architecture) {
 std::optional<Architecture> architecture_named(std::string_view name) {
     if (name == "arm64" || name == "aarch64") {
         return Architecture::Arm64;
+    }
+    if (name == "x86" || name == "i386" || name == "i686") {
+        return Architecture::X86;
     }
     if (name == "x86_64" || name == "amd64") {
         return Architecture::X86_64;
@@ -351,6 +394,10 @@ std::string host_target_triple() {
     return "unsupported-host";
 #endif
 }
+TargetDataLayout runtime_data_layout(Architecture architecture, OperatingSystem os) {
+    return architecture == Architecture::X86 ? ia32_layout(os == OperatingSystem::Windows)
+                                             : TargetDataLayout{};
+}
 std::string resolve_target(TargetInfo& target) {
     auto separator = target.triple.find('-');
     auto architecture =
@@ -362,7 +409,8 @@ std::string resolve_target(TargetInfo& target) {
             ? nullptr
             : environment_spelled(std::string_view(target.triple).substr(separator + 1));
     if (!architecture || !spelling ||
-        (spelling->os == OperatingSystem::Windows && *architecture != Architecture::X86_64) ||
+        (spelling->os == OperatingSystem::Windows && !is_x86(*architecture)) ||
+        (*architecture == Architecture::X86 && spelling->environment != Environment::Process) ||
         (*architecture == Architecture::RiscV64 && spelling->os == OperatingSystem::MacOS)) {
         std::string environments;
         for (size_t i = 1; i < environment_table().size(); ++i) {
@@ -372,7 +420,7 @@ std::string resolve_target(TargetInfo& target) {
         }
         return "unsupported target '" + target.triple +
                "'; use arm64-macos, arm64-linux, x86_64-macos, x86_64-linux, x86_64-windows or "
-               "riscv64-linux, "
+               "x86-linux, x86-windows, x86-macos, riscv64-linux, "
                "or an architecture with " +
                environments;
     }
@@ -380,13 +428,27 @@ std::string resolve_target(TargetInfo& target) {
     target.triple = canonical_triple(*architecture, spelling->os, spelling->environment);
     target.os = spelling->os;
     target.environment = spelling->environment;
-    target.layout = info.layout;
+    target.layout = *architecture == Architecture::X86
+                        ? ia32_layout(target.os == OperatingSystem::Windows)
+                        : info.layout;
     if (!target.layout.valid() ||
-        (target.has_runtime() && target.layout != runtime_data_layout())) {
+        (target.has_runtime() && target.layout != runtime_data_layout(*architecture, target.os))) {
         return "target data layout is unsupported by its runtime ABI";
     }
     target.architecture = *architecture;
     target.link_libc = target.uses_libc();
+    if (*architecture == Architecture::X86) {
+        if (target.os != OperatingSystem::MacOS && target.uses_libc()) {
+            return "IA-32 Linux and Windows require --link-libc=off";
+        }
+        if (target.os == OperatingSystem::MacOS) {
+            if (!target.macos_deployment_target.empty() &&
+                target.macos_deployment_target != "10.14") {
+                return "x86-macos supports only the macOS 10.14 object ABI";
+            }
+            target.macos_deployment_target = "10.14";
+        }
+    }
     if (target.os == OperatingSystem::MacOS && !target.uses_libc()) {
         return "macOS requires libc/libSystem; use --link-libc=on";
     }
@@ -441,6 +503,7 @@ bool target_reserves_platform_register(const TargetInfo& target) {
     switch (target.architecture) {
     case Architecture::Arm64:
         return target.os == OperatingSystem::MacOS || !target.has_runtime();
+    case Architecture::X86:
     case Architecture::X86_64:
     case Architecture::RiscV64:
         return false;
@@ -458,8 +521,9 @@ bool source_matches_target(std::string_view name, const TargetInfo& target) {
             break;
         }
         auto tag = name.substr(separator + 1);
-        auto architecture =
-            tag == "aarch64" || tag == "amd64" ? std::nullopt : architecture_named(tag);
+        auto architecture = tag == "aarch64" || tag == "amd64" || tag == "i386" || tag == "i686"
+                                ? std::nullopt
+                                : architecture_named(tag);
         if (architecture) {
             if (part != 0) {
                 return true; // Only OS.arch is a selector, not arch.OS.
@@ -482,12 +546,17 @@ bool source_matches_target(std::string_view name, const TargetInfo& target) {
 std::string runtime_abi_symbol(const TargetInfo& target) {
     return std::string("_yugo_rt_abi_6_") + std::string(os_name(target.os)) + "_" +
            std::string(architecture_info(target.architecture).name) + "_" +
-           (target.uses_libc() ? "hosted" : "freestanding");
+           (target.uses_libc() ? "hosted" : "freestanding") +
+           (target.architecture == Architecture::X86 ? (target.simd ? "_sse2" : "_x87") : "");
 }
 CAbi target_c_abi(const TargetInfo& target) {
     switch (target.architecture) {
     case Architecture::Arm64:
         return target.os == OperatingSystem::MacOS ? CAbi::DarwinAapcs64 : CAbi::Aapcs64;
+    case Architecture::X86:
+        return target.os == OperatingSystem::Windows ? CAbi::Win32
+               : target.os == OperatingSystem::MacOS ? CAbi::DarwinX86
+                                                     : CAbi::SysV32;
     case Architecture::X86_64:
         return target.os == OperatingSystem::Windows ? CAbi::Win64 : CAbi::SysV64;
     case Architecture::RiscV64:
@@ -597,7 +666,7 @@ constexpr std::array<KnownDevice, 7> devices{{
     {"sm_90", DeviceApi::Cuda, nvidia_hopper, false},
     {"vulkan1.3", DeviceApi::Vulkan, vulkan_baseline, false},
 }};
-}
+} // namespace
 std::string resolve_device_target(DeviceTarget& device, const TargetInfo& host) {
     std::string_view name = device.name;
     if (name == "metal") {
@@ -646,4 +715,4 @@ bool same_device_target(const DeviceTarget& left, const DeviceTarget& right) {
     return left.name == right.name && left.api == right.api && left.emitter == right.emitter &&
            left.capabilities == right.capabilities;
 }
-}
+} // namespace yugo

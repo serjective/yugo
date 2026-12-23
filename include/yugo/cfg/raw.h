@@ -35,6 +35,8 @@ enum class RawShape {
     BorrowU,
     InoutU,
     U32,
+    U64,
+    I64,
     Bool,
     AtomicT,
     BorrowAtomicT,
@@ -311,8 +313,12 @@ bool raw_matches(Types& types, TypeId actual, RawShape shape, TypeId t, TypeId u
     case Void:
         return actual.value == 1;
     case Int:
-        return actual.value == 6;
+        return actual == types.named("Int");
     case UInt:
+        return actual == types.named("UInt");
+    case I64:
+        return actual.value == 6;
+    case U64:
         return actual.value == 10;
     case Byte:
         return actual.value == 7;
@@ -416,5 +422,5 @@ bool raw_matches(Types& types, TypeId actual, RawShape shape, TypeId t, TypeId u
     }
     return false;
 }
-}
+} // namespace yugo::cfg
 #endif

@@ -161,7 +161,7 @@ bool Collector::slice_index(NodeId index, bool* base_checked) {
         !operator_available(OperatorKind::Span, base)) {
         return false;
     }
-    auto type = expression(range, builtin(mir::Builtin::I64));
+    auto type = expression(range, sem_.types.named("Int"));
     if (type) {
         inferred_inputs_.insert(range.value);
     }
@@ -179,7 +179,7 @@ sem::TypeId Collector::slice(NodeId index, bool writable) {
     std::vector<NodeId> bounds;
     if (sem_.range_slices.contains(index.value)) {
         auto type = info(syntax.rhs()).type;
-        if (sem_.types[type].arguments.front().type != builtin(mir::Builtin::I64)) {
+        if (sem_.types[type].arguments.front().type != sem_.types.named("Int")) {
             error(syntax.rhs(), "E0245",
                   "stored slice bounds require Range<Int> or ClosedRange<Int>");
         }
@@ -190,8 +190,8 @@ sem::TypeId Collector::slice(NodeId index, bool writable) {
         if (!bound) {
             continue;
         }
-        auto type = expression(bound, builtin(mir::Builtin::I64));
-        if (type && type != builtin(mir::Builtin::I64)) {
+        auto type = expression(bound, sem_.types.named("Int"));
+        if (type && type != sem_.types.named("Int")) {
             c_.diagnostics.emit({Severity::Error,
                                  "E0245",
                                  "slice bounds must be Int, found '" + type_name(type) + "'",

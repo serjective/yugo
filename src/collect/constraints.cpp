@@ -522,7 +522,7 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
             pair(x.element, y.element);
         } else if (a.kind == TypeKind::Function) {
             auto x = function(left), y = function(right);
-            if (x.variadic != y.variadic || x.unsafe != y.unsafe ||
+            if (x.stdcall != y.stdcall || x.variadic != y.variadic || x.unsafe != y.unsafe ||
                 x.parameters.size() != y.parameters.size() || x.conventions != y.conventions ||
                 x.borrow_contract != y.borrow_contract ||
                 x.borrows_environment != y.borrows_environment) {
@@ -551,7 +551,7 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
         }
     }
 }
-}
+} // namespace yugo::sem
 
 namespace yugo::detail {
 std::vector<sem::TypeConstraint> Collector::where_constraints(NodeId declaration) {
@@ -695,4 +695,4 @@ void Collector::check_where_constraints(const std::vector<sem::TypeConstraint>& 
         }
     }
 }
-}
+} // namespace yugo::detail

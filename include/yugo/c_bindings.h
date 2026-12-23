@@ -38,6 +38,7 @@ struct Type {
     std::string name, spelling, unsupported;
     unsigned qualifiers = 0, bits = 0;
     bool signed_integer = false, incomplete = false, union_layout = false, variadic = false;
+    bool stdcall = false;
     bool helper_only = false;
     uint64_t size = 0, alignment = 1, natural_alignment = 1, count = 0;
     TypeId element, result;
@@ -89,5 +90,5 @@ bool named(std::string_view name, const std::vector<std::string>& patterns);
 Module import_clang(const Request& request);
 Output generate(const Module& module, const Request& request);
 std::string describe(const Module& module);
-}
+} // namespace yugo::c_bindings
 #endif

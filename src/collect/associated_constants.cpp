@@ -9,7 +9,7 @@ struct RestoreConstantContext {
         restore();
     }
 };
-}
+} // namespace
 
 void Collector::declare_associated_constants() {
     auto& types = sem_.types;
@@ -89,7 +89,8 @@ void Collector::declare_associated_constants() {
             throw meta::Failure(node(use).span, "associated size constant failed to evaluate");
         }
         const auto& constant = c_.metaprogramming[value];
-        if (constant.type != builtin(mir::Builtin::I64) || constant.integer > INT64_MAX) {
+        if (constant.type != sem_.types.named("Int") ||
+            constant.integer > c_.module.target.layout.object_size_limit()) {
             throw meta::Failure(node(use).span, "associated size must be a nonnegative Int");
         }
         return sem::Size{constant.integer, {}};
@@ -594,4 +595,4 @@ meta::ConstantId Collector::substitute_constant(meta::ConstantId id, SourceSpan 
     };
     return visit(id, 0);
 }
-}
+} // namespace yugo::detail

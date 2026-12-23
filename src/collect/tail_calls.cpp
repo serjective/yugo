@@ -25,7 +25,7 @@ const char* convention_word(mir::Convention convention) {
         return "";
     }
 }
-}
+} // namespace
 
 bool Collector::check_become(NodeId id) {
     const auto syntax = node(id);
@@ -139,6 +139,9 @@ bool Collector::check_become(NodeId id) {
                    {{callee.span, "declared here"}});
             return true;
         }
+        if (callee.stdcall) {
+            reject("E0296", "a tail call cannot enter a stdcall function");
+        }
         if (callee.external && callee.variadic) {
             reject("E0296", "a variadic C function cannot be the callee of a tail call",
                    {{callee.span, "declared here"}});
@@ -173,6 +176,9 @@ bool Collector::check_become(NodeId id) {
         }
         const auto signature = sem_.types.function(value_type);
         callee_name = "this function value";
+        if (signature.stdcall) {
+            reject("E0296", "a tail call cannot enter a stdcall function");
+        }
         if (signature.variadic) {
             reject("E0296", "a variadic function value cannot be the callee of a tail call");
             return true;
@@ -266,4 +272,4 @@ bool Collector::check_become(NodeId id) {
     }
     return true;
 }
-}
+} // namespace yugo::detail

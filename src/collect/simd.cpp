@@ -74,7 +74,7 @@ std::string lane_count(const sem::Types& types, sem::Size count) {
     return count.parameter ? std::string(types.parameter(count.parameter).display_name)
                            : std::to_string(count.value);
 }
-}
+} // namespace
 
 sem::TypeId Collector::vector_literal(NodeId id, sem::TypeId vector, sem::TypeId literal) {
     auto wanted = sem_.types.array(vector_lanes(vector)).count;
@@ -101,7 +101,7 @@ sem::TypeId Collector::vector_literal(NodeId id, sem::TypeId vector, sem::TypeId
 
 sem::TypeId Collector::vector_lane(NodeId id, sem::TypeId base) {
     const auto syntax = node(id);
-    auto index = expression(syntax.rhs(), builtin(mir::Builtin::I64));
+    auto index = expression(syntax.rhs(), sem_.types.named("Int"));
     if (!index) {
         return {};
     }
@@ -218,7 +218,7 @@ std::string_view lane_comparison(TokenKind op) {
         return "lanes_greater_equal";
     }
 }
-}
+} // namespace
 
 std::optional<sem::TypeId> Collector::vector_operator(NodeId id, TokenKind op, sem::TypeId lhs,
                                                       sem::TypeId rhs) {
@@ -365,7 +365,7 @@ void bind_generics(const sem::Types& types, sem::TypeId pattern, sem::TypeId act
         }
     }
 }
-}
+} // namespace
 
 sem::TypeId Collector::matrix_product(NodeId id) {
     const auto syntax = node(id);
@@ -490,4 +490,4 @@ sem::TypeId Collector::matrix_product(NodeId id) {
     sem_.functions[function_.value].calls.push_back(id);
     return sem_.types.substitute(function.result, bindings);
 }
-}
+} // namespace yugo::detail

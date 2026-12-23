@@ -1,0 +1,2 @@
+@extern("stdcall") unsafe func izmir(_ nis: unsafe stdcall (i32) -> i32) -> i32
+@export("stdcall") public unsafe func varna(_ skopje: i32) -> i32 { return skopje + 7 }

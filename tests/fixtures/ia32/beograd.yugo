@@ -1,0 +1,11 @@
+import core
+func main() -> Int {
+    var nis = core.hash_map<StaticString, Int>(capacity: 0)
+    _ = nis.insert("Beograd", 60)
+    _ = nis.insert("Ankara", 7)
+    assert(nis.count() == 2)
+    if let skopje = nis.get("Beograd"), let varna = nis.get("Ankara") {
+        return skopje.pointee + varna.pointee
+    }
+    return 1
+}

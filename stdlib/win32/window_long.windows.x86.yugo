@@ -1,0 +1,4 @@
+// Win32 SDK aliases the pointer forms to the LONG exports on IA-32.
+@extern("stdcall", name: "GetWindowLongW") public unsafe func GetWindowLongPtrW(_ window: HWND, _ index: i32) -> LONG_PTR
+@extern("stdcall", name: "SetWindowLongW") public unsafe func SetWindowLongPtrW(_ window: HWND, _ index: i32,
+    _ value: LONG_PTR) -> LONG_PTR

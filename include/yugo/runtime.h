@@ -44,8 +44,9 @@ enum {
     // process-lifetime system allocator, whose retain and release do nothing.
     YUGO_ALLOCATOR_IMMORTAL_OFFSET = 40
 };
-typedef void* (*YugoAllocate)(void* context, uint64_t size, uint64_t alignment);
-typedef void (*YugoDeallocate)(void* context, void* allocation, uint64_t size, uint64_t alignment);
+typedef void* (*YugoAllocate)(void* context, uintptr_t size, uintptr_t alignment);
+typedef void (*YugoDeallocate)(void* context, void* allocation, uintptr_t size,
+                               uintptr_t alignment);
 typedef void (*YugoDestroy)(void* value);
 
 // Raw system storage: no ARC handle or implicit element lifetime operations.

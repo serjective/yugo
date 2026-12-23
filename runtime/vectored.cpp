@@ -14,7 +14,11 @@ extern "C" int32_t _yugo_sys_file_space(int64_t fd, int32_t operation, int64_t o
         return 95;
     }
     auto flags = (keep ? 1 : 0) | (operation == 1 ? 16 : operation == 2 ? 2 : 0);
+#ifdef __i386__
+    return -call(FileAllocate, fd, flags, offset, offset >> 32, length, length >> 32);
+#else
     return static_cast<int32_t>(-call(FileAllocate, fd, flags, offset, length));
+#endif
 }
 extern "C" int64_t _yugo_sys_file_vector(int64_t fd, int32_t writing, int64_t offset,
                                          const YugoIoVector* vectors, int64_t count) {
@@ -35,11 +39,22 @@ extern "C" int64_t _yugo_sys_file_vector(int64_t fd, int32_t writing, int64_t of
             return -22;
         }
     }
+#ifdef __i386__
+    struct NativeVector {
+        void* base;
+        uint32_t count;
+    } native[16]{};
+    for (int64_t i = 0; i < count; ++i) {
+        native[i] = {vectors[i].base, static_cast<uint32_t>(vectors[i].count)};
+    }
+#else
+    auto native = vectors;
+#endif
     auto transfer = [&] {
         if (offset < 0) {
-            return call(writing ? WriteVector : ReadVector, fd, address(vectors), count);
+            return call(writing ? WriteVector : ReadVector, fd, address(native), count);
         }
-        return call(writing ? WriteVectorAt : ReadVectorAt, fd, address(vectors), count,
+        return call(writing ? WriteVectorAt : ReadVectorAt, fd, address(native), count,
                     static_cast<uint32_t>(offset), static_cast<uint64_t>(offset) >> 32);
     };
     if (!writing) {

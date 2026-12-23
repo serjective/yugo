@@ -4,9 +4,9 @@ import raw
 public const GET_MODULE_HANDLE_EX_FLAG_PIN: DWORD = 0x00000001
 public const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: DWORD = 0x00000002
 public const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: DWORD = 0x00000004
-@extern("C") public unsafe func GetModuleHandleExW(_ flags: DWORD, _ name: *WCHAR,
+@extern("stdcall") public unsafe func GetModuleHandleExW(_ flags: DWORD, _ name: *WCHAR,
     _ result: *mut HMODULE) -> BOOL
-@extern("C") public unsafe func GetModuleFileNameW(_ module: HMODULE, _ path: *mut WCHAR,
+@extern("stdcall") public unsafe func GetModuleFileNameW(_ module: HMODULE, _ path: *mut WCHAR,
     _ capacity: DWORD) -> DWORD
 
 // The caller keeps the module loaded during the call. Nil selects the EXE.

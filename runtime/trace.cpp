@@ -26,7 +26,7 @@ char path[1024];
 // number in its low bits; the libc-free Linux runtime sets it for every thread.
 inline uint64_t thread_key() {
     uint64_t value = 0;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
     return reinterpret_cast<uintptr_t>(context_block()) | 1;
 #elif defined(__APPLE__)
     __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(value));
@@ -39,7 +39,7 @@ inline uint64_t thread_key() {
 // Timestamps: the virtual counter on Linux (readable at EL0, as the vDSO uses it);
 // Darwin does not expose a usable counter to user code, so its platform layer
 // supplies a nanosecond clock (a commpage read, no system call).
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
 inline uint64_t ticks() {
     return static_cast<uint64_t>(_yugo_rt_monotonic_nanoseconds());
 }

@@ -1,0 +1,3 @@
+@extern("stdcall") public unsafe func GetWindowLongPtrW(_ window: HWND, _ index: i32) -> LONG_PTR
+@extern("stdcall") public unsafe func SetWindowLongPtrW(_ window: HWND, _ index: i32,
+    _ value: LONG_PTR) -> LONG_PTR

@@ -37,7 +37,7 @@ public protocol Hashable: Equatable, ?Movable {
             for i in 0..<#array_count(Self) { derived_hash(self[i], &hasher) }
         } else {
             const if #is_enum(Self) {
-                hasher.combine_uint(UInt(#case_index(of: self)))
+                hasher.combine_uint(u64(#case_index(of: self)))
                 const for c in 0..<#case_count(Self) {
                     const if #case_payload_count(Self, c) > 0 {
                         if let mine = #case_payload(of: self, c) { derived_hash(mine.pointee, &hasher) }
@@ -59,8 +59,8 @@ public protocol KeyEquivalent: ?Owned {
 }
 
 public struct HashSeed {
-    public let low: UInt
-    public let high: UInt
+    public let low: u64
+    public let high: u64
 }
 
 // Seeds for the unseeded map and set factories. Not public: random seeds would let code
@@ -72,14 +72,14 @@ func random_hash_seed() -> HashSeed {
 // Hold the first whole word until more input arrives: single-word keys use folded
 // multiplication, while longer inputs must still hash as SipHash-2-4.
 public struct Hasher {
-    private var v0_: UInt
-    private var v1_: UInt
-    private var v2_: UInt
-    private var v3_: UInt
-    private var tail_: UInt
-    private var used_: UInt
-    private var length_: UInt
-    private var first_: UInt
+    private var v0_: u64
+    private var v1_: u64
+    private var v2_: u64
+    private var v3_: u64
+    private var tail_: u64
+    private var used_: u64
+    private var length_: u64
+    private var first_: u64
     private var held_: Bool
 
     private mutating func round() {
@@ -99,7 +99,7 @@ public struct Hasher {
         self.v2_ = rotate_left(self.v2_, by: 32)
     }
 
-    private mutating func compress(_ word: UInt) {
+    private mutating func compress(_ word: u64) {
         self.v3_ = self.v3_ ^ word
         self.round()
         self.round()
@@ -114,7 +114,7 @@ public struct Hasher {
 
     public mutating func write_byte(_ byte: u8) {
         if self.held_ { self.release() }
-        self.tail_ = self.tail_ | (UInt(byte) << (self.used_ * 8))
+        self.tail_ = self.tail_ | (u64(byte) << (self.used_ * 8))
         self.used_ += 1
         self.length_ = self.length_ &+ 1
         if self.used_ == 8 {
@@ -134,10 +134,10 @@ public struct Hasher {
             index += 1
         }
         while count - index >= 8 {
-            let low = UInt(bytes[index]) | (UInt(bytes[index + 1]) << 8) |
-                (UInt(bytes[index + 2]) << 16) | (UInt(bytes[index + 3]) << 24)
-            let high = UInt(bytes[index + 4]) | (UInt(bytes[index + 5]) << 8) |
-                (UInt(bytes[index + 6]) << 16) | (UInt(bytes[index + 7]) << 24)
+            let low = u64(bytes[index]) | (u64(bytes[index + 1]) << 8) |
+                (u64(bytes[index + 2]) << 16) | (u64(bytes[index + 3]) << 24)
+            let high = u64(bytes[index + 4]) | (u64(bytes[index + 5]) << 8) |
+                (u64(bytes[index + 6]) << 16) | (u64(bytes[index + 7]) << 24)
             self.compress(low | (high << 32))
             self.length_ = self.length_ &+ 8
             index += 8
@@ -148,7 +148,7 @@ public struct Hasher {
         }
     }
 
-    public mutating func combine_uint(_ word: UInt) {
+    public mutating func combine_uint(_ word: u64) {
         if self.length_ == 0 {
             self.first_ = word
             self.held_ = true
@@ -158,12 +158,12 @@ public struct Hasher {
         if self.held_ { self.release() }
         self.write_word(word)
     }
-    private mutating func write_word(_ word: UInt) {
+    private mutating func write_word(_ word: u64) {
         if self.used_ == 0 {
             self.compress(word)
             self.length_ = self.length_ &+ 8
         } else {
-            for index in 0..<8 { self.write_byte(u8((word >> UInt(index * 8)) & 0xFF)) }
+            for index in 0..<8 { self.write_byte(u8((word >> u64(index * 8)) & 0xFF)) }
         }
     }
 
@@ -173,11 +173,11 @@ public struct Hasher {
             return
         }
         if self.held_ { self.release() }
-        self.write_word(UInt(bytes.count))
+        self.write_word(u64(bytes.count))
         self.write_bytes(bytes)
     }
 
-    @inline public func finish() -> UInt {
+    @inline public func finish() -> u64 {
         if self.held_ {
             let mixed = folded_multiply(self.first_ ^ self.v0_, 0x9E37_79B9_7F4A_7C15)
             return folded_multiply(mixed ^ self.v1_, 0xD6E8_FEB8_6659_FD93)
@@ -201,12 +201,12 @@ public func hasher(_ seed: HashSeed) -> Hasher {
         v3_: seed.high ^ 0x7465_6462_7974_6573,
         tail_: 0, used_: 0, length_: 0, first_: 0, held_: false)
 }
-func folded_multiply(_ a: UInt, _ b: UInt) -> UInt {
+func folded_multiply(_ a: u64, _ b: u64) -> u64 {
     let (low, high) = multiply_wide(a, b)
     return low ^ high
 }
 
-public func hash_value<K: Hashable>(_ key: borrowing K, seed: HashSeed) -> UInt {
+public func hash_value<K: Hashable>(_ key: borrowing K, seed: HashSeed) -> u64 {
     var state = hasher(seed)
     key.hash_into(&state)
     return state.finish()
@@ -218,43 +218,43 @@ func collection_bytes_equal(_ first: ReadSpan<u8>, _ second: ReadSpan<u8>) -> Bo
 
 func collection_equals_i8(_ first: borrowing i8, _ second: borrowing i8) -> Bool { return first == second }
 func collection_hash_i8(_ value: borrowing i8, _ state: inout Hasher) {
-    let wide = Int(value)
-    if wide < 0 { state.combine_uint(UInt(0) &- (UInt(-(wide + 1)) + 1)) }
-    else { state.combine_uint(UInt(wide)) }
+    let wide = i64(value)
+    if wide < 0 { state.combine_uint(u64(0) &- (u64(-(wide + 1)) + 1)) }
+    else { state.combine_uint(u64(wide)) }
 }
 func collection_equals_i16(_ first: borrowing i16, _ second: borrowing i16) -> Bool { return first == second }
 func collection_hash_i16(_ value: borrowing i16, _ state: inout Hasher) {
-    let wide = Int(value)
-    if wide < 0 { state.combine_uint(UInt(0) &- (UInt(-(wide + 1)) + 1)) }
-    else { state.combine_uint(UInt(wide)) }
+    let wide = i64(value)
+    if wide < 0 { state.combine_uint(u64(0) &- (u64(-(wide + 1)) + 1)) }
+    else { state.combine_uint(u64(wide)) }
 }
 func collection_equals_i32(_ first: borrowing i32, _ second: borrowing i32) -> Bool { return first == second }
 func collection_hash_i32(_ value: borrowing i32, _ state: inout Hasher) {
-    let wide = Int(value)
-    if wide < 0 { state.combine_uint(UInt(0) &- (UInt(-(wide + 1)) + 1)) }
-    else { state.combine_uint(UInt(wide)) }
+    let wide = i64(value)
+    if wide < 0 { state.combine_uint(u64(0) &- (u64(-(wide + 1)) + 1)) }
+    else { state.combine_uint(u64(wide)) }
 }
-func collection_equals_int(_ first: borrowing Int, _ second: borrowing Int) -> Bool { return first == second }
-func collection_hash_int(_ value: borrowing Int, _ state: inout Hasher) {
-    let wide = Int(value)
-    if wide < 0 { state.combine_uint(UInt(0) &- (UInt(-(wide + 1)) + 1)) }
-    else { state.combine_uint(UInt(wide)) }
+func collection_equals_int(_ first: borrowing i64, _ second: borrowing i64) -> Bool { return first == second }
+func collection_hash_int(_ value: borrowing i64, _ state: inout Hasher) {
+    let wide = i64(value)
+    if wide < 0 { state.combine_uint(u64(0) &- (u64(-(wide + 1)) + 1)) }
+    else { state.combine_uint(u64(wide)) }
 }
 func collection_equals_u8(_ first: borrowing u8, _ second: borrowing u8) -> Bool { return first == second }
 func collection_hash_u8(_ value: borrowing u8, _ state: inout Hasher) {
-    state.combine_uint(UInt(value))
+    state.combine_uint(u64(value))
 }
 func collection_equals_u16(_ first: borrowing u16, _ second: borrowing u16) -> Bool { return first == second }
 func collection_hash_u16(_ value: borrowing u16, _ state: inout Hasher) {
-    state.combine_uint(UInt(value))
+    state.combine_uint(u64(value))
 }
 func collection_equals_u32(_ first: borrowing u32, _ second: borrowing u32) -> Bool { return first == second }
 func collection_hash_u32(_ value: borrowing u32, _ state: inout Hasher) {
-    state.combine_uint(UInt(value))
+    state.combine_uint(u64(value))
 }
-func collection_equals_uint(_ first: borrowing UInt, _ second: borrowing UInt) -> Bool { return first == second }
-func collection_hash_uint(_ value: borrowing UInt, _ state: inout Hasher) {
-    state.combine_uint(UInt(value))
+func collection_equals_uint(_ first: borrowing u64, _ second: borrowing u64) -> Bool { return first == second }
+func collection_hash_uint(_ value: borrowing u64, _ state: inout Hasher) {
+    state.combine_uint(u64(value))
 }
 func collection_equals_bool(_ first: borrowing Bool, _ second: borrowing Bool) -> Bool { return first == second }
 func collection_hash_bool(_ value: borrowing Bool, _ state: inout Hasher) {
@@ -262,7 +262,7 @@ func collection_hash_bool(_ value: borrowing Bool, _ state: inout Hasher) {
 }
 func collection_equals_char(_ first: borrowing Char, _ second: borrowing Char) -> Bool { return first == second }
 func collection_hash_char(_ value: borrowing Char, _ state: inout Hasher) {
-    state.combine_uint(UInt(value))
+    state.combine_uint(u64(value))
 }
 func collection_equals_string(_ first: borrowing StaticString, _ second: borrowing StaticString) -> Bool { return collection_bytes_equal(string_bytes(first), string_bytes(second)) }
 func collection_hash_string(_ value: borrowing StaticString, _ state: inout Hasher) {

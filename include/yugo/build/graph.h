@@ -98,6 +98,8 @@ struct Context {
     std::map<std::string, std::string> paths;
     // A graph can contain Windows products even on a host-target invocation.
     std::string windows_runtime, windows_linker = "lld-link", windows_ar = "llvm-ar";
+    std::string windows_x86_runtime;
+    bool x86_scalar = false;
     bool windows_ucrt = false;
 };
 class DigestCache;

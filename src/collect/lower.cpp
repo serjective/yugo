@@ -333,8 +333,7 @@ template <class Context> class Lowerer {
                 }
                 auto kind = classes[segment.operand];
                 bool general =
-                    std::string_view(c_.module.target.architecture == Architecture::X86_64 ? "bwdq"
-                                                                                           : "wx")
+                    std::string_view(is_x86(c_.module.target.architecture) ? "bwdq" : "wx")
                         .find(segment.modifier) != std::string_view::npos;
                 if (kind != AsmRegisterClass::None &&
                     general != (kind == AsmRegisterClass::General)) {
@@ -344,7 +343,7 @@ template <class Context> class Lowerer {
                                  (kind == AsmRegisterClass::General ? "general" : "vector") +
                                  " register");
                 }
-                if (architecture == Architecture::X86_64 && kind == AsmRegisterClass::Vector &&
+                if (is_x86(architecture) && kind == AsmRegisterClass::Vector &&
                     (segment.modifier == 'x' || segment.modifier == 'y') &&
                     segment.modifier != (wide_operands[segment.operand] ? 'y' : 'x')) {
                     error_at(cfg::asm_source_span(block, segment.offset, segment.offset + 1),
@@ -612,7 +611,7 @@ template <class Context> class Lowerer {
             mir::Instruction read;
             read.op = mir::Op::SpanCount;
             read.span = span;
-            read.result = temporary(builtin(mir::Builtin::I64), span);
+            read.result = temporary(program_.types.named("Int"), span);
             read.place = info(base).place ? place(base) : mir::Place{expression(base), {}};
             count = emit(std::move(read));
         } else {
@@ -622,7 +621,7 @@ template <class Context> class Lowerer {
             return {};
         }
         if (c_.semantics.extent_makes.at(id.value)) {
-            auto integer = builtin(mir::Builtin::I64);
+            auto integer = program_.types.named("Int");
             auto zero = constant(integer, 0, span);
             mir::Instruction check;
             check.op = mir::Op::Assert;
@@ -678,7 +677,7 @@ template <class Context> class Lowerer {
         if (!whole || !view.extent) {
             return whole;
         }
-        auto integer = builtin(mir::Builtin::I64);
+        auto integer = program_.types.named("Int");
         mir::Instruction count;
         count.op = mir::Op::SpanCount;
         count.span = span;
@@ -925,12 +924,12 @@ template <class Context> class Lowerer {
                          ? index_operand(id)
                          : argument_operand(syntax.rhs(), parameters[1].convention);
         if (parameters[1].convention == mir::Convention::Owned &&
-            parameters[1].type == builtin(mir::Builtin::I64) &&
-            type(syntax.rhs()) != builtin(mir::Builtin::I64)) {
+            parameters[1].type == program_.types.named("Int") &&
+            type(syntax.rhs()) != program_.types.named("Int")) {
             mir::Instruction cast;
             cast.op = mir::Op::Cast;
             cast.span = node(syntax.rhs()).span;
-            cast.result = temporary(builtin(mir::Builtin::I64), cast.span);
+            cast.result = temporary(program_.types.named("Int"), cast.span);
             cast.operands = {index};
             index = emit(std::move(cast));
         }
@@ -973,11 +972,11 @@ template <class Context> class Lowerer {
         auto pointer = expression(base);
         if (syntax.kind == NodeKind::Index) {
             auto index = expression(syntax.rhs());
-            if (type(syntax.rhs()) != builtin(mir::Builtin::I64)) {
+            if (type(syntax.rhs()) != program_.types.named("Int")) {
                 mir::Instruction cast;
                 cast.op = mir::Op::Cast;
                 cast.span = node(syntax.rhs()).span;
-                cast.result = temporary(builtin(mir::Builtin::I64), cast.span);
+                cast.result = temporary(program_.types.named("Int"), cast.span);
                 cast.operands = {index};
                 index = emit(std::move(cast));
             }
@@ -1140,7 +1139,7 @@ template <class Context> class Lowerer {
         if (info(id).resolution == sem::Resolution::Lane) {
             auto lane = syntax.kind == NodeKind::Index
                             ? index_operand(id)
-                            : constant(builtin(mir::Builtin::I64), info(id).target, syntax.span);
+                            : constant(program_.types.named("Int"), info(id).target, syntax.span);
             return lane_place(std::move(result), lane);
         }
         project(result, id);
@@ -1222,7 +1221,7 @@ template <class Context> class Lowerer {
         descriptor.callee = callee;
         descriptor.operands = {collection};
         if (helper.parameters.size() == 2) {
-            descriptor.operands.push_back(constant(builtin(mir::Builtin::I64), field, span));
+            descriptor.operands.push_back(constant(program_.types.named("Int"), field, span));
         }
         descriptor.result = temporary(helper.result, span);
         return emit(std::move(descriptor));
@@ -1262,7 +1261,7 @@ template <class Context> class Lowerer {
         instruction.op = mir::Op::Call;
         instruction.span = span;
         instruction.callee = callee;
-        instruction.operands = {collection, constant(builtin(mir::Builtin::I64), field, span),
+        instruction.operands = {collection, constant(program_.types.named("Int"), field, span),
                                 row.index};
         instruction.result = temporary(program_.functions[callee.value].result, span);
         return {emit(std::move(instruction)), {{mir::ProjectionKind::Dereference, 0, {}}}};
@@ -1400,7 +1399,7 @@ template <class Context> class Lowerer {
             for (uint64_t i = 0; i < count && open(); ++i) {
                 auto row = load({array,
                                  {{mir::ProjectionKind::Index, 0,
-                                   constant(builtin(mir::Builtin::I64), i, span)}}},
+                                   constant(program_.types.named("Int"), i, span)}}},
                                 span);
                 auto parts = unpack_row(row);
                 for (uint32_t k = 0; k < parts.size(); ++k) {
@@ -1545,7 +1544,7 @@ template <class Context> class Lowerer {
     std::vector<mir::LocalId> swizzle_lanes(NodeId id) {
         std::vector<mir::LocalId> lanes;
         for (uint64_t i = 0; i < info(id).integer; ++i) {
-            lanes.push_back(constant(builtin(mir::Builtin::I64), (info(id).target >> (2 * i)) & 3,
+            lanes.push_back(constant(program_.types.named("Int"), (info(id).target >> (2 * i)) & 3,
                                      node(id).span));
         }
         return lanes;
@@ -1571,7 +1570,7 @@ template <class Context> class Lowerer {
         auto lanes = swizzle_lanes(id);
         for (size_t i = 0; i < lanes.size(); ++i) {
             auto lane =
-                load(lane_place({value, {}}, constant(builtin(mir::Builtin::I64), i, span)), span);
+                load(lane_place({value, {}}, constant(program_.types.named("Int"), i, span)), span);
             store(lane_place(vector, lanes[i]), lane, span);
         }
     }
@@ -1607,7 +1606,7 @@ template <class Context> class Lowerer {
         auto read = [&](mir::LocalId value, bool scalar, uint64_t k) {
             return scalar ? value
                           : load(lane_place({value, {}},
-                                            constant(builtin(mir::Builtin::I64), k, span)),
+                                            constant(program_.types.named("Int"), k, span)),
                                  span);
         };
         mir::LocalId all;
@@ -1673,7 +1672,7 @@ template <class Context> class Lowerer {
             instruction.checked = c_.module.overflow_checked;
             instruction.overflow = instruction.unary == mir::Unary::Negate;
             instruction.operands = {load(
-                lane_place({operand, {}}, constant(builtin(mir::Builtin::I64), k, syntax.span)),
+                lane_place({operand, {}}, constant(program_.types.named("Int"), k, syntax.span)),
                 syntax.span)};
             instruction.result = temporary(lane, syntax.span);
             built.operands.push_back(emit(std::move(instruction)));
@@ -2781,7 +2780,7 @@ template <class Context> class Lowerer {
         auto range = node(syntax.rhs());
         auto span = syntax.span;
         auto view = program_.types.span(result_type);
-        auto integer = builtin(mir::Builtin::I64);
+        auto integer = program_.types.named("Int");
         mir::LocalId whole;
         if (info(index).target) {
             mir::Instruction call;
@@ -3656,7 +3655,7 @@ template <class Context> class Lowerer {
                 cast.op = mir::Op::Cast;
                 cast.span = syntax.span;
                 cast.operands = {active};
-                cast.result = temporary(builtin(mir::Builtin::I64), syntax.span);
+                cast.result = temporary(program_.types.named("Int"), syntax.span);
                 return emit(std::move(cast));
             }
             auto result = temporary(builtin(mir::Builtin::String), syntax.span);
@@ -5163,7 +5162,7 @@ template <class Context> class Lowerer {
         }
     }
 };
-}
+} // namespace
 cfg::Function<sem::TypeId>
 detail::lower_constant_body(Compilation& compilation, sem::FunctionId declaration,
                             const std::unordered_map<uint32_t, sem::FunctionId>& calls) {
@@ -5181,6 +5180,7 @@ detail::lower_constant_body(Compilation& compilation, sem::FunctionId declaratio
         target.result = source.result;
         target.external = i != declaration.value;
         target.variadic = source.variadic;
+        target.stdcall = source.stdcall;
         for (const auto& parameter : source.parameters) {
             target.parameters.push_back(
                 {parameter.name, parameter.label, parameter.type, parameter.convention});
@@ -5228,7 +5228,7 @@ bool healthy(const sem::Module& semantics, sem::FunctionId id) {
     }
     return true;
 }
-}
+} // namespace
 std::vector<bool> analyzed_functions(const Compilation& compilation) {
     const auto& semantics = compilation.semantics;
     const auto& trusted = compilation.trusted_modules;
@@ -5351,6 +5351,7 @@ void analyze_bodies(Compilation& compilation) {
                           source.primitive != sem::Primitive::None || bool(source.polls) ||
                           bool(source.group_expansion) || source.unbuilt;
         result.variadic = source.variadic;
+        result.stdcall = source.stdcall;
         for (auto parameter : source.parameters) {
             result.parameters.push_back({parameter.name, parameter.label,
                                          semantics.types.substitute(parameter.type, substitutions),
@@ -5597,7 +5598,7 @@ bool append_view_refinements(Compilation& compilation, detail::AnalysisProgram& 
     }
     return true;
 }
-}
+} // namespace
 void analyze_borrows(Compilation& compilation) {
     detail::AnalysisProgram program{compilation.semantics.types, compilation.semantics.bodies,
                                     compilation.semantics.body_definitions,
@@ -5644,4 +5645,4 @@ void lower(Compilation& compilation) {
         cfg::bind_call_accesses(compilation.module);
     }
 }
-}
+} // namespace yugo

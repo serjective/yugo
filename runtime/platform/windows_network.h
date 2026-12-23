@@ -19,10 +19,11 @@ struct SocketSet {
 struct Timeout {
     int32_t seconds, microseconds;
 };
-static_assert(sizeof(Buffer) == 16 && sizeof(SocketSet) == 520 && sizeof(Timeout) == 8);
+static_assert(sizeof(Buffer) == 2 * sizeof(void*) && sizeof(SocketSet) == 65 * sizeof(void*) &&
+              sizeof(Timeout) == 8);
 
 extern "C" {
-#define WSA_API __declspec(dllimport)
+#define WSA_API __declspec(dllimport) __stdcall
 WSA_API int WSAStartup(uint16_t, void*);
 WSA_API int WSACleanup();
 WSA_API int WSAGetLastError();

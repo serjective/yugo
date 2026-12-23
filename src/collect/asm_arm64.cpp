@@ -212,12 +212,13 @@ class Arm64Dialect final : public AsmDialect {
         return "#" + std::string(digits);
     }
 };
-}
+} // namespace
 const AsmDialect* asm_dialect(Architecture architecture) {
     static const Arm64Dialect arm64;
     switch (architecture) {
     case Architecture::Arm64:
         return &arm64;
+    case Architecture::X86:
     case Architecture::X86_64:
     case Architecture::RiscV64:
         return nullptr;
@@ -234,4 +235,4 @@ std::string asm_dialect_architectures() {
     }
     return names;
 }
-}
+} // namespace yugo::detail

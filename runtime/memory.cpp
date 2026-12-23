@@ -3,19 +3,20 @@
 
 namespace rt = yugo::rt;
 
+// Control blocks keep eight-byte slots on all targets, including IA-32.
 struct YugoAllocator {
     rt::Atomic<uint64_t> references{1};
-    void* context = nullptr;
-    YugoAllocate allocate = nullptr;
-    YugoDeallocate deallocate = nullptr;
-    YugoDestroy destroy = nullptr;
-    bool immortal = false;
+    alignas(8) void* context = nullptr;
+    alignas(8) YugoAllocate allocate = nullptr;
+    alignas(8) YugoDeallocate deallocate = nullptr;
+    alignas(8) YugoDestroy destroy = nullptr;
+    alignas(8) bool immortal = false;
 };
 struct Payload {
-    void* data = nullptr;
-    YugoAllocator* allocator = nullptr;
-    uint64_t size = 0, alignment = 1;
-    YugoDestroy destroy = nullptr;
+    alignas(8) void* data = nullptr;
+    alignas(8) YugoAllocator* allocator = nullptr;
+    alignas(8) uint64_t size = 0, alignment = 1;
+    alignas(8) YugoDestroy destroy = nullptr;
 };
 // Shared and Unique must share a 16-byte header for in-place conversion. The
 // payload follows at the alignment-dependent offset used by generated code.
@@ -23,15 +24,15 @@ struct YugoShared {
     rt::Atomic<uint32_t> strong{1};
     // Live strong ownership holds one implicit weak reference.
     rt::Atomic<uint32_t> weak{1};
-    YugoAllocator* allocator = nullptr;
+    alignas(8) YugoAllocator* allocator = nullptr;
 };
 struct YugoUnique {
     rt::Atomic<uint32_t> strong{1}, weak{1};
-    YugoAllocator* allocator = nullptr;
+    alignas(8) YugoAllocator* allocator = nullptr;
 };
 struct YugoStorage {
-    YugoAllocator* allocator = nullptr;
-    uint64_t count = 0, capacity = 0, begin = 0;
+    alignas(8) YugoAllocator* allocator = nullptr;
+    alignas(8) uint64_t count = 0, capacity = 0, begin = 0;
 };
 struct YugoKutu {
     Payload payload;
@@ -81,10 +82,10 @@ bool valid_request(uint64_t size, uint64_t alignment) {
     return size <= PTRDIFF_MAX && alignment && alignment <= PTRDIFF_MAX &&
            (alignment & (alignment - 1)) == 0;
 }
-void* system_allocate(void*, uint64_t size, uint64_t alignment) {
+void* system_allocate(void*, uintptr_t size, uintptr_t alignment) {
     return rt::allocate(size, alignment);
 }
-void system_deallocate(void*, void* allocation, uint64_t, uint64_t) {
+void system_deallocate(void*, void* allocation, uintptr_t, uintptr_t) {
     rt::deallocate(allocation);
 }
 // Reject counts above half the range before concurrent increments can wrap.
@@ -246,7 +247,7 @@ class ArenaLock {
         rt::mutex_unlock(state_.mutex);
     }
 };
-void* arena_allocate(void* context, uint64_t size, uint64_t alignment) {
+void* arena_allocate(void* context, uintptr_t size, uintptr_t alignment) {
     auto& state = *static_cast<ArenaState*>(context);
     ArenaLock lock(state);
     if (!valid_request(size, alignment)) {
@@ -264,7 +265,7 @@ void* arena_allocate(void* context, uint64_t size, uint64_t alignment) {
     ++state.live;
     return result;
 }
-void arena_deallocate(void* context, void*, uint64_t, uint64_t) {
+void arena_deallocate(void* context, void*, uintptr_t, uintptr_t) {
     auto& state = *static_cast<ArenaState*>(context);
     ArenaLock lock(state);
     if (!state.live) {
@@ -282,7 +283,7 @@ void arena_destroy(void* context) {
     state->~ArenaState();
     rt::deallocate(state);
 }
-}
+} // namespace
 
 extern "C" {
 void* _yugo_rt_raw_allocate(uint64_t size, uint64_t alignment) {
@@ -434,7 +435,7 @@ static YugoStorage* allocate_storage(YugoAllocator* allocator, uint64_t capacity
                                      const YugoOwnerType* type, bool zeroed) {
     auto stride = type->size;
     auto alignment = type->alignment;
-    if (capacity > INT64_MAX || stride > PTRDIFF_MAX ||
+    if (capacity > PTRDIFF_MAX || stride > PTRDIFF_MAX ||
         (stride && capacity > PTRDIFF_MAX / stride) || !valid_request(0, alignment) ||
         stride % alignment) {
         return nullptr;

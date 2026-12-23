@@ -1,0 +1,2 @@
+@extern("C") unsafe func izmir(_ nis: unsafe (i32) -> i32) -> i32
+@export("C") public unsafe func varna(_ skopje: i32) -> i32 { return skopje + 7 }

@@ -10,7 +10,7 @@ public struct Parker {
             parked = !self.claim()
         }
     }
-    public func park_timeout(nanoseconds: Int) -> Bool {
+    public func park_timeout(nanoseconds: i64) -> Bool {
         if !self.prepare() {
             return true
         }

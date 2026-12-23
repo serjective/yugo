@@ -5,14 +5,15 @@
 namespace yugo::system_detail {
 // The kernel validates control messages before delivery. Still bound every length and
 // collect all delivered rights before deciding whether the message meets our contract.
-// Darwin cmsghdr has a 32-bit length and 4-byte alignment; Linux LP64 uses 64/8.
+// Darwin and i386 Linux have 32-bit lengths and 4-byte alignment.
 template <class Close, class Finish>
 int64_t received_descriptor(const uint8_t* control, uint64_t size, bool bsd, bool truncated,
                             int64_t amount, bool datagram, Close close, Finish finish) {
     int descriptors[64]{};
     unsigned count = 0;
     bool valid = !truncated;
-    const uint64_t header = bsd ? 12 : 16, alignment = bsd ? 4 : 8;
+    const bool small = bsd || sizeof(uintptr_t) == 4;
+    const uint64_t header = small ? 12 : 16, alignment = small ? 4 : 8;
     uint64_t offset = 0;
     while (offset < size) {
         if (size - offset < header) {
@@ -21,7 +22,7 @@ int64_t received_descriptor(const uint8_t* control, uint64_t size, bool bsd, boo
         }
         uint64_t length = 0;
         int32_t level = 0, type = 0;
-        if (bsd) {
+        if (small) {
             uint32_t short_length;
             __builtin_memcpy(&short_length, control + offset, 4);
             length = short_length;

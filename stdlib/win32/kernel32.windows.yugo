@@ -1,17 +1,17 @@
 // Kernel32 binds directly through the target import library, with or without the UCRT.
 // GetCurrentProcess returns a pseudo-handle. Do not close it.
-@extern("C") public unsafe func GetCurrentProcess() -> HANDLE
-@extern("C") public unsafe func GetModuleHandleW(_ name: *WCHAR) -> HMODULE
-@extern("C") public unsafe func GetCurrentProcessId() -> DWORD
-@extern("C") public unsafe func GetCurrentThreadId() -> DWORD
-@extern("C") public unsafe func GetSystemInfo(_ info: *mut SYSTEM_INFO)
+@extern("stdcall") public unsafe func GetCurrentProcess() -> HANDLE
+@extern("stdcall") public unsafe func GetModuleHandleW(_ name: *WCHAR) -> HMODULE
+@extern("stdcall") public unsafe func GetCurrentProcessId() -> DWORD
+@extern("stdcall") public unsafe func GetCurrentThreadId() -> DWORD
+@extern("stdcall") public unsafe func GetSystemInfo(_ info: *mut SYSTEM_INFO)
 
 public const DUPLICATE_CLOSE_SOURCE: DWORD = 1
 public const DUPLICATE_SAME_ACCESS: DWORD = 2
-@extern("C") public unsafe func DuplicateHandle(_ source_process: HANDLE, _ source: HANDLE,
+@extern("stdcall") public unsafe func DuplicateHandle(_ source_process: HANDLE, _ source: HANDLE,
     _ target_process: HANDLE, _ target: *mut HANDLE, _ access: DWORD, _ inherit: BOOL,
     _ options: DWORD) -> BOOL
-@extern("C") public unsafe func CloseHandle(_ handle: HANDLE) -> BOOL
+@extern("stdcall") public unsafe func CloseHandle(_ handle: HANDLE) -> BOOL
 
 public const ERROR_SUCCESS: DWORD = 0
 public const ERROR_FILE_NOT_FOUND: DWORD = 2
@@ -22,22 +22,22 @@ public const ERROR_INSUFFICIENT_BUFFER: DWORD = 122
 public const ERROR_ALREADY_EXISTS: DWORD = 183
 public const ERROR_ENVVAR_NOT_FOUND: DWORD = 203
 public const ERROR_NO_UNICODE_TRANSLATION: DWORD = 1113
-@extern("C") public unsafe func GetLastError() -> DWORD
-@extern("C") public unsafe func SetLastError(_ code: DWORD)
+@extern("stdcall") public unsafe func GetLastError() -> DWORD
+@extern("stdcall") public unsafe func SetLastError(_ code: DWORD)
 
-@extern("C") public unsafe func GetTickCount64() -> u64
-@extern("C") public unsafe func QueryPerformanceCounter(_ value: *mut LARGE_INTEGER) -> BOOL
-@extern("C") public unsafe func QueryPerformanceFrequency(_ value: *mut LARGE_INTEGER) -> BOOL
-@extern("C") public unsafe func GetSystemTimePreciseAsFileTime(_ value: *mut FILETIME)
-@extern("C") public unsafe func Sleep(_ milliseconds: DWORD)
-@extern("C") public unsafe func SwitchToThread() -> BOOL
+@extern("stdcall") public unsafe func GetTickCount64() -> u64
+@extern("stdcall") public unsafe func QueryPerformanceCounter(_ value: *mut LARGE_INTEGER) -> BOOL
+@extern("stdcall") public unsafe func QueryPerformanceFrequency(_ value: *mut LARGE_INTEGER) -> BOOL
+@extern("stdcall") public unsafe func GetSystemTimePreciseAsFileTime(_ value: *mut FILETIME)
+@extern("stdcall") public unsafe func Sleep(_ milliseconds: DWORD)
+@extern("stdcall") public unsafe func SwitchToThread() -> BOOL
 
 // GetProcessHeap returns a borrowed handle. Free each allocation on its originating heap.
 public const HEAP_ZERO_MEMORY: DWORD = 0x00000008
-@extern("C") public unsafe func GetProcessHeap() -> HANDLE
-@extern("C") public unsafe func HeapAlloc(_ heap: HANDLE, _ flags: DWORD,
+@extern("stdcall") public unsafe func GetProcessHeap() -> HANDLE
+@extern("stdcall") public unsafe func HeapAlloc(_ heap: HANDLE, _ flags: DWORD,
     _ bytes: SIZE_T) -> *mut Void
-@extern("C") public unsafe func HeapFree(_ heap: HANDLE, _ flags: DWORD,
+@extern("stdcall") public unsafe func HeapFree(_ heap: HANDLE, _ flags: DWORD,
     _ memory: *mut Void) -> BOOL
 
 public const MEM_COMMIT: DWORD = 0x00001000
@@ -47,9 +47,9 @@ public const MEM_RELEASE: DWORD = 0x00008000
 public const PAGE_NOACCESS: DWORD = 0x01
 public const PAGE_READONLY: DWORD = 0x02
 public const PAGE_READWRITE: DWORD = 0x04
-@extern("C") public unsafe func VirtualAlloc(_ address: *mut Void, _ bytes: SIZE_T,
+@extern("stdcall") public unsafe func VirtualAlloc(_ address: *mut Void, _ bytes: SIZE_T,
     _ allocation_type: DWORD, _ protect: DWORD) -> *mut Void
-@extern("C") public unsafe func VirtualFree(_ address: *mut Void, _ bytes: SIZE_T,
+@extern("stdcall") public unsafe func VirtualFree(_ address: *mut Void, _ bytes: SIZE_T,
     _ free_type: DWORD) -> BOOL
-@extern("C") public unsafe func VirtualProtect(_ address: *mut Void, _ bytes: SIZE_T,
+@extern("stdcall") public unsafe func VirtualProtect(_ address: *mut Void, _ bytes: SIZE_T,
     _ protect: DWORD, _ old_protect: *mut DWORD) -> BOOL

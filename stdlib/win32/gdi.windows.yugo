@@ -75,49 +75,49 @@ public func bgrx(_ red: BYTE, _ green: BYTE, _ blue: BYTE) -> u32 {
 }
 
 // User32 owns a paint DC. Pair BeginPaint with EndPaint, and GetDC with ReleaseDC.
-@extern("C") public unsafe func BeginPaint(_ window: HWND, _ paint: *mut PAINTSTRUCT) -> HDC
-@extern("C") public unsafe func EndPaint(_ window: HWND, _ paint: *PAINTSTRUCT) -> BOOL
-@extern("C") public unsafe func InvalidateRect(_ window: HWND, _ rect: *RECT, _ erase: BOOL) -> BOOL
-@extern("C") public unsafe func ValidateRect(_ window: HWND, _ rect: *RECT) -> BOOL
-@extern("C") public unsafe func GetUpdateRect(_ window: HWND, _ rect: *mut RECT,
+@extern("stdcall") public unsafe func BeginPaint(_ window: HWND, _ paint: *mut PAINTSTRUCT) -> HDC
+@extern("stdcall") public unsafe func EndPaint(_ window: HWND, _ paint: *PAINTSTRUCT) -> BOOL
+@extern("stdcall") public unsafe func InvalidateRect(_ window: HWND, _ rect: *RECT, _ erase: BOOL) -> BOOL
+@extern("stdcall") public unsafe func ValidateRect(_ window: HWND, _ rect: *RECT) -> BOOL
+@extern("stdcall") public unsafe func GetUpdateRect(_ window: HWND, _ rect: *mut RECT,
     _ erase: BOOL) -> BOOL
-@extern("C") public unsafe func GetDC(_ window: HWND) -> HDC
-@extern("C") public unsafe func ReleaseDC(_ window: HWND, _ dc: HDC) -> i32
-@extern("C") public unsafe func FillRect(_ dc: HDC, _ rect: *RECT, _ brush: HBRUSH) -> i32
+@extern("stdcall") public unsafe func GetDC(_ window: HWND) -> HDC
+@extern("stdcall") public unsafe func ReleaseDC(_ window: HWND, _ dc: HDC) -> i32
+@extern("stdcall") public unsafe func FillRect(_ dc: HDC, _ rect: *RECT, _ brush: HBRUSH) -> i32
 
 // GDI32. Restore the previous selection before deleting an owned object.
-@extern("C") public unsafe func CreateCompatibleDC(_ dc: HDC) -> HDC
-@extern("C") public unsafe func DeleteDC(_ dc: HDC) -> BOOL
-@extern("C") public unsafe func SaveDC(_ dc: HDC) -> i32
-@extern("C") public unsafe func RestoreDC(_ dc: HDC, _ saved: i32) -> BOOL
-@extern("C") public unsafe func SelectObject(_ dc: HDC, _ object: HGDIOBJ) -> HGDIOBJ
-@extern("C") public unsafe func GetStockObject(_ index: i32) -> HGDIOBJ
-@extern("C") public unsafe func DeleteObject(_ object: HGDIOBJ) -> BOOL
-@extern("C") public unsafe func CreateSolidBrush(_ color: COLORREF) -> HBRUSH
-@extern("C") public unsafe func CreatePen(_ style: i32, _ width: i32, _ color: COLORREF) -> HPEN
-@extern("C") public unsafe func MoveToEx(_ dc: HDC, _ x: i32, _ y: i32, _ old: *mut POINT) -> BOOL
-@extern("C") public unsafe func LineTo(_ dc: HDC, _ x: i32, _ y: i32) -> BOOL
-@extern("C") public unsafe func Rectangle(_ dc: HDC, _ left: i32, _ top: i32,
+@extern("stdcall") public unsafe func CreateCompatibleDC(_ dc: HDC) -> HDC
+@extern("stdcall") public unsafe func DeleteDC(_ dc: HDC) -> BOOL
+@extern("stdcall") public unsafe func SaveDC(_ dc: HDC) -> i32
+@extern("stdcall") public unsafe func RestoreDC(_ dc: HDC, _ saved: i32) -> BOOL
+@extern("stdcall") public unsafe func SelectObject(_ dc: HDC, _ object: HGDIOBJ) -> HGDIOBJ
+@extern("stdcall") public unsafe func GetStockObject(_ index: i32) -> HGDIOBJ
+@extern("stdcall") public unsafe func DeleteObject(_ object: HGDIOBJ) -> BOOL
+@extern("stdcall") public unsafe func CreateSolidBrush(_ color: COLORREF) -> HBRUSH
+@extern("stdcall") public unsafe func CreatePen(_ style: i32, _ width: i32, _ color: COLORREF) -> HPEN
+@extern("stdcall") public unsafe func MoveToEx(_ dc: HDC, _ x: i32, _ y: i32, _ old: *mut POINT) -> BOOL
+@extern("stdcall") public unsafe func LineTo(_ dc: HDC, _ x: i32, _ y: i32) -> BOOL
+@extern("stdcall") public unsafe func Rectangle(_ dc: HDC, _ left: i32, _ top: i32,
     _ right: i32, _ bottom: i32) -> BOOL
-@extern("C") public unsafe func Ellipse(_ dc: HDC, _ left: i32, _ top: i32,
+@extern("stdcall") public unsafe func Ellipse(_ dc: HDC, _ left: i32, _ top: i32,
     _ right: i32, _ bottom: i32) -> BOOL
-@extern("C") public unsafe func SetTextColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
-@extern("C") public unsafe func SetBkColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
-@extern("C") public unsafe func SetBkMode(_ dc: HDC, _ mode: i32) -> i32
-@extern("C") public unsafe func TextOutW(_ dc: HDC, _ x: i32, _ y: i32,
+@extern("stdcall") public unsafe func SetTextColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
+@extern("stdcall") public unsafe func SetBkColor(_ dc: HDC, _ color: COLORREF) -> COLORREF
+@extern("stdcall") public unsafe func SetBkMode(_ dc: HDC, _ mode: i32) -> i32
+@extern("stdcall") public unsafe func TextOutW(_ dc: HDC, _ x: i32, _ y: i32,
     _ text: *WCHAR, _ count: i32) -> BOOL
-@extern("C") public unsafe func GetTextExtentPoint32W(_ dc: HDC, _ text: *WCHAR,
+@extern("stdcall") public unsafe func GetTextExtentPoint32W(_ dc: HDC, _ text: *WCHAR,
     _ count: i32, _ size: *mut SIZE) -> BOOL
 
-@extern("C") public unsafe func GetPixel(_ dc: HDC, _ x: i32, _ y: i32) -> COLORREF
-@extern("C") public unsafe func CreateCompatibleBitmap(_ dc: HDC, _ width: i32,
+@extern("stdcall") public unsafe func GetPixel(_ dc: HDC, _ x: i32, _ y: i32) -> COLORREF
+@extern("stdcall") public unsafe func CreateCompatibleBitmap(_ dc: HDC, _ width: i32,
     _ height: i32) -> HBITMAP
-@extern("C") public unsafe func CreateDIBSection(_ dc: HDC, _ info: *BITMAPINFO, _ usage: UINT,
+@extern("stdcall") public unsafe func CreateDIBSection(_ dc: HDC, _ info: *BITMAPINFO, _ usage: UINT,
     _ bits: *mut *mut Void, _ section: HANDLE, _ offset: DWORD) -> HBITMAP
-@extern("C") public unsafe func GdiFlush() -> BOOL
-@extern("C") public unsafe func BitBlt(_ dc: HDC, _ x: i32, _ y: i32, _ width: i32, _ height: i32,
+@extern("stdcall") public unsafe func GdiFlush() -> BOOL
+@extern("stdcall") public unsafe func BitBlt(_ dc: HDC, _ x: i32, _ y: i32, _ width: i32, _ height: i32,
     _ source: HDC, _ source_x: i32, _ source_y: i32, _ operation: DWORD) -> BOOL
-@extern("C") public unsafe func StretchDIBits(_ dc: HDC, _ x: i32, _ y: i32,
+@extern("stdcall") public unsafe func StretchDIBits(_ dc: HDC, _ x: i32, _ y: i32,
     _ width: i32, _ height: i32, _ source_x: i32, _ source_y: i32, _ source_width: i32,
     _ source_height: i32, _ bits: *Void, _ info: *BITMAPINFO, _ usage: UINT,
     _ operation: DWORD) -> i32

@@ -112,6 +112,9 @@ AsmRegisterClass asm_operand_class(const Types& types, TypeId type, Architecture
     };
     if (types.integer(type)) {
         auto width = bits(type);
+        if (architecture == Architecture::X86 && width > 32) {
+            return AsmRegisterClass::None;
+        }
         return width == 8 || width == 16 || width == 32 || width == 64 ? AsmRegisterClass::General
                                                                        : AsmRegisterClass::None;
     }
@@ -129,6 +132,9 @@ AsmRegisterClass asm_operand_class(const Types& types, TypeId type, Architecture
     // an invalid value.
     if (type == builtin(Builtin::Bool)) {
         return AsmRegisterClass::General;
+    }
+    if (architecture == Architecture::X86 && !features.contains(CpuFeature::Sse2)) {
+        return AsmRegisterClass::None;
     }
     if (float_lane(type)) {
         return AsmRegisterClass::Vector;
@@ -898,14 +904,15 @@ class Verifier {
             return;
         }
         const auto& block = function_->asm_blocks[in.integer];
-        bool x86 = module_.target.architecture == Architecture::X86_64;
+        bool ia32 = module_.target.architecture == Architecture::X86;
+        bool x86 = is_x86(module_.target.architecture);
         auto features = module_.target.cpu_features | function_->cpu_features;
         if (block.uses_ymm && (!x86 || !features.contains(CpuFeature::Avx))) {
             reject(in.span, "YMM assembly requires x86-64 with AVX");
             return;
         }
         if (module_.target.architecture != Architecture::Arm64 && !x86) {
-            reject(in.span, "inline assembly outside an arm64 or x86_64 target");
+            reject(in.span, "inline assembly outside an arm64 or x86 target");
             return;
         }
         auto [inputs, outputs] = cfg::asm_arity(block);
@@ -1019,7 +1026,10 @@ class Verifier {
             bool valid =
                 modifier.empty() ||
                 (kind == AsmRegisterClass::General &&
-                 std::string_view(x86 ? "bwdq" : "wx").find(modifier) != std::string_view::npos) ||
+                 std::string_view(ia32  ? "bwd"
+                                  : x86 ? "bwdq"
+                                        : "wx")
+                         .find(modifier) != std::string_view::npos) ||
                 (kind == AsmRegisterClass::Vector &&
                  std::string_view(x86 ? "xy" : "bhsdqv").find(modifier) != std::string_view::npos);
             if (x86 && kind == AsmRegisterClass::Vector && !modifier.empty()) {
@@ -1043,9 +1053,10 @@ class Verifier {
         uint32_t reserved = (1u << 31) | (1u << 29) | (1u << 19) |
                             (target_reserves_platform_register(module_.target) ? 1u << 18 : 0u);
         if (x86) {
-            reserved = 0xffff0038u;
+            reserved = ia32 ? 0xffffff38u : 0xffff0038u;
         }
-        if ((block.general_clobbers & reserved) || (x86 && (block.vector_clobbers & 0xffff0000u))) {
+        if ((block.general_clobbers & reserved) ||
+            (x86 && (block.vector_clobbers & (ia32 ? 0xffffff00u : 0xffff0000u)))) {
             reject(in.span, "asm clobbers a reserved register");
             return;
         }
@@ -1606,7 +1617,7 @@ class Verifier {
             }
             auto signature = module_.types.function(result);
             if (signature.unsafe != target.unsafe || signature.result != target.result ||
-                signature.variadic != target.variadic ||
+                signature.stdcall != target.stdcall || signature.variadic != target.variadic ||
                 signature.parameters.size() != target.parameters.size() ||
                 signature.borrow_contract != target.borrow_contract ||
                 signature.borrows_environment) {
@@ -1745,8 +1756,8 @@ class Verifier {
                 module_.types.pointer(raw).element == builtin(Builtin::Void) &&
                 owner(variant_element(result, EnumFamily::Optional, 1), OwnerKind::Allocator);
             std::vector<FunctionType> callbacks{
-                {{raw, builtin(Builtin::U64), builtin(Builtin::U64)}, raw, true},
-                {{raw, raw, builtin(Builtin::U64), builtin(Builtin::U64)},
+                {{raw, module_.types.named("UInt"), module_.types.named("UInt")}, raw, true},
+                {{raw, raw, module_.types.named("UInt"), module_.types.named("UInt")},
                  builtin(Builtin::Void),
                  true},
                 {{raw}, builtin(Builtin::Void), true}};
@@ -1819,7 +1830,7 @@ class Verifier {
         }
         case Op::ArenaCreate:
             if (count(1)) {
-                same(type(in.operands[0]), builtin(Builtin::I64));
+                same(type(in.operands[0]), module_.types.named("Int"));
                 if (!owner(variant_element(result, EnumFamily::Optional, 1), OwnerKind::Arena)) {
                     reject(in.span, "arena creation requires Optional<Arena>");
                 }
@@ -1876,7 +1887,7 @@ class Verifier {
             // The worker takes the (possibly scoped) encoding closure and the batch handle; its
             // loans end in the guard, which joins the work before they do.
             auto worker = type(in.operands[0]), input = type(in.operands[1]);
-            auto uint = builtin(Builtin::U64);
+            auto uint = module_.types.named("UInt");
             bool valid = module_.types[worker].kind == TypeKind::Function;
             if (valid) {
                 auto signature = module_.types.function(worker);
@@ -1904,7 +1915,7 @@ class Verifier {
             auto pending = borrowed_element(type(in.operands[0]));
             if (!module_.types.valid(pending) || module_.types[pending].kind != TypeKind::Guard ||
                 module_.types.guard(pending).kind != GuardKind::GpuPending ||
-                result != builtin(Builtin::U64)) {
+                result != module_.types.named("UInt")) {
                 reject(in.span, "GPU handle requires a borrowed GpuPending and returns UInt");
             }
             break;
@@ -1944,7 +1955,7 @@ class Verifier {
         case Op::StorageAllocate:
         case Op::StorageAllocateZeroed:
             if (count(2)) {
-                same(type(in.operands[0]), builtin(Builtin::I64));
+                same(type(in.operands[0]), module_.types.named("Int"));
                 if (!owner(borrowed_element(type(in.operands[1])), OwnerKind::Allocator) ||
                     !owner(variant_element(result, EnumFamily::Optional, 1), OwnerKind::Storage)) {
                     reject(in.span,
@@ -2014,7 +2025,7 @@ class Verifier {
                 }
                 same(result, builtin(Builtin::Bool));
             } else if (in.op == Op::StorageTruncate) {
-                same(type(in.operands[1]), builtin(Builtin::I64));
+                same(type(in.operands[1]), module_.types.named("Int"));
                 same(result, builtin(Builtin::Bool));
             } else if (in.op == Op::StorageExtendUninit) {
                 // Uninit slots only: any bytes are one, so the new slots need no writes.
@@ -2022,7 +2033,7 @@ class Verifier {
                     module_.types.manual_storage(element).initialized) {
                     reject(in.span, "uninitialized extension requires Storage<Uninit<T>>");
                 }
-                same(type(in.operands[1]), builtin(Builtin::I64));
+                same(type(in.operands[1]), module_.types.named("Int"));
                 same(result, builtin(Builtin::Bool));
             } else if (in.op == Op::StorageAppendBytes) {
                 // Bytes only: the copy is bitwise and the elements own nothing.
@@ -2039,7 +2050,7 @@ class Verifier {
                     reject(in.span, "storage allocator returns Allocator");
                 }
             } else {
-                same(result, builtin(Builtin::I64));
+                same(result, module_.types.named("Int"));
             }
             if (writable && !module_.types.pointer(reference).writable) {
                 reject(in.span, "storage mutation requires an exclusive borrow");
@@ -2077,7 +2088,7 @@ class Verifier {
                 break;
             }
             if (split) {
-                same(type(in.operands[1]), builtin(Builtin::I64));
+                same(type(in.operands[1]), module_.types.named("Int"));
                 if (module_.types[result].kind != TypeKind::Tuple ||
                     module_.types.record(result).fields.size() != 2) {
                     reject(in.span, "split must return two writable spans");
@@ -2116,7 +2127,7 @@ class Verifier {
                 module_.types[place_type(module_, *function_, in.place)].kind != TypeKind::Span) {
                 reject(in.span, "span count requires a span place");
             }
-            same(result, builtin(Builtin::I64));
+            same(result, module_.types.named("Int"));
             break;
         case Op::Trap:
             if (count(1)) {
@@ -2626,6 +2637,10 @@ class Verifier {
                 reject(function.span, "C linkage requires C-compatible owned values");
             }
         }
+        if (function.stdcall && (target_c_abi(module_.target) != CAbi::Win32 ||
+                                 (!function.external && !function.exported) || function.variadic)) {
+            reject(function.span, "invalid stdcall function");
+        }
         if (function.variadic &&
             (!function.external || !function.unsafe || function.dynamic_interface ||
              function.exported || function.coroutine)) {
@@ -2655,7 +2670,7 @@ class Verifier {
         if (!function.cpu_features.empty()) {
             CpuFeatures known;
             for (const auto& info : cpu_feature_table()) {
-                if (info.architecture == module_.target.architecture) {
+                if (info.available_on(module_.target.architecture)) {
                     known.insert(info.feature);
                 }
             }
@@ -3241,7 +3256,7 @@ class Verifier {
             const auto& main = module_.functions[module_.main.value];
             if (!main.parameters.empty() ||
                 (main.result != builtin(Builtin::Void) && main.result != builtin(Builtin::I32) &&
-                 main.result != builtin(Builtin::I64))) {
+                 main.result != module_.types.named("Int"))) {
                 reject(main.span,
                        "entry function must take no parameters and return Void, i32, or Int");
                 return false;
@@ -3255,7 +3270,8 @@ class Verifier {
                 return false;
             }
             const auto& entry = module_.functions[test.entry.value];
-            auto expected = test.reports_result ? builtin(Builtin::I64) : builtin(Builtin::Void);
+            auto expected =
+                test.reports_result ? module_.types.named("Int") : builtin(Builtin::Void);
             if (entry.external || !entry.parameters.empty() || entry.result != expected) {
                 reject(test.span, test.reports_result
                                       ? "a test result wrapper takes no parameters and returns Int"
@@ -3761,6 +3777,11 @@ class Verifier {
             }
             if (module_.types[id].kind == TypeKind::Function) {
                 auto signature = module_.types.function(id);
+                if (signature.stdcall &&
+                    (target_c_abi(module_.target) != CAbi::Win32 || signature.variadic ||
+                     !cfg::c_compatible(module_.types, id))) {
+                    reject({}, "invalid stdcall function pointer");
+                }
                 if (signature.variadic && !cfg::c_compatible(module_.types, id)) {
                     reject({}, "invalid C variadic function pointer");
                 }
@@ -4070,7 +4091,7 @@ void print_place(std::ostream& out, const Place& place) {
         }
     }
 }
-}
+} // namespace
 bool verify(const Module& module, Diagnostics& diagnostics, VerifyScope scope) {
     return Verifier(module, diagnostics, scope).run();
 }
@@ -4109,7 +4130,7 @@ void print_debug(std::ostream& out, const DumpOptions& options, cfg::ScopeId sco
     out << " ; s" << statement << " #" << scope.value;
     print_position(out, options, span);
 }
-}
+} // namespace
 void rebuild_initializer(Module& module) {
     if (module.initializers.empty()) {
         if (module.initializer && module.initializer.value < module.functions.size() &&
@@ -4498,4 +4519,4 @@ std::string dump(const Module& module, const DumpOptions& options) {
     }
     return out.str();
 }
-}
+} // namespace yugo::mir

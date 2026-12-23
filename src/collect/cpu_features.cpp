@@ -25,7 +25,7 @@ std::string feature_arguments(CpuFeatures features) {
     }
     return text;
 }
-}
+} // namespace
 void Collector::target_features_attribute(NodeId attribute, sem::Function& function) {
     auto arguments = c_.ast.children(attribute);
     if (arguments.empty()) {
@@ -40,7 +40,7 @@ void Collector::target_features_attribute(NodeId attribute, sem::Function& funct
         bool member = !syntax.name && value.kind == NodeKind::Member && !value.base() && value.name;
         auto spelled = member ? name(value.name) : std::string{};
         auto feature = member ? cpu_feature_named(spelled) : std::nullopt;
-        if (feature && cpu_feature_info(*feature).architecture != c_.module.target.architecture) {
+        if (feature && !cpu_feature_info(*feature).available_on(c_.module.target.architecture)) {
             c_.diagnostics.error(
                 "E0830",
                 {value.span.file, value.span.begin,
@@ -126,4 +126,4 @@ void Collector::require_cpu_features(sem::FunctionId callee, NodeId site, bool v
     }
     c_.diagnostics.emit(std::move(diagnostic));
 }
-}
+} // namespace yugo::detail

@@ -44,11 +44,11 @@ func order_of(_ less: Bool, _ greater: Bool) -> Ordering {
 func compare_i8(_ first: borrowing i8, _ second: borrowing i8) -> Ordering { return order_of(first < second, first > second) }
 func compare_i16(_ first: borrowing i16, _ second: borrowing i16) -> Ordering { return order_of(first < second, first > second) }
 func compare_i32(_ first: borrowing i32, _ second: borrowing i32) -> Ordering { return order_of(first < second, first > second) }
-func compare_int(_ first: borrowing Int, _ second: borrowing Int) -> Ordering { return order_of(first < second, first > second) }
+func compare_int(_ first: borrowing i64, _ second: borrowing i64) -> Ordering { return order_of(first < second, first > second) }
 func compare_u8(_ first: borrowing u8, _ second: borrowing u8) -> Ordering { return order_of(first < second, first > second) }
 func compare_u16(_ first: borrowing u16, _ second: borrowing u16) -> Ordering { return order_of(first < second, first > second) }
 func compare_u32(_ first: borrowing u32, _ second: borrowing u32) -> Ordering { return order_of(first < second, first > second) }
-func compare_uint(_ first: borrowing UInt, _ second: borrowing UInt) -> Ordering { return order_of(first < second, first > second) }
+func compare_uint(_ first: borrowing u64, _ second: borrowing u64) -> Ordering { return order_of(first < second, first > second) }
 func compare_bool(_ first: borrowing Bool, _ second: borrowing Bool) -> Ordering { return order_of(!first && second, first && !second) }
 func compare_char(_ first: borrowing Char, _ second: borrowing Char) -> Ordering { return order_of(first < second, first > second) }
 func compare_string(_ first: borrowing StaticString, _ second: borrowing StaticString) -> Ordering {
@@ -96,7 +96,7 @@ func derived_hash<T: ?Movable>(_ value: borrowing T, _ hasher: inout Hasher) {
             const if #is_fixed_array(T) {
                 for i in 0..<#array_count(T) { derived_hash(value[i], &hasher) }
             } else {
-                hasher.combine_uint(UInt(#case_index(of: value)))
+                hasher.combine_uint(u64(#case_index(of: value)))
                 const for c in 0..<#case_count(T) {
                     const if #case_payload_count(T, c) > 0 {
                         if let x = #case_payload(of: value, c) { derived_hash(x.pointee, &hasher) }

@@ -32,11 +32,11 @@ public const CLSCTX_LOCAL_SERVER: DWORD = 4
 
 // Each successful initialization, including S_FALSE, needs a matching
 // CoUninitialize on this thread after releasing its COM interfaces.
-@extern("C") public unsafe func CoInitializeEx(_ reserved: *mut Void, _ flags: DWORD) -> HRESULT
-@extern("C") public unsafe func CoUninitialize()
-@extern("C") public unsafe func CoCreateInstance(_ class_id: *CLSID, _ outer: *mut IUnknown,
+@extern("stdcall") public unsafe func CoInitializeEx(_ reserved: *mut Void, _ flags: DWORD) -> HRESULT
+@extern("stdcall") public unsafe func CoUninitialize()
+@extern("stdcall") public unsafe func CoCreateInstance(_ class_id: *CLSID, _ outer: *mut IUnknown,
     _ context: DWORD, _ iid: *IID, _ object: *mut *mut Void) -> HRESULT
-@extern("C") public unsafe func CoTaskMemFree(_ memory: *mut Void)
+@extern("stdcall") public unsafe func CoTaskMemFree(_ memory: *mut Void)
 
 // Every COM interface starts with a pointer to a table with this three-slot prefix.
 @repr("C")
@@ -46,9 +46,9 @@ public struct IUnknown {
 
 @repr("C")
 public struct IUnknownVtbl {
-    public let QueryInterface: unsafe (*mut IUnknown, *IID, *mut *mut Void) -> HRESULT
-    public let AddRef: unsafe (*mut IUnknown) -> ULONG
-    public let Release: unsafe (*mut IUnknown) -> ULONG
+    public let QueryInterface: unsafe stdcall (*mut IUnknown, *IID, *mut *mut Void) -> HRESULT
+    public let AddRef: unsafe stdcall (*mut IUnknown) -> ULONG
+    public let Release: unsafe stdcall (*mut IUnknown) -> ULONG
 }
 
 // The input must be a live COM interface usable in the calling apartment.

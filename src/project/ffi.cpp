@@ -104,7 +104,7 @@ bool current_object(const std::filesystem::path& object, const json::Value& meta
     }
     return current_inputs(metadata);
 }
-}
+} // namespace
 std::string default_clang() {
     return process_environment("YUGO_CLANG").value_or(YUGO_FFI_CLANG);
 }
@@ -149,6 +149,20 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
             // Header generation, dependency scanning and C compilation must
             // agree on the CRT model, including when reusing cached objects.
             auto c_arguments = unit.arguments;
+            if (options.target.architecture == Architecture::X86) {
+                auto target = options.target;
+                if (auto problem = resolve_cpu_features(target); !problem.empty()) {
+                    error(unit.span, problem);
+                    return {};
+                }
+                // These arguments participate in header scanning and the object cache key.
+                c_arguments.insert(c_arguments.end(), {"-march=i686", "-ffreestanding"});
+                if (target.simd) {
+                    c_arguments.push_back("-msse2");
+                } else {
+                    c_arguments.insert(c_arguments.end(), {"-mno-mmx", "-mno-sse", "-mno-sse2"});
+                }
+            }
             if (windows && options.target.uses_libc()) {
                 c_arguments.insert(c_arguments.begin(), {"-D_MT=1", "-D_DLL=1"});
             }
@@ -293,7 +307,7 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
                                                      "-O" + std::to_string(options.optimization),
                                                      platform_flag,
                                                      "-I" + package.root.string()};
-                    if (windows) {
+                    if (windows || options.target.architecture == Architecture::X86) {
                         compile.push_back("-fno-stack-protector");
                     }
                     compile.insert(compile.end(), c_arguments.begin(), c_arguments.end());
@@ -340,4 +354,4 @@ std::optional<FfiArtifacts> prepare_ffi(PackageGraph& graph, const FfiOptions& o
     }
     return result;
 }
-}
+} // namespace yugo::project

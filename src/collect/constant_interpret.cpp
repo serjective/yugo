@@ -129,7 +129,7 @@ class Evaluator {
                 size_t index = projection.field;
                 if (projection.kind == cfg::ProjectionKind::Index) {
                     auto subscript = state_[get(projection.index, span)];
-                    if (subscript.type != sem::builtin(mir::Builtin::I64) ||
+                    if (subscript.type != types_.named("Int") ||
                         types_[value.type].kind != sem::TypeKind::Array) {
                         fail(span, "invalid constant index projection");
                     }
@@ -546,9 +546,9 @@ class Evaluator {
                             "operation is unavailable in compile-time evaluation");
                     bool rotate =
                         in.raw == cfg::RawOp::RotateLeft || in.raw == cfg::RawOp::RotateRight;
-                    result.integer = cfg::evaluate_scalar_bits(
-                        in.raw, operand(0).integer, types_.numeric(operand(0).type).bits,
-                        rotate ? operand(1).integer : 0);
+                    result.integer = cfg::evaluate_scalar_bits(in.raw, operand(0).integer,
+                                                               types_.numeric(operand(0).type).bits,
+                                                               rotate ? operand(1).integer : 0);
                     break;
                 }
                 case cfg::Op::Assert:
@@ -619,7 +619,7 @@ class Evaluator {
         return returned;
     }
 };
-}
+} // namespace
 ConstantId invoke(State& state, sem::Types& types, sem::FunctionId function,
                   const std::vector<ConstantId>& arguments, SourceSpan origin,
                   const FunctionLoader& load, const QueryLoader& query) {
@@ -633,4 +633,4 @@ ConstantId invoke(State& state, sem::Types& types, sem::FunctionId function,
         throw Failure(origin, "malformed compile-time IR type");
     }
 }
-}
+} // namespace yugo::meta

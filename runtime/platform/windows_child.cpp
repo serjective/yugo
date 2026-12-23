@@ -139,7 +139,7 @@ struct Streams {
             }
         }
         // Limit inheritance even when other threads are spawning concurrently.
-        uint64_t size = 0;
+        uintptr_t size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
         if (!size) {
             return int32_t(GetLastError());

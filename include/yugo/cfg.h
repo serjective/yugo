@@ -549,6 +549,7 @@ template <class TypeId> struct FunctionType {
     // Collect-only rows expand into trailing handler parameters during substitution.
     TypeId row = {};
     bool variadic = false;
+    bool stdcall = false;
     Convention convention(size_t index) const {
         return conventions.empty() ? Convention::Owned : conventions.at(index);
     }
@@ -561,7 +562,8 @@ template <class TypeId> struct FunctionType {
     // Parameter names are not type identity. Canonical p0/p1 names make the
     // dependency indices readable without retaining source syntax in MIR.
     template <class Name> std::string display(Name type_name) const {
-        std::string result_name = unsafe ? "unsafe (" : "(";
+        std::string result_name = unsafe ? "unsafe " : "";
+        result_name += stdcall ? "stdcall (" : "(";
         auto declared = parameters.size() - std::min<size_t>(evidence, parameters.size());
         for (size_t i = 0; i < declared; ++i) {
             result_name += i ? ", " : "";
@@ -871,6 +873,7 @@ template <class TypeId> struct Function {
     SourceSpan span;
     bool external = false, exported = false, unsafe = false;
     bool variadic = false;
+    bool stdcall = false;
     // Unresolved compile-time regions/metadata cannot establish body summaries.
     bool partition_summary = true;
     // Iterator values and next results promise disjoint mutable components. The borrow

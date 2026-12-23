@@ -59,7 +59,7 @@ public struct Condvar {
         }
     }
     public func wait_timeout<T>(
-        _ held: MutexGuard<T>, _ mutex: borrowing Mutex<T>, nanoseconds: Int
+        _ held: MutexGuard<T>, _ mutex: borrowing Mutex<T>, nanoseconds: i64
     ) -> (MutexGuard<T>, Bool) from mutex {
         let observed = self.register()
         let original = payload(held)

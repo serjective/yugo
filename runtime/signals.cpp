@@ -9,11 +9,11 @@ using namespace yugo::rt::linux_abi;
 struct Platform {
     struct Action {
         void (*handler)(int);
-        uint64_t flags;
+        uintptr_t flags;
         void (*restorer)();
         uint64_t mask;
     };
-    static_assert(sizeof(Action) == 32);
+    static_assert(sizeof(Action) == 8 + 3 * sizeof(void*));
     static int number(unsigned index) {
         constexpr int numbers[]{2, 15, 1, 10, 12, 28};
         return numbers[index];
@@ -45,7 +45,7 @@ struct Platform {
     }
 };
 using Registry = yugo::system_detail::SignalRegistry<Platform>;
-}
+} // namespace
 #else
 #include "yugo/detail/host_signals.h"
 using Registry = yugo::system_detail::host_signals::Registry;

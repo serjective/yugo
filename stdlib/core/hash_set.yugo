@@ -146,7 +146,7 @@ public func hash_set<K: Hashable>(capacity: Int) -> HashSet<K> {
 func try_set_algebra<K: Hashable & Copyable>(_ first: borrowing HashSet<K>, _ second: borrowing HashSet<K>, _ operation: Int) -> Optional<HashSet<K>> {
     var capacity = first.count()
     if operation == 0 || operation == 3 {
-        if second.count() > 9223372036854775807 - capacity { return .none }
+        if second.count() > Int.max_value - capacity { return .none }
         capacity += second.count()
     }
     let allocator = first.allocator()

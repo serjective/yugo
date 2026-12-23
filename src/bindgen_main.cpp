@@ -122,7 +122,8 @@ int run(int argc, char** argv) {
         TargetInfo target;
         target.triple = request.target;
         if (resolve_target(target).empty() && target.os == OperatingSystem::MacOS) {
-            if (!valid_macos_version(*version)) {
+            if (target.architecture == Architecture::X86 ? *version != "10.14"
+                                                         : !valid_macos_version(*version)) {
                 throw std::runtime_error("invalid MACOSX_DEPLOYMENT_TARGET: " + *version);
             }
             target.macos_deployment_target = *version;
@@ -250,7 +251,7 @@ int run(int argc, char** argv) {
     std::cout << (root / "bindings.yugo").string() << '\n';
     return 0;
 }
-}
+} // namespace
 int main(int argc, char** argv) {
     try {
         return run(argc, argv);

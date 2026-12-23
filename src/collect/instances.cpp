@@ -119,6 +119,7 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
         mir::FunctionType lowered;
         lowered.unsafe = signature.unsafe;
         lowered.variadic = signature.variadic;
+        lowered.stdcall = signature.stdcall;
         lowered.conventions = signature.conventions;
         lowered.borrows_environment = signature.borrows_environment;
         lowered.result = type(signature.result, {}, depth + 1);
@@ -460,6 +461,7 @@ mir::FunctionId Instances::request(sem::FunctionId declaration,
     function.span = semantic.span;
     function.external = semantic.external;
     function.variadic = semantic.variadic;
+    function.stdcall = semantic.stdcall;
     function.exported = semantic.exported;
     function.traced = semantic.traced;
     function.cpu_features = semantic.cpu_features;

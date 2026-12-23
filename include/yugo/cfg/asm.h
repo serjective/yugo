@@ -170,6 +170,8 @@ constexpr std::optional<AsmRegisterDemand> asm_register_limit(Architecture archi
     switch (architecture) {
     case Architecture::Arm64:
         return AsmRegisterDemand{26, 32};
+    case Architecture::X86:
+        return AsmRegisterDemand{5, 8};
     case Architecture::X86_64:
     case Architecture::RiscV64:
         return std::nullopt;
@@ -220,5 +222,5 @@ inline size_t asm_line_count(const AsmBlock& block) {
     }
     return lines;
 }
-}
+} // namespace yugo::cfg
 #endif

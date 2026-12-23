@@ -122,7 +122,7 @@ public const func maximum_number<T: Real>(_ x: T, _ y: T) -> T {
 }
 
 // Classification by the bit pattern: no comparison, so no flushing on any target.
-const func exponent_mask<T: Floating>() -> UInt {
+const func exponent_mask<T: Floating>() -> u64 {
     const if T == f32 {
         return 2139095040
     } else {
@@ -137,7 +137,7 @@ const func exponent_mask<T: Floating>() -> UInt {
         }
     }
 }
-const func sign_mask<T: Floating>() -> UInt {
+const func sign_mask<T: Floating>() -> u64 {
     const if T == f32 {
         return 2147483648
     } else {

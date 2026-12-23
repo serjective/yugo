@@ -34,7 +34,7 @@ void Collector::bind_scalar_conformances() {
     auto equality = protocol_names_.find("core.Equatable");
     if (equality == protocol_names_.end() || protocol.inherited_requirements.size() != 2 ||
         protocol.closure.size() != 2 ||
-        !sem_.types.conforms(sem::builtin(mir::Builtin::I64), equality->second)) {
+        !sem_.types.conforms(sem_.types.named("Int"), equality->second)) {
         error(protocol.syntax, "E0251",
               "core.Hashable must inherit the standard Equatable contract");
         return;
@@ -61,4 +61,4 @@ void Collector::bind_scalar_conformances() {
         }
     }
 }
-}
+} // namespace yugo::detail

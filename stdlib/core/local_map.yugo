@@ -7,7 +7,7 @@ import builtin
 noncopyable struct LocalMapStorage<K: Hashable, V: ?Storable> {
     var keys: *mut K
     var values: *mut V
-    var hashes: *mut UInt
+    var hashes: *mut u64
     var controls: *mut u8
     var size: Int
     var deleted: Int
@@ -274,7 +274,7 @@ unsafe func local_map_vacate<K: Hashable, V: ?Storable>(
 unsafe func local_map_find<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
     _ key: borrowing K,
-    _ hash: UInt
+    _ hash: u64
 ) -> Int {
     let buckets = storage.pointee.buckets
     if buckets == 0 {
@@ -286,7 +286,7 @@ unsafe func local_map_find<K: Hashable, V: ?Storable>(
         buckets + 16
     )
     let tag = hash_tag(hash)
-    var position = Int(hash & UInt(mask))
+    var position = Int(hash & u64(mask))
     for probe in 0..<(buckets + 15) / 16 {
         var hits = builtin.byte_group(controls, position, tag)
         while hits != 0 {
@@ -319,7 +319,7 @@ unsafe func local_map_find_matching<K: Hashable, V: ?Storable,
         buckets + 16
     )
     let tag = hash_tag(hash)
-    var position = Int(hash & UInt(mask))
+    var position = Int(hash & u64(mask))
     for probe in 0..<(buckets + 15) / 16 {
         var hits = builtin.byte_group(controls, position, tag)
         while hits != 0 {
@@ -338,7 +338,7 @@ unsafe func local_map_find_matching<K: Hashable, V: ?Storable,
 }
 unsafe func local_map_free_index<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
-    _ hash: UInt
+    _ hash: u64
 ) -> Int {
     let buckets = storage.pointee.buckets
     let mask = buckets - 1
@@ -346,7 +346,7 @@ unsafe func local_map_free_index<K: Hashable, V: ?Storable>(
         builtin.raw_as_const<u8>(storage.pointee.controls),
         buckets + 16
     )
-    var position = Int(hash & UInt(mask))
+    var position = Int(hash & u64(mask))
     for probe in 0..<(buckets + 15) / 16 {
         let free = builtin.byte_group_high(controls, position)
         if free != 0 {
@@ -359,13 +359,13 @@ unsafe func local_map_free_index<K: Hashable, V: ?Storable>(
 @inline(.always)
 unsafe func local_map_claim<K: Hashable, V: ?Storable>(
     _ storage: *mut LocalMapStorage<K, V>,
-    _ hash: UInt
+    _ hash: u64
 ) -> Int {
     let index = local_map_free_index<K, V>(storage, hash)
     if builtin.raw_offset<u8>(storage.pointee.controls, index).pointee == hash_deleted {
         storage.pointee.deleted -= 1
     }
-    local_element<UInt>(storage.pointee.hashes, index).pointee = hash
+    local_element<u64>(storage.pointee.hashes, index).pointee = hash
     local_map_set_control<K, V>(storage, index, hash_tag(hash))
     storage.pointee.size += 1
     return index
@@ -407,7 +407,7 @@ unsafe func local_map_compact<K: Hashable, V: ?Storable>(_ storage: *mut LocalMa
     }
     for index in 0..<buckets {
         while builtin.raw_offset<u8>(storage.pointee.controls, index).pointee == hash_deleted {
-            let hash = local_element<UInt>(storage.pointee.hashes, index).pointee
+            let hash = local_element<u64>(storage.pointee.hashes, index).pointee
             let target = local_map_free_index<K, V>(storage, hash)
             let control = builtin.raw_offset<u8>(storage.pointee.controls, target).pointee
             local_map_set_control<K, V>(storage, target, hash_tag(hash))
@@ -435,7 +435,7 @@ unsafe func local_map_compact<K: Hashable, V: ?Storable>(_ storage: *mut LocalMa
                             ),
                         builtin.raw_stride<V>()
                     )
-                    local_element<UInt>(storage.pointee.hashes, target).pointee = hash
+                    local_element<u64>(storage.pointee.hashes, target).pointee = hash
                     local_map_set_control<K, V>(storage, index, hash_empty)
                 } else {
                     local_map_swap_slots<K>(
@@ -446,11 +446,11 @@ unsafe func local_map_compact<K: Hashable, V: ?Storable>(_ storage: *mut LocalMa
                         local_element<V>(storage.pointee.values, index),
                         local_element<V>(storage.pointee.values, target)
                     )
-                    local_element<UInt>(storage.pointee.hashes, index).pointee = local_element<UInt>(
+                    local_element<u64>(storage.pointee.hashes, index).pointee = local_element<u64>(
                         storage.pointee.hashes,
                         target
                     ).pointee
-                    local_element<UInt>(storage.pointee.hashes, target).pointee = hash
+                    local_element<u64>(storage.pointee.hashes, target).pointee = hash
                 }
             }
         }
@@ -464,15 +464,15 @@ unsafe func local_map_grow<K: Hashable, V: ?Storable>(
 ) -> Bool {
     var buckets = 8
     while minimum > buckets - buckets / 4 {
-        if buckets > 1152921504606846976 {
+        if buckets > Int.max_value / 8 + 1 {
             return false
         }
         buckets *= 2
     }
     let key_stride = builtin.raw_stride<K>()
     let value_stride = builtin.raw_stride<V>()
-    if (key_stride != 0 && buckets > 4611686018427387903 / key_stride) || (
-        value_stride != 0 && buckets > 4611686018427387903 / value_stride
+    if (key_stride != 0 && buckets > Int.max_value / 2 / key_stride) || (
+        value_stride != 0 && buckets > Int.max_value / 2 / value_stride
     ) {
         return false
     }
@@ -503,7 +503,7 @@ unsafe func local_map_grow<K: Hashable, V: ?Storable>(
     let old_buckets = storage.pointee.buckets
     storage.pointee.keys = builtin.raw_cast<u8, K>(keys)
     storage.pointee.values = builtin.raw_cast<u8, V>(values)
-    storage.pointee.hashes = builtin.raw_cast<u8, UInt>(hashes)
+    storage.pointee.hashes = builtin.raw_cast<u8, u64>(hashes)
     storage.pointee.controls = controls
     storage.pointee.buckets = buckets
     storage.pointee.size = 0
@@ -511,7 +511,7 @@ unsafe func local_map_grow<K: Hashable, V: ?Storable>(
     var index = 0
     while index < old_buckets {
         if builtin.raw_offset<u8>(old_controls, index).pointee < hash_empty {
-            let hash = local_element<UInt>(old_hashes, index).pointee
+            let hash = local_element<u64>(old_hashes, index).pointee
             let target = local_map_claim<K, V>(storage, hash)
             builtin.raw_copy_bytes(
                 builtin.raw_cast<K,

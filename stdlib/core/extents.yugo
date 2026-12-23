@@ -56,7 +56,7 @@ public struct Index<extent B>: Equatable, Hashable, Comparable, Format {
         return self.value == other.value
     }
     public func hash_into(_ hasher: inout Hasher) {
-        hasher.combine_uint(UInt(truncating: self.value))
+        hasher.combine_uint(u64(truncating: self.value))
     }
     public func compare(_ other: borrowing Self) -> Ordering {
         if self.value < other.value { return .less }
@@ -64,7 +64,7 @@ public struct Index<extent B>: Equatable, Hashable, Comparable, Format {
         return .equal
     }
     public func format(_ sink: inout any Sink) -> Result<(), FormatError> {
-        return format_int(self.value, &sink)
+        return format_int(i64(self.value), &sink)
     }
 }
 

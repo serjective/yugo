@@ -13,6 +13,9 @@ struct Platform {
     const char* call;
 };
 constexpr Platform platforms[] = {
+    {"x86-windows", "win32", "uskudar.yugo", "GetCurrentProcessId"},
+    {"x86-linux", "linux", "belgrade.yugo", "getpid"},
+    {"x86-macos", "darwin", "skopje.yugo", "getpid"},
     {"x86_64-windows", "win32", "uskudar.yugo", "GetCurrentProcessId"},
     {"arm64-linux", "linux", "belgrade.yugo", "getpid"},
     {"x86_64-linux", "linux", "belgrade.yugo", "getpid"},
@@ -44,6 +47,58 @@ void check_diagnostic(const std::filesystem::path& root, const std::string& trip
     }
 }
 } // namespace
+
+TEST_CASE("IA-32 resolves distinct process ABIs and CPU baselines", "[platform][ia32]") {
+    for (auto name : {"x86-linux", "i686-linux", "i386-unknown-linux-gnu", "x86-windows",
+                      "i686-pc-windows-msvc", "x86-macos", "i386-apple-macosx"}) {
+        CAPTURE(name);
+        TargetInfo info;
+        info.triple = name;
+        REQUIRE(resolve_target(info).empty());
+        CHECK(info.architecture == Architecture::X86);
+        CHECK_FALSE(target_is_host(info));
+        CHECK(info.layout.data_pointer.bytes() == 4);
+        CHECK(info.layout.function_pointer.bytes() == 4);
+        CHECK(info.layout.integers.size_bits == 32);
+        CHECK(info.layout.integers.default_bits == 32);
+        CHECK(info.layout.span_count_offset() == 4);
+        CHECK(info.layout.object_size_limit() == INT32_MAX);
+        auto windows = info.os == OperatingSystem::Windows;
+        auto darwin = info.os == OperatingSystem::MacOS;
+        CHECK(target_c_abi(info) == (windows  ? CAbi::Win32
+                                     : darwin ? CAbi::DarwinX86
+                                              : CAbi::SysV32));
+        CHECK(info.layout.integer_alignments[3] == (windows ? 8 : 4));
+        CHECK(info.layout.float_alignments[3] == (windows ? 8 : 4));
+        REQUIRE(resolve_cpu_features(info).empty());
+        CHECK(info.cpu == "i686");
+        CHECK(info.cpu_features.contains(CpuFeature::Sse2));
+        info.cpu_feature_request = "-sse2";
+        REQUIRE(resolve_cpu_features(info).empty());
+        CHECK_FALSE(info.simd);
+        CHECK(info.cpu_features.empty());
+        info.cpu_feature_request = "-sse2,+avx";
+        CHECK_FALSE(resolve_cpu_features(info).empty());
+    }
+    TempDirectory edirne;
+    auto root = edirne.path();
+    check_diagnostic(root, "x86-windows",
+                     "@extern(\"stdcall\") unsafe func nis(_ varna: i32, ...) -> i32\n", "E0212", 1,
+                     9);
+    check_diagnostic(root, "x86-linux",
+                     "@extern(\"stdcall\") unsafe func nis(_ varna: i32) -> i32\n", "E0212", 1, 9);
+    check_diagnostic(root, "x86-windows",
+                     "@extern(\"C\") unsafe func nis(_ skopje: i32) -> i32\n"
+                     "func varna(_ skopje: unsafe stdcall (i32) -> i32) {}\n"
+                     "func main() { varna(nis) }\n",
+                     "E0203", 3, 21);
+    if (native_builds) {
+        write(root / "edirne.yugo", "func main() -> Int { return 67 }\n");
+        auto link = yugoc(root, {"--target=x86-macos", "edirne.yugo", "-o", "edirne"});
+        CHECK_FALSE(link.ok());
+        CHECK(link.err.find("object emission only") != std::string::npos);
+    }
+}
 
 TEST_CASE("Platform bindings follow the compiler target and require unsafe calls", "[platform]") {
     TempDirectory edirne;

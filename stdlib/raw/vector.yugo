@@ -22,7 +22,7 @@ public noncopyable struct Vector<T> {
         if self.count == self.capacity {
             var capacity = 4
             if self.capacity > 0 {
-                if self.capacity > 4611686018427387903 { return .err(consume value) }
+                if self.capacity > Int(~UInt(0) >> 1) / 2 { return .err(consume value) }
                 capacity = self.capacity * 2
             }
             if !self.reserve(capacity) { return .err(consume value) }

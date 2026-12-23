@@ -49,7 +49,9 @@ struct ThreadIdentity {
 static_assert(__builtin_offsetof(ThreadIdentity, context) == 16);
 inline unsigned char* thread_identity() {
     unsigned char* pointer;
-#if defined(__x86_64__)
+#if defined(__i386__)
+    __asm__ volatile("movl %%gs:4, %0" : "=r"(pointer));
+#elif defined(__x86_64__)
     __asm__ volatile("movq %%fs:8, %0" : "=r"(pointer));
 #else
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(pointer));
@@ -64,7 +66,14 @@ inline uint32_t current_thread_id() {
     return __atomic_load_n(reinterpret_cast<uint32_t*>(thread_identity()), __ATOMIC_RELAXED);
 }
 inline void initialize_thread(uint32_t* identity) {
-#if defined(__x86_64__)
+#if defined(__i386__)
+    uint32_t descriptor[]{UINT32_MAX, reinterpret_cast<uintptr_t>(identity), 0xfffff, 0x51};
+    if (linux_abi::call(linux_abi::SetThreadArea, linux_abi::address(descriptor))) {
+        fail("thread-local storage initialization failed");
+    }
+    auto selector = static_cast<uint16_t>((descriptor[0] << 3) | 3);
+    __asm__ volatile("movw %0, %%gs" : : "r"(selector) : "memory");
+#elif defined(__x86_64__)
     if (linux_abi::call(linux_abi::ArchPrctl, 0x1002, linux_abi::address(identity)) != 0) {
         fail("thread-local storage initialization failed");
     }

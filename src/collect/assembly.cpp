@@ -38,7 +38,7 @@ cfg::AsmDirection direction_named(std::string_view name) {
            : name == "sym"     ? cfg::AsmDirection::Sym
                                : cfg::AsmDirection::In;
 }
-}
+} // namespace
 
 sem::TypeId Collector::gpu_native_expression(NodeId id) {
     const auto call = node(id);
@@ -137,9 +137,9 @@ sem::TypeId Collector::asm_expression(NodeId id) {
     require_unsafe(id);
     auto architecture = c_.module.target.architecture;
     bool valid = true;
-    if (architecture != Architecture::Arm64 && architecture != Architecture::X86_64) {
+    if (architecture != Architecture::Arm64 && !is_x86(architecture)) {
         error(id, "E0824",
-              "inline assembly is available on arm64 and x86_64 targets, not " +
+              "inline assembly is available on arm64 and x86 targets, not " +
                   std::string(architecture_info(architecture).name));
         valid = false;
     }
@@ -194,7 +194,9 @@ sem::TypeId Collector::asm_expression(NodeId id) {
                                      "unknown register '" + spelling + "'",
                                      written.span,
                                      {},
-                                     {architecture == Architecture::X86_64
+                                     {architecture == Architecture::X86
+                                          ? "name eax, ecx, edx, esi, edi or xmm0-xmm7"
+                                      : architecture == Architecture::X86_64
                                           ? "name a general register or xmm0-xmm15/ymm0-ymm15; "
                                             "rsp, rbp and rbx are reserved"
                                           : "name x0-x30, w0-w30, v0-v31, q/d/s/h/b0-31, fp, lr, "
@@ -424,16 +426,21 @@ sem::TypeId Collector::asm_expression(NodeId id) {
             placeholder.operand = static_cast<uint32_t>(index);
             if (colon != std::string_view::npos) {
                 if (modifier.size() != 1 ||
-                    std::string_view(architecture == Architecture::X86_64 ? "bwdqxy" : "wxbhsdq")
+                    std::string_view(architecture == Architecture::X86      ? "bwdx"
+                                     : architecture == Architecture::X86_64 ? "bwdqxy"
+                                                                            : "wxbhsdq")
                             .find(modifier[0]) == std::string_view::npos ||
                     block.operands[index].direction == cfg::AsmDirection::Sym) {
-                    template_error(i + 1 + colon + 1, close,
-                                   "invalid operand modifier '" + std::string(modifier) + "'",
-                                   {architecture == Architecture::X86_64
-                                        ? "general registers take b, w, d or q; vector registers "
-                                          "take x (XMM) or y (YMM); sym operands take none"
-                                        : "general registers take w or x; vector registers take b, "
-                                          "h, s, d or q; sym operands take none"});
+                    template_error(
+                        i + 1 + colon + 1, close,
+                        "invalid operand modifier '" + std::string(modifier) + "'",
+                        {architecture == Architecture::X86
+                             ? "general registers take b, w or d and XMM registers take x"
+                         : architecture == Architecture::X86_64
+                             ? "general registers take b, w, d or q; vector registers "
+                               "take x (XMM) or y (YMM); sym operands take none"
+                             : "general registers take w or x; vector registers take b, "
+                               "h, s, d or q; sym operands take none"});
                 } else {
                     placeholder.modifier = modifier[0];
                     block.uses_ymm |= architecture == Architecture::X86_64 && modifier[0] == 'y';
@@ -621,7 +628,11 @@ sem::TypeId Collector::asm_expression(NodeId id) {
             error(node(abi).operand(), "E0823", "clobber_abi takes .c");
             valid = false;
         } else {
-            if (architecture == Architecture::X86_64) {
+            if (architecture == Architecture::X86) {
+                block.general_clobbers |= 0x7;
+                if (c_.module.target.simd)
+                    block.vector_clobbers |= 0xff;
+            } else if (architecture == Architecture::X86_64) {
                 // rax, rcx, rdx, rsi, rdi, r8-r11 and every XMM register.
                 block.general_clobbers |= 0x0fc7u;
                 block.vector_clobbers |= 0xffffu;
@@ -723,4 +734,4 @@ void Collector::naked_declaration(NodeId id, NodeId attribute, const sem::Functi
         error(attribute, "E0827", problem);
     }
 }
-}
+} // namespace yugo::detail

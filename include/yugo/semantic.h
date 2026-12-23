@@ -734,6 +734,7 @@ struct Function {
     std::vector<TypeConstraint> constraints;
     bool external = false, exported = false, unsafe = false;
     bool variadic = false;
+    bool stdcall = false;
     bool traced = false;
     bool must_use = false;
     bool gpu_entry = false;
@@ -1287,5 +1288,5 @@ std::vector<ConcreteEvidence> concrete_evidence(Module& module, const Function& 
 TypeId step_value(Module& module, cfg::CoroutineKind kind, TypeId output, TypeId element,
                   TypeId request);
 TypeId resume_slot(Module& module, cfg::CoroutineKind kind, TypeId answer);
-}
+} // namespace yugo::sem
 #endif

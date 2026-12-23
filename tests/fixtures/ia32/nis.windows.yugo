@@ -1,0 +1,4 @@
+@extern("stdcall") unsafe func edirne(_ skopje: i32) -> i32
+func main() -> Int {
+    unsafe { return edirne(60) }
+}

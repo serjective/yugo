@@ -3,10 +3,10 @@ import raw
 
 public const FORMAT_MESSAGE_IGNORE_INSERTS: DWORD = 0x00000200
 public const FORMAT_MESSAGE_FROM_SYSTEM: DWORD = 0x00001000
-@extern("C") public unsafe func FormatMessageW(_ flags: DWORD, _ source: *Void,
+@extern("stdcall") public unsafe func FormatMessageW(_ flags: DWORD, _ source: *Void,
     _ code: DWORD, _ language: DWORD, _ buffer: *mut WCHAR, _ capacity: DWORD,
     _ arguments: *mut Void) -> DWORD
-@extern("C") public unsafe func OutputDebugStringW(_ text: *WCHAR)
+@extern("stdcall") public unsafe func OutputDebugStringW(_ text: *WCHAR)
 
 // System messages can contain argument placeholders. Leave them literal and
 // strip trailing line endings so the caller controls diagnostic formatting.

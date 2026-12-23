@@ -13,10 +13,13 @@
 namespace yugo {
 enum class OperatingSystem { MacOS, Linux, None, Windows };
 enum class Environment { Process, BareMetal, LinuxKernel };
-enum class Architecture { Arm64, X86_64, RiscV64 };
+enum class Architecture { Arm64, X86_64, RiscV64, X86 };
+constexpr bool is_x86(Architecture arch) {
+    return arch == Architecture::X86 || arch == Architecture::X86_64;
+}
 // C calling conventions with distinct classification rules. Darwin arm64 differs from
 // AAPCS64 in that callers extend small integer arguments and results.
-enum class CAbi { Aapcs64, DarwinAapcs64, SysV64, RiscVLp64d, Win64 };
+enum class CAbi { Aapcs64, DarwinAapcs64, SysV64, RiscVLp64d, Win64, SysV32, DarwinX86, Win32 };
 enum class RuntimeFlavor { Native, Instrumented };
 enum class CpuFeature : uint8_t {
 #define YUGO_CPU_FEATURE(id, ...) id,
@@ -29,6 +32,10 @@ struct CpuFeatureInfo {
     std::string_view name, llvm, implies, sysctl, sysctl2;
     uint32_t hwcap, hwcap2;
     bool simd;
+    bool available_on(Architecture arch) const {
+        return architecture == arch ||
+               (architecture == Architecture::X86_64 && arch == Architecture::X86);
+    }
 };
 struct CpuFeatures {
     uint32_t bits = 0;
@@ -127,8 +134,8 @@ std::string resolve_cpu_features(TargetInfo& target);
 bool source_matches_target(std::string_view name, const TargetInfo& target);
 bool target_is_host(const TargetInfo& target);
 std::string runtime_abi_symbol(const TargetInfo& target);
-// The shipped runtime requires the original 64-bit data model. A different
-// runtime layout must be validated before selecting a new port.
+// The runtime ABI is derived independently of any caller-provided layout.
+TargetDataLayout runtime_data_layout(Architecture architecture, OperatingSystem os);
 constexpr TargetDataLayout runtime_data_layout() {
     return {};
 }
@@ -142,8 +149,7 @@ struct AsmRegister {
     bool operator==(const AsmRegister&) const = default;
 };
 std::optional<AsmRegister> asm_register_named(Architecture architecture, std::string_view name);
-std::string asm_register_name(AsmRegister reg,
-                              Architecture architecture = Architecture::Arm64);
+std::string asm_register_name(AsmRegister reg, Architecture architecture = Architecture::Arm64);
 std::string asm_register_problem(AsmRegister reg, bool output_or_clobber,
                                  Architecture architecture = Architecture::Arm64);
 
@@ -183,7 +189,7 @@ struct DeviceCapabilities {
     bool f32_atomics = false;
     bool f32_group_atomics = false;
     bool flushes_f32_denormals = false;
-    uint32_t simd_width = 32;           // Threads per simdgroup/warp; 0 when it varies.
+    uint32_t simd_width = 32; // Threads per simdgroup/warp; 0 when it varies.
     uint32_t max_group_threads = 1024;
     uint32_t max_group_memory = 32768;
     uint32_t pointer_bits = 64;
@@ -207,5 +213,5 @@ std::string default_device_target(const TargetInfo& host);
 std::string_view device_api_name(DeviceApi api);
 const DeviceCapabilities& reference_device_capabilities();
 bool same_device_target(const DeviceTarget& left, const DeviceTarget& right);
-}
+} // namespace yugo
 #endif

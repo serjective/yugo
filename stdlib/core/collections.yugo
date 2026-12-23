@@ -159,7 +159,7 @@ public struct Buffer<T: ?Owned>: MutableContiguousCollection, MutableIterable, C
         // proof obligation free of the other's state.
         var next = 4
         if count > 0 {
-            if count > 4611686018427387903 { return .err(consume value) }
+            if count > Int.max_value / 2 { return .err(consume value) }
             next = count * 2
         }
         if !self.try_reserve(capacity: next) { return .err(consume value) }
@@ -298,11 +298,11 @@ func try_extend_uninit_slots<T: ?Owned>(_ slots: inout Buffer<Uninit<T>>, _ coun
     ensures !result ==> buffer == old(buffer)
 {
     let count = buffer.count()
-    if view.count > 9223372036854775807 - count { return false }
+    if view.count > Int.max_value - count { return false }
     let required = count + view.count
     if required > buffer.capacity() {
         var capacity = required
-        if buffer.capacity() <= 4611686018427387903 && buffer.capacity() * 2 > capacity {
+        if buffer.capacity() <= Int.max_value / 2 && buffer.capacity() * 2 > capacity {
             capacity = buffer.capacity() * 2
         }
         if capacity < 4 { capacity = 4 }
@@ -433,7 +433,7 @@ func collection_span_equals<T: Equatable>(_ a: ReadSpan<T>, _ b: ReadSpan<T>) ->
     }
 }
 func collection_span_hash<T: Hashable>(_ a: ReadSpan<T>, _ hasher: inout Hasher) {
-    hasher.combine_uint(UInt(a.count))
+    hasher.combine_uint(u64(a.count))
     for i in 0..<a.count { a[i].hash_into(&hasher) }
 }
 extension Buffer: Equatable where T: Equatable {

@@ -462,7 +462,10 @@ class Importer {
             for (auto parameter : function->param_types()) {
                 result.parameters.push_back(type(parameter, depth + 1));
             }
-            if (function->getCallConv() != clang::CC_C) {
+            if (function->getCallConv() == clang::CC_X86StdCall &&
+                context_.getTargetInfo().getTriple().isOSWindows()) {
+                result.stdcall = true;
+            } else if (function->getCallConv() != clang::CC_C) {
                 result.unsupported = "unsupported C calling convention";
             }
         } else if (auto record = plain->getAs<clang::RecordType>()) {
@@ -711,7 +714,7 @@ class Importer {
         module_.declarations.push_back(std::move(result));
     }
 };
-}
+} // namespace
 Module import_clang(const Request& request) {
     Module result;
     result.provider = "clang-" CLANG_VERSION_STRING;
@@ -747,11 +750,12 @@ Module import_clang(const Request& request) {
                      argument.starts_with("-march=") || argument.starts_with("-fpack-struct=") ||
                      argument == "-nostdinc" || argument == "-nostdlibinc" ||
                      argument == "-ffreestanding" || argument == "-fno-builtin" ||
-                     argument == "-fshort-enums" || argument == "-fsigned-char" ||
-                     argument == "-funsigned-char" || argument == "-fms-extensions" ||
-                     argument == "-fPIC" || argument == "-O0" || argument == "-O1" ||
-                     argument == "-O2" || argument == "-O3" || argument == "-Os" ||
-                     argument == "-Oz")) {
+                     argument == "-msse2" || argument == "-mno-sse2" || argument == "-mno-mmx" ||
+                     argument == "-mno-sse" || argument == "-fshort-enums" ||
+                     argument == "-fsigned-char" || argument == "-funsigned-char" ||
+                     argument == "-fms-extensions" || argument == "-fPIC" || argument == "-O0" ||
+                     argument == "-O1" || argument == "-O2" || argument == "-O3" ||
+                     argument == "-Os" || argument == "-Oz")) {
             add_issue(result, {"E0800", "unsupported C binding option: " + argument, {}, true});
         }
     }
@@ -804,9 +808,14 @@ Module import_clang(const Request& request) {
             // defaults to the SDK version. Keep explicit versioned triples intact.
             TargetInfo target;
             target.triple = request.target;
-            bool darwin = resolve_target(target).empty() && target.os == OperatingSystem::MacOS;
+            bool resolved = resolve_target(target).empty();
+            bool canonicalize = resolved && (target.os == OperatingSystem::MacOS ||
+                                             target.architecture == Architecture::X86);
+            if (resolved && target.architecture == Architecture::X86) {
+                arguments.insert(arguments.end(), {"-march=i686", "-msse2", "-ffreestanding"});
+            }
             arguments.push_back("--target=" +
-                                (darwin ? target_llvm_triple(target) : request.target));
+                                (canonicalize ? target_llvm_triple(target) : request.target));
         }
     }
     arguments.insert(arguments.end(), request.arguments.begin(), request.arguments.end());
@@ -977,4 +986,4 @@ Module import_clang(const Request& request) {
                      [](const auto& a, const auto& b) { return a.name < b.name; });
     return result;
 }
-}
+} // namespace yugo::c_bindings

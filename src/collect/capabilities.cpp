@@ -217,7 +217,7 @@ void Collector::check_capability_assertions() {
                 continue;
             }
             // A parameter occurs in a type exactly when substituting it changes the type.
-            sem::Substitution probe{{own[i].value, {sem::builtin(mir::Builtin::I64), {}}}};
+            sem::Substitution probe{{own[i].value, {sem_.types.named("Int"), {}}}};
             auto field = std::find_if(stored.begin(), stored.end(), [&](const auto& item) {
                 return sem_.types.substitute(item.first, probe) != item.first;
             });

@@ -153,7 +153,7 @@ bool CallTargets::matches(TypeId type, const Function& target) const {
     const auto& signature = module_.types.function(type);
     if (target.dynamic_interface || target.gpu_entry || target.coroutine ||
         signature.unsafe != target.unsafe || signature.result != target.result ||
-        signature.variadic != target.variadic ||
+        signature.stdcall != target.stdcall || signature.variadic != target.variadic ||
         signature.parameters.size() != target.parameters.size() ||
         signature.borrow_contract != target.borrow_contract || signature.borrows_environment) {
         return false;
@@ -210,4 +210,4 @@ const std::vector<FunctionId>* CallTargets::of(const Function& function,
 bool CallTargets::nullable(TypeId type) const {
     return type.value < nullable_.size() && nullable_[type.value];
 }
-}
+} // namespace yugo::mir

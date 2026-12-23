@@ -487,7 +487,7 @@ bool apply_observed(Project& project, const Command& command, const build::Execu
     render(observed.diagnostics, observed.sources, command.options.json, err);
     return ok;
 }
-}
+} // namespace
 int scripted_command(Project& project, const Command& command, Sources& sources,
                      Diagnostics& diagnostics, std::ostream& out, std::ostream& err,
                      const std::string& executable, BuildProgress* progress) {
@@ -666,15 +666,29 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             diagnostics.error("E0300", {}, problem);
             return fail(diagnostics, sources, command.options.json, err);
         }
+        if (auto problem = resolve_cpu_features(target); !problem.empty()) {
+            diagnostics.error("E0300", {}, problem);
+            return fail(diagnostics, sources, command.options.json, err);
+        }
         context.target = target.triple;
         TargetInfo windows;
         windows.triple = "x86_64-windows";
         windows.runtime = target.runtime;
         windows.link_libc = link_libc;
         resolve_target(windows);
+        resolve_cpu_features(windows);
         context.windows_ucrt = windows.uses_libc();
         context.windows_runtime =
             context.runtime.empty() ? default_runtime(windows, compiler).string() : context.runtime;
+        context.x86_scalar = target.architecture == Architecture::X86 && !target.simd;
+        TargetInfo win32;
+        win32.triple = "x86-windows";
+        win32.runtime = target.runtime;
+        win32.cpu_feature_request = context.x86_scalar ? "-sse2" : "";
+        resolve_target(win32);
+        resolve_cpu_features(win32);
+        context.windows_x86_runtime =
+            context.runtime.empty() ? default_runtime(win32, compiler).string() : context.runtime;
         context.windows_linker = default_coff_linker();
 #ifdef YUGO_WINDOWS_AR
         if (std::error_code ec; std::filesystem::is_regular_file(YUGO_WINDOWS_AR, ec)) {
@@ -1218,4 +1232,4 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         return fail(diagnostics, sources, command.options.json, err);
     }
 }
-}
+} // namespace yugo

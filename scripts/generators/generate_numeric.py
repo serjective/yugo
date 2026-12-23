@@ -3,8 +3,8 @@
 from pathlib import Path
 
 INTEGERS = [('i8', 'i8', 8, True), ('i16', 'i16', 16, True), ('i32', 'i32', 32, True),
-            ('Int', 'int', 64, True), ('u8', 'u8', 8, False), ('u16', 'u16', 16, False),
-            ('u32', 'u32', 32, False), ('UInt', 'uint', 64, False)]
+            ('i64', 'int', 64, True), ('u8', 'u8', 8, False), ('u16', 'u16', 16, False),
+            ('u32', 'u32', 32, False), ('u64', 'uint', 64, False)]
 FLOATS = [('f32', 'f32'), ('f64', 'f64'), ('f16', 'f16'), ('bf16', 'bf16')]
 
 

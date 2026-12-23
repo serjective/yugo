@@ -11,10 +11,10 @@ public const VK_F11: WPARAM = 0x7a
 
 // A null timer procedure routes WM_TIMER to the window procedure. Use the
 // original (window, id) when cancelling a window timer, even if the return differs.
-@extern("C") public unsafe func SetTimer(_ window: HWND, _ id: UINT_PTR, _ interval_ms: UINT,
+@extern("stdcall") public unsafe func SetTimer(_ window: HWND, _ id: UINT_PTR, _ interval_ms: UINT,
     _ procedure: *Void) -> UINT_PTR
-@extern("C") public unsafe func KillTimer(_ window: HWND, _ id: UINT_PTR) -> BOOL
-@extern("C") public unsafe func IsIconic(_ window: HWND) -> BOOL
+@extern("stdcall") public unsafe func KillTimer(_ window: HWND, _ id: UINT_PTR) -> BOOL
+@extern("stdcall") public unsafe func IsIconic(_ window: HWND) -> BOOL
 
 @repr("C")
 public struct MONITORINFO {
@@ -46,15 +46,15 @@ public const SWP_NOACTIVATE: UINT = 0x0010
 public const SWP_FRAMECHANGED: UINT = 0x0020
 public const SWP_NOOWNERZORDER: UINT = 0x0200
 
-@extern("C") public unsafe func MonitorFromWindow(_ window: HWND, _ flags: DWORD) -> HMONITOR
-@extern("C") public unsafe func GetMonitorInfoW(_ monitor: HMONITOR,
+@extern("stdcall") public unsafe func MonitorFromWindow(_ window: HWND, _ flags: DWORD) -> HMONITOR
+@extern("stdcall") public unsafe func GetMonitorInfoW(_ monitor: HMONITOR,
     _ info: *mut MONITORINFO) -> BOOL
-@extern("C") public unsafe func GetWindowRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
-@extern("C") public unsafe func GetWindowPlacement(_ window: HWND,
+@extern("stdcall") public unsafe func GetWindowRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
+@extern("stdcall") public unsafe func GetWindowPlacement(_ window: HWND,
     _ placement: *mut WINDOWPLACEMENT) -> BOOL
-@extern("C") public unsafe func SetWindowPlacement(_ window: HWND,
+@extern("stdcall") public unsafe func SetWindowPlacement(_ window: HWND,
     _ placement: *WINDOWPLACEMENT) -> BOOL
-@extern("C") public unsafe func SetWindowPos(_ window: HWND, _ after: HWND, _ x: i32,
+@extern("stdcall") public unsafe func SetWindowPos(_ window: HWND, _ after: HWND, _ x: i32,
     _ y: i32, _ width: i32, _ height: i32, _ flags: UINT) -> BOOL
 
 // Shcore per-monitor awareness works across Windows 10 versions. Request it
@@ -64,8 +64,8 @@ public const PROCESS_SYSTEM_DPI_AWARE: i32 = 1
 public const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2
 public const MDT_EFFECTIVE_DPI: i32 = 0
 public const USER_DEFAULT_SCREEN_DPI: UINT = 96
-@extern("C") public unsafe func SetProcessDpiAwareness(_ awareness: i32) -> HRESULT
-@extern("C") public unsafe func GetDpiForMonitor(_ monitor: HMONITOR, _ kind: i32,
+@extern("stdcall") public unsafe func SetProcessDpiAwareness(_ awareness: i32) -> HRESULT
+@extern("stdcall") public unsafe func GetDpiForMonitor(_ monitor: HMONITOR, _ kind: i32,
     _ dpi_x: *mut UINT, _ dpi_y: *mut UINT) -> HRESULT
 
 public unsafe func monitor_info(_ window: HWND) -> Optional<MONITORINFO> {

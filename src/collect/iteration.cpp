@@ -247,7 +247,7 @@ bool Collector::check_iteration(NodeId id) {
     };
     auto integer = [&](uint64_t value, sem::ParameterId parameter = {}) {
         auto result = named(NodeKind::Integer, "");
-        info(result).type = sem::builtin(mir::Builtin::I64);
+        info(result).type = sem_.types.named("Int");
         info(result).constant = !parameter;
         info(result).integer = value;
         if (parameter) {

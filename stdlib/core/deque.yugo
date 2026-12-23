@@ -79,7 +79,7 @@ public struct Deque<T: ?Owned>: MutableIndexedCollection, MutableIterable, Consu
         if self.size_ < self.capacity() { return true }
         var next = 4
         if self.size_ > 0 {
-            if self.size_ > 4611686018427387903 { return false }
+            if self.size_ > Int.max_value / 2 { return false }
             next = self.size_ * 2
         }
         return self.try_reserve(capacity: next)
@@ -189,7 +189,7 @@ extension Deque: Equatable where T: Equatable {
 }
 extension Deque: Hashable where T: Hashable {
     public func hash_into(_ hasher: inout Hasher) {
-        hasher.combine_uint(UInt(self.size_))
+        hasher.combine_uint(u64(self.size_))
         for i in 0..<self.size_ { self.at(i).pointee.hash_into(&hasher) }
     }
 }

@@ -23,7 +23,7 @@ int socket_type(int64_t fd) {
     auto error = call(SocketGetOption, fd, 1, 3, address(&type), address(&size));
     return error < 0 ? static_cast<int>(error) : type == 1 || type == 2 ? type : -95;
 }
-}
+} // namespace
 extern "C" {
 int64_t _yugo_sys_shared_memory(int64_t size) {
     if (size <= 0) {
@@ -33,7 +33,7 @@ int64_t _yugo_sys_shared_memory(int64_t size) {
     if (fd < 0) {
         return fd;
     }
-    auto error = call(Resize, fd, size);
+    auto error = call(Resize, fd, size, size >> 32);
     if (error < 0) {
         call(Close, fd);
         return error;
@@ -53,10 +53,10 @@ int64_t _yugo_sys_socket_send_descriptor(int64_t socket, int64_t fd, const void*
         return -22;
     }
     struct Control {
-        uint64_t length;
-        int32_t level, type, descriptor, padding;
-    } control{20, 1, 1, static_cast<int32_t>(fd), 0};
-    SocketVector vector{const_cast<void*>(bytes), static_cast<uint64_t>(count)};
+        uintptr_t length;
+        int32_t level, type, descriptor;
+    } control{sizeof(uintptr_t) + 12, 1, 1, static_cast<int32_t>(fd)};
+    SocketVector vector{const_cast<void*>(bytes), static_cast<uintptr_t>(count)};
     SocketMessage message{};
     message.vectors = &vector;
     message.vector_count = 1;
@@ -74,7 +74,7 @@ int64_t _yugo_sys_socket_receive_descriptor(int64_t socket, void* bytes, int64_t
         return -22;
     }
     alignas(8) uint8_t control[256]{};
-    SocketVector vector{bytes, static_cast<uint64_t>(count)};
+    SocketVector vector{bytes, static_cast<uintptr_t>(count)};
     SocketMessage message{};
     message.vectors = &vector;
     message.vector_count = 1;

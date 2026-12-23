@@ -307,7 +307,7 @@ public struct MutableString: core.Hashable, core.Format, core.Sink {
         let suffix = slice(current, range: ByteRange(start: range.end, end: byte_count(current)))?
         if range.end < range.start { return .err(failure(.bounds, range.start)) }
         let remaining = self.byte_count() - (range.end - range.start)
-        if byte_count(replacement) > 9223372036854775807 - remaining { return .err(failure(.overflow, 0)) }
+        if byte_count(replacement) > Int.max_value - remaining { return .err(failure(.overflow, 0)) }
         let allocator = self.allocator()
         var next = make_mutable(capacity: remaining + byte_count(replacement), allocator: allocator)?
         next.append(prefix)?; next.append(replacement)?; next.append(suffix)?

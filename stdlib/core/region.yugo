@@ -181,7 +181,7 @@ unsafe func region_slow(_ state: *mut RegionState, _ size: UInt, _ alignment: UI
         }
         builtin.trap("a region cannot allocate while a sub-region of it is open")
     }
-    if state.pointee.grow == nil || size > 4611686018427387904 {
+    if state.pointee.grow == nil || size > UInt(Int.max_value / 2) + 1 {
         return nil
     }
     return state.pointee.grow(state, size, alignment)
@@ -819,7 +819,7 @@ unsafe func local_reserve<T: ?Storable>(_ storage: *mut LocalVectorStorage<T>, _
     if grown < 4 {
         grown = 4
     }
-    if stride != 0 && grown > 4611686018427387903 / stride {
+    if stride != 0 && grown > Int.max_value / 2 / stride {
         return false
     }
     let elements = builtin.raw_cast<T, u8>(storage.pointee.elements)

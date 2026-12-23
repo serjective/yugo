@@ -61,7 +61,7 @@ size_t value_hash(const State& state, const Value& value) {
     }
     return result;
 }
-}
+} // namespace
 void State::step(SourceSpan span) {
     if (report.evaluation_steps >= limits.total_steps ||
         report.evaluation_steps - request_start_ >= limits.evaluation_steps) {
@@ -361,8 +361,8 @@ void State::validate(ConstantId value, sem::Types& types, SourceSpan origin) {
             const auto& count = (*this)[value.elements[2]];
             require(types[rows.type].kind == sem::TypeKind::Array &&
                         slots.type == sem::builtin(mir::Builtin::Bytes) &&
-                        count.type == types.named("Int") &&
-                        count.integer == rows.elements.size() && count.integer <= UINT32_MAX / 2,
+                        count.type == types.named("Int") && count.integer == rows.elements.size() &&
+                        count.integer <= UINT32_MAX / 2,
                     "invalid static map storage dimensions");
             const auto& arguments = types[value.type].arguments;
             require(types.array(rows.type).element ==
@@ -580,7 +580,7 @@ ConstantId State::evaluate(ExpressionId root, sem::Types& types) {
             require(in.operands.size() == (in.op == Op::Field ? 1 : 2),
                     "invalid constant projection");
             auto value = operand(0);
-            require(in.op != Op::Index || operand(1).type == sem::builtin(mir::Builtin::I64),
+            require(in.op != Op::Index || operand(1).type == types.named("Int"),
                     "constant index must be Int");
             auto index = in.op == Op::Field ? in.index : operand(1).integer;
             require(index < value.elements.size(), "constant index out of bounds");
@@ -597,11 +597,11 @@ ConstantId State::evaluate(ExpressionId root, sem::Types& types) {
     };
     return evaluate(root, 0);
 }
-}
+} // namespace yugo::meta
 
 namespace yugo::sem {
 bool Types::const_value(TypeId type) {
     type = substitute(type, {});
     return type && !meta::compile_only(*this, type) && meta::constant_capable(*this, type, true);
 }
-}
+} // namespace yugo::sem

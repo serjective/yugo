@@ -65,6 +65,7 @@ std::optional<Collector::AppliedSignature> Collector::apply_signature(sem::Funct
     signature.parameters = declaration.parameters;
     signature.unsafe = declaration.unsafe;
     signature.variadic = declaration.variadic;
+    signature.stdcall = declaration.stdcall;
     const auto method_syntax = c_.ast.children(node(use).generics);
     if (owner && sem_.types[owner].kind == sem::TypeKind::Dynamic && declaration.requirement) {
         if (!method_syntax.empty()) {
@@ -390,6 +391,7 @@ sem::TypeId Collector::function_value(NodeId expression) {
     type.result = signature.result;
     type.unsafe = signature.unsafe;
     type.variadic = signature.variadic;
+    type.stdcall = signature.stdcall;
     sem::Substitution substitutions;
     const auto& declaration = sem_.functions[target.value];
     for (size_t p = 0; p < declaration.generics.size(); ++p) {
@@ -502,4 +504,4 @@ sem::TypeId Collector::indirect_call(NodeId id, sem::TypeId callable) {
     info(id).resolution = sem::Resolution::IndirectCall;
     return info(id).type = signature.result;
 }
-}
+} // namespace yugo::detail

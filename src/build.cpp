@@ -29,7 +29,7 @@ template <class Action> auto timed(Compilation& c, std::string name, Action acti
                                               .count()});
     return result;
 }
-}
+} // namespace
 // Binary distributions can move away from the original LLVM installation.
 std::string default_coff_linker() {
 #ifdef YUGO_DEFAULT_COFF_LINKER
@@ -152,12 +152,15 @@ std::filesystem::path default_runtime(const TargetInfo& target, const std::strin
     if (target.os == OperatingSystem::Windows) {
         std::string archive = instrumented ? "yugo_runtime_instrumented.lib" : "yugo_runtime.lib";
         auto relative = (target.uses_libc() ? "hosted/" : "freestanding/") + archive;
-        if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/x86_64-windows/" + relative);
+        std::string root = target.architecture == Architecture::X86
+                               ? (target.simd ? "x86-windows" : "x86-x87-windows")
+                               : "x86_64-windows";
+        if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/" + root + "/" + relative);
             !path.empty()) {
             return path;
         }
 #ifdef YUGO_BUILD_WINDOWS_RUNTIME
-        return std::filesystem::path(YUGO_BUILD_WINDOWS_RUNTIME) / relative;
+        return std::filesystem::path(YUGO_BUILD_WINDOWS_RUNTIME).parent_path() / root / relative;
 #else
         return {};
 #endif
@@ -165,6 +168,9 @@ std::filesystem::path default_runtime(const TargetInfo& target, const std::strin
     std::string archive = instrumented ? "libyugo_runtime_instrumented.a" : "libyugo_runtime.a";
     if (target.os == OperatingSystem::Linux && !target.uses_libc()) {
         auto architecture = std::string(architecture_info(target.architecture).name);
+        if (target.architecture == Architecture::X86 && !target.simd) {
+            architecture += "-x87";
+        }
         if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/" + architecture +
                                   "-linux/freestanding/" + archive);
             !path.empty()) {
@@ -312,7 +318,7 @@ std::string record_unit(const Compilation& c, const BackendOptions& backend,
     }
     return reason;
 }
-}
+} // namespace
 #endif
 BuildResult build_executable(Compilation& c, const BuildOptions& options) {
     return build_executable(c, options, nullptr, {});
@@ -325,8 +331,9 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     auto backend = options.backend;
     backend.kind = OutputKind::Object;
     if (options.windows_gui &&
-        (options.emit_dll || c.module.target.os != OperatingSystem::Windows)) {
-        c.diagnostics.error("E0300", {}, "the GUI subsystem requires a Windows executable");
+        (c.module.target.architecture == Architecture::X86 || options.emit_dll ||
+         c.module.target.os != OperatingSystem::Windows)) {
+        c.diagnostics.error("E0300", {}, "the GUI subsystem requires an x86-64 Windows executable");
         return result;
     }
     if (options.emit_dll) {
@@ -447,6 +454,10 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         return result;
     }
     const auto& target = c.module.target;
+    if (target.architecture == Architecture::X86 && target.os == OperatingSystem::MacOS) {
+        c.diagnostics.error("E0301", {}, "x86-macos supports object emission only; use -c");
+        return result;
+    }
     const bool darwin_link =
         target.os == OperatingSystem::MacOS && host_operating_system() == OperatingSystem::MacOS;
     if (target.uses_libc() && target.os != OperatingSystem::Windows && !target_is_host(target) &&
@@ -503,9 +514,10 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     auto import_library = binary;
     import_library.replace_extension(".lib");
     if (target.os == OperatingSystem::Windows) {
-        command = build::windows_link(
-            options.linker.empty() ? default_coff_linker() : options.linker, binary.string(),
-            options.emit_dll ? import_library.string() : "", options.windows_gui);
+        command =
+            build::windows_link(options.linker.empty() ? default_coff_linker() : options.linker,
+                                binary.string(), options.emit_dll ? import_library.string() : "",
+                                options.windows_gui, {}, target.architecture == Architecture::X86);
         command.push_back(object.string());
     } else if (!target.has_runtime()) {
         command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,
@@ -592,7 +604,7 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
                        !target.uses_libc() && linked.err.find("_yugo_") == std::string::npos) {
                 notes.emplace_back("For Windows C runtime functions, try --link-libc=on.");
             }
-            notes.emplace_back("Windows links use lld-link and AMD64 COFF objects or import "
+            notes.emplace_back("Windows links use lld-link and matching COFF objects or import "
                                "libraries. Use --linker PATH to select lld-link.");
         }
         std::string_view report = linked.err;
@@ -665,4 +677,4 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
 #endif
     return result;
 }
-}
+} // namespace yugo

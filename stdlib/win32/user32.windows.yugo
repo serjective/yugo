@@ -11,7 +11,7 @@ public typealias HBRUSH = HANDLE
 public typealias WPARAM = UInt
 public typealias LPARAM = LONG_PTR
 public typealias LRESULT = LONG_PTR
-public typealias WNDPROC = unsafe (HWND, UINT, WPARAM, LPARAM) -> LRESULT
+public typealias WNDPROC = unsafe stdcall (HWND, UINT, WPARAM, LPARAM) -> LRESULT
 
 @repr("C")
 public struct POINT {
@@ -93,36 +93,32 @@ public unsafe func MAKEINTRESOURCEW(_ id: WORD) -> *WCHAR {
     return raw.as_const<WCHAR>(raw.from_address<WCHAR>(UInt(id)))
 }
 
-@extern("C") public unsafe func LoadCursorW(_ instance: HINSTANCE, _ name: *WCHAR) -> HCURSOR
-@extern("C") public unsafe func GetSysColorBrush(_ index: i32) -> HBRUSH
-@extern("C") public unsafe func RegisterClassExW(_ window_class: *WNDCLASSEXW) -> ATOM
-@extern("C") public unsafe func UnregisterClassW(_ name: *WCHAR, _ instance: HINSTANCE) -> BOOL
-@extern("C") public unsafe func CreateWindowExW(_ extended_style: DWORD, _ class_name: *WCHAR,
+@extern("stdcall") public unsafe func LoadCursorW(_ instance: HINSTANCE, _ name: *WCHAR) -> HCURSOR
+@extern("stdcall") public unsafe func GetSysColorBrush(_ index: i32) -> HBRUSH
+@extern("stdcall") public unsafe func RegisterClassExW(_ window_class: *WNDCLASSEXW) -> ATOM
+@extern("stdcall") public unsafe func UnregisterClassW(_ name: *WCHAR, _ instance: HINSTANCE) -> BOOL
+@extern("stdcall") public unsafe func CreateWindowExW(_ extended_style: DWORD, _ class_name: *WCHAR,
     _ title: *WCHAR, _ style: DWORD, _ x: i32, _ y: i32, _ width: i32, _ height: i32,
     _ parent: HWND, _ menu: HMENU, _ instance: HINSTANCE, _ parameter: *mut Void) -> HWND
-@extern("C") public unsafe func DestroyWindow(_ window: HWND) -> BOOL
-@extern("C") public unsafe func IsWindow(_ window: HWND) -> BOOL
-@extern("C") public unsafe func ShowWindow(_ window: HWND, _ command: i32) -> BOOL
-@extern("C") public unsafe func UpdateWindow(_ window: HWND) -> BOOL
-@extern("C") public unsafe func GetClientRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
-@extern("C") public unsafe func GetWindowTextW(_ window: HWND, _ text: *mut WCHAR,
+@extern("stdcall") public unsafe func DestroyWindow(_ window: HWND) -> BOOL
+@extern("stdcall") public unsafe func IsWindow(_ window: HWND) -> BOOL
+@extern("stdcall") public unsafe func ShowWindow(_ window: HWND, _ command: i32) -> BOOL
+@extern("stdcall") public unsafe func UpdateWindow(_ window: HWND) -> BOOL
+@extern("stdcall") public unsafe func GetClientRect(_ window: HWND, _ rect: *mut RECT) -> BOOL
+@extern("stdcall") public unsafe func GetWindowTextW(_ window: HWND, _ text: *mut WCHAR,
     _ capacity: i32) -> i32
-@extern("C") public unsafe func SetWindowTextW(_ window: HWND, _ text: *WCHAR) -> BOOL
-@extern("C") public unsafe func GetWindowLongPtrW(_ window: HWND, _ index: i32) -> LONG_PTR
-@extern("C") public unsafe func SetWindowLongPtrW(_ window: HWND, _ index: i32,
-    _ value: LONG_PTR) -> LONG_PTR
-
-@extern("C") public unsafe func DefWindowProcW(_ window: HWND, _ message: UINT,
+@extern("stdcall") public unsafe func SetWindowTextW(_ window: HWND, _ text: *WCHAR) -> BOOL
+@extern("stdcall") public unsafe func DefWindowProcW(_ window: HWND, _ message: UINT,
     _ w_param: WPARAM, _ l_param: LPARAM) -> LRESULT
-@extern("C") public unsafe func SendMessageW(_ window: HWND, _ message: UINT,
+@extern("stdcall") public unsafe func SendMessageW(_ window: HWND, _ message: UINT,
     _ w_param: WPARAM, _ l_param: LPARAM) -> LRESULT
-@extern("C") public unsafe func PostMessageW(_ window: HWND, _ message: UINT,
+@extern("stdcall") public unsafe func PostMessageW(_ window: HWND, _ message: UINT,
     _ w_param: WPARAM, _ l_param: LPARAM) -> BOOL
-@extern("C") public unsafe func PeekMessageW(_ message: *mut MSG, _ window: HWND,
+@extern("stdcall") public unsafe func PeekMessageW(_ message: *mut MSG, _ window: HWND,
     _ first: UINT, _ last: UINT, _ remove: UINT) -> BOOL
 // Returns positive for a message, zero for WM_QUIT and -1 on failure.
-@extern("C") public unsafe func GetMessageW(_ message: *mut MSG, _ window: HWND,
+@extern("stdcall") public unsafe func GetMessageW(_ message: *mut MSG, _ window: HWND,
     _ first: UINT, _ last: UINT) -> BOOL
-@extern("C") public unsafe func TranslateMessage(_ message: *MSG) -> BOOL
-@extern("C") public unsafe func DispatchMessageW(_ message: *MSG) -> LRESULT
-@extern("C") public unsafe func PostQuitMessage(_ exit_code: i32)
+@extern("stdcall") public unsafe func TranslateMessage(_ message: *MSG) -> BOOL
+@extern("stdcall") public unsafe func DispatchMessageW(_ message: *MSG) -> LRESULT
+@extern("stdcall") public unsafe func PostQuitMessage(_ exit_code: i32)

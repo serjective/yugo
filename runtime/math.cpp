@@ -1,7 +1,7 @@
 // Baseline x86-64 has SSE2 but no fused multiply-add, rounding or half-conversion
 // instructions. LLVM's libcalls use these helpers in both hosted and libc-free builds.
 // Integer significands keep round-to-nearest-even independent of the host FP mode.
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
 #include <stdint.h>
 namespace {
 using Wide = __uint128_t;
@@ -165,7 +165,7 @@ template <class To, class From> uint64_t convert(uint64_t bits) {
     auto value = From::decode(bits);
     return To::encode((bits & From::sign) != 0, value.significand, value.power);
 }
-}
+} // namespace
 extern "C" {
 uint16_t _yugo_rt_u64_to_bf16(uint64_t x) {
     return static_cast<uint16_t>(Brain::encode(false, x, 0));
@@ -200,34 +200,43 @@ YUGO_ROUND(ceil, 2)
 YUGO_ROUND(round, 3)
 YUGO_ROUND(roundeven, 4)
 #undef YUGO_ROUND
-_Float16 __truncsfhf2(float x) {
+// Without SSE2 Clang has no native half types on i386. LLVM passes
+// these helper arguments in stack slots and returns their bits in AX.
+#if defined(__i386__) && !defined(__SSE2__)
+using HalfABI = uint16_t;
+using BrainABI = uint16_t;
+#else
+using HalfABI = _Float16;
+using BrainABI = __bf16;
+#endif
+HalfABI __truncsfhf2(float x) {
     return __builtin_bit_cast(
-        _Float16, static_cast<uint16_t>(convert<Half, Single>(__builtin_bit_cast(uint32_t, x))));
+        HalfABI, static_cast<uint16_t>(convert<Half, Single>(__builtin_bit_cast(uint32_t, x))));
 }
-_Float16 __truncdfhf2(double x) {
+HalfABI __truncdfhf2(double x) {
     return __builtin_bit_cast(
-        _Float16, static_cast<uint16_t>(convert<Half, Double>(__builtin_bit_cast(uint64_t, x))));
+        HalfABI, static_cast<uint16_t>(convert<Half, Double>(__builtin_bit_cast(uint64_t, x))));
 }
-float __extendhfsf2(_Float16 x) {
+float __extendhfsf2(HalfABI x) {
     return __builtin_bit_cast(
         float, static_cast<uint32_t>(convert<Single, Half>(__builtin_bit_cast(uint16_t, x))));
 }
-double __extendhfdf2(_Float16 x) {
+double __extendhfdf2(HalfABI x) {
     return __builtin_bit_cast(double, convert<Double, Half>(__builtin_bit_cast(uint16_t, x)));
 }
-__bf16 __truncsfbf2(float x) {
+BrainABI __truncsfbf2(float x) {
     return __builtin_bit_cast(
-        __bf16, static_cast<uint16_t>(convert<Brain, Single>(__builtin_bit_cast(uint32_t, x))));
+        BrainABI, static_cast<uint16_t>(convert<Brain, Single>(__builtin_bit_cast(uint32_t, x))));
 }
-__bf16 __truncdfbf2(double x) {
+BrainABI __truncdfbf2(double x) {
     return __builtin_bit_cast(
-        __bf16, static_cast<uint16_t>(convert<Brain, Double>(__builtin_bit_cast(uint64_t, x))));
+        BrainABI, static_cast<uint16_t>(convert<Brain, Double>(__builtin_bit_cast(uint64_t, x))));
 }
-float __extendbfsf2(__bf16 x) {
+float __extendbfsf2(BrainABI x) {
     return __builtin_bit_cast(
         float, static_cast<uint32_t>(convert<Single, Brain>(__builtin_bit_cast(uint16_t, x))));
 }
-double __extendbfdf2(__bf16 x) {
+double __extendbfdf2(BrainABI x) {
     return __builtin_bit_cast(double, convert<Double, Brain>(__builtin_bit_cast(uint16_t, x)));
 }
 }

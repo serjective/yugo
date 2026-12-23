@@ -1,7 +1,7 @@
 import builtin
 
 struct ShortestDecimal {
-    let digits: UInt
+    let digits: u64
     let exponent: Int
 }
 
@@ -15,37 +15,37 @@ public const func f64_from_bits(_ bits: u64) -> f64 {
     return builtin.raw_float_from_bits<f64>(bits)
 }
 public const func f32_from_bits(_ bits: u32) -> f32 {
-    return builtin.raw_float_from_bits<f32>(UInt(bits))
+    return builtin.raw_float_from_bits<f32>(u64(bits))
 }
 public const func bit_pattern_f16(_ value: f16) -> u16 {
     return u16(builtin.raw_float_bits<f16>(value))
 }
 public const func f16_from_bits(_ bits: u16) -> f16 {
-    return builtin.raw_float_from_bits<f16>(UInt(bits))
+    return builtin.raw_float_from_bits<f16>(u64(bits))
 }
 public const func bit_pattern_bf16(_ value: bf16) -> u16 {
     return u16(builtin.raw_float_bits<bf16>(value))
 }
 public const func bf16_from_bits(_ bits: u16) -> bf16 {
-    return builtin.raw_float_from_bits<bf16>(UInt(bits))
+    return builtin.raw_float_from_bits<bf16>(u64(bits))
 }
 
-func table_word(_ table: StaticBytes, _ index: Int) -> UInt {
+func table_word(_ table: StaticBytes, _ index: Int) -> u64 {
     let bytes = static_bytes(table)
     let at = index * 8
-    let low = UInt(bytes[at]) | (UInt(bytes[at + 1]) << 8) | (UInt(bytes[at + 2]) << 16) | (UInt(bytes[at + 3]) << 24)
-    let high = UInt(bytes[at + 4]) | (UInt(bytes[at + 5]) << 8) | (UInt(bytes[at + 6]) << 16) | (UInt(bytes[at + 7]) << 24)
+    let low = u64(bytes[at]) | (u64(bytes[at + 1]) << 8) | (u64(bytes[at + 2]) << 16) | (u64(bytes[at + 3]) << 24)
+    let high = u64(bytes[at + 4]) | (u64(bytes[at + 5]) << 8) | (u64(bytes[at + 6]) << 16) | (u64(bytes[at + 7]) << 24)
     return low | (high << 32)
 }
 
 // (m * (high * 2^64 + low)) >> shift, for 64 < shift < 128.
-func multiply_shift64(_ m: UInt, _ low: UInt, _ high: UInt, _ shift: Int) -> UInt {
+func multiply_shift64(_ m: u64, _ low: u64, _ high: u64, _ shift: Int) -> u64 {
     let (_, low_product_high) = multiply_wide(m, low)
     let (high_product_low, high_product_high) = multiply_wide(m, high)
     let middle = low_product_high &+ high_product_low
     var top = high_product_high
     if middle < low_product_high { top += 1 }
-    let distance = UInt(shift - 64)
+    let distance = u64(shift - 64)
     return (middle >> distance) | (top << (64 - distance))
 }
 
@@ -53,7 +53,7 @@ func pow5_bits(_ e: Int) -> Int { return ((e * 1217359) >> 19) + 1 }
 func log10_pow2(_ e: Int) -> Int { return (e * 78913) >> 18 }
 func log10_pow5(_ e: Int) -> Int { return (e * 732923) >> 20 }
 
-func pow5_factor(_ value: UInt) -> Int {
+func pow5_factor(_ value: u64) -> Int {
     var remaining = value
     var count = 0
     while remaining % 5 == 0 {
@@ -62,28 +62,28 @@ func pow5_factor(_ value: UInt) -> Int {
     }
     return count
 }
-func multiple_of_power_of5(_ value: UInt, _ power: Int) -> Bool { return pow5_factor(value) >= power }
-func multiple_of_power_of2(_ value: UInt, _ power: Int) -> Bool {
-    return (value & ((UInt(1) << UInt(power)) - 1)) == 0
+func multiple_of_power_of5(_ value: u64, _ power: Int) -> Bool { return pow5_factor(value) >= power }
+func multiple_of_power_of2(_ value: u64, _ power: Int) -> Bool {
+    return (value & ((u64(1) << u64(power)) - 1)) == 0
 }
 
-func shortest64(_ ieee_mantissa: UInt, _ ieee_exponent: Int) -> ShortestDecimal {
+func shortest64(_ ieee_mantissa: u64, _ ieee_exponent: Int) -> ShortestDecimal {
     var e2 = 0
-    var m2: UInt = 0
+    var m2: u64 = 0
     if ieee_exponent == 0 {
         e2 = 1 - 1023 - 52 - 2
         m2 = ieee_mantissa
     } else {
         e2 = ieee_exponent - 1023 - 52 - 2
-        m2 = (UInt(1) << 52) | ieee_mantissa
+        m2 = (u64(1) << 52) | ieee_mantissa
     }
     let accept_bounds = (m2 & 1) == 0
     let mv = m2 * 4
-    var mm_shift: UInt = 0
+    var mm_shift: u64 = 0
     if ieee_mantissa != 0 || ieee_exponent <= 1 { mm_shift = 1 }
-    var vr: UInt = 0
-    var vp: UInt = 0
-    var vm: UInt = 0
+    var vr: u64 = 0
+    var vp: u64 = 0
+    var vm: u64 = 0
     var e10 = 0
     var vm_is_trailing_zeros = false
     var vr_is_trailing_zeros = false
@@ -133,8 +133,8 @@ func shortest64(_ ieee_mantissa: UInt, _ ieee_exponent: Int) -> ShortestDecimal 
         }
     }
     var removed = 0
-    var last_removed_digit: UInt = 0
-    var output: UInt = 0
+    var last_removed_digit: u64 = 0
+    var output: u64 = 0
     if vm_is_trailing_zeros || vr_is_trailing_zeros {
         while vp / 10 > vm / 10 {
             vm_is_trailing_zeros = vm_is_trailing_zeros && vm % 10 == 0
@@ -181,36 +181,36 @@ func shortest64(_ ieee_mantissa: UInt, _ ieee_exponent: Int) -> ShortestDecimal 
 }
 
 // (m * factor) >> shift for a 32-bit m and 64-bit factor, 32 < shift < 96.
-func multiply_shift32(_ m: UInt, _ factor: UInt, _ shift: Int) -> UInt {
+func multiply_shift32(_ m: u64, _ factor: u64, _ shift: Int) -> u64 {
     let low = m * (factor & 0xFFFF_FFFF)
     let high = m * (factor >> 32)
     let sum = (low >> 32) + high
-    return (sum >> UInt(shift - 32)) & 0xFFFF_FFFF
+    return (sum >> u64(shift - 32)) & 0xFFFF_FFFF
 }
 
-func shortest32(_ ieee_mantissa: UInt, _ ieee_exponent: Int, _ mantissa_bits: Int, _ bias: Int) -> ShortestDecimal {
+func shortest32(_ ieee_mantissa: u64, _ ieee_exponent: Int, _ mantissa_bits: Int, _ bias: Int) -> ShortestDecimal {
     var e2 = 0
-    var m2: UInt = 0
+    var m2: u64 = 0
     if ieee_exponent == 0 {
         e2 = 1 - bias - mantissa_bits - 2
         m2 = ieee_mantissa
     } else {
         e2 = ieee_exponent - bias - mantissa_bits - 2
-        m2 = (UInt(1) << UInt(mantissa_bits)) | ieee_mantissa
+        m2 = (u64(1) << u64(mantissa_bits)) | ieee_mantissa
     }
     let accept_bounds = (m2 & 1) == 0
     let mv = m2 * 4
     let mp = m2 * 4 + 2
-    var mm_shift: UInt = 0
+    var mm_shift: u64 = 0
     if ieee_mantissa != 0 || ieee_exponent <= 1 { mm_shift = 1 }
     let mm = m2 * 4 - 1 - mm_shift
-    var vr: UInt = 0
-    var vp: UInt = 0
-    var vm: UInt = 0
+    var vr: u64 = 0
+    var vp: u64 = 0
+    var vm: u64 = 0
     var e10 = 0
     var vm_is_trailing_zeros = false
     var vr_is_trailing_zeros = false
-    var last_removed_digit: UInt = 0
+    var last_removed_digit: u64 = 0
     if e2 >= 0 {
         let q = log10_pow2(e2)
         e10 = q
@@ -263,7 +263,7 @@ func shortest32(_ ieee_mantissa: UInt, _ ieee_exponent: Int, _ mantissa_bits: In
         }
     }
     var removed = 0
-    var output: UInt = 0
+    var output: u64 = 0
     if vm_is_trailing_zeros || vr_is_trailing_zeros {
         while vp / 10 > vm / 10 {
             vm_is_trailing_zeros = vm_is_trailing_zeros && vm % 10 == 0
@@ -404,7 +404,7 @@ func write_special(_ negative: Bool, _ infinite: Bool, _ sink: inout any Sink) -
 func format_f64(_ value: borrowing f64, _ sink: inout any Sink) -> Result<(), FormatError> {
     let bits = bit_pattern(value)
     let negative = (bits >> 63) != 0
-    let mantissa = UInt(bits & 0xF_FFFF_FFFF_FFFF)
+    let mantissa = u64(bits & 0xF_FFFF_FFFF_FFFF)
     let exponent = Int((bits >> 52) & 0x7FF)
     if exponent == 0x7FF { return write_special(negative, mantissa == 0, &sink) }
     if exponent == 0 && mantissa == 0 {
@@ -417,7 +417,7 @@ func format_f64(_ value: borrowing f64, _ sink: inout any Sink) -> Result<(), Fo
 func format_f32(_ value: borrowing f32, _ sink: inout any Sink) -> Result<(), FormatError> {
     let bits = bit_pattern32(value)
     let negative = (bits >> 31) != 0
-    let mantissa = UInt(bits & 0x7F_FFFF)
+    let mantissa = u64(bits & 0x7F_FFFF)
     let exponent = Int((bits >> 23) & 0xFF)
     if exponent == 0xFF { return write_special(negative, mantissa == 0, &sink) }
     if exponent == 0 && mantissa == 0 {
@@ -430,7 +430,7 @@ func format_f32(_ value: borrowing f32, _ sink: inout any Sink) -> Result<(), Fo
 func format_f16(_ value: borrowing f16, _ sink: inout any Sink) -> Result<(), FormatError> {
     let bits = bit_pattern_f16(value)
     let negative = (bits >> 15) != 0
-    let mantissa = UInt(bits & 0x3FF)
+    let mantissa = u64(bits & 0x3FF)
     let exponent = Int((bits >> 10) & 0x1F)
     if exponent == 0x1F { return write_special(negative, mantissa == 0, &sink) }
     if exponent == 0 && mantissa == 0 {
@@ -443,7 +443,7 @@ func format_f16(_ value: borrowing f16, _ sink: inout any Sink) -> Result<(), Fo
 func format_bf16(_ value: borrowing bf16, _ sink: inout any Sink) -> Result<(), FormatError> {
     let bits = bit_pattern_bf16(value)
     let negative = (bits >> 15) != 0
-    let mantissa = UInt(bits & 0x7F)
+    let mantissa = u64(bits & 0x7F)
     let exponent = Int((bits >> 7) & 0xFF)
     if exponent == 0xFF { return write_special(negative, mantissa == 0, &sink) }
     if exponent == 0 && mantissa == 0 {

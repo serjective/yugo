@@ -74,7 +74,7 @@ std::string source_language(const std::string& source) {
     }
     return {};
 }
-}
+} // namespace
 bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
     auto errors = diagnostics.error_count();
     graph.pools.try_emplace("compiler", 2);
@@ -296,14 +296,18 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
         }
         auto target = field(p, "target", context.target);
         bool windows = windows_target(target);
+        bool ia32 = target.starts_with("x86-") || target.starts_with("i686-") ||
+                    target.starts_with("i386-");
         bool gui = p.bool_field("windows-gui").value_or(false);
-        if (gui && (!windows || (a.kind != "yugo-executable" && a.kind != "native-executable"))) {
+        if (gui &&
+            (ia32 || !windows || (a.kind != "yugo-executable" && a.kind != "native-executable"))) {
             diagnostics.error("E0561", a.span, ".windows_gui() requires a Windows executable");
             continue;
         }
         auto sources = list(p, "sources");
         auto flags = list(p, "flags");
-        if (windows && context.windows_ucrt && (a.kind == "native-object" || a.kind == "bindgen")) {
+        if (windows && !ia32 && context.windows_ucrt &&
+            (a.kind == "native-object" || a.kind == "bindgen")) {
             flags.insert(flags.begin(), {"-D_MT=1", "-D_DLL=1"});
         }
         auto links = list(p, "links");
@@ -464,7 +468,7 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                                       "frameworks or rpaths");
                 }
                 a.arguments = windows_link(field(p, "tool", context.windows_linker), output,
-                                           imports, gui, field(p, "entry"));
+                                           imports, gui, field(p, "entry"), ia32);
                 if (auto exports = field(p, "exports"); !exports.empty()) {
                     a.arguments.push_back("/def:" + exports);
                     a.inputs.push_back(exports);
@@ -474,7 +478,8 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                 for (const auto& library : list(p, "libraries")) {
                     a.arguments.push_back(library + ".lib");
                 }
-                auto runtime = field(p, "runtime", context.windows_runtime);
+                auto runtime = field(p, "runtime",
+                                     ia32 ? context.windows_x86_runtime : context.windows_runtime);
                 if (!runtime.empty()) {
                     a.arguments.push_back(runtime);
                     a.inputs.push_back(runtime);
@@ -515,8 +520,20 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
                     // --target flag. Cross actions select a Clang-compatible tool.
                     a.arguments.push_back("--target=" + t.triple);
                 }
+                if (ia32 && a.kind == "native-object") {
+                    a.arguments.push_back("-march=i686");
+                    if (context.x86_scalar) {
+                        a.arguments.insert(a.arguments.end(),
+                                           {"-mno-mmx", "-mno-sse", "-mno-sse2"});
+                    } else {
+                        a.arguments.push_back("-msse2");
+                    }
+                }
                 // Keep Intel C and Objective-C++ helpers on the same minimum
                 // as Yugo objects, even when the host SDK defaults to a newer OS.
+                if (t.os == OperatingSystem::MacOS && ia32) {
+                    deployment = t.macos_deployment_target;
+                }
                 if (t.os == OperatingSystem::MacOS && t.architecture == Architecture::X86_64 &&
                     deployment.empty() && context.macos_deployment_target.empty()) {
                     deployment = default_macos_deployment_target();
@@ -808,4 +825,4 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
     }
     return diagnostics.error_count() == errors;
 }
-}
+} // namespace yugo::build

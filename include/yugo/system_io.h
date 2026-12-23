@@ -37,7 +37,7 @@ inline int64_t vector_size(const YugoIoVector* vectors, int64_t count) {
     }
     return total;
 }
-}
-static_assert(sizeof(YugoIoVector) == 16);
+} // namespace yugo::system_detail
+static_assert(sizeof(YugoIoVector) == (alignof(int64_t) == 4 && sizeof(void*) == 4 ? 12 : 16));
 #endif
 #endif

@@ -5,6 +5,7 @@
 #include "yugo/unicode.h"
 #include <algorithm>
 #include <bit>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -91,12 +92,18 @@ class Memory {
         uint32_t global = 0;
         bool literal = false;
         StaticAccess access = StaticAccess::Free;
+        mutable uint32_t virtual_base = 0;
         bool exposed = false;
         uint32_t generation = 0;
     };
     const Module& module_;
     mutable LayoutTable layouts_;
     std::vector<Region> regions_{Region{}};
+    // ILP32 addresses cannot encode a region index in their high half. Allocate
+    // disjoint intervals lazily, retaining a byte for one-past pointers. Never
+    // reuse an exposed numeric address after its allocation is freed.
+    mutable uint64_t next_base_ = 1;
+    mutable std::map<uint32_t, uint32_t> intervals_;
     // Freed slots, reused before regions_ grows: the slot limit bounds live regions only.
     std::vector<uint32_t> free_slots_;
     static constexpr size_t slot_limit = 65536;
@@ -211,6 +218,9 @@ class Memory {
         auto& region = regions_[index];
         bytes_ -= region.image.bytes.size();
         auto generation = region.generation;
+        if (region.virtual_base) {
+            intervals_.erase(region.virtual_base);
+        }
         region = Region{};
         region.alive = false;
         region.generation = generation;
@@ -995,6 +1005,19 @@ class Memory {
             region.emulated_origin
                 ? uint64_t(*region.emulated_origin) & 0xffffffffu
                 : (region.gpu ? std::max<uint64_t>(region.alignment, 16) : region.alignment);
+        if (module_.target.layout.integers.size_bits == 32) {
+            if (!region.virtual_base) {
+                uint64_t mask = 2 * std::max<uint64_t>(region.alignment, 1) - 1;
+                auto base = next_base_ + ((skew - next_base_) & mask);
+                if (base > UINT32_MAX || region.size > UINT32_MAX - base) {
+                    fail("interpreter exhausted the target address space");
+                }
+                region.virtual_base = static_cast<uint32_t>(base);
+                intervals_.emplace(region.virtual_base, index);
+                next_base_ = base + region.size + 1;
+            }
+            return region.virtual_base;
+        }
         return (uint64_t{index} << 32) + (skew < (uint64_t{1} << 32) ? skew : 0);
     }
     // The synthetic numeric base of a live region, for code that computes with addresses
@@ -1016,6 +1039,10 @@ class Memory {
             return {};
         }
         uint64_t index = value >> 32;
+        if (module_.target.layout.integers.size_bits == 32) {
+            auto end = intervals_.upper_bound(static_cast<uint32_t>(value));
+            index = end == intervals_.begin() ? 0 : std::prev(end)->second;
+        }
         if (index && index < regions_.size() && regions_[index].exposed && regions_[index].alive &&
             value >= base_of(uint32_t(index)) &&
             value - base_of(uint32_t(index)) <= regions_[index].size) {
@@ -1226,5 +1253,5 @@ class Memory {
         return address;
     }
 };
-}
+} // namespace yugo::mir::interpreter_detail
 #endif

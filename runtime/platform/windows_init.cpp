@@ -120,7 +120,11 @@ unsigned char* yugo::rt::context_block() {
 extern "C" {
 Word _tls_index;
 extern const TlsDirectory _tls_used = {&tls_start, &tls_end, &_tls_index, callbacks, 0, 0};
+#ifdef _WIN64
 #pragma comment(linker, "/include:_tls_used")
+#else
+#pragma comment(linker, "/include:__tls_used")
+#endif
 
 void _yugo_rt_windows_initialize() {
     // The first EXE startup or exported call owns initialization. An initializer

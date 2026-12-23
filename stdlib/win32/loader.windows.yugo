@@ -7,10 +7,10 @@ public const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: DWORD = 0x1000
 public const ERROR_MOD_NOT_FOUND: DWORD = 126
 public const ERROR_PROC_NOT_FOUND: DWORD = 127
 
-@extern("C") public unsafe func LoadLibraryExW(_ name: *WCHAR, _ file: HANDLE,
+@extern("stdcall") public unsafe func LoadLibraryExW(_ name: *WCHAR, _ file: HANDLE,
     _ flags: DWORD) -> HMODULE
-@extern("C") public unsafe func GetProcAddress(_ module: HMODULE, _ name: *u8) -> *mut Void
-@extern("C") public unsafe func FreeLibrary(_ module: HMODULE) -> BOOL
+@extern("stdcall") public unsafe func GetProcAddress(_ module: HMODULE, _ name: *u8) -> *mut Void
+@extern("stdcall") public unsafe func FreeLibrary(_ module: HMODULE) -> BOOL
 
 // Accept one UTF-8 filename. Absolute paths bypass the directory search policy.
 public unsafe func load_system_library(_ name: ReadSpan<u8>) -> Result<HMODULE, DWORD> {

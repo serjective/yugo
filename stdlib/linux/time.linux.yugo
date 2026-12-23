@@ -1,4 +1,4 @@
-// LP64 Linux userspace ABI.
+// Linux time64 syscall layout, including i386 clock_gettime64.
 public typealias pid_t = i32
 public typealias time_t = i64
 public typealias clockid_t = i32
@@ -9,5 +9,5 @@ public const CLOCK_MONOTONIC: clockid_t = 1
 @repr("C")
 public struct timespec {
     public var tv_sec: time_t
-    public var tv_nsec: Int
+    public var tv_nsec: i64
 }

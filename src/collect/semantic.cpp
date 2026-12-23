@@ -811,6 +811,7 @@ TypeId Types::pointer(TypeId element, bool writable, bool reference, bool volati
 TypeId Types::function(FunctionType signature) {
     signature.canonicalize();
     std::string key = signature.unsafe ? "unsafe-function" : "function";
+    key += signature.stdcall ? ":stdcall" : "";
     key += signature.variadic ? ":variadic" : "";
     for (size_t i = 0; i < signature.parameters.size(); ++i) {
         key += ":" + std::to_string(signature.parameters[i].value) + ":" +

@@ -93,7 +93,7 @@ public func deallocate_bytes(_ pointer: *mut u8, size: Int, alignment: Int, allo
 public func allocate<T: ?Movable>(count: Int, allocator: AllocatorRef) -> Optional<*mut T> {
     let stride = stride_of<T>()
     if count < 0 { return .none }
-    if stride != 0 && count > 9223372036854775807 / stride { return .none }
+    if stride != 0 && count > Int(~UInt(0) >> 1) / stride { return .none }
     switch allocate_bytes(size: count * stride, alignment: alignment_of<T>(), allocator: allocator) {
     case .none: return .none
     case .some(let pointer): return .some(cast<u8, T>(pointer))

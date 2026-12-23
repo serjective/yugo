@@ -95,7 +95,7 @@ void check_cycles(Compilation& c) {
         stack.push_back({edge.target, 0});
     }
 }
-}
+} // namespace
 std::span<const std::string_view> standard_module_names() {
     static constexpr std::string_view names[] = {
         "core",     "raw",    "text",   "unicode", "io",    "system",  "sync",
@@ -121,15 +121,15 @@ bool standard_module_name(std::string_view name) {
 }
 std::string_view standard_module_target_problem(std::string_view name, const TargetInfo& target) {
     if (name == "win32" && target.os != OperatingSystem::Windows) {
-        return "requires x86_64-windows";
+        return "requires x86_64-windows or x86-windows";
     }
     if (name == "darwin" && target.os != OperatingSystem::MacOS) {
         return "requires a macOS target";
     }
     if (name == "linux" &&
-        (target.os != OperatingSystem::Linux || (target.architecture != Architecture::Arm64 &&
-                                                 target.architecture != Architecture::X86_64))) {
-        return "requires arm64-linux or x86_64-linux userspace";
+        (target.os != OperatingSystem::Linux ||
+         (target.architecture != Architecture::Arm64 && !is_x86(target.architecture)))) {
+        return "requires arm64-linux or x86_64-linux userspace, or x86-linux";
     }
     return {};
 }
@@ -526,4 +526,4 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
         check_cycles(c);
     }
 }
-}
+} // namespace yugo

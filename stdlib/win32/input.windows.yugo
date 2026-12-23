@@ -43,9 +43,9 @@ public func GET_WHEEL_DELTA_WPARAM(_ value: WPARAM) -> i32 {
     return i32(i16(truncating: value >> 16))
 }
 
-@extern("C") public unsafe func GetCursorPos(_ position: *mut POINT) -> BOOL
-@extern("C") public unsafe func ScreenToClient(_ window: HWND, _ position: *mut POINT) -> BOOL
-@extern("C") public unsafe func ClientToScreen(_ window: HWND, _ position: *mut POINT) -> BOOL
-@extern("C") public unsafe func SetCapture(_ window: HWND) -> HWND
-@extern("C") public unsafe func GetCapture() -> HWND
-@extern("C") public unsafe func ReleaseCapture() -> BOOL
+@extern("stdcall") public unsafe func GetCursorPos(_ position: *mut POINT) -> BOOL
+@extern("stdcall") public unsafe func ScreenToClient(_ window: HWND, _ position: *mut POINT) -> BOOL
+@extern("stdcall") public unsafe func ClientToScreen(_ window: HWND, _ position: *mut POINT) -> BOOL
+@extern("stdcall") public unsafe func SetCapture(_ window: HWND) -> HWND
+@extern("stdcall") public unsafe func GetCapture() -> HWND
+@extern("stdcall") public unsafe func ReleaseCapture() -> BOOL
