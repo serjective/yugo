@@ -1,21 +1,21 @@
 import core
 
 public struct FileIdentity: core.Equatable, core.Format {
-    public let device: UInt
-    public let inode: UInt
+    public let device: u64
+    public let inode: u64
 }
 public struct FileTimestamp: core.Equatable, core.Format {
-    public let seconds: Int
-    public let nanoseconds: Int
+    public let seconds: i64
+    public let nanoseconds: i64
     public func is_valid() -> Bool {
         return self.nanoseconds >= 0 && self.nanoseconds < 1000000000
     }
 }
 public struct FileMetadata: core.Equatable, core.Format {
     public let identity: FileIdentity
-    public let size: Int
-    public let allocated_bytes: Int
-    public let link_count: UInt
+    public let size: i64
+    public let allocated_bytes: i64
+    public let link_count: u64
     public let accessed: FileTimestamp
     public let modified: FileTimestamp
     public let changed: FileTimestamp
@@ -23,38 +23,38 @@ public struct FileMetadata: core.Equatable, core.Format {
     public let kind: FileKind
 }
 @repr("C") struct NativeFileMetadata {
-    var device: UInt = 0
-    var inode: UInt = 0
-    var size: Int = 0
-    var allocated: Int = 0
-    var links: UInt = 0
-    var accessed_seconds: Int = 0
-    var accessed_nanoseconds: Int = 0
-    var modified_seconds: Int = 0
-    var modified_nanoseconds: Int = 0
-    var changed_seconds: Int = 0
-    var changed_nanoseconds: Int = 0
-    var permissions: Int = 0
-    var kind: Int = 0
+    var device: u64 = 0
+    var inode: u64 = 0
+    var size: i64 = 0
+    var allocated: i64 = 0
+    var links: u64 = 0
+    var accessed_seconds: i64 = 0
+    var accessed_nanoseconds: i64 = 0
+    var modified_seconds: i64 = 0
+    var modified_nanoseconds: i64 = 0
+    var changed_seconds: i64 = 0
+    var changed_nanoseconds: i64 = 0
+    var permissions: i64 = 0
+    var kind: i64 = 0
 }
 @extern("C") unsafe func _yugo_sys_file_metadata(
-    _ descriptor: Int,
+    _ descriptor: i64,
     _ output: *mut NativeFileMetadata
 ) -> i32
-@extern("C") unsafe func _yugo_sys_file_lock(_ descriptor: Int, _ operation: i32, _ blocking: i32)
+@extern("C") unsafe func _yugo_sys_file_lock(_ descriptor: i64, _ operation: i32, _ blocking: i32)
     -> i32
-@extern("C") unsafe func _yugo_sys_file_permissions(_ descriptor: Int, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_file_permissions(_ descriptor: i64, _ permissions: i32) -> i32
 @extern("C") unsafe func _yugo_sys_file_times(
-    _ descriptor: Int,
-    _ accessed_seconds: Int,
-    _ accessed_nanoseconds: Int,
-    _ modified_seconds: Int,
-    _ modified_nanoseconds: Int
+    _ descriptor: i64,
+    _ accessed_seconds: i64,
+    _ accessed_nanoseconds: i64,
+    _ modified_seconds: i64,
+    _ modified_nanoseconds: i64
 ) -> i32
 func native_metadata(_ descriptor: Int) -> Result<FileMetadata, Error> {
     var value = NativeFileMetadata()
     unsafe {
-        status(_yugo_sys_file_metadata(descriptor, &value))?
+        status(_yugo_sys_file_metadata(i64(descriptor), &value))?
     }
     return .ok(decoded_metadata(value))
 }
@@ -76,7 +76,7 @@ func decoded_metadata(_ value: NativeFileMetadata) -> FileMetadata {
             seconds: value.changed_seconds,
             nanoseconds: value.changed_nanoseconds
         ),
-        permissions: value.permissions,
+        permissions: Int(value.permissions),
         kind: decoded_kind(i32(value.kind))
     )
 }
@@ -89,7 +89,7 @@ func native_lock(_ descriptor: Int, _ lock: FileLock, _ blocking: Bool) -> Resul
     let operation: i32 = switch lock { case .unlocked: 0 case .shared: 1 case .exclusive: 2 }
     let wait: i32 = if blocking { 1 } else { 0 }
     unsafe {
-        return status(_yugo_sys_file_lock(descriptor, operation, wait))
+        return status(_yugo_sys_file_lock(i64(descriptor), operation, wait))
     }
 }
 func native_file_times(_ descriptor: Int, _ accessed: FileTimestamp, _ modified: FileTimestamp)
@@ -100,7 +100,7 @@ func native_file_times(_ descriptor: Int, _ accessed: FileTimestamp, _ modified:
     unsafe {
         return status(
             _yugo_sys_file_times(
-                descriptor,
+                i64(descriptor),
                 accessed.seconds,
                 accessed.nanoseconds,
                 modified.seconds,
@@ -109,19 +109,19 @@ func native_file_times(_ descriptor: Int, _ accessed: FileTimestamp, _ modified:
         )
     }
 }
-func native_sparse_seek(_ descriptor: Int, _ offset: Int, _ hole: Bool) -> Result<Optional<Int>,
+func native_sparse_seek(_ descriptor: Int, _ offset: i64, _ hole: Bool) -> Result<Optional<i64>,
     Error> {
     if offset < 0 {
         return .err(invalid())
     }
     let origin: i32 = if hole { 4 } else { 3 }
-    var result = 0
+    var result: i64 = 0
     unsafe {
-        result = _yugo_sys_seek(descriptor, offset, origin)
+        result = _yugo_sys_seek(i64(descriptor), offset, origin)
     }
     // ENXIO is 6 on all supported hosts: no such data/hole at or after offset.
     if result == -6 {
         return .ok(.none)
     }
-    return .ok(.some(amount(result)?))
+    return .ok(.some(wide_amount(result)?))
 }

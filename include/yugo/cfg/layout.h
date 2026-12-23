@@ -145,8 +145,16 @@ template <class Types, class TypeId> class LayoutQuery {
                 return target_.span();
             case Kind::ManualStorage:
                 return layout(types_.manual_storage(id).element, depth + 1);
-            case Kind::Cell:
-                return layout(types_.cell(id).element, depth + 1);
+            case Kind::Cell: {
+                const auto cell = types_.cell(id);
+                auto storage = layout(cell.element, depth + 1);
+                // Atomic doublewords need natural alignment even where the C ABI
+                // aligns an ordinary i64 to four bytes.
+                if (storage && cell.atomic && storage->size == 8) {
+                    storage->alignment = std::max(storage->alignment, 8u);
+                }
+                return storage;
+            }
             case Kind::Array: {
                 auto data = types_.array(id);
                 auto count = [&] {

@@ -29,7 +29,7 @@ struct OhridQueue: system.ReactorBackend {
         self.state.pointee.with { [] state in state.wake = true }
         return .ok(())
     }
-    func poll(_ events: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int,
+    func poll(_ events: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: i64) -> Result<Int,
         system.Error> {
         let count = self.state.pointee.with { [events = consume events] state in
             if state.wake {

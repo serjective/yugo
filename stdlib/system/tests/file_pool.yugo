@@ -54,14 +54,14 @@ struct AnkaraDisk: system.FileBackend {
     let regular: Bool
     var open: Bool = true
     deinit { if self.open { self.state.pointee.closed.fetch_add(1, ordering: .relaxed) } }
-    mutating func read_at(_ bytes: WriteSpan<u8>, offset: Int) -> Result<Int, system.Error> {
+    mutating func read_at(_ bytes: WriteSpan<u8>, offset: i64) -> Result<Int, system.Error> {
         if self.blocked { _ = self.state.pointee.started.send(67); _ = self.state.pointee.release.recv() }
         for i in 0..<bytes.count { bytes[i] = 67 }
         return .ok(bytes.count)
     }
     mutating func read(_ bytes: WriteSpan<u8>) -> Result<Int, system.Error> { return self.read_at(consume bytes, offset: 0) }
     mutating func write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> { return .ok(bytes.count) }
-    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .ok(offset) }
+    mutating func seek(offset: i64, origin: system.SeekOrigin) -> Result<i64, system.Error> { return .ok(offset) }
     func info() -> Result<system.FileInfo, system.Error> {
         var kind: system.FileKind = .other
         if self.regular { kind = .regular }

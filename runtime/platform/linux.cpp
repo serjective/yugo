@@ -66,6 +66,8 @@ int32_t rename_at(int64_t from, const char* source, int64_t to, const char* dest
                        address(destination), no_replace ? rename_noreplace : 0);
     return no_replace && result == -38 ? 95 : static_cast<int32_t>(-result);
 }
+// 32-bit openat needs O_LARGEFILE to accept positions beyond INT32_MAX.
+constexpr long file_flags = 02000000 | (sizeof(long) == 4 ? 0100000 : 0);
 struct DirectoryCursor {
     int64_t descriptor;
     int64_t position;
@@ -90,7 +92,7 @@ int64_t _yugo_sys_open_at(int64_t directory, const char* path, int32_t access, i
         ((options & 8) && !yugo::system_detail::valid_nofollow_path(path))) {
         return -22;
     }
-    long flags = access | 02000000;
+    long flags = access | file_flags;
     if (creation != 0) {
         flags |= 64;
     }
@@ -200,7 +202,7 @@ int32_t _yugo_sys_directory_seek(int64_t iterator, uint64_t cookie) {
         return 9;
     }
     auto state = reinterpret_cast<DirectoryCursor*>(iterator);
-    auto result = call(Seek, state->descriptor, static_cast<long>(cookie), 0);
+    auto result = _yugo_sys_seek(state->descriptor, static_cast<int64_t>(cookie), 0);
     if (result < 0) {
         return static_cast<int32_t>(-result);
     }
@@ -431,7 +433,7 @@ int64_t _yugo_sys_open(const char* path, int32_t mode) {
     }
     long result;
     do {
-        result = call(OpenAt, -100, address(path), flags | 02000000, 0666);
+        result = call(OpenAt, -100, address(path), flags | file_flags, 0666);
     } while (result == -4);
     return result;
 }
@@ -462,7 +464,7 @@ int64_t _yugo_sys_open_options(const char* path, int32_t access, int32_t creatio
     }
     long result;
     do {
-        result = call(OpenAt, -100, address(path), flags | 02000000, permissions);
+        result = call(OpenAt, -100, address(path), flags | file_flags, permissions);
     } while (result == -4);
     return result;
 }
@@ -702,6 +704,10 @@ int32_t _yugo_sys_file_map(int64_t descriptor, int64_t offset, uint64_t size, in
     if ((info.mode & 0170000) != 0100000 || info.size < offset ||
         size > static_cast<uint64_t>(info.size - offset)) {
         return 22;
+    }
+    // i386 mmap2 takes a 32-bit page index. Reject offsets that would wrap.
+    if (sizeof(long) == 4 && offset / 4096 > UINT32_MAX) {
+        return 75; // EOVERFLOW
     }
     auto result = call(Map, 0, size, native_protection(protection), shared ? 1 : 2, descriptor,
                        offset / (sizeof(long) == 4 ? 4096 : 1));

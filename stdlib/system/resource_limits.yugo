@@ -9,7 +9,7 @@ public enum Resource: core.Equatable, core.Format {
 }
 public enum LimitValue: core.Equatable, core.Format {
     case unlimited
-    case finite(UInt)
+    case finite(u64)
 }
 public struct ResourceLimits: core.Equatable, core.Format {
     public let soft: LimitValue
@@ -29,8 +29,8 @@ public struct ResourceLimits: core.Equatable, core.Format {
     }
 }
 @repr("C") struct NativeResourceLimits {
-    var soft: UInt
-    var hard: UInt
+    var soft: u64
+    var hard: u64
     var soft_unlimited: i32
     var hard_unlimited: i32
 }

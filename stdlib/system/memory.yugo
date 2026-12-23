@@ -18,15 +18,15 @@ public enum DiscardAdvice: i32 {
 func protection_code(_ protection: Protection) -> i32 {
     switch protection { case .none: return 0; case .read: return 1; case .read_write: return 2 }
 }
-@extern("C") unsafe func _yugo_sys_page_size() -> Int
-@extern("C") unsafe func _yugo_sys_map(_ size: UInt, _ protection: i32, _ output: *mut *mut Void) -> i32
-@extern("C") unsafe func _yugo_sys_protect(_ pointer: *mut Void, _ size: UInt, _ protection: i32) -> i32
-@extern("C") unsafe func _yugo_sys_unmap(_ pointer: *mut Void, _ size: UInt) -> i32
-@extern("C") unsafe func _yugo_sys_map_reset(_ pointer: *mut Void, _ size: UInt, _ protection: i32) -> i32
-@extern("C") unsafe func _yugo_sys_map_advise(_ pointer: *mut Void, _ size: UInt, _ advice: i32) -> i32
-@extern("C") unsafe func _yugo_sys_remap(_ pointer: *mut Void, _ old_size: UInt, _ new_size: UInt,
+@extern("C") unsafe func _yugo_sys_page_size() -> i64
+@extern("C") unsafe func _yugo_sys_map(_ size: u64, _ protection: i32, _ output: *mut *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_protect(_ pointer: *mut Void, _ size: u64, _ protection: i32) -> i32
+@extern("C") unsafe func _yugo_sys_unmap(_ pointer: *mut Void, _ size: u64) -> i32
+@extern("C") unsafe func _yugo_sys_map_reset(_ pointer: *mut Void, _ size: u64, _ protection: i32) -> i32
+@extern("C") unsafe func _yugo_sys_map_advise(_ pointer: *mut Void, _ size: u64, _ advice: i32) -> i32
+@extern("C") unsafe func _yugo_sys_remap(_ pointer: *mut Void, _ old_size: u64, _ new_size: u64,
     _ may_move: i32, _ output: *mut *mut Void) -> i32
-public func page_size() -> Int { unsafe { return _yugo_sys_page_size() } }
+public func page_size() -> Int { unsafe { return Int(_yugo_sys_page_size()) } }
 func mapping_extent(_ size: Int, _ page: Int) -> Int {
     if page <= 0 || size <= 0 || size > Int.max_value - (page - 1) { return 0 }
     return ((size + (page - 1)) / page) * page
@@ -38,7 +38,7 @@ unsafe func advise_mapping(_ pointer: *mut Void, _ count: Int, _ advice: i32, _ 
     if pointer == nil || extent == 0 || offset < 0 || offset > count ||
         size > count - offset || offset % page != 0 { return .err(invalid()) }
     let start = raw.erase(raw.offset(raw.from_void<u8>(pointer), by: offset))
-    return status(_yugo_sys_map_advise(start, UInt(extent), advice))
+    return status(_yugo_sys_map_advise(start, u64(extent), advice))
 }
 // The mapping owns only bytes, never initialized Yugo values. Raw aliases must
 // cease use before protection changes, unmap or destruction.
@@ -48,7 +48,7 @@ public struct Mapping {
     private var base_: *mut Void
     private var reserved_: Int
     private let over_aligned_: Bool
-    deinit { if self.base_ != nil { unsafe { _yugo_sys_unmap(self.base_, UInt(self.reserved_)) } } }
+    deinit { if self.base_ != nil { unsafe { _yugo_sys_unmap(self.base_, u64(self.reserved_)) } } }
     public func count() -> Int { return self.size_ }
     public func reserved_count() -> Int { return self.reserved_ }
     public unsafe func data() -> *mut u8 { return raw.from_void<u8>(self.pointer_) }
@@ -77,7 +77,7 @@ public struct Mapping {
         let reserved = if physical == self.size_ { self.reserved_ } else { prefix + physical }
         let movable: i32 = if may_move && !self.over_aligned_ { 1 } else { 0 }
         var next: *mut Void = nil
-        status(_yugo_sys_remap(self.base_, UInt(self.reserved_), UInt(reserved), movable, &next))?
+        status(_yugo_sys_remap(self.base_, u64(self.reserved_), u64(reserved), movable, &next))?
         self.base_ = next
         self.pointer_ = raw.erase(raw.offset(raw.from_void<u8>(next), by: prefix))
         self.size_ = physical
@@ -86,7 +86,7 @@ public struct Mapping {
     }
     public unsafe mutating func protect(_ protection: Protection) -> Result<(), Error> {
         if self.pointer_ == nil { return .err(invalid()) }
-        return status(_yugo_sys_protect(self.pointer_, UInt(self.size_), protection_code(protection)))
+        return status(_yugo_sys_protect(self.pointer_, u64(self.size_), protection_code(protection)))
     }
     func valid_range(_ offset: Int, _ size: Int) -> Bool {
         let page = page_size()
@@ -96,18 +96,18 @@ public struct Mapping {
     public unsafe mutating func protect_range(offset: Int, size: Int, protection: Protection) -> Result<(), Error> {
         if !self.valid_range(offset, size) { return .err(invalid()) }
         let pointer = raw.erase(raw.offset(raw.from_void<u8>(self.pointer_), by: offset))
-        return status(_yugo_sys_protect(pointer, UInt(size), protection_code(protection)))
+        return status(_yugo_sys_protect(pointer, u64(size), protection_code(protection)))
     }
     // Replaces owned anonymous pages with fresh zero pages at the same addresses.
     // Callers stop all aliases before resetting; other pages remain unchanged.
     public unsafe mutating func reset_zeroed(offset: Int, size: Int, protection: Protection = .read_write) -> Result<(), Error> {
         if !self.valid_range(offset, size) { return .err(invalid()) }
         let pointer = raw.erase(raw.offset(raw.from_void<u8>(self.pointer_), by: offset))
-        return status(_yugo_sys_map_reset(pointer, UInt(size), protection_code(protection)))
+        return status(_yugo_sys_map_reset(pointer, u64(size), protection_code(protection)))
     }
     public unsafe mutating func unmap() -> Result<(), Error> {
         if self.pointer_ == nil { return .err(invalid()) }
-        let code = _yugo_sys_unmap(self.base_, UInt(self.reserved_))
+        let code = _yugo_sys_unmap(self.base_, u64(self.reserved_))
         if code != 0 { return .err(native_error(Int(code))) }
         self.pointer_ = nil
         self.base_ = nil
@@ -124,7 +124,7 @@ public func map_anonymous(size: Int, protection: Protection, alignment: Int = 0)
     let reserved = physical + (aligned - page)
     var pointer: *mut Void = nil
     var code: i32 = 0
-    unsafe { code = _yugo_sys_map(UInt(reserved), protection_code(protection), &pointer) }
+    unsafe { code = _yugo_sys_map(u64(reserved), protection_code(protection), &pointer) }
     if code != 0 { return .err(native_error(Int(code))) }
     unsafe {
         let bytes = raw.from_void<u8>(pointer)

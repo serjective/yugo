@@ -11,7 +11,7 @@ struct DnsAnswer {
     let failure: Optional<ResolveErrorKind>
     let ttl_seconds: Int
 }
-struct DnsCacheEntry { let name: DnsName; let kind: DnsQuestionType; let answer: DnsAnswer; let created: Int; let expires: Int }
+struct DnsCacheEntry { let name: DnsName; let kind: DnsQuestionType; let answer: DnsAnswer; let created: i64; let expires: i64 }
 struct DnsCache { var entries: core.Buffer<DnsCacheEntry>; var next: Int }
 public struct PortableResolver: Resolver {
     private let config_: DnsConfig
@@ -32,7 +32,7 @@ public struct PortableResolver: Resolver {
         provide Network = self.network_ {
             provide system.Clock = self.clock_ {
                 let now = dns_now()?
-                if self.config_.timeout_nanoseconds > 9223372036854775807 - now { return .err(dns_error(.invalid_config, 0)) }
+                if self.config_.timeout_nanoseconds > i64.max_value - now { return .err(dns_error(.invalid_config, 0)) }
                 let deadline = now + self.config_.timeout_nanoseconds
                 var failure = dns_error(.no_addresses, 0)
                 for kind in [DnsQuestionType.a, DnsQuestionType.aaaa] {
@@ -52,14 +52,14 @@ public struct PortableResolver: Resolver {
             }
         }
     }
-    func lookup_kind(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
+    func lookup_kind(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: i64, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
         let started = dns_now()?
         switch self.cached(name, kind: kind, now: started) { case .some(let answer): return .ok(answer); case .none: {} }
         let answer = self.fetch(name, kind: kind, deadline: deadline, allocator: allocator)?
         self.cache(name, kind: kind, answer: answer, started: started)
         return .ok(answer)
     }
-    func cached(_ name: borrowing DnsName, kind: DnsQuestionType, now: Int) -> Optional<DnsAnswer> {
+    func cached(_ name: borrowing DnsName, kind: DnsQuestionType, now: i64) -> Optional<DnsAnswer> {
         return self.cache_.pointee.with { [name, kind, now] (cache) -> Optional<DnsAnswer> in
             for entry in cache.entries.span() {
                 if entry.kind == kind && now >= entry.created && now < entry.expires && entry.name.equals(name) { return .some(entry.answer) }
@@ -67,11 +67,11 @@ public struct PortableResolver: Resolver {
             return .none
         }
     }
-    func cache(_ name: borrowing DnsName, kind: DnsQuestionType, answer: borrowing DnsAnswer, started: Int) {
+    func cache(_ name: borrowing DnsName, kind: DnsQuestionType, answer: borrowing DnsAnswer, started: i64) {
         var ttl = answer.ttl_seconds
         if ttl > self.config_.maximum_ttl_seconds { ttl = self.config_.maximum_ttl_seconds }
-        if ttl > 0 && self.config_.cache_capacity > 0 && ttl <= (9223372036854775807 - started) / 1000000000 {
-            let entry = DnsCacheEntry(name: name, kind: kind, answer: answer, created: started, expires: started + ttl * 1000000000)
+        if ttl > 0 && self.config_.cache_capacity > 0 && i64(ttl) <= (i64.max_value - started) / 1000000000 {
+            let entry = DnsCacheEntry(name: name, kind: kind, answer: answer, created: started, expires: started + i64(ttl) * 1000000000)
             self.cache_.pointee.with { [entry, capacity = self.config_.cache_capacity] cache in
                 for i in 0..<cache.entries.count() {
                     if cache.entries[i].kind == entry.kind && cache.entries[i].name.equals(entry.name) {
@@ -90,7 +90,7 @@ public struct PortableResolver: Resolver {
         switch filled { case .err(let error): return .err(dns_transport(error)); case .ok(()): {} }
         return .ok(u16(Int(bytes[0]) * 256 + Int(bytes[1])))
     }
-    func exchange(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    func exchange(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: i64, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
         if self.config_.servers.count() == 0 { return .err(dns_error(.invalid_config, 0)) }
         var failure = dns_error(.server_failure, 0)
         for _ in 0..<self.config_.attempts {
@@ -112,7 +112,7 @@ public struct PortableResolver: Resolver {
         }
         return .err(failure)
     }
-    func fetch(_ initial: borrowing DnsName, kind: DnsQuestionType, deadline: Int, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
+    func fetch(_ initial: borrowing DnsName, kind: DnsQuestionType, deadline: i64, allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
         var chase = dns_chase(initial, allocator: allocator)?
         for _ in 0..<9 {
             let queried = chase.current
@@ -135,7 +135,7 @@ public struct PortableResolver: Resolver {
         provide Network = self.network_ {
             provide system.Clock = self.clock_ {
                 let now = dns_now()?
-                if self.config_.timeout_nanoseconds > 9223372036854775807 - now { return .err(dns_error(.invalid_config, 0)) }
+                if self.config_.timeout_nanoseconds > i64.max_value - now { return .err(dns_error(.invalid_config, 0)) }
                 let deadline = now + self.config_.timeout_nanoseconds
                 var failure = dns_error(.no_addresses, 0)
                 for kind in [DnsQuestionType.a, DnsQuestionType.aaaa] {
@@ -155,7 +155,7 @@ public struct PortableResolver: Resolver {
             }
         }
     }
-    async func lookup_kind_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int,
+    async func lookup_kind_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: i64,
         reactor: borrowing system.IoReactor,
         allocator: borrowing Allocator) -> Result<DnsAnswer, ResolveError> uses Network, system.Clock {
         let started = dns_now()?
@@ -173,7 +173,7 @@ public struct PortableResolver: Resolver {
         }
         return .err(dns_error(.alias_limit, 0))
     }
-    async func exchange_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: Int,
+    async func exchange_async(_ name: borrowing DnsName, kind: DnsQuestionType, deadline: i64,
         reactor: borrowing system.IoReactor,
         allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
         if self.config_.servers.count() == 0 { return .err(dns_error(.invalid_config, 0)) }

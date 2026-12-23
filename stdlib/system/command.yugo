@@ -28,7 +28,7 @@ public protocol ChildBackend {
     mutating func write_input(_ bytes: ReadSpan<u8>) -> Result<Int, Error>
     mutating func close_input() -> Result<(), Error>
     mutating func read_output(_ bytes: WriteSpan<u8>, error: Bool) -> Result<Int, Error>
-    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error>
+    mutating func wait_io(timeout_nanoseconds: i64) -> Result<(), Error>
     mutating func close_output(error: Bool) -> Result<(), Error> { return .err(unsupported()) }
 }
 public struct Child {
@@ -71,7 +71,7 @@ public struct Child {
         }
         switch failure { case .none: return .ok(()); case .some(let error): return .err(error) }
     }
-    public mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error> {
+    public mutating func wait_io(timeout_nanoseconds: i64) -> Result<(), Error> {
         if timeout_nanoseconds < 0 { return .err(invalid()) }
         return self.backend_.pointee.wait_io(timeout_nanoseconds: timeout_nanoseconds)
     }
@@ -145,7 +145,7 @@ public struct Command {
     // On error, discard partial capture and request termination; cleanup must not
     // wait indefinitely past the shared deadline.
     public func output(input: ReadSpan<u8>, max_bytes: Int = 1048576,
-        timeout_nanoseconds: Int = 30000000000, allocator: borrowing Allocator)
+        timeout_nanoseconds: i64 = 30000000000, allocator: borrowing Allocator)
         -> Result<CommandOutput, Error> uses Process, Clock {
         if max_bytes < 0 || max_bytes > 67108864 || timeout_nanoseconds <= 0 {
             return .err(invalid())
@@ -165,20 +165,20 @@ public struct Command {
         }
     }
 }
-func process_now() -> Result<Int, Error> uses Clock {
+func process_now() -> Result<i64, Error> uses Clock {
     let time = Clock.monotonic()?
     if (time.seconds < 0) || (time.nanoseconds < 0) || (time.nanoseconds >= 1000000000) {
         return .err(invalid())
     }
-    if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 {
+    if time.seconds > (i64.max_value - time.nanoseconds) / 1000000000 {
         return .err(invalid())
     }
     return .ok(time.seconds * 1000000000 + time.nanoseconds)
 }
 func capture_child(_ child: inout Child, input: ReadSpan<u8>, max_bytes: Int,
-    timeout_nanoseconds: Int, allocator: borrowing Allocator) -> Result<CommandOutput, Error> uses Clock {
+    timeout_nanoseconds: i64, allocator: borrowing Allocator) -> Result<CommandOutput, Error> uses Clock {
     let started = process_now()?
-    if timeout_nanoseconds > 9223372036854775807 - started { return .err(invalid()) }
+    if timeout_nanoseconds > i64.max_value - started { return .err(invalid()) }
     let deadline = started + timeout_nanoseconds
     child.prepare_capture()?
     guard case .some(var stdout) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(allocation()) }
@@ -336,13 +336,13 @@ public func command<const N: Int>(_ program: StaticString, arguments: [StaticStr
 }
 
 extension Child {
-    public mutating async func wait_async(timeout_nanoseconds: Int = 30000000000)
+    public mutating async func wait_async(timeout_nanoseconds: i64 = 30000000000)
         -> Result<ExitStatus, Error> uses Io {
         let reactor = Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.wait_until(reactor: reactor, deadline: deadline)
     }
-    mutating async func wait_until(reactor: borrowing IoReactor, deadline: Int) -> Result<ExitStatus, Error> {
+    mutating async func wait_until(reactor: borrowing IoReactor, deadline: i64) -> Result<ExitStatus, Error> {
         while true {
             switch self.try_wait()? { case .some(let status): return .ok(status); case .none: {} }
             let now = reactor.now()?
@@ -360,7 +360,7 @@ extension Child {
 
 extension Command {
     public async func output_async(input: ReadSpan<u8>,
-        max_bytes: Int = 1048576, timeout_nanoseconds: Int = 30000000000,
+        max_bytes: Int = 1048576, timeout_nanoseconds: i64 = 30000000000,
         allocator: borrowing Allocator) -> Result<CommandOutput, Error> uses Io, Process {
         if max_bytes < 0 || max_bytes > 67108864 || timeout_nanoseconds <= 0 { return .err(invalid()) }
         let reactor = Io.reactor()?

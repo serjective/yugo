@@ -1,6 +1,6 @@
 import core
 
-@extern("C") unsafe func _yugo_sys_shared_memory(_ size: Int) -> Int
+@extern("C") unsafe func _yugo_sys_shared_memory(_ size: i64) -> i64
 // Descriptor recipients must coordinate raw access and prevent truncation while
 // any mapping remains in use.
 public struct SharedMemory {
@@ -23,7 +23,7 @@ public struct SharedMemory {
         unsafe {
             return map_file(
                 self.descriptor_,
-                offset: offset,
+                offset: i64(offset),
                 size: size,
                 mode: .shared,
                 protection: protection
@@ -71,7 +71,7 @@ func native_shared_memory(_ size: Int) -> Result<SharedMemory, Error> {
     }
     unsafe {
         return .ok(
-            SharedMemory(descriptor_: amount(_yugo_sys_shared_memory(size))?, count_: size)
+            SharedMemory(descriptor_: amount(_yugo_sys_shared_memory(i64(size)))?, count_: size)
         )
     }
 }

@@ -48,9 +48,15 @@ func status(_ code: i32) -> Result<(), Error> {
     if code != 0 { return .err(native_error(Int(code))) }
     return .ok(())
 }
-func amount(_ value: Int) -> Result<Int, Error> {
-    if value < 0 { return .err(native_error(-value)) }
+// Runtime counts, opaque handles and file positions are always 64-bit.
+func wide_amount(_ value: i64) -> Result<i64, Error> {
+    if value < 0 { return .err(native_error(Int(-value))) }
     return .ok(value)
+}
+func amount(_ value: i64) -> Result<Int, Error> {
+    let count = wide_amount(value)?
+    if count > i64(Int.max_value) { return .err(Error(kind: .overflow, native_code: 0)) }
+    return .ok(Int(count))
 }
 
 public enum OpenMode { case read; case create_new; case truncate; case append }
@@ -63,24 +69,24 @@ public enum FileKind: core.Equatable, core.Format {
     case socket
 }
 public struct FileInfo: core.Equatable, core.Format {
-    public let size: Int
-    public let modified_seconds: Int
-    public let modified_nanoseconds: Int
+    public let size: i64
+    public let modified_seconds: i64
+    public let modified_nanoseconds: i64
     public let kind: FileKind
 }
-@repr("C") struct NativeFileInfo { var size: Int; var seconds: Int; var nanoseconds: i32; var kind: i32 }
-@extern("C") unsafe func _yugo_sys_open(_ path: *u8, _ mode: i32) -> Int
-@extern("C") unsafe func _yugo_sys_close(_ descriptor: Int) -> Int
-@extern("C") unsafe func _yugo_sys_read(_ descriptor: Int, _ data: *mut Void, _ count: Int) -> Int
-@extern("C") unsafe func _yugo_sys_write(_ descriptor: Int, _ data: *u8, _ count: Int) -> Int
-@extern("C") unsafe func _yugo_sys_seek(_ descriptor: Int, _ offset: Int, _ origin: i32) -> Int
-@extern("C") unsafe func _yugo_sys_file_info(_ descriptor: Int, _ value: *mut NativeFileInfo) -> i32
-@extern("C") unsafe func _yugo_sys_sync(_ descriptor: Int) -> i32
+@repr("C") struct NativeFileInfo { var size: i64; var seconds: i64; var nanoseconds: i32; var kind: i32 }
+@extern("C") unsafe func _yugo_sys_open(_ path: *u8, _ mode: i32) -> i64
+@extern("C") unsafe func _yugo_sys_close(_ descriptor: i64) -> i64
+@extern("C") unsafe func _yugo_sys_read(_ descriptor: i64, _ data: *mut Void, _ count: i64) -> i64
+@extern("C") unsafe func _yugo_sys_write(_ descriptor: i64, _ data: *u8, _ count: i64) -> i64
+@extern("C") unsafe func _yugo_sys_seek(_ descriptor: i64, _ offset: i64, _ origin: i32) -> i64
+@extern("C") unsafe func _yugo_sys_file_info(_ descriptor: i64, _ value: *mut NativeFileInfo) -> i32
+@extern("C") unsafe func _yugo_sys_sync(_ descriptor: i64) -> i32
 
 // Descriptors are unowned integers. The unsafe caller controls close/reuse and
 // concurrent access. Paths are byte sequences; embedded NUL is rejected.
 public unsafe func open(_ path: ReadSpan<u8>, mode: OpenMode, allocator: borrowing Allocator) -> Result<Int, Error> {
-    if path.count == 9223372036854775807 { return .err(invalid()) }
+    if path.count == Int.max_value { return .err(invalid()) }
     for index in 0..<path.count { if path[index] == 0 { return .err(invalid()) } }
     var flag: i32 = 0
     switch mode { case .read: flag = 0; case .create_new: flag = 1; case .truncate: flag = 2; case .append: flag = 3 }
@@ -94,30 +100,30 @@ public unsafe func open(_ path: ReadSpan<u8>, mode: OpenMode, allocator: borrowi
     }
 }
 public unsafe func close(_ descriptor: Int) -> Result<(), Error> {
-    let result = _yugo_sys_close(descriptor)
-    if result < 0 { return .err(native_error(-result)) }
+    let result = _yugo_sys_close(i64(descriptor))
+    if result < 0 { return .err(native_error(Int(-result))) }
     return .ok(())
 }
 public unsafe func read(_ descriptor: Int, _ destination: WriteSpan<u8>) -> Result<Int, Error> {
     var pointer: *mut Void = nil
     if destination.count != 0 { pointer = raw.erase(&destination[0]) }
-    return amount(_yugo_sys_read(descriptor, pointer, destination.count))
+    return amount(_yugo_sys_read(i64(descriptor), pointer, i64(destination.count)))
 }
 public unsafe func write(_ descriptor: Int, _ source: ReadSpan<u8>) -> Result<Int, Error> {
     var pointer: *u8 = nil
     if source.count != 0 { pointer = &source[0] }
-    return amount(_yugo_sys_write(descriptor, pointer, source.count))
+    return amount(_yugo_sys_write(i64(descriptor), pointer, i64(source.count)))
 }
-public unsafe func seek(_ descriptor: Int, offset: Int, origin: SeekOrigin) -> Result<Int, Error> {
+public unsafe func seek(_ descriptor: Int, offset: i64, origin: SeekOrigin) -> Result<i64, Error> {
     var kind: i32 = 0
     switch origin { case .start: kind = 0; case .current: kind = 1; case .end: kind = 2 }
-    return amount(_yugo_sys_seek(descriptor, offset, kind))
+    return wide_amount(_yugo_sys_seek(i64(descriptor), offset, kind))
 }
 public unsafe func file_info(_ descriptor: Int) -> Result<FileInfo, Error> {
     var native = NativeFileInfo(size: 0, seconds: 0, nanoseconds: 0, kind: 0)
-    let code = _yugo_sys_file_info(descriptor, &native)
+    let code = _yugo_sys_file_info(i64(descriptor), &native)
     if code != 0 { return .err(native_error(Int(code))) }
     return .ok(FileInfo(size: native.size, modified_seconds: native.seconds,
-        modified_nanoseconds: Int(native.nanoseconds), kind: decoded_kind(native.kind)))
+        modified_nanoseconds: i64(native.nanoseconds), kind: decoded_kind(native.kind)))
 }
-public unsafe func sync(_ descriptor: Int) -> Result<(), Error> { return status(_yugo_sys_sync(descriptor)) }
+public unsafe func sync(_ descriptor: Int) -> Result<(), Error> { return status(_yugo_sys_sync(i64(descriptor))) }

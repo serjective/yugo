@@ -282,7 +282,7 @@ struct Kotor: core.Hashable {
 @test func churn_matches_a_model_and_bounds_the_table() {
     var mapa = core.hash_map_seeded<Int, Int>(capacity: 0, seed: sjeme())
     var prisutni = core.buffer_repeating(false, count: 512)
-    var stanje: UInt = 67
+    var stanje: u64 = 67
     var broj = 0
     for korak in 0..<20000 {
         stanje = stanje &* 6364136223846793005 &+ 1442695040888963407
@@ -319,10 +319,10 @@ struct Kotor: core.Hashable {
 
 @test func random_operations_match_a_reference() {
     for seed in 0..<2 {
-        var istanbul = core.hash_map_seeded<Int, Int>(capacity: 0, seed: core.HashSeed(low: UInt(seed), high: 67))
+        var istanbul = core.hash_map_seeded<Int, Int>(capacity: 0, seed: core.HashSeed(low: u64(seed), high: 67))
         var present = core.buffer_repeating(false, count: 300)
         var values = core.buffer_repeating(0, count: 300)
-        var state: UInt = UInt(seed) &* 0x9E37_79B9_7F4A_7C15 &+ 67
+        var state: u64 = u64(seed) &* 0x9E37_79B9_7F4A_7C15 &+ 67
         var live = 0
         for step in 0..<4000 {
             state = state &* 6364136223846793005 &+ 1442695040888963407

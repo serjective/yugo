@@ -1,0 +1,76 @@
+import core
+import io
+import net
+import raw
+import sync
+import system
+import target
+import test
+
+func sofia_clock() uses system.Clock {
+    let skopje = test.manual_clock(at: system.Time(seconds: 4294967296, nanoseconds: 0))
+    skopje.advance(seconds: 30, nanoseconds: 67)
+    let ohrid = test.expect_ok(skopje.monotonic())
+    assert(ohrid.seconds == 4294967326 && ohrid.nanoseconds == 67)
+    let edirne = test.expect_ok(system.Clock.monotonic())
+    test.expect_ok(system.Clock.sleep(seconds: 0, nanoseconds: 1000000))
+    let nis = test.expect_ok(system.Clock.monotonic())
+    assert(nis >= edirne && nis.nanoseconds < 1000000000)
+}
+
+func sofia_io() uses system.Files {
+    var edirne = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.allocator()))
+    test.expect_ok(io.write(&edirne, i64.max_value))
+    assert(edirne.bytes().count == 19)
+    var skopje = test.expect_ok(system.pipe())
+    test.expect_equal(test.expect_ok(skopje.writer.write(core.string_bytes("67"))), 2)
+    var nis: [u8; 2] = [0; 2]
+    test.expect_equal(test.expect_ok(skopje.reader.read(core.write_span(&nis))), 2)
+    assert(nis[0] == 54 && nis[1] == 55)
+    test.expect_ok(skopje.writer.close())
+    test.expect_ok(skopje.reader.close())
+}
+
+func sofia_linux() uses system.Files, net.Network {
+    let varna = test.expect_ok(system.Files.directory(core.string_bytes("/tmp"),
+        allocator: core.allocator()))
+    let saray = core.string_bytes("edirne")
+    var ankara = test.expect_ok(varna.open(saray,
+        options: system.OpenOptions(access: .read_write, creation: .create_new),
+        allocator: core.allocator()))
+    test.expect_ok(varna.remove(saray, allocator: core.allocator()))
+    let kotor: i64 = 4294967296
+    test.expect_ok(ankara.resize(size: kotor + 67))
+    assert(test.expect_ok(ankara.info()).size == kotor + 67)
+    assert(test.expect_ok(ankara.seek(offset: kotor, origin: .start)) == kotor)
+    var ohrid = system.IoSlices.new()
+    let sarajevo = "67"
+    test.expect_ok(ohrid.push(core.string_bytes(sarajevo)))
+    assert(test.expect_ok(ankara.write_vectored_at(ohrid, offset: kotor)) == 2)
+    var nis: [u8; 2] = [0; 2]
+    assert(test.expect_ok(ankara.read_at(core.write_span(&nis), offset: kotor)) == 2)
+    assert(nis[0] == 54 && nis[1] == 55)
+    test.expect_ok(ankara.close())
+
+    var skopje = test.expect_ok(net.socket_pair(allocator: core.allocator()))
+    assert(test.expect_ok(skopje.first.try_send(core.string_bytes("AB"))) == 2)
+    assert(test.expect_ok(skopje.second.try_receive(core.write_span(&nis))).count == 2)
+    assert(nis[0] == 65 && nis[1] == 66)
+}
+
+func main() -> Int {
+    assert(raw.size_of<system.IoVector>() == (if target.is_windows { 16 } else { 12 }))
+    assert(raw.alignment_of<sync.Atomic<i64>>() == 8)
+    let mostar = sync.atomic(i64(4294967296))
+    mostar.store(4294967363, ordering: .releasing)
+    assert(mostar.exchange(67, ordering: .acquiring) == 4294967363)
+    assert(mostar.load(ordering: .acquiring) == 67)
+    assert(system.Process.id() > 0)
+    sofia_clock()
+    sofia_io()
+    let izmir = test.expect_ok(net.parse_endpoint(core.string_bytes("[::1%4294967295]:67")))
+    let bursa = test.expect_some(izmir.format(allocator: core.allocator()))
+    assert(core.bytes_equal(bursa.span(), core.string_bytes("[::1%4294967295]:67")))
+    if target.is_linux { sofia_linux() }
+    return 67
+}

@@ -9,10 +9,10 @@ public struct ReactorStep {
     public let descriptor: Int
     public let requested: Int
     public let events: u32
-    public var delay_nanoseconds: Int = 0
+    public var delay_nanoseconds: i64 = 0
     public var error: Optional<system.Error> = .none
 }
-struct QueuedReadiness { let descriptor: Int; let token: u64; let events: u32; var delay: Int }
+struct QueuedReadiness { let descriptor: Int; let token: u64; let events: u32; var delay: i64 }
 struct ReactorScriptState {
     let steps: sync.Array<ReactorStep>
     var next: Int
@@ -65,9 +65,9 @@ struct ScriptQueue: system.ReactorBackend {
         self.script.pointee.notify()
         return .ok(())
     }
-    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: i64) -> Result<Int, system.Error> {
         let observed = self.script.pointee.sequence.load(ordering: .sequentially_consistent)
-        let (event, elapsed, queued) = self.script.pointee.state.with { [timeout_nanoseconds] (state) -> (Optional<system.ReactorEvent>, Int, Bool) in
+        let (event, elapsed, queued) = self.script.pointee.state.with { [timeout_nanoseconds] (state) -> (Optional<system.ReactorEvent>, i64, Bool) in
             if state.notified {
                 state.notified = false
                 return (.some(system.ReactorEvent(token: 0, events: 0, error: 0)), 0, true)
@@ -89,9 +89,9 @@ struct ScriptQueue: system.ReactorBackend {
             let reading = self.script.pointee.clock.monotonic()?
             if reading.seconds < 0 { return .err(invalid()) }
             if reading.nanoseconds < 0 || reading.nanoseconds >= 1000000000 { return .err(invalid()) }
-            if reading.seconds > (9223372036854775807 - reading.nanoseconds) / 1000000000 { return .err(invalid()) }
+            if reading.seconds > (i64.max_value - reading.nanoseconds) / 1000000000 { return .err(invalid()) }
             let now = reading.seconds * 1000000000 + reading.nanoseconds
-            if elapsed > 9223372036854775807 - now { return .err(invalid()) }
+            if elapsed > i64.max_value - now { return .err(invalid()) }
             self.script.pointee.clock.advance(seconds: 0, nanoseconds: elapsed)
         }
         switch event { case .some(let event): output[0] = event; return .ok(1); case .none: {} }

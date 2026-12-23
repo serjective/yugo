@@ -20,20 +20,20 @@ func s(_ value: StaticString) -> text.String {
     test.expect_equal(ispis(core.binary(i8(-128))), s("10000000"))
     test.expect_equal(ispis(core.hex(0)), s("0"))
     test.expect_equal(ispis(core.binary(0)), s("0"))
-    test.expect_equal(ispis(core.hex(-1)), s("ffffffffffffffff"))
+    test.expect_equal(ispis(core.hex(i64(-1))), s("ffffffffffffffff"))
 }
 @test func integer_extremes_format_in_every_radix() {
-    test.expect_equal(ispis(core.binary(UInt.max_value)),
+    test.expect_equal(ispis(core.binary(u64.max_value)),
         s("1111111111111111111111111111111111111111111111111111111111111111"))
-    test.expect_equal(ispis(core.octal(UInt.max_value)), s("1777777777777777777777"))
-    test.expect_equal(ispis(core.upper_hex(Int.min_value)), s("8000000000000000"))
+    test.expect_equal(ispis(core.octal(u64.max_value)), s("1777777777777777777777"))
+    test.expect_equal(ispis(core.upper_hex(i64.min_value)), s("8000000000000000"))
     test.expect_equal(ispis(core.octal(i8(-128))), s("200"))
     test.expect_equal(ispis(core.binary(i16(-1))), s("1111111111111111"))
-    test.expect_equal(ispis(UInt.max_value), s("18446744073709551615"))
+    test.expect_equal(ispis(u64.max_value), s("18446744073709551615"))
     test.expect_equal(ispis(i8(-128)), s("-128"))
     test.expect_equal(ispis(i16(-32768)), s("-32768"))
     test.expect_equal(ispis(i32(-2147483648)), s("-2147483648"))
-    test.expect_equal(ispis(Int.max_value), s("9223372036854775807"))
+    test.expect_equal(ispis(i64.max_value), s("9223372036854775807"))
     test.expect_equal(ispis(-67), s("-67"))
 }
 @test func padded_aligns_to_a_width_in_scalars() {
@@ -79,7 +79,7 @@ func s(_ value: StaticString) -> text.String {
 @test func scalars_format_themselves() {
     test.expect_equal(ispis(-67), s("-67"))
     test.expect_equal(ispis(u8(255)), s("255"))
-    test.expect_equal(ispis(Int.min_value), s("-9223372036854775808"))
+    test.expect_equal(ispis(i64.min_value), s("-9223372036854775808"))
     test.expect_equal(ispis(true), s("true"))
     test.expect_equal(ispis('ş'), s("ş"))
     test.expect_equal(ispis(core.Alignment.center), s(".center"))

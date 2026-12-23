@@ -1,7 +1,7 @@
 import core
 import system
 
-async func dns_read_exact_async(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: Int, reactor: borrowing system.IoReactor) -> Result<(), ResolveError> uses system.Clock {
+async func dns_read_exact_async(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: i64, reactor: borrowing system.IoReactor) -> Result<(), ResolveError> uses system.Clock {
     var offset = 0
     while offset < bytes.count {
         _ = dns_remaining(deadline)?
@@ -15,7 +15,7 @@ async func dns_read_exact_async(_ stream: inout Stream, _ bytes: WriteSpan<u8>, 
     return .ok(())
 }
 async func dns_tcp_async(_ server: IpEndpoint, query: ReadSpan<u8>, name: borrowing DnsName,
-    kind: DnsQuestionType, id: u16, deadline: Int, reactor: borrowing system.IoReactor, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    kind: DnsQuestionType, id: u16, deadline: i64, reactor: borrowing system.IoReactor, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
     _ = dns_remaining(deadline)?
     var stream: Stream = switch await connect_until(.ip(server), reactor: reactor, deadline: deadline, allocator: allocator) {
         case .err(let error): return .err(dns_transport(error))
@@ -41,7 +41,7 @@ async func dns_tcp_async(_ server: IpEndpoint, query: ReadSpan<u8>, name: borrow
     return .ok(reply)
 }
 async func dns_udp_async(_ server: IpEndpoint, name: borrowing DnsName, kind: DnsQuestionType,
-    id: u16, deadline: Int, reactor: borrowing system.IoReactor, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    id: u16, deadline: i64, reactor: borrowing system.IoReactor, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
     let query = dns_query(name, kind: kind, id: id, allocator: allocator)?
     let local: IpEndpoint = switch server {
         case .v4(_): .v4(Ipv4Endpoint(address: Ipv4Address(octets: [0; 4]), port: 0))

@@ -13,9 +13,9 @@ func belgrade_packet(_ name: StaticString, kind: net.DnsQuestionType = .a) -> co
     bytes.at_mut(3).pointee = 128
     return consume bytes
 }
-func edirne_header(_ bytes: inout core.Buffer<u8>, owner: Int, kind: Int, size: Int, ttl: Int = 67) {
+func edirne_header(_ bytes: inout core.Buffer<u8>, owner: Int, kind: Int, size: Int, ttl: u32 = 67) {
     ankara_word(&bytes, 49152 + owner); ankara_word(&bytes, kind); ankara_word(&bytes, 1)
-    ankara_word(&bytes, ttl / 65536); ankara_word(&bytes, ttl % 65536); ankara_word(&bytes, size)
+    ankara_word(&bytes, Int(ttl / 65536)); ankara_word(&bytes, Int(ttl % 65536)); ankara_word(&bytes, size)
 }
 func mostar_parse(_ bytes: ReadSpan<u8>, name: StaticString = "ankara.example", kind: net.DnsQuestionType = .a) -> Result<net.DnsReply, net.ResolveError> {
     let allocator = core.allocator()

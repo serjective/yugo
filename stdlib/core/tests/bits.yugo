@@ -3,13 +3,13 @@ import test
 
 @test func counts_ones_and_zeros() {
     test.expect_equal(core.count_ones(u8(0b1011_0110)), 5)
-    test.expect_equal(core.count_ones(-1), 64)
+    test.expect_equal(core.count_ones(-1), Int.bit_width)
     test.expect_equal(core.count_ones(i8(-128)), 1)
     test.expect_equal(core.count_ones(0), 0)
     test.expect_equal(core.leading_zeros(u8(1)), 7)
     test.expect_equal(core.leading_zeros(u32(0)), 32)
     test.expect_equal(core.leading_zeros(-67), 0)
-    test.expect_equal(core.leading_zeros(67), 57)
+    test.expect_equal(core.leading_zeros(67), Int.bit_width - 7)
     test.expect_equal(core.trailing_zeros(u16(0x8000)), 15)
     test.expect_equal(core.trailing_zeros(i16(0)), 16)
     test.expect_equal(core.trailing_zeros(68), 2)
@@ -27,7 +27,7 @@ import test
     test.expect_equal(core.rotate_left(u8(67), by: 8), u8(67))
     test.expect_equal(core.rotate_left(u8(67), by: 9), core.rotate_left(u8(67), by: 1))
     test.expect_equal(core.rotate_left(u32(67), by: -3), core.rotate_right(u32(67), by: 3))
-    let najvisi: UInt = 0x8000_0000_0000_0000
+    let najvisi: UInt = UInt.max_value ^ (UInt.max_value >> 1)
     test.expect_equal(core.rotate_right(UInt(1), by: 1), najvisi)
     test.expect_equal(core.rotate_left(i8(-128), by: 1), i8(1))
 }

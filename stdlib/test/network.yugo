@@ -25,7 +25,7 @@ public struct NetworkReply {
     public var data: Optional<sync.Array<u8>>
     public var truncated: Bool = false
     public var error: Optional<system.Error> = .none
-    public var elapsed_nanoseconds: Int = 0
+    public var elapsed_nanoseconds: i64 = 0
 }
 public struct NetworkStep { public let request: NetworkRequest; public let reply: NetworkReply; public let input: Optional<sync.Array<u8>> }
 public func network_reply() -> NetworkReply { return NetworkReply(data: .none) }
@@ -113,7 +113,7 @@ public func scripted_network(_ steps: ReadSpan<NetworkStep>, clock: ManualClock)
             }
         }
         if step.request.operation == .wait {
-            if step.request.flags < 1 || step.request.flags > 3 || step.request.number < 0 || step.request.number > 1000000000 || step.reply.elapsed_nanoseconds > step.request.number || step.reply.result > 3 || (step.reply.result & step.request.flags) != step.reply.result { return .err(invalid()) }
+            if step.request.flags < 1 || step.request.flags > 3 || step.request.number < 0 || step.request.number > 1000000000 || step.reply.elapsed_nanoseconds > i64(step.request.number) || step.reply.result > 3 || (step.reply.result & step.request.flags) != step.reply.result { return .err(invalid()) }
         } else if step.reply.elapsed_nanoseconds != 0 { return .err(invalid()) }
         if step.request.operation == .send {
             var available = 0
@@ -150,7 +150,7 @@ struct ScriptSocket: net.SocketBackend {
     let clock: ManualClock
     var id: Int
     unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        writable: Bool, deadline: i64) -> Result<system.IoReady, system.Error> {
         if self.id == 0 { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
         return reactor.watch_scripted(self.id + 3, readable: readable, writable: writable, deadline: deadline)
     }
@@ -208,13 +208,13 @@ struct ScriptSocket: net.SocketBackend {
         let reply = self.call(NetworkRequest(operation: .peer_address, socket: self.id))?
         switch reply.address { case .none: return .err(invalid()); case .some(let address): return .ok(address) }
     }
-    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<net.Readiness, system.Error> {
+    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: i64) -> Result<net.Readiness, system.Error> {
         var flags = 0
         if readable { flags += 1 }
         if writable { flags += 2 }
-        let reply = self.call(NetworkRequest(operation: .wait, socket: self.id, number: timeout_nanoseconds, flags: flags))?
+        let reply = self.call(NetworkRequest(operation: .wait, socket: self.id, number: Int(timeout_nanoseconds), flags: flags))?
         let now = script_now(self.clock)?
-        if reply.elapsed_nanoseconds > 9223372036854775807 - now { return .err(invalid()) }
+        if reply.elapsed_nanoseconds > i64.max_value - now { return .err(invalid()) }
         self.clock.advance(seconds: 0, nanoseconds: reply.elapsed_nanoseconds)
         return .ok(net.Readiness(readable: reply.result % 2 == 1, writable: reply.result >= 2))
     }

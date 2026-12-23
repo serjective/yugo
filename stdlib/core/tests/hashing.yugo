@@ -7,12 +7,12 @@ func referentno_sjeme() -> core.HashSeed {
 
 @test func hasher_matches_the_reference_vectors() {
     var h = core.hasher(referentno_sjeme())
-    test.expect_equal(h.finish(), UInt(0x726F_DB47_DD0E_0E31))
+    test.expect_equal(h.finish(), u64(0x726F_DB47_DD0E_0E31))
     h.write_byte(0)
-    test.expect_equal(h.finish(), UInt(0x74F8_39C5_93DC_67FD))
+    test.expect_equal(h.finish(), u64(0x74F8_39C5_93DC_67FD))
     h.write_byte(1)
-    test.expect_equal(h.finish(), UInt(0x0D6C_8009_D9A9_4F5A))
-    test.expect_equal(h.finish(), UInt(0x0D6C_8009_D9A9_4F5A))
+    test.expect_equal(h.finish(), u64(0x0D6C_8009_D9A9_4F5A))
+    test.expect_equal(h.finish(), u64(0x0D6C_8009_D9A9_4F5A))
 }
 @test func write_bytes_matches_single_bytes() {
     var jedan = core.hasher(referentno_sjeme())
@@ -105,16 +105,16 @@ func referentno_sjeme() -> core.HashSeed {
 @test func one_word_hashes_depend_on_the_word_and_the_seed() {
     let sjeme = referentno_sjeme()
     let drugo = core.HashSeed(low: 67, high: 7)
-    var vidjeno = core.hash_set<UInt>(capacity: 0)
+    var vidjeno = core.hash_set<u64>(capacity: 0)
     for rijec in 0..<256 {
         var prvi = core.hasher(sjeme)
-        prvi.combine_uint(UInt(rijec))
+        prvi.combine_uint(u64(rijec))
         var drugi = core.hasher(sjeme)
-        drugi.combine_uint(UInt(rijec))
+        drugi.combine_uint(u64(rijec))
         let vrijednost = prvi.finish()
         test.expect_equal(vrijednost, drugi.finish())
         var tudji = core.hasher(drugo)
-        tudji.combine_uint(UInt(rijec))
+        tudji.combine_uint(u64(rijec))
         test.expect_true(vrijednost != tudji.finish(), "the seed changes the hash")
         test.expect_true(vidjeno.insert(vrijednost), "nearby words hash apart")
     }

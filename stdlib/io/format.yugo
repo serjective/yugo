@@ -2,7 +2,7 @@ import core
 import builtin
 
 func sink_failure(_ failure: Error) -> core.FormatError {
-    var kind = 0
+    var kind: i64 = 0
     switch failure.kind {
     case .os: kind = 1
     case .closed: kind = 2
@@ -13,7 +13,7 @@ func sink_failure(_ failure: Error) -> core.FormatError {
     case .no_progress: kind = 7
     case .invalid_count: kind = 8
     }
-    return core.FormatError(code: (kind << 32) | (failure.native_code & 0xFFFF_FFFF))
+    return core.FormatError(code: (kind << 32) | (i64(failure.native_code) & 0xFFFF_FFFF))
 }
 func format_failure(_ failure: core.FormatError) -> Error {
     var kind = ErrorKind.os
@@ -27,7 +27,7 @@ func format_failure(_ failure: core.FormatError) -> Error {
     case 8: kind = .invalid_count
     default: kind = .os
     }
-    return Error(kind: kind, native_code: failure.code & 0xFFFF_FFFF, transferred: 0, offset: 0)
+    return Error(kind: kind, native_code: Int(truncating: failure.code & 0xFFFF_FFFF), transferred: 0, offset: 0)
 }
 
 public func write<W: Writer, F: ?Owned & core.Format>(_ writer: inout W, _ value: F) -> Result<(), Error> {

@@ -20,16 +20,16 @@ public struct OpenOptions {
 func unsupported() -> Error { return Error(kind: .unsupported, native_code: 0) }
 
 @extern("C") unsafe func _yugo_sys_open_options(_ path: *u8, _ access: i32,
-    _ creation: i32, _ flags: i32, _ permissions: i32) -> Int
-@extern("C") unsafe func _yugo_sys_read_at(_ descriptor: Int, _ bytes: *mut Void,
-    _ count: Int, _ offset: Int) -> Int
-@extern("C") unsafe func _yugo_sys_write_at(_ descriptor: Int, _ bytes: *u8,
-    _ count: Int, _ offset: Int) -> Int
-@extern("C") unsafe func _yugo_sys_resize(_ descriptor: Int, _ size: Int) -> i32
+    _ creation: i32, _ flags: i32, _ permissions: i32) -> i64
+@extern("C") unsafe func _yugo_sys_read_at(_ descriptor: i64, _ bytes: *mut Void,
+    _ count: i64, _ offset: i64) -> i64
+@extern("C") unsafe func _yugo_sys_write_at(_ descriptor: i64, _ bytes: *u8,
+    _ count: i64, _ offset: i64) -> i64
+@extern("C") unsafe func _yugo_sys_resize(_ descriptor: i64, _ size: i64) -> i32
 
 public unsafe func open_with(_ path: ReadSpan<u8>, options: OpenOptions,
     allocator: borrowing Allocator) -> Result<Int, Error> {
-    if !options.is_valid() || path.count == 9223372036854775807 { return .err(invalid()) }
+    if !options.is_valid() || path.count == Int.max_value { return .err(invalid()) }
     if options.no_follow && path.count > 1 && path[path.count - 1] == 47 { return .err(invalid()) }
     for byte in path { if byte == 0 { return .err(invalid()) } }
     var access: i32 = 0
@@ -50,21 +50,21 @@ public unsafe func open_with(_ path: ReadSpan<u8>, options: OpenOptions,
             return amount(_yugo_sys_open_options(&bytes[0], access, creation, flags, i32(options.permissions)))
     }
 }
-public unsafe func read_at(_ descriptor: Int, _ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+public unsafe func read_at(_ descriptor: Int, _ destination: WriteSpan<u8>, offset: i64) -> Result<Int, Error> {
     if offset < 0 { return .err(invalid()) }
     var pointer: *mut Void = nil
     if destination.count != 0 { pointer = raw.erase(&destination[0]) }
-    return amount(_yugo_sys_read_at(descriptor, pointer, destination.count, offset))
+    return amount(_yugo_sys_read_at(i64(descriptor), pointer, i64(destination.count), offset))
 }
-public unsafe func write_at(_ descriptor: Int, _ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+public unsafe func write_at(_ descriptor: Int, _ source: ReadSpan<u8>, offset: i64) -> Result<Int, Error> {
     if offset < 0 { return .err(invalid()) }
     var pointer: *u8 = nil
     if source.count != 0 { pointer = &source[0] }
-    return amount(_yugo_sys_write_at(descriptor, pointer, source.count, offset))
+    return amount(_yugo_sys_write_at(i64(descriptor), pointer, i64(source.count), offset))
 }
-public unsafe func resize(_ descriptor: Int, size: Int) -> Result<(), Error> {
+public unsafe func resize(_ descriptor: Int, size: i64) -> Result<(), Error> {
     if size < 0 { return .err(invalid()) }
-    return status(_yugo_sys_resize(descriptor, size))
+    return status(_yugo_sys_resize(i64(descriptor), size))
 }
 
 // Array ownership has its own allocation even when the buffer has spare capacity.

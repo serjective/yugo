@@ -334,7 +334,7 @@ func tetovo_blocked(_ steps: inout core.Buffer<test.NetworkStep>, id: Int) {
         tetovo_blocked(&steps, id: id)
         var duration = 40
         if id == 68 { duration = 27 }
-        steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .wait, socket: id, number: duration, flags: 1), reply: test.NetworkReply(data: .none, elapsed_nanoseconds: duration), input: .none))
+        steps.append(test.NetworkStep(request: test.NetworkRequest(operation: .wait, socket: id, number: duration, flags: 1), reply: test.NetworkReply(data: .none, elapsed_nanoseconds: i64(duration)), input: .none))
         tetovo_blocked(&steps, id: id)
     }
     let clock = test.manual_clock(at: system.Time(seconds: 0, nanoseconds: 0))

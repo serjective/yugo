@@ -1295,6 +1295,11 @@ class Interpreter {
         }
         return result;
     }
+    // Integer locals contain the low bits of the target value. Sign-extend
+    // Int counts and displacements before using host-width arithmetic.
+    int64_t target_int(uint64_t bits) const {
+        return scalar_signed_value(bits, module_.target.layout.integers.default_bits);
+    }
     uint64_t index_value(const Function& function, const std::vector<Address>& locals, LocalId id) {
         auto value = memory_.read(locals[id.value], function.locals[id.value].type).integer;
         auto scalar = module_.types.numeric(function.locals[id.value].type);
@@ -2261,7 +2266,7 @@ class Interpreter {
             result.address = memory_.raw(address(0));
             result.address.type = element;
             result.integer = operand(cfg::raw_anchored(in.raw) ? 2 : 1).integer;
-            if (result.integer > INT64_MAX) {
+            if (target_int(result.integer) < 0) {
                 trap(in.span, "negative raw span count");
             }
             break;
@@ -2286,8 +2291,7 @@ class Interpreter {
             break;
         case Offset:
         case OffsetConst:
-            result.address =
-                memory_.offset(address(0), element, std::bit_cast<int64_t>(operand(1).integer));
+            result.address = memory_.offset(address(0), element, target_int(operand(1).integer));
             break;
         case Initialize:
         case Replace:
@@ -2679,8 +2683,8 @@ class Interpreter {
         case ByteOffsetConst: {
             auto pointer = address(0);
             pointer.type = element;
-            result.address = memory_.byte_offset(
-                pointer, std::bit_cast<int64_t>(operand(1).integer), "raw.byte_offset");
+            result.address =
+                memory_.byte_offset(pointer, target_int(operand(1).integer), "raw.byte_offset");
             break;
         }
         case IsAligned: {
@@ -2836,7 +2840,7 @@ class Interpreter {
         case GpuTextureSample:
             trap(in.span, "texture operations require a fragment shader");
         case GpuAligned: {
-            auto bytes = std::bit_cast<int64_t>(operand(1).integer);
+            auto bytes = target_int(operand(1).integer);
             result.integer = bytes > 0 && memory_.aligned(address(0), uint64_t(bytes));
             break;
         }
@@ -4989,8 +4993,8 @@ class Interpreter {
                         module_.types.layout(module_.types.owner(storage).element, module_.target)
                             .value();
                     auto capacity = operand(0).integer;
-                    if (capacity > INT64_MAX ||
-                        (layout.size && capacity > INT64_MAX / layout.size)) {
+                    auto limit = module_.target.layout.object_size_limit();
+                    if (capacity > limit || (layout.size && capacity > limit / layout.size)) {
                         result = variant(0);
                         break;
                     }
@@ -5097,7 +5101,7 @@ class Interpreter {
                         }
                     } else if (in.op == Op::StorageTruncate) {
                         auto keep = operand(1).integer;
-                        result.integer = keep <= INT64_MAX;
+                        result.integer = target_int(keep) >= 0;
                         while (result.integer && storage->element_count > keep) {
                             auto address = element_at(storage, --storage->element_count);
                             destroy(address, element, depth);
@@ -5108,7 +5112,7 @@ class Interpreter {
                         }
                     } else if (in.op == Op::StorageExtendUninit) {
                         auto extra = operand(1).integer;
-                        result.integer = static_cast<int64_t>(extra) >= 0 &&
+                        result.integer = target_int(extra) >= 0 &&
                                          extra <= storage->capacity - storage->element_count;
                         if (result.integer &&
                             storage->storage_begin + storage->element_count + extra >

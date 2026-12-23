@@ -75,10 +75,10 @@ func dns_word(_ bytes: ReadSpan<u8>, _ offset: Int) -> Result<Int, ResolveError>
     if offset < 0 || offset > bytes.count - 2 { return .err(dns_error(.malformed_response, offset)) }
     return .ok(Int(bytes[offset]) * 256 + Int(bytes[offset + 1]))
 }
-func dns_dword(_ bytes: ReadSpan<u8>, _ offset: Int) -> Result<Int, ResolveError> {
+func dns_dword(_ bytes: ReadSpan<u8>, _ offset: Int) -> Result<u32, ResolveError> {
     let high = dns_word(bytes, offset)?
     let low = dns_word(bytes, offset + 2)?
-    return .ok(high * 65536 + low)
+    return .ok(u32(high) * 65536 + u32(low))
 }
 struct DnsDecodedName { let name: DnsName; let next: Int }
 // Iterative decompression: only backward pointers, <=128 hops, <=255 expanded
@@ -155,8 +155,8 @@ public func parse_dns_reply(_ packet: ReadSpan<u8>, name: borrowing DnsName, kin
         let owner = dns_decode_name(packet, start: position, allocator: allocator)?
         let record_kind = dns_word(packet, owner.next)?
         let record_class = dns_word(packet, owner.next + 2)?
-        var ttl = dns_dword(packet, owner.next + 4)?
-        if ttl > 2147483647 { ttl = 0 }
+        let raw_ttl = dns_dword(packet, owner.next + 4)?
+        var ttl = if raw_ttl > 2147483647 { 0 } else { Int(raw_ttl) }
         let size = dns_word(packet, owner.next + 8)?
         let data = owner.next + 10
         if data > packet.count || size > packet.count - data { return .err(dns_error(.malformed_response, data)) }
@@ -183,7 +183,7 @@ public func parse_dns_reply(_ packet: ReadSpan<u8>, name: borrowing DnsName, kin
             if mailbox.next + 20 != end { return .err(dns_error(.malformed_response, data)) }
             let minimum = dns_dword(packet, mailbox.next + 16)?
             if dns_name_below(name, owner.name) {
-                if minimum < ttl { ttl = minimum }
+                if minimum < u32(ttl) { ttl = Int(minimum) }
                 switch negative_ttl { case .none: negative_ttl = .some(ttl); case .some(let previous): if ttl < previous { negative_ttl = .some(ttl) } }
             }
         }

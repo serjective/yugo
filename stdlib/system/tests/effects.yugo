@@ -6,7 +6,7 @@ import test
 import text
 import sync
 
-func istekao(_ pocetak: system.Time) -> Int uses system.Clock {
+func istekao(_ pocetak: system.Time) -> i64 uses system.Clock {
     switch system.Clock.monotonic() {
     case .ok(let sada):
         return (sada.seconds - pocetak.seconds) * 1000000000 + sada.nanoseconds - pocetak.nanoseconds
@@ -151,7 +151,7 @@ func zavrsi(_ kod: i32) uses system.Process {
     test.expect_equal(ispis, test.expect_ok(text.string("67\n2.5\nGostivar 7\n")))
 }
 
-func izmjeri(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> Int {
+func izmjeri(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> i64 {
     provide system.Clock = sat {
         switch system.Clock.monotonic() {
         case .ok(let sada): return sada.seconds
@@ -159,7 +159,7 @@ func izmjeri(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> Int {
         }
     }
 }
-async func izmjeri_kasnije(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> Int {
+async func izmjeri_kasnije(_ sat: sync.Shared<any system.Clock & Send & Sync>) -> i64 {
     await task.yield_now()
     return izmjeri(sat)
 }

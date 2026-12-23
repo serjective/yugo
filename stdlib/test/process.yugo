@@ -10,7 +10,7 @@ public struct ChildScript {
     public var expected_input: Optional<sync.Array<u8>>
     public var status: system.ExitStatus
     public var spawn_error: Optional<system.Error> = .none
-    public var duration_nanoseconds: Int = 0
+    public var duration_nanoseconds: i64 = 0
     public var io_chunk: Int = 4096
     public var wait_for_input_close: Bool = false
 }
@@ -38,14 +38,14 @@ struct ScriptChildState {
     var status: Optional<system.ExitStatus>
     var terminated: Bool
     var released: Bool
-    let deadline: Int
-    mutating func refresh(_ now: Int) {
+    let deadline: i64
+    mutating func refresh(_ now: i64) {
         switch self.status { case .some(_): return; case .none: {} }
         if now >= self.deadline && (!self.script.wait_for_input_close || self.input_closed) {
             self.status = .some(self.script.status)
         }
     }
-    mutating func write(_ bytes: ReadSpan<u8>, now: Int) -> Result<Int, system.Error> {
+    mutating func write(_ bytes: ReadSpan<u8>, now: i64) -> Result<Int, system.Error> {
         if self.input_closed { return .err(system.Error(kind: .bad_descriptor, native_code: 0)) }
         self.refresh(now)
         switch self.status {
@@ -67,7 +67,7 @@ struct ScriptChildState {
         for i in 0..<count { self.input.append(bytes[i]) }
         return .ok(count)
     }
-    mutating func read(_ bytes: WriteSpan<u8>, error: Bool, now: Int) -> Result<Int, system.Error> {
+    mutating func read(_ bytes: WriteSpan<u8>, error: Bool, now: i64) -> Result<Int, system.Error> {
         self.refresh(now)
         var position = self.stdout_offset
         var closed = self.output_closed
@@ -89,7 +89,7 @@ struct ScriptChildState {
         if error { self.stderr_offset += count } else { self.stdout_offset += count }
         return .ok(count)
     }
-    mutating func result(_ now: Int) -> Result<Optional<system.ExitStatus>, system.Error> {
+    mutating func result(_ now: i64) -> Result<Optional<system.ExitStatus>, system.Error> {
         self.refresh(now)
         switch self.status {
             case .none: return .ok(.none)
@@ -114,7 +114,7 @@ struct ScriptPipe: system.FileBackend {
         return .ok(())
     }
     unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        writable: Bool, deadline: i64) -> Result<system.IoReady, system.Error> {
         if !self.open { return .err(self.refused()) }
         let descriptor = self.state.pointee.with { [stream = self.stream] state in state.descriptor_base + stream }
         return reactor.watch_scripted(descriptor, readable: readable, writable: writable, deadline: deadline)
@@ -143,18 +143,18 @@ struct ScriptPipe: system.FileBackend {
         }
         return .ok(())
     }
-    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .err(invalid()) }
+    mutating func seek(offset: i64, origin: system.SeekOrigin) -> Result<i64, system.Error> { return .err(invalid()) }
     func sync() -> Result<(), system.Error> { return .err(invalid()) }
     func info() -> Result<system.FileInfo, system.Error> {
         if !self.open { return .err(self.refused()) }
         return .ok(system.FileInfo(size: 0, modified_seconds: 0, modified_nanoseconds: 0, kind: .other))
     }
 }
-func script_now(_ clock: borrowing ManualClock) -> Result<Int, system.Error> {
+func script_now(_ clock: borrowing ManualClock) -> Result<i64, system.Error> {
     let now = clock.monotonic()?
     if now.nanoseconds < 0 || now.nanoseconds >= 1000000000 { return .err(invalid()) }
     if now.seconds < 0 { return .err(invalid()) }
-    if now.seconds > (9223372036854775807 - now.nanoseconds) / 1000000000 { return .err(invalid()) }
+    if now.seconds > (i64.max_value - now.nanoseconds) / 1000000000 { return .err(invalid()) }
     return .ok(now.seconds * 1000000000 + now.nanoseconds)
 }
 struct ScriptChild: system.ChildBackend {
@@ -180,7 +180,7 @@ struct ScriptChild: system.ChildBackend {
         switch self.try_wait()? { case .some(let status): return .ok(status); case .none: {} }
         let now = script_now(self.clock)?
         let delay = self.state.pointee.with { [now] state in
-            if state.script.wait_for_input_close && !state.input_closed { return -1 }
+            if state.script.wait_for_input_close && !state.input_closed { return i64(-1) }
             if state.deadline > now { return state.deadline - now }
             return 0
         }
@@ -261,10 +261,10 @@ struct ScriptChild: system.ChildBackend {
         let now = script_now(self.clock)?
         return self.state.pointee.with { [bytes = consume bytes, error, now] state in state.read(consume bytes, error: error, now: now) }
     }
-    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), system.Error> {
+    mutating func wait_io(timeout_nanoseconds: i64) -> Result<(), system.Error> {
         if !self.capturing || timeout_nanoseconds < 0 { return .err(invalid()) }
         let now = script_now(self.clock)?
-        if timeout_nanoseconds > 9223372036854775807 - now { return .err(invalid()) }
+        if timeout_nanoseconds > i64.max_value - now { return .err(invalid()) }
         self.clock.advance(seconds: timeout_nanoseconds / 1000000000, nanoseconds: timeout_nanoseconds % 1000000000)
         return .ok(())
     }
@@ -310,7 +310,7 @@ public struct ScriptedProcess: system.Process {
             if state.next == state.scripts.count() { return .err(system.Error(kind: .not_found, native_code: 0)) }
             let script = state.scripts[state.next]
             if !same_command(command, script.command) { return .err(invalid()) }
-            if script.duration_nanoseconds < 0 || script.duration_nanoseconds > 9223372036854775807 - now || script.io_chunk <= 0 { return .err(invalid()) }
+            if script.duration_nanoseconds < 0 || script.duration_nanoseconds > i64.max_value - now || script.io_chunk <= 0 { return .err(invalid()) }
             if script.stdout.count() > 67108864 || script.stderr.count() > 67108864 - script.stdout.count() { return .err(invalid()) }
             switch script.status.kind {
                 case .exited: if script.status.code < 0 || script.status.code > 255 || script.status.core_dumped { return .err(invalid()) }

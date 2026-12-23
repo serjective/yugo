@@ -39,21 +39,21 @@ public struct File: Reader, Writer {
             case .err(let value): return .err(native_error(value))
         }
     }
-    public mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+    public mutating func read_at(_ destination: WriteSpan<u8>, offset: i64) -> Result<Int, Error> {
         if self.closed_ { return .err(error(.closed)) }
         switch self.file_.read_at(consume destination, offset: offset) {
             case .ok(let count): return .ok(count)
             case .err(let value): return .err(native_error(value))
         }
     }
-    public mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+    public mutating func write_at(_ source: ReadSpan<u8>, offset: i64) -> Result<Int, Error> {
         if self.closed_ { return .err(error(.closed)) }
         switch self.file_.write_at(source, offset: offset) {
             case .ok(let count): return .ok(count)
             case .err(let value): return .err(native_error(value))
         }
     }
-    public mutating func resize(size: Int) -> Result<(), Error> {
+    public mutating func resize(size: i64) -> Result<(), Error> {
         if self.closed_ { return .err(error(.closed)) }
         switch self.file_.resize(size: size) {
             case .ok(_): return .ok(())
@@ -76,7 +76,7 @@ public struct File: Reader, Writer {
 public enum OpenMode { case read; case create_new; case truncate; case append }
 public func open(_ path: text.View, mode: OpenMode, allocator: borrowing Allocator) -> Result<File, Error> uses system.Files {
     let bytes = text.bytes(path)
-    if bytes.count == 9223372036854775807 { return .err(error(.invalid_path)) }
+    if bytes.count == Int.max_value { return .err(error(.invalid_path)) }
     for i in 0..<bytes.count { if bytes[i] == 0 { return .err(error(.invalid_path)) } }
     var selected: system.OpenMode = .read
     switch mode { case .read: selected = .read; case .create_new: selected = .create_new; case .truncate: selected = .truncate; case .append: selected = .append }

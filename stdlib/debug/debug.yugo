@@ -2,7 +2,7 @@ import core
 import io
 
 @extern("C") unsafe func _yugo_sys_debug_break()
-@extern("C") unsafe func _yugo_sys_trace_mark(_ label: *u8, _ count: Int)
+@extern("C") unsafe func _yugo_sys_trace_mark(_ label: *u8, _ count: u64)
 
 public func breakpoint() {
     unsafe { _yugo_sys_debug_break() }
@@ -12,7 +12,7 @@ public func trace(_ label: StaticString) {
     var pointer: *u8 = nil
     unsafe {
         if bytes.count != 0 { pointer = &bytes[0] }
-        _yugo_sys_trace_mark(pointer, bytes.count)
+        _yugo_sys_trace_mark(pointer, u64(bytes.count))
     }
 }
 public func dump<T>(_ value: borrowing T) {

@@ -26,7 +26,7 @@ struct VirtualQueue: system.ReactorBackend {
         self.core.pointee.changed.notify_all()
         return .ok(())
     }
-    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: i64) -> Result<Int, system.Error> {
         let marked = core.lock_mutex(self.core.pointee.state)
         marked.pointee.waiting = true
         drop(marked)

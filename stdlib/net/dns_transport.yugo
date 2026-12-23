@@ -1,15 +1,15 @@
 import core
 import system
 
-func dns_now() -> Result<Int, ResolveError> uses system.Clock {
+func dns_now() -> Result<i64, ResolveError> uses system.Clock {
     switch net_now() { case .ok(let now): return .ok(now); case .err(let error): return .err(dns_transport(error)) }
 }
-func dns_remaining(_ deadline: Int) -> Result<Int, ResolveError> uses system.Clock {
+func dns_remaining(_ deadline: i64) -> Result<i64, ResolveError> uses system.Clock {
     let now = dns_now()?
     if now >= deadline { return .err(dns_transport(net_error(.timed_out))) }
     return .ok(deadline - now)
 }
-func dns_read_exact(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: Int) -> Result<(), ResolveError> uses system.Clock {
+func dns_read_exact(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: i64) -> Result<(), ResolveError> uses system.Clock {
     var offset = 0
     while offset < bytes.count {
         let remaining = dns_remaining(deadline)?
@@ -23,7 +23,7 @@ func dns_read_exact(_ stream: inout Stream, _ bytes: WriteSpan<u8>, deadline: In
     return .ok(())
 }
 func dns_tcp(_ server: IpEndpoint, query: ReadSpan<u8>, name: borrowing DnsName,
-    kind: DnsQuestionType, id: u16, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    kind: DnsQuestionType, id: u16, deadline: i64, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
     let remaining = dns_remaining(deadline)?
     var stream: Stream = switch connect(.ip(server), timeout_nanoseconds: remaining, allocator: allocator) {
         case .err(let error): return .err(dns_transport(error))
@@ -48,7 +48,7 @@ func dns_tcp(_ server: IpEndpoint, query: ReadSpan<u8>, name: borrowing DnsName,
     return .ok(reply)
 }
 func dns_udp(_ server: IpEndpoint, name: borrowing DnsName, kind: DnsQuestionType,
-    id: u16, deadline: Int, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
+    id: u16, deadline: i64, allocator: borrowing Allocator) -> Result<DnsReply, ResolveError> uses Network, system.Clock {
     let query = dns_query(name, kind: kind, id: id, allocator: allocator)?
     let local: IpEndpoint = switch server {
         case .v4(_): .v4(Ipv4Endpoint(address: Ipv4Address(octets: [0; 4]), port: 0))

@@ -1,6 +1,6 @@
 import builtin
 
-public struct FormatError: Equatable, Format { public let code: Int }
+public struct FormatError: Equatable, Format { public let code: i64 }
 public protocol Sink {
     mutating func put(_ bytes: ReadSpan<u8>) -> Result<(), FormatError>
 }

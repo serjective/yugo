@@ -8,8 +8,8 @@ public struct DnsConfig {
     public let servers: sync.Array<IpEndpoint>
     public var hosts: sync.Array<HostEntry>
     public var attempts: Int = 2
-    public var attempt_timeout_nanoseconds: Int = 1000000000
-    public var timeout_nanoseconds: Int = 5000000000
+    public var attempt_timeout_nanoseconds: i64 = 1000000000
+    public var timeout_nanoseconds: i64 = 5000000000
     public var cache_capacity: Int = 256
     public var maximum_ttl_seconds: Int = 86400
 }

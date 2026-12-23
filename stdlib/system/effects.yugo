@@ -5,7 +5,7 @@ import sync
 public effect Clock: Sync {
     func monotonic() -> Result<Time, Error>
     func wall() -> Result<Time, Error>
-    func sleep(seconds: Int, nanoseconds: Int) -> Result<(), Error>
+    func sleep(seconds: i64, nanoseconds: i64) -> Result<(), Error>
     func share() -> sync.Shared<any Clock & Send & Sync>
 }
 public effect Entropy: Send {
@@ -75,7 +75,7 @@ public struct OsClock: Clock {
     private let seal_: Int
     public func monotonic() -> Result<Time, Error> { return time(0) }
     public func wall() -> Result<Time, Error> { return time(1) }
-    public func sleep(seconds: Int, nanoseconds: Int) -> Result<(), Error> {
+    public func sleep(seconds: i64, nanoseconds: i64) -> Result<(), Error> {
         unsafe { return status(_yugo_sys_sleep(seconds, nanoseconds)) }
     }
     public func share() -> sync.Shared<any Clock & Send & Sync> {
@@ -87,7 +87,7 @@ public struct OsEntropy: Entropy {
     public mutating func fill(_ destination: WriteSpan<u8>) -> Result<(), Error> {
         if destination.count == 0 { return .ok(()) }
         unsafe {
-            return status(_yugo_sys_random(raw.erase(&destination[0]), UInt(destination.count)))
+            return status(_yugo_sys_random(raw.erase(&destination[0]), u64(destination.count)))
         }
     }
     public mutating func split() -> Unique<any Entropy & Send> {
@@ -138,7 +138,7 @@ public struct OsProcess: Process {
     public func spawn(_ command: borrowing Command, allocator: borrowing Allocator) -> Result<Child, Error> {
         return spawn_native(command, allocator: allocator)
     }
-    public func id() -> Int { unsafe { return _yugo_sys_pid() } }
+    public func id() -> Int { unsafe { return Int(_yugo_sys_pid()) } }
     public func exit(_ code: i32) { unsafe { _yugo_sys_exit(code) } }
     public func share() -> sync.Shared<any Process & Send & Sync> {
         return sync.Shared<any Process & Send & Sync>(sync.shared(OsProcess(seal_: 0)))

@@ -3,7 +3,7 @@ import system
 import test
 
 async func virtual_adim(_ milliseconds: Int, _ value: Int) -> Result<Int, system.Error> uses system.Io {
-    (await system.sleep_async(nanoseconds: milliseconds * 1000000))?
+    (await system.sleep_async(nanoseconds: i64(milliseconds) * 1000000))?
     return .ok(value)
 }
 async func virtual_yaris() -> Result<Int, system.Error> uses system.Io {

@@ -1,6 +1,6 @@
 import core
 
-@extern("C") unsafe func _yugo_sys_descriptor_duplicate(_ descriptor: Int) -> Int
+@extern("C") unsafe func _yugo_sys_descriptor_duplicate(_ descriptor: i64) -> i64
 
 // A native descriptor borrowed from an owner. The integer may be passed to FFI
 // only while this borrow lives; closing it or retaining it beyond the borrow is unsafe.
@@ -13,7 +13,7 @@ public scoped struct BorrowedDescriptor<T: ?Owned> {
     public func duplicate() -> Result<OwnedDescriptor, Error> {
         unsafe {
             return .ok(
-                OwnedDescriptor(value_: amount(_yugo_sys_descriptor_duplicate(self.value_))?)
+                OwnedDescriptor(value_: amount(_yugo_sys_descriptor_duplicate(i64(self.value_)))?)
             )
         }
     }

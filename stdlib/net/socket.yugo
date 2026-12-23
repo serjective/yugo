@@ -52,7 +52,7 @@ public protocol SocketBackend {
     // The caller keeps this backend alive and exclusively borrowed until the
     // registration completes or is dropped. No descriptor is exposed to clients.
     unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        writable: Bool, deadline: i64) -> Result<system.IoReady, system.Error> {
         return .err(net_error(.unsupported))
     }
     mutating func bind(_ address: SocketAddress) -> Result<(), system.Error>
@@ -66,7 +66,7 @@ public protocol SocketBackend {
     mutating func set_option(_ option: SocketOption, enabled: Bool) -> Result<(), system.Error>
     func local_address() -> Result<SocketAddress, system.Error>
     func peer_address() -> Result<SocketAddress, system.Error>
-    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<Readiness, system.Error>
+    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: i64) -> Result<Readiness, system.Error>
     mutating func close() -> Result<(), system.Error>
 }
 public struct Socket {
@@ -98,19 +98,19 @@ public struct Socket {
         unsafe { return .ok(system.borrow_native_descriptor(self.backend_.pointee.native_descriptor()?, owner: self)) }
     }
     public func wait_on(_ set: inout system.WaitSet, readable: Bool, writable: Bool,
-        deadline: Int = 9223372036854775807) -> Result<system.WaitToken, system.Error> {
+        deadline: i64 = 9223372036854775807) -> Result<system.WaitToken, system.Error> {
         unsafe { return set.register_descriptor(self.backend_.pointee.native_descriptor()?, readable: readable,
             writable: writable, deadline: deadline) }
     }
     public mutating async func wait_async(readable: Bool, writable: Bool,
-        deadline: Int) -> Result<system.IoReadiness, system.Error> uses system.Io {
+        deadline: i64) -> Result<system.IoReadiness, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         return await self.wait_until(reactor, readable: readable, writable: writable,
             deadline: deadline)
     }
     mutating async func wait_until(_ reactor: borrowing system.IoReactor,
         readable: Bool, writable: Bool,
-        deadline: Int) -> Result<system.IoReadiness, system.Error> {
+        deadline: i64) -> Result<system.IoReadiness, system.Error> {
         if (!readable && !writable) || deadline < 0 { return .err(net_error(.invalid)) }
         if reactor.now()? >= deadline { return .err(net_error(.timed_out)) }
         unsafe {
@@ -132,7 +132,7 @@ public struct Socket {
     public mutating func set_option(_ option: SocketOption, enabled: Bool) -> Result<(), system.Error> { return self.backend_.pointee.set_option(option, enabled: enabled) }
     public func local_address() -> Result<SocketAddress, system.Error> { return self.backend_.pointee.local_address() }
     public func peer_address() -> Result<SocketAddress, system.Error> { return self.backend_.pointee.peer_address() }
-    public mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<Readiness, system.Error> {
+    public mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: i64) -> Result<Readiness, system.Error> {
         if (!readable && !writable) || timeout_nanoseconds < 0 || timeout_nanoseconds > 1000000000 { return .err(net_error(.invalid)) }
         return self.backend_.pointee.wait(readable: readable, writable: writable, timeout_nanoseconds: timeout_nanoseconds)
     }
@@ -163,19 +163,19 @@ public struct OsNetwork: Network {
 @default_handler(Network) func default_network() -> OsNetwork { return OsNetwork(seal_: 0) }
 public unsafe func os_network() -> OsNetwork { return OsNetwork(seal_: 0) }
 
-func net_now() -> Result<Int, system.Error> uses system.Clock {
+func net_now() -> Result<i64, system.Error> uses system.Clock {
     let time = system.Clock.monotonic()?
     if (time.seconds < 0) || (time.nanoseconds < 0) || (time.nanoseconds >= 1000000000) { return .err(net_error(.invalid)) }
-    if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 { return .err(net_error(.overflow)) }
+    if time.seconds > (i64.max_value - time.nanoseconds) / 1000000000 { return .err(net_error(.overflow)) }
     return .ok(time.seconds * 1000000000 + time.nanoseconds)
 }
-func net_deadline(_ timeout: Int) -> Result<Int, system.Error> uses system.Clock {
+func net_deadline(_ timeout: i64) -> Result<i64, system.Error> uses system.Clock {
     if timeout < 0 { return .err(net_error(.invalid)) }
     let now = net_now()?
-    if timeout > 9223372036854775807 - now { return .err(net_error(.overflow)) }
+    if timeout > i64.max_value - now { return .err(net_error(.overflow)) }
     return .ok(now + timeout)
 }
-func net_wait(_ socket: inout Socket, read: Bool, deadline: Int) -> Result<(), system.Error> uses system.Clock {
+func net_wait(_ socket: inout Socket, read: Bool, deadline: i64) -> Result<(), system.Error> uses system.Clock {
     let now = net_now()?
     if now >= deadline { return .err(net_error(.timed_out)) }
     var remaining = deadline - now
@@ -186,7 +186,7 @@ func net_wait(_ socket: inout Socket, read: Bool, deadline: Int) -> Result<(), s
     }
 }
 // EINTR retries still check the deadline; they must not spin forever under signals.
-func net_retry(_ error: system.Error, _ socket: inout Socket, read: Bool, deadline: Int) -> Result<(), system.Error> uses system.Clock {
+func net_retry(_ error: system.Error, _ socket: inout Socket, read: Bool, deadline: i64) -> Result<(), system.Error> uses system.Clock {
     if error.kind == .would_block { return net_wait(&socket, read: read, deadline: deadline) }
     if error.kind == .interrupted {
         if net_now()? >= deadline { return .err(net_error(.timed_out)) }
@@ -206,7 +206,7 @@ public struct Stream {
         return .ok(received.count)
     }
     public mutating func try_write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> { return self.socket_.try_send(bytes) }
-    public mutating func read(_ bytes: WriteSpan<u8>, timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Clock {
+    public mutating func read(_ bytes: WriteSpan<u8>, timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         while true {
             switch self.try_read(inout bytes[0..<bytes.count]) {
@@ -215,7 +215,7 @@ public struct Stream {
             }
         }
     }
-    public mutating func write(_ bytes: ReadSpan<u8>, timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Clock {
+    public mutating func write(_ bytes: ReadSpan<u8>, timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         while true {
             switch self.try_write(bytes) {
@@ -226,7 +226,7 @@ public struct Stream {
     }
     // One deadline covers all partial writes. On error an already-written prefix
     // remains sent; this method never claims atomic message delivery.
-    public mutating func write_all(_ bytes: ReadSpan<u8>, timeout_nanoseconds: Int = 30000000000) -> Result<(), system.Error> uses system.Clock {
+    public mutating func write_all(_ bytes: ReadSpan<u8>, timeout_nanoseconds: i64 = 30000000000) -> Result<(), system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         var sent = 0
         while sent < bytes.count {
@@ -253,7 +253,7 @@ public struct Listener {
         let AcceptedSocket(socket: accepted, peer: peer) = self.socket_.try_accept(allocator: allocator)?
         return .ok(AcceptedStream(stream: Stream(socket_: consume accepted), peer: peer))
     }
-    public mutating func accept(timeout_nanoseconds: Int = 30000000000, allocator: borrowing Allocator) -> Result<AcceptedStream, system.Error> uses system.Clock {
+    public mutating func accept(timeout_nanoseconds: i64 = 30000000000, allocator: borrowing Allocator) -> Result<AcceptedStream, system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         while true {
             switch self.try_accept(allocator: allocator) {
@@ -269,7 +269,7 @@ public struct Datagram {
     public mutating func close() -> Result<(), system.Error> { return self.socket_.close() }
     public mutating func try_send(_ bytes: ReadSpan<u8>, to: SocketAddress) -> Result<Int, system.Error> { return self.socket_.try_send(bytes, destination: .some(to)) }
     public mutating func try_receive(_ bytes: WriteSpan<u8>) -> Result<Received, system.Error> { return self.socket_.try_receive(consume bytes, datagram: true) }
-    public mutating func send(_ bytes: ReadSpan<u8>, to: SocketAddress, timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Clock {
+    public mutating func send(_ bytes: ReadSpan<u8>, to: SocketAddress, timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         while true {
             switch self.try_send(bytes, to: to) {
@@ -278,7 +278,7 @@ public struct Datagram {
             }
         }
     }
-    public mutating func receive(_ bytes: WriteSpan<u8>, timeout_nanoseconds: Int = 30000000000) -> Result<Received, system.Error> uses system.Clock {
+    public mutating func receive(_ bytes: WriteSpan<u8>, timeout_nanoseconds: i64 = 30000000000) -> Result<Received, system.Error> uses system.Clock {
         let deadline = net_deadline(timeout_nanoseconds)?
         while true {
             switch self.try_receive(inout bytes[0..<bytes.count]) {
@@ -288,7 +288,7 @@ public struct Datagram {
         }
     }
 }
-public func connect(_ address: SocketAddress, timeout_nanoseconds: Int = 30000000000, allocator: borrowing Allocator) -> Result<Stream, system.Error> uses Network, system.Clock {
+public func connect(_ address: SocketAddress, timeout_nanoseconds: i64 = 30000000000, allocator: borrowing Allocator) -> Result<Stream, system.Error> uses Network, system.Clock {
     let deadline = net_deadline(timeout_nanoseconds)?
     var socket = Network.open(family: address.family(), kind: .stream, allocator: allocator)?
     switch socket.try_connect(address) {
@@ -329,7 +329,7 @@ public func bind_datagram(_ address: SocketAddress, reuse_address: Bool = false,
 
 async func net_retry_async(_ error: system.Error, _ socket: inout Socket,
     reactor: borrowing system.IoReactor, read: Bool,
-    deadline: Int) -> Result<(), system.Error> {
+    deadline: i64) -> Result<(), system.Error> {
     if error.kind == .would_block {
         _ = (await socket.wait_until(reactor, readable: read, writable: !read, deadline: deadline))?
         return .ok(())
@@ -342,13 +342,13 @@ async func net_retry_async(_ error: system.Error, _ socket: inout Socket,
 }
 extension Stream {
     public mutating async func read_async(_ bytes: WriteSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.read_until(consume bytes, reactor: reactor, deadline: deadline)
     }
     mutating async func read_until(_ bytes: WriteSpan<u8>, reactor: borrowing system.IoReactor,
-        deadline: Int) -> Result<Int, system.Error> {
+        deadline: i64) -> Result<Int, system.Error> {
         while true {
             switch self.try_read(inout bytes[0..<bytes.count]) {
                 case .ok(let count): return .ok(count)
@@ -357,7 +357,7 @@ extension Stream {
         }
     }
     public mutating async func write_async(_ bytes: ReadSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         while true {
@@ -368,13 +368,13 @@ extension Stream {
         }
     }
     public mutating async func write_all_async(_ bytes: ReadSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<(), system.Error> uses system.Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<(), system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.write_all_until(bytes, reactor: reactor, deadline: deadline)
     }
     mutating async func write_all_until(_ bytes: ReadSpan<u8>, reactor: borrowing system.IoReactor,
-        deadline: Int) -> Result<(), system.Error> {
+        deadline: i64) -> Result<(), system.Error> {
         var sent = 0
         while sent < bytes.count {
             if sent > 0 && reactor.now()? >= deadline { return .err(net_error(.timed_out)) }
@@ -392,7 +392,7 @@ extension Stream {
     }
 }
 extension Listener {
-    public mutating async func accept_async(timeout_nanoseconds: Int = 30000000000,
+    public mutating async func accept_async(timeout_nanoseconds: i64 = 30000000000,
         allocator: borrowing Allocator) -> Result<AcceptedStream, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
@@ -406,13 +406,13 @@ extension Listener {
 }
 extension Datagram {
     public mutating async func send_async(_ bytes: ReadSpan<u8>, to: SocketAddress,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Int, system.Error> uses system.Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Int, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.send_until(bytes, to: to, reactor: reactor, deadline: deadline)
     }
     mutating async func send_until(_ bytes: ReadSpan<u8>, to: SocketAddress,
-        reactor: borrowing system.IoReactor, deadline: Int) -> Result<Int, system.Error> {
+        reactor: borrowing system.IoReactor, deadline: i64) -> Result<Int, system.Error> {
         while true {
             switch self.try_send(bytes, to: to) {
                 case .ok(let count): return .ok(count)
@@ -421,13 +421,13 @@ extension Datagram {
         }
     }
     public mutating async func receive_async(_ bytes: WriteSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Received, system.Error> uses system.Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Received, system.Error> uses system.Io {
         let reactor = system.Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.receive_until(consume bytes, reactor: reactor, deadline: deadline)
     }
     mutating async func receive_until(_ bytes: WriteSpan<u8>, reactor: borrowing system.IoReactor,
-        deadline: Int) -> Result<Received, system.Error> {
+        deadline: i64) -> Result<Received, system.Error> {
         while true {
             switch self.try_receive(inout bytes[0..<bytes.count]) {
                 case .ok(let received): return .ok(received)
@@ -437,14 +437,14 @@ extension Datagram {
     }
 }
 public async func connect_async(_ address: SocketAddress,
-    timeout_nanoseconds: Int = 30000000000,
+    timeout_nanoseconds: i64 = 30000000000,
     allocator: borrowing Allocator) -> Result<Stream, system.Error> uses Network, system.Io {
     let reactor = system.Io.reactor()?
     let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
     return await connect_until(address, reactor: reactor, deadline: deadline, allocator: allocator)
 }
 async func connect_until(_ address: SocketAddress, reactor: borrowing system.IoReactor,
-    deadline: Int, allocator: borrowing Allocator) -> Result<Stream, system.Error> uses Network {
+    deadline: i64, allocator: borrowing Allocator) -> Result<Stream, system.Error> uses Network {
     var socket = Network.open(family: address.family(), kind: .stream, allocator: allocator)?
     switch socket.try_connect(address) {
         case .ok(()): return .ok(Stream(socket_: consume socket))

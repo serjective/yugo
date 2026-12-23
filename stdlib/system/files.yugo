@@ -1,19 +1,19 @@
-@extern("C") unsafe func _yugo_sys_file_space(_ descriptor: Int, _ operation: i32, _ offset: Int, _ length: Int, _ keep_size: i32) -> i32
+@extern("C") unsafe func _yugo_sys_file_space(_ descriptor: i64, _ operation: i32, _ offset: i64, _ length: i64, _ keep_size: i32) -> i32
 import core
 
 public protocol FileBackend {
-    mutating func allocate_range(offset: Int, length: Int, keep_size: Bool) -> Result<(), Error> { return .err(unsupported()) }
-    mutating func zero_range(offset: Int, length: Int, keep_size: Bool) -> Result<(), Error> { return .err(unsupported()) }
-    mutating func punch_hole(offset: Int, length: Int) -> Result<(), Error> { return .err(unsupported()) }
-    mutating func preallocate(additional_bytes: Int) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func allocate_range(offset: i64, length: i64, keep_size: Bool) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func zero_range(offset: i64, length: i64, keep_size: Bool) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func punch_hole(offset: i64, length: i64) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func preallocate(additional_bytes: i64) -> Result<(), Error> { return .err(unsupported()) }
 
-    mutating func read_vectored(_ buffers: borrowing IoSlicesMut, offset: Int) -> Result<Int, Error> { return .err(unsupported()) }
-    mutating func write_vectored(_ buffers: borrowing IoSlices, offset: Int) -> Result<Int, Error> { return .err(unsupported()) }
+    mutating func read_vectored(_ buffers: borrowing IoSlicesMut, offset: i64) -> Result<Int, Error> { return .err(unsupported()) }
+    mutating func write_vectored(_ buffers: borrowing IoSlices, offset: i64) -> Result<Int, Error> { return .err(unsupported()) }
     func metadata() -> Result<FileMetadata, Error> { return .err(unsupported()) }
     mutating func lock(_ mode: FileLock, blocking: Bool) -> Result<(), Error> { return .err(unsupported()) }
     mutating func set_permissions(_ permissions: Int) -> Result<(), Error> { return .err(unsupported()) }
     mutating func set_times(accessed: FileTimestamp, modified: FileTimestamp) -> Result<(), Error> { return .err(unsupported()) }
-    mutating func seek_sparse(offset: Int, hole: Bool) -> Result<Optional<Int>, Error> { return .err(unsupported()) }
+    mutating func seek_sparse(offset: i64, hole: Bool) -> Result<Optional<i64>, Error> { return .err(unsupported()) }
     unsafe func native_descriptor() -> Result<Int, Error> { return .err(unsupported()) }
     func is_terminal() -> Result<Bool, Error> { return .ok(false) }
     func terminal_size() -> Result<TerminalSize, Error> { return .err(unsupported()) }
@@ -24,41 +24,41 @@ public protocol FileBackend {
     mutating func prepare_async() -> Result<(), Error> { return .err(unsupported()) }
     // The caller retains an exclusive borrow until this registration is dropped.
     unsafe mutating func watch(_ reactor: borrowing IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<IoReady, Error> {
+        writable: Bool, deadline: i64) -> Result<IoReady, Error> {
         return .err(unsupported())
     }
-    func map(offset: Int, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
+    func map(offset: i64, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
         return .err(unsupported())
     }
-    mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+    mutating func read_at(_ destination: WriteSpan<u8>, offset: i64) -> Result<Int, Error> {
         return .err(unsupported())
     }
-    mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+    mutating func write_at(_ source: ReadSpan<u8>, offset: i64) -> Result<Int, Error> {
         return .err(unsupported())
     }
-    mutating func resize(size: Int) -> Result<(), Error> { return .err(unsupported()) }
+    mutating func resize(size: i64) -> Result<(), Error> { return .err(unsupported()) }
     mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error>
     mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error>
-    mutating func seek(offset: Int, origin: SeekOrigin) -> Result<Int, Error>
+    mutating func seek(offset: i64, origin: SeekOrigin) -> Result<i64, Error>
     func info() -> Result<FileInfo, Error>
     func sync() -> Result<(), Error>
     mutating func close() -> Result<(), Error>
 }
 public struct File {
-    public mutating func allocate_range(offset: Int, length: Int, keep_size: Bool = true) -> Result<(), Error> {
-        if offset < 0 || length <= 0 || length > Int.max_value - offset { return .err(invalid()) }
+    public mutating func allocate_range(offset: i64, length: i64, keep_size: Bool = true) -> Result<(), Error> {
+        if offset < 0 || length <= 0 || length > i64.max_value - offset { return .err(invalid()) }
         return self.backend_.pointee.allocate_range(offset: offset, length: length, keep_size: keep_size)
     }
-    public mutating func zero_range(offset: Int, length: Int, keep_size: Bool = true) -> Result<(), Error> {
-        if offset < 0 || length <= 0 || length > Int.max_value - offset { return .err(invalid()) }
+    public mutating func zero_range(offset: i64, length: i64, keep_size: Bool = true) -> Result<(), Error> {
+        if offset < 0 || length <= 0 || length > i64.max_value - offset { return .err(invalid()) }
         return self.backend_.pointee.zero_range(offset: offset, length: length, keep_size: keep_size)
     }
-    public mutating func punch_hole(offset: Int, length: Int) -> Result<(), Error> {
-        if offset < 0 || length <= 0 || length > Int.max_value - offset { return .err(invalid()) }
+    public mutating func punch_hole(offset: i64, length: i64) -> Result<(), Error> {
+        if offset < 0 || length <= 0 || length > i64.max_value - offset { return .err(invalid()) }
         return self.backend_.pointee.punch_hole(offset: offset, length: length)
     }
-    public mutating func preallocate(additional_bytes: Int) -> Result<(), Error> {
-        if 0 < 0 || additional_bytes <= 0 || additional_bytes > Int.max_value - 0 { return .err(invalid()) }
+    public mutating func preallocate(additional_bytes: i64) -> Result<(), Error> {
+        if additional_bytes <= 0 { return .err(invalid()) }
         return self.backend_.pointee.preallocate(additional_bytes: additional_bytes)
     }
 
@@ -68,12 +68,12 @@ public struct File {
     public mutating func write_vectored(_ buffers: borrowing IoSlices) -> Result<Int, Error> {
         return self.backend_.pointee.write_vectored(buffers, offset: -1)
     }
-    public mutating func read_vectored_at(_ buffers: borrowing IoSlicesMut, offset: Int) -> Result<Int, Error> {
-        if offset < 0 || buffers.remaining() > Int.max_value - offset { return .err(invalid()) }
+    public mutating func read_vectored_at(_ buffers: borrowing IoSlicesMut, offset: i64) -> Result<Int, Error> {
+        if offset < 0 || i64(buffers.remaining()) > i64.max_value - offset { return .err(invalid()) }
         return self.backend_.pointee.read_vectored(buffers, offset: offset)
     }
-    public mutating func write_vectored_at(_ buffers: borrowing IoSlices, offset: Int) -> Result<Int, Error> {
-        if offset < 0 || buffers.remaining() > Int.max_value - offset { return .err(invalid()) }
+    public mutating func write_vectored_at(_ buffers: borrowing IoSlices, offset: i64) -> Result<Int, Error> {
+        if offset < 0 || i64(buffers.remaining()) > i64.max_value - offset { return .err(invalid()) }
         return self.backend_.pointee.write_vectored(buffers, offset: offset)
     }
     private var backend_: Unique<any FileBackend & Send>
@@ -93,11 +93,11 @@ public struct File {
         if !accessed.is_valid() || !modified.is_valid() { return .err(invalid()) }
         return self.backend_.pointee.set_times(accessed: accessed, modified: modified)
     }
-    public mutating func seek_data(offset: Int) -> Result<Optional<Int>, Error> {
+    public mutating func seek_data(offset: i64) -> Result<Optional<i64>, Error> {
         if offset < 0 { return .err(invalid()) }
         return self.backend_.pointee.seek_sparse(offset: offset, hole: false)
     }
-    public mutating func seek_hole(offset: Int) -> Result<Optional<Int>, Error> {
+    public mutating func seek_hole(offset: i64) -> Result<Optional<i64>, Error> {
         if offset < 0 { return .err(invalid()) }
         return self.backend_.pointee.seek_sparse(offset: offset, hole: true)
     }
@@ -114,16 +114,16 @@ public struct File {
     public consuming func raw_terminal(minimum_bytes: u8 = 1, timeout_deciseconds: u8 = 0) -> Result<RawTerminal, Error> {
         return raw_terminal(consume self, minimum_bytes: minimum_bytes, timeout_deciseconds: timeout_deciseconds)
     }
-    public func map(offset: Int, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
+    public func map(offset: i64, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
         return self.backend_.pointee.map(offset: offset, size: size, mode: mode, protection: protection)
     }
-    public mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+    public mutating func read_at(_ destination: WriteSpan<u8>, offset: i64) -> Result<Int, Error> {
         return self.backend_.pointee.read_at(consume destination, offset: offset)
     }
-    public mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+    public mutating func write_at(_ source: ReadSpan<u8>, offset: i64) -> Result<Int, Error> {
         return self.backend_.pointee.write_at(source, offset: offset)
     }
-    public mutating func resize(size: Int) -> Result<(), Error> {
+    public mutating func resize(size: i64) -> Result<(), Error> {
         return self.backend_.pointee.resize(size: size)
     }
     public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
@@ -132,7 +132,7 @@ public struct File {
     public mutating func write(_ source: ReadSpan<u8>) -> Result<Int, Error> {
         return self.backend_.pointee.write(source)
     }
-    public mutating func seek(offset: Int, origin: SeekOrigin) -> Result<Int, Error> {
+    public mutating func seek(offset: i64, origin: SeekOrigin) -> Result<i64, Error> {
         return self.backend_.pointee.seek(offset: offset, origin: origin)
     }
     public func info() -> Result<FileInfo, Error> { return self.backend_.pointee.info() }
@@ -174,27 +174,27 @@ func try_adopt_child_pipe(_ descriptor: Int) -> Result<File, Error> {
 
 func file_from_owner(_ owner: Unique<any FileBackend & Send>) -> File { return File(backend_: consume owner) }
 struct Descriptor: FileBackend {
-    mutating func allocate_range(offset: Int, length: Int, keep_size: Bool) -> Result<(), Error> {
+    mutating func allocate_range(offset: i64, length: i64, keep_size: Bool) -> Result<(), Error> {
         let keep: i32 = if keep_size { 1 } else { 0 }
-        unsafe { return status(_yugo_sys_file_space(self.descriptor, 0, offset, length, keep)) }
+        unsafe { return status(_yugo_sys_file_space(i64(self.descriptor), 0, offset, length, keep)) }
     }
-    mutating func zero_range(offset: Int, length: Int, keep_size: Bool) -> Result<(), Error> {
+    mutating func zero_range(offset: i64, length: i64, keep_size: Bool) -> Result<(), Error> {
         let keep: i32 = if keep_size { 1 } else { 0 }
-        unsafe { return status(_yugo_sys_file_space(self.descriptor, 1, offset, length, keep)) }
+        unsafe { return status(_yugo_sys_file_space(i64(self.descriptor), 1, offset, length, keep)) }
     }
-    mutating func punch_hole(offset: Int, length: Int) -> Result<(), Error> {
+    mutating func punch_hole(offset: i64, length: i64) -> Result<(), Error> {
         let keep: i32 = if true { 1 } else { 0 }
-        unsafe { return status(_yugo_sys_file_space(self.descriptor, 2, offset, length, keep)) }
+        unsafe { return status(_yugo_sys_file_space(i64(self.descriptor), 2, offset, length, keep)) }
     }
-    mutating func preallocate(additional_bytes: Int) -> Result<(), Error> {
+    mutating func preallocate(additional_bytes: i64) -> Result<(), Error> {
         let keep: i32 = if true { 1 } else { 0 }
-        unsafe { return status(_yugo_sys_file_space(self.descriptor, 3, 0, additional_bytes, keep)) }
+        unsafe { return status(_yugo_sys_file_space(i64(self.descriptor), 3, 0, additional_bytes, keep)) }
     }
 
-    mutating func read_vectored(_ buffers: borrowing IoSlicesMut, offset: Int) -> Result<Int, Error> {
+    mutating func read_vectored(_ buffers: borrowing IoSlicesMut, offset: i64) -> Result<Int, Error> {
         return native_read_vectored(self.descriptor, buffers, offset)
     }
-    mutating func write_vectored(_ buffers: borrowing IoSlices, offset: Int) -> Result<Int, Error> {
+    mutating func write_vectored(_ buffers: borrowing IoSlices, offset: i64) -> Result<Int, Error> {
         return native_write_vectored(self.descriptor, buffers, offset)
     }
     func metadata() -> Result<FileMetadata, Error> { return native_metadata(self.descriptor) }
@@ -202,17 +202,17 @@ struct Descriptor: FileBackend {
         return native_lock(self.descriptor, mode, blocking)
     }
     mutating func set_permissions(_ permissions: Int) -> Result<(), Error> {
-        if self.entry { unsafe { return status(_yugo_sys_entry_permissions(self.descriptor, i32(permissions))) } }
-        unsafe { return status(_yugo_sys_file_permissions(self.descriptor, i32(permissions))) }
+        if self.entry { unsafe { return status(_yugo_sys_entry_permissions(i64(self.descriptor), i32(permissions))) } }
+        unsafe { return status(_yugo_sys_file_permissions(i64(self.descriptor), i32(permissions))) }
     }
     mutating func set_times(accessed: FileTimestamp, modified: FileTimestamp) -> Result<(), Error> {
         if self.entry {
-            unsafe { return status(_yugo_sys_entry_times(self.descriptor, accessed.seconds, accessed.nanoseconds,
+            unsafe { return status(_yugo_sys_entry_times(i64(self.descriptor), accessed.seconds, accessed.nanoseconds,
                 modified.seconds, modified.nanoseconds)) }
         }
         return native_file_times(self.descriptor, accessed, modified)
     }
-    mutating func seek_sparse(offset: Int, hole: Bool) -> Result<Optional<Int>, Error> {
+    mutating func seek_sparse(offset: i64, hole: Bool) -> Result<Optional<i64>, Error> {
         return native_sparse_seek(self.descriptor, offset, hole)
     }
     unsafe func native_descriptor() -> Result<Int, Error> {
@@ -220,7 +220,7 @@ struct Descriptor: FileBackend {
         return .ok(self.descriptor)
     }
     func is_terminal() -> Result<Bool, Error> {
-        unsafe { return .ok(amount(Int(_yugo_sys_terminal_is(self.descriptor)))? != 0) }
+        unsafe { return .ok(amount(i64(_yugo_sys_terminal_is(i64(self.descriptor))))? != 0) }
     }
     func terminal_size() -> Result<TerminalSize, Error> { return native_terminal_size(self.descriptor) }
     func terminal_settings() -> Result<TerminalSettings, Error> { return native_terminal_settings(self.descriptor) }
@@ -233,27 +233,27 @@ struct Descriptor: FileBackend {
     mutating func prepare_async() -> Result<(), Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         if !self.pipe { return .err(unsupported()) }
-        unsafe { return status(_yugo_sys_pipe_nonblocking(self.descriptor)) }
+        unsafe { return status(_yugo_sys_pipe_nonblocking(i64(self.descriptor))) }
     }
     unsafe mutating func watch(_ reactor: borrowing IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<IoReady, Error> {
+        writable: Bool, deadline: i64) -> Result<IoReady, Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         if !self.pipe { return .err(unsupported()) }
         return reactor.watch_descriptor(self.descriptor, readable: readable, writable: writable, deadline: deadline)
     }
-    func map(offset: Int, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
+    func map(offset: i64, size: Int, mode: MappingMode, protection: Protection) -> Result<FileMapping, Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return map_file(self.descriptor, offset: offset, size: size, mode: mode, protection: protection) }
     }
-    mutating func read_at(_ destination: WriteSpan<u8>, offset: Int) -> Result<Int, Error> {
+    mutating func read_at(_ destination: WriteSpan<u8>, offset: i64) -> Result<Int, Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return read_at(self.descriptor, consume destination, offset: offset) }
     }
-    mutating func write_at(_ source: ReadSpan<u8>, offset: Int) -> Result<Int, Error> {
+    mutating func write_at(_ source: ReadSpan<u8>, offset: i64) -> Result<Int, Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return write_at(self.descriptor, source, offset: offset) }
     }
-    mutating func resize(size: Int) -> Result<(), Error> {
+    mutating func resize(size: i64) -> Result<(), Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return resize(self.descriptor, size: size) }
     }
@@ -267,7 +267,7 @@ struct Descriptor: FileBackend {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return write(self.descriptor, source) }
     }
-    mutating func seek(offset: Int, origin: SeekOrigin) -> Result<Int, Error> {
+    mutating func seek(offset: i64, origin: SeekOrigin) -> Result<i64, Error> {
         if self.descriptor < 0 { return .err(self.closed()) }
         unsafe { return seek(self.descriptor, offset: offset, origin: origin) }
     }
@@ -289,7 +289,7 @@ struct Descriptor: FileBackend {
 
 extension File {
     mutating async func retry_async(_ error: Error, reactor: borrowing IoReactor,
-        read: Bool, deadline: Int) -> Result<(), Error> {
+        read: Bool, deadline: i64) -> Result<(), Error> {
         if error.kind != .would_block && error.kind != .interrupted { return .err(error) }
         if reactor.now()? >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
         if error.kind == .interrupted { return .ok(()) }
@@ -300,13 +300,13 @@ extension File {
         return .ok(())
     }
     public mutating async func read_async(_ destination: WriteSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Int, Error> uses Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Int, Error> uses Io {
         let reactor = Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.read_until(consume destination, reactor: reactor, deadline: deadline)
     }
     mutating async func read_until(_ destination: WriteSpan<u8>, reactor: borrowing IoReactor,
-        deadline: Int) -> Result<Int, Error> {
+        deadline: i64) -> Result<Int, Error> {
         self.backend_.pointee.prepare_async()?
         while true {
             switch self.read(inout destination[0..<destination.count]) {
@@ -316,7 +316,7 @@ extension File {
         }
     }
     public mutating async func write_async(_ source: ReadSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<Int, Error> uses Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<Int, Error> uses Io {
         let reactor = Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         self.backend_.pointee.prepare_async()?
@@ -328,13 +328,13 @@ extension File {
         }
     }
     public mutating async func write_all_async(_ source: ReadSpan<u8>,
-        timeout_nanoseconds: Int = 30000000000) -> Result<(), Error> uses Io {
+        timeout_nanoseconds: i64 = 30000000000) -> Result<(), Error> uses Io {
         let reactor = Io.reactor()?
         let deadline = reactor.deadline(timeout_nanoseconds: timeout_nanoseconds)?
         return await self.write_all_until(source, reactor: reactor, deadline: deadline)
     }
     mutating async func write_all_until(_ source: ReadSpan<u8>, reactor: borrowing IoReactor,
-        deadline: Int) -> Result<(), Error> {
+        deadline: i64) -> Result<(), Error> {
         self.backend_.pointee.prepare_async()?
         var sent = 0
         while sent < source.count {
@@ -355,7 +355,7 @@ extension File {
 
 extension File {
     public func wait_on(_ set: inout WaitSet, readable: Bool, writable: Bool,
-        deadline: Int = 9223372036854775807) -> Result<WaitToken, Error> {
+        deadline: i64 = 9223372036854775807) -> Result<WaitToken, Error> {
         unsafe { return set.register_descriptor(self.backend_.pointee.native_descriptor()?, readable: readable,
             writable: writable, deadline: deadline) }
     }

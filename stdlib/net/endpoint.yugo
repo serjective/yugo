@@ -16,19 +16,19 @@ public enum IpEndpoint: core.Equatable {
                 guard case .some(let address) = endpoint.address.format(allocator: allocator) else { return .none }
                 for byte in address.span() { bytes.append(byte) }
                 bytes.append(58)
-                append_decimal(&bytes, Int(endpoint.port))
+                append_decimal(&bytes, u32(endpoint.port))
             case .v6(let endpoint):
                 guard case .some(let address) = endpoint.address.format(allocator: allocator) else { return .none }
                 bytes.append(91)
                 for byte in address.span() { bytes.append(byte) }
-                if endpoint.scope != 0 { bytes.append(37); append_decimal(&bytes, Int(endpoint.scope)) }
+                if endpoint.scope != 0 { bytes.append(37); append_decimal(&bytes, endpoint.scope) }
                 bytes.append(93); bytes.append(58)
-                append_decimal(&bytes, Int(endpoint.port))
+                append_decimal(&bytes, u32(endpoint.port))
         }
         switch core.try_freeze(consume bytes) { case .ok(let result): return .some(consume result); case .err(_): return .none }
     }
 }
-func append_decimal(_ bytes: inout core.Buffer<u8>, _ value: Int) {
+func append_decimal(_ bytes: inout core.Buffer<u8>, _ value: u32) {
     var digits: [u8; 10] = [0; 10]
     var remaining = value
     var count = 0
@@ -40,13 +40,13 @@ func append_decimal(_ bytes: inout core.Buffer<u8>, _ value: Int) {
     }
     while count > 0 { count -= 1; bytes.append(digits[count]) }
 }
-func endpoint_number(_ bytes: ReadSpan<u8>, start: Int, end: Int, maximum: Int,
-    kind: AddressErrorKind) -> Result<Int, AddressError> {
+func endpoint_number(_ bytes: ReadSpan<u8>, start: Int, end: Int, maximum: u32,
+    kind: AddressErrorKind) -> Result<u32, AddressError> {
     if start == end { return .err(address_error(kind, start)) }
-    var value = 0
+    var value: u32 = 0
     for i in start..<end {
         if bytes[i] < 48 || bytes[i] > 57 { return .err(address_error(kind, i)) }
-        let digit = Int(bytes[i] - 48)
+        let digit = u32(bytes[i] - 48)
         if value > (maximum - digit) / 10 { return .err(address_error(kind, i)) }
         value = value * 10 + digit
     }
@@ -67,7 +67,7 @@ public func parse_endpoint(_ bytes: ReadSpan<u8>) -> Result<IpEndpoint, AddressE
         }
         if closing + 1 >= bytes.count || bytes[closing + 1] != 58 { return .err(address_error(.invalid_port, closing)) }
         var literal_end = closing
-        var scope = 0
+        var scope: u32 = 0
         if scope_start >= 0 {
             literal_end = scope_start
             scope = endpoint_number(bytes, start: scope_start + 1, end: closing, maximum: 4294967295, kind: .invalid_scope)?
@@ -76,7 +76,7 @@ public func parse_endpoint(_ bytes: ReadSpan<u8>) -> Result<IpEndpoint, AddressE
         guard case .some(let literal) = core.slice_read(bytes, start: 1, count: literal_end - 1) else { return .err(address_error(.invalid_compression, 1)) }
         switch parse_ipv6(literal) {
             case .err(let error): return .err(address_error(error.kind, error.offset + 1))
-            case .ok(let address): return .ok(.v6(Ipv6Endpoint(address: address, port: u16(port), scope: u32(scope))))
+            case .ok(let address): return .ok(.v6(Ipv6Endpoint(address: address, port: u16(port), scope: scope)))
         }
     }
     var separator = 0

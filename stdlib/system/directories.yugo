@@ -4,13 +4,13 @@ import builtin
 
 public struct DirectoryCookie {
     private let stream_: UInt
-    private let value_: UInt
+    private let value_: u64
 }
 
 public struct PathInfo: core.Equatable, core.Format {
-    public let size: Int
-    public let modified_seconds: Int
-    public let modified_nanoseconds: Int
+    public let size: i64
+    public let modified_seconds: i64
+    public let modified_nanoseconds: i64
     public let kind: FileKind
     public let permissions: Int
 }
@@ -20,8 +20,8 @@ public struct DirectoryEntry {
     public let kind: FileKind
 }
 public protocol DirectoryEntriesBackend {
-    func position() -> Result<UInt, Error> { return .err(unsupported()) }
-    mutating func seek(_ cookie: UInt) -> Result<(), Error> { return .err(unsupported()) }
+    func position() -> Result<u64, Error> { return .err(unsupported()) }
+    mutating func seek(_ cookie: u64) -> Result<(), Error> { return .err(unsupported()) }
     mutating func next(allocator: borrowing Allocator) -> Result<Optional<DirectoryEntry>, Error>
     mutating func close() -> Result<(), Error>
 }
@@ -150,24 +150,24 @@ public func try_directory<B: DirectoryBackend & Send & Sync>(_ backend: B,
 }
 
 @repr("C") struct NativePathInfo {
-    var size: Int; var seconds: Int; var nanoseconds: i32
+    var size: i64; var seconds: i64; var nanoseconds: i32
     var kind: i32; var permissions: i32; var reserved: i32
 }
 @repr("C") struct NativeDirectoryEntry { var name: [u8; 256]; var count: i32; var kind: i32 }
-@extern("C") unsafe func _yugo_sys_open_at(_ directory: Int, _ path: *u8, _ access: i32, _ creation: i32, _ flags: i32, _ permissions: i32) -> Int
-@extern("C") unsafe func _yugo_sys_directory_open(_ directory: Int, _ path: *u8) -> Int
-@extern("C") unsafe func _yugo_sys_directory_entries(_ directory: Int) -> Int
-@extern("C") unsafe func _yugo_sys_directory_next(_ iterator: Int, _ entry: *mut NativeDirectoryEntry) -> i32
-@extern("C") unsafe func _yugo_sys_directory_close(_ iterator: Int) -> i32
-@extern("C") unsafe func _yugo_sys_path_info(_ directory: Int, _ path: *u8, _ follow: i32, _ info: *mut NativePathInfo) -> i32
-@extern("C") unsafe func _yugo_sys_mkdir(_ directory: Int, _ path: *u8, _ permissions: i32) -> i32
-@extern("C") unsafe func _yugo_sys_remove(_ directory: Int, _ path: *u8, _ is_directory: i32) -> i32
-@extern("C") unsafe func _yugo_sys_rename(_ from: Int, _ source: *u8, _ to: Int, _ destination: *u8) -> i32
-@extern("C") unsafe func _yugo_sys_rename_exclusive(_ from: Int, _ source: *u8, _ to: Int, _ destination: *u8) -> i32
-@extern("C") unsafe func _yugo_sys_symlink(_ target: *u8, _ directory: Int, _ path: *u8) -> i32
-@extern("C") unsafe func _yugo_sys_readlink(_ directory: Int, _ path: *u8, _ bytes: *mut Void, _ capacity: Int) -> Int
-@extern("C") unsafe func _yugo_sys_chmod(_ directory: Int, _ path: *u8, _ permissions: i32) -> i32
-@extern("C") unsafe func _yugo_sys_cwd(_ bytes: *mut Void, _ capacity: Int) -> Int
+@extern("C") unsafe func _yugo_sys_open_at(_ directory: i64, _ path: *u8, _ access: i32, _ creation: i32, _ flags: i32, _ permissions: i32) -> i64
+@extern("C") unsafe func _yugo_sys_directory_open(_ directory: i64, _ path: *u8) -> i64
+@extern("C") unsafe func _yugo_sys_directory_entries(_ directory: i64) -> i64
+@extern("C") unsafe func _yugo_sys_directory_next(_ iterator: i64, _ entry: *mut NativeDirectoryEntry) -> i32
+@extern("C") unsafe func _yugo_sys_directory_close(_ iterator: i64) -> i32
+@extern("C") unsafe func _yugo_sys_path_info(_ directory: i64, _ path: *u8, _ follow: i32, _ info: *mut NativePathInfo) -> i32
+@extern("C") unsafe func _yugo_sys_mkdir(_ directory: i64, _ path: *u8, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_remove(_ directory: i64, _ path: *u8, _ is_directory: i32) -> i32
+@extern("C") unsafe func _yugo_sys_rename(_ from: i64, _ source: *u8, _ to: i64, _ destination: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_rename_exclusive(_ from: i64, _ source: *u8, _ to: i64, _ destination: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_symlink(_ target: *u8, _ directory: i64, _ path: *u8) -> i32
+@extern("C") unsafe func _yugo_sys_readlink(_ directory: i64, _ path: *u8, _ bytes: *mut Void, _ capacity: i64) -> i64
+@extern("C") unsafe func _yugo_sys_chmod(_ directory: i64, _ path: *u8, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_cwd(_ bytes: *mut Void, _ capacity: i64) -> i64
 @extern("C") unsafe func _yugo_sys_chdir(_ path: *u8) -> i32
 
 func terminated_path(_ path: ReadSpan<u8>, _ allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
@@ -200,7 +200,7 @@ func native_directory(_ base: Int, _ path: ReadSpan<u8>, _ allocator: borrowing 
     let terminated = terminated_path(path, allocator)?
     let bytes = terminated.span()
     unsafe {
-        let descriptor = amount(_yugo_sys_directory_open(base, &bytes[0]))?
+        let descriptor = amount(_yugo_sys_directory_open(i64(base), &bytes[0]))?
         return try_directory(NativeDirectory(descriptor: descriptor), allocator: core.allocator())
     }
 }
@@ -247,9 +247,9 @@ struct NativeDirectory: DirectoryBackend {
         let a = first.span(); let b = second.span()
         unsafe {
             if no_replace {
-                return status(_yugo_sys_rename_exclusive(self.descriptor, &a[0], target, &b[0]))
+                return status(_yugo_sys_rename_exclusive(i64(self.descriptor), &a[0], i64(target), &b[0]))
             }
-            return status(_yugo_sys_rename(self.descriptor, &a[0], target, &b[0]))
+            return status(_yugo_sys_rename(i64(self.descriptor), &a[0], i64(target), &b[0]))
         }
     }
     deinit { if self.descriptor >= 0 { unsafe { _ = close(self.descriptor) } } }
@@ -270,7 +270,7 @@ struct NativeDirectory: DirectoryBackend {
         if options.no_follow { flags += 8 }
         var owner = file_owner()?
         unsafe {
-            owner.pointee.descriptor = amount(_yugo_sys_open_at(self.descriptor, &bytes[0], access, creation, flags,
+            owner.pointee.descriptor = amount(_yugo_sys_open_at(i64(self.descriptor), &bytes[0], access, creation, flags,
                 i32(options.permissions)))?
         }
         return .ok(owned_file(consume owner))
@@ -282,7 +282,7 @@ struct NativeDirectory: DirectoryBackend {
     func entries() -> Result<DirectoryEntries, Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
         unsafe {
-            let iterator = amount(_yugo_sys_directory_entries(self.descriptor))?
+            let iterator = wide_amount(_yugo_sys_directory_entries(i64(self.descriptor)))?
             return try_directory_entries(NativeDirectoryEntries(iterator: iterator), allocator: core.allocator())
         }
     }
@@ -293,16 +293,16 @@ struct NativeDirectory: DirectoryBackend {
         var info = NativePathInfo(size: 0, seconds: 0, nanoseconds: 0, kind: 0, permissions: 0, reserved: 0)
         var follow: i32 = 0
         if follow_links { follow = 1 }
-        unsafe { status(_yugo_sys_path_info(self.descriptor, &bytes[0], follow, &info))? }
+        unsafe { status(_yugo_sys_path_info(i64(self.descriptor), &bytes[0], follow, &info))? }
         return .ok(PathInfo(size: info.size, modified_seconds: info.seconds,
-            modified_nanoseconds: Int(info.nanoseconds), kind: decoded_kind(info.kind), permissions: Int(info.permissions)))
+            modified_nanoseconds: i64(info.nanoseconds), kind: decoded_kind(info.kind), permissions: Int(info.permissions)))
     }
     func create_directory(_ path: ReadSpan<u8>, permissions: Int, allocator: borrowing Allocator) -> Result<(), Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
         if permissions < 0 || permissions > 511 { return .err(invalid()) }
         let terminated = terminated_path(path, allocator)?
         let bytes = terminated.span()
-        unsafe { return status(_yugo_sys_mkdir(self.descriptor, &bytes[0], i32(permissions))) }
+        unsafe { return status(_yugo_sys_mkdir(i64(self.descriptor), &bytes[0], i32(permissions))) }
     }
     func remove(_ path: ReadSpan<u8>, directory: Bool, allocator: borrowing Allocator) -> Result<(), Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
@@ -310,7 +310,7 @@ struct NativeDirectory: DirectoryBackend {
         let bytes = terminated.span()
         var flag: i32 = 0
         if directory { flag = 1 }
-        unsafe { return status(_yugo_sys_remove(self.descriptor, &bytes[0], flag)) }
+        unsafe { return status(_yugo_sys_remove(i64(self.descriptor), &bytes[0], flag)) }
     }
     func rename(_ source: ReadSpan<u8>, to: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<(), Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
@@ -322,7 +322,7 @@ struct NativeDirectory: DirectoryBackend {
         let second = terminated_path(at, allocator)?
         let a = first.span()
         let b = second.span()
-        unsafe { return status(_yugo_sys_symlink(&a[0], self.descriptor, &b[0])) }
+        unsafe { return status(_yugo_sys_symlink(&a[0], i64(self.descriptor), &b[0])) }
     }
     func read_symlink(_ path: ReadSpan<u8>, allocator: borrowing Allocator) -> Result<core.Array<u8>, Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
@@ -330,7 +330,7 @@ struct NativeDirectory: DirectoryBackend {
         let bytes = terminated.span()
         var output: [u8; 4096] = [0; 4096]
         var count = 0
-        unsafe { count = amount(_yugo_sys_readlink(self.descriptor, &bytes[0], raw.erase(&output[0]), 4096))? }
+        unsafe { count = amount(_yugo_sys_readlink(i64(self.descriptor), &bytes[0], raw.erase(&output[0]), 4096))? }
         if count >= 4096 { return .err(Error(kind: .overflow, native_code: 0)) }
         return copy_path_bytes(core.read_span(output), count, allocator)
     }
@@ -339,7 +339,7 @@ struct NativeDirectory: DirectoryBackend {
         if permissions < 0 || permissions > 511 { return .err(invalid()) }
         let terminated = terminated_path(path, allocator)?
         let bytes = terminated.span()
-        unsafe { return status(_yugo_sys_chmod(self.descriptor, &bytes[0], i32(permissions))) }
+        unsafe { return status(_yugo_sys_chmod(i64(self.descriptor), &bytes[0], i32(permissions))) }
     }
     mutating func close() -> Result<(), Error> {
         if self.descriptor < 0 { return .err(closed_directory()) }
@@ -358,14 +358,14 @@ func copy_path_bytes(_ bytes: ReadSpan<u8>, _ count: Int, _ allocator: borrowing
     }
 }
 struct NativeDirectoryEntries: DirectoryEntriesBackend {
-    var iterator: Int
-    func position() -> Result<UInt, Error> {
+    var iterator: i64
+    func position() -> Result<u64, Error> {
         if self.iterator < 0 { return .err(closed_directory()) }
-        var cookie: UInt = 0
+        var cookie: u64 = 0
         unsafe { status(_yugo_sys_directory_position(self.iterator, &cookie))? }
         return .ok(cookie)
     }
-    mutating func seek(_ cookie: UInt) -> Result<(), Error> {
+    mutating func seek(_ cookie: u64) -> Result<(), Error> {
         if self.iterator < 0 { return .err(closed_directory()) }
         unsafe { return status(_yugo_sys_directory_seek(self.iterator, cookie)) }
     }

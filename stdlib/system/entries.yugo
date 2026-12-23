@@ -52,48 +52,48 @@ public func entry_from_file(_ file: File) -> PinnedEntry {
     return PinnedEntry(file_: consume file)
 }
 public struct FilesystemInfo {
-    public let block_size: UInt
-    public let blocks: UInt
-    public let blocks_free: UInt
-    public let blocks_available: UInt
-    public let files: UInt
-    public let files_free: UInt
-    public let name_max: UInt
+    public let block_size: u64
+    public let blocks: u64
+    public let blocks_free: u64
+    public let blocks_available: u64
+    public let files: u64
+    public let files_free: u64
+    public let name_max: u64
 }
 @repr("C") struct NativeFilesystemInfo {
-    var block_size: UInt = 0
-    var blocks: UInt = 0
-    var blocks_free: UInt = 0
-    var blocks_available: UInt = 0
-    var files: UInt = 0
-    var files_free: UInt = 0
-    var name_max: UInt = 0
+    var block_size: u64 = 0
+    var blocks: u64 = 0
+    var blocks_free: u64 = 0
+    var blocks_available: u64 = 0
+    var files: u64 = 0
+    var files_free: u64 = 0
+    var name_max: u64 = 0
 }
-@extern("C") unsafe func _yugo_sys_entry_open(_ directory: Int, _ name: *u8) -> Int
-@extern("C") unsafe func _yugo_sys_directory_open_entry(_ directory: Int, _ name: *u8) -> Int
+@extern("C") unsafe func _yugo_sys_entry_open(_ directory: i64, _ name: *u8) -> i64
+@extern("C") unsafe func _yugo_sys_directory_open_entry(_ directory: i64, _ name: *u8) -> i64
 @extern("C") unsafe func _yugo_sys_entry_metadata(
-    _ directory: Int,
+    _ directory: i64,
     _ name: *u8,
     _ output: *mut NativeFileMetadata
 ) -> i32
-@extern("C") unsafe func _yugo_sys_entry_permissions(_ descriptor: Int, _ permissions: i32) -> i32
+@extern("C") unsafe func _yugo_sys_entry_permissions(_ descriptor: i64, _ permissions: i32) -> i32
 @extern("C") unsafe func _yugo_sys_entry_times(
-    _ descriptor: Int,
-    _ accessed_seconds: Int,
-    _ accessed_nanoseconds: Int,
-    _ modified_seconds: Int,
-    _ modified_nanoseconds: Int
+    _ descriptor: i64,
+    _ accessed_seconds: i64,
+    _ accessed_nanoseconds: i64,
+    _ modified_seconds: i64,
+    _ modified_nanoseconds: i64
 ) -> i32
 @extern("C") unsafe func _yugo_sys_filesystem_info(
-    _ descriptor: Int,
+    _ descriptor: i64,
     _ output: *mut NativeFilesystemInfo
 ) -> i32
-@extern("C") unsafe func _yugo_sys_directory_position(_ iterator: Int, _ cookie: *mut UInt) -> i32
-@extern("C") unsafe func _yugo_sys_directory_seek(_ iterator: Int, _ cookie: UInt) -> i32
+@extern("C") unsafe func _yugo_sys_directory_position(_ iterator: i64, _ cookie: *mut u64) -> i32
+@extern("C") unsafe func _yugo_sys_directory_seek(_ iterator: i64, _ cookie: u64) -> i32
 func native_entry(_ directory: Int, _ name: borrowing EntryName) -> Result<PinnedEntry, Error> {
     var owner = file_owner(entry: true)?
     unsafe {
-        owner.pointee.descriptor = amount(_yugo_sys_entry_open(directory, &name.bytes_[0]))?
+        owner.pointee.descriptor = amount(_yugo_sys_entry_open(i64(directory), &name.bytes_[0]))?
     }
     return .ok(entry_from_file(owned_file(consume owner)))
 }
@@ -101,7 +101,7 @@ func native_entry_metadata(_ directory: Int, _ name: borrowing EntryName)
     -> Result<FileMetadata, Error> {
     var value = NativeFileMetadata()
     unsafe {
-        status(_yugo_sys_entry_metadata(directory, &name.bytes_[0], &value))?
+        status(_yugo_sys_entry_metadata(i64(directory), &name.bytes_[0], &value))?
     }
     return .ok(decoded_metadata(value))
 }
@@ -112,14 +112,14 @@ func native_entry_directory(
 ) -> Result<Directory, Error> {
     var descriptor = -1
     unsafe {
-        descriptor = amount(_yugo_sys_directory_open_entry(directory, &name.bytes_[0]))?
+        descriptor = amount(_yugo_sys_directory_open_entry(i64(directory), &name.bytes_[0]))?
     }
     return try_directory(NativeDirectory(descriptor: descriptor), allocator: allocator)
 }
 func native_filesystem_info(_ descriptor: Int) -> Result<FilesystemInfo, Error> {
     var info = NativeFilesystemInfo()
     unsafe {
-        status(_yugo_sys_filesystem_info(descriptor, &info))?
+        status(_yugo_sys_filesystem_info(i64(descriptor), &info))?
     }
     return .ok(
         FilesystemInfo(

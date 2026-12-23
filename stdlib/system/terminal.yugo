@@ -13,11 +13,11 @@ public struct TerminalSize: core.Equatable, core.Format {
     var input_speed: u64; var output_speed: u64; var characters: [u8; 32]
     var line: u32; var count: u32; var platform: u32; var reserved: u32
 }
-@extern("C") unsafe func _yugo_sys_standard_file(_ stream: i32) -> Int
-@extern("C") unsafe func _yugo_sys_terminal_is(_ descriptor: Int) -> i32
-@extern("C") unsafe func _yugo_sys_terminal_size(_ descriptor: Int, _ output: *mut NativeTerminalSize) -> i32
-@extern("C") unsafe func _yugo_sys_terminal_get(_ descriptor: Int, _ output: *mut NativeTerminalSettings) -> i32
-@extern("C") unsafe func _yugo_sys_terminal_set(_ descriptor: Int, _ value: *NativeTerminalSettings, _ action: i32) -> i32
+@extern("C") unsafe func _yugo_sys_standard_file(_ stream: i32) -> i64
+@extern("C") unsafe func _yugo_sys_terminal_is(_ descriptor: i64) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_size(_ descriptor: i64, _ output: *mut NativeTerminalSize) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_get(_ descriptor: i64, _ output: *mut NativeTerminalSettings) -> i32
+@extern("C") unsafe func _yugo_sys_terminal_set(_ descriptor: i64, _ value: *NativeTerminalSettings, _ action: i32) -> i32
 
 public struct TerminalSettings {
     private var native_: NativeTerminalSettings
@@ -78,17 +78,17 @@ func native_standard(_ stream: StandardStream, allocator: borrowing Allocator) -
 }
 func native_terminal_size(_ descriptor: Int) -> Result<TerminalSize, Error> {
     var value = NativeTerminalSize(rows: 0, columns: 0, x_pixels: 0, y_pixels: 0)
-    unsafe { status(_yugo_sys_terminal_size(descriptor, &value))? }
+    unsafe { status(_yugo_sys_terminal_size(i64(descriptor), &value))? }
     return .ok(TerminalSize(rows: Int(value.rows), columns: Int(value.columns),
         x_pixels: Int(value.x_pixels), y_pixels: Int(value.y_pixels)))
 }
 func native_terminal_settings(_ descriptor: Int) -> Result<TerminalSettings, Error> {
     var value = virtual_terminal_settings()
-    unsafe { status(_yugo_sys_terminal_get(descriptor, &value.native_))? }
+    unsafe { status(_yugo_sys_terminal_get(i64(descriptor), &value.native_))? }
     return .ok(value)
 }
 func native_set_terminal(_ descriptor: Int, _ value: borrowing TerminalSettings, _ action: TerminalApply) -> Result<(), Error> {
-    unsafe { return status(_yugo_sys_terminal_set(descriptor, &value.native_, terminal_action(action))) }
+    unsafe { return status(_yugo_sys_terminal_set(i64(descriptor), &value.native_, terminal_action(action))) }
 }
 
 public struct RawTerminal {

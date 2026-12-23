@@ -28,7 +28,7 @@ struct BelgradeTerminal: system.FileBackend {
     }
     mutating func read(_ bytes: WriteSpan<u8>) -> Result<Int, system.Error> { return .ok(0) }
     mutating func write(_ bytes: ReadSpan<u8>) -> Result<Int, system.Error> { return .ok(bytes.count) }
-    mutating func seek(offset: Int, origin: system.SeekOrigin) -> Result<Int, system.Error> { return .err(system.Error(kind: .unsupported, native_code: 0)) }
+    mutating func seek(offset: i64, origin: system.SeekOrigin) -> Result<i64, system.Error> { return .err(system.Error(kind: .unsupported, native_code: 0)) }
     func info() -> Result<system.FileInfo, system.Error> { return .ok(system.FileInfo(size: 0, modified_seconds: 0, modified_nanoseconds: 0, kind: .other)) }
     func sync() -> Result<(), system.Error> { return .ok(()) }
     mutating func close() -> Result<(), system.Error> { return .ok(()) }

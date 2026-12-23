@@ -39,7 +39,7 @@ struct SamsunTimerBackend: system.ReactorBackend {
     func arm(descriptor: Int, events: Int, token: u64) -> Result<(), system.Error> { return .ok(()) }
     func remove(descriptor: Int) -> Result<(), system.Error> { return .ok(()) }
     func wake() -> Result<(), system.Error> { _ = self.state.pointee.send.send(()); return .ok(()) }
-    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: i64) -> Result<Int, system.Error> {
         switch self.state.pointee.receive.recv_timeout(nanoseconds: timeout_nanoseconds) {
             case .some(_): output[0] = system.ReactorEvent(token: 0, events: 0, error: 0); return .ok(1)
             case .none:

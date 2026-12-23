@@ -27,8 +27,8 @@ func loader_error(_ code: i32, _ native: NativeError) -> Error {
     return Error(kind: kind, native_: native)
 }
 @extern("C") unsafe func _yugo_sys_dylib_supported() -> i32
-@extern("C") unsafe func _yugo_sys_dylib_open(_ path: *u8, _ count: Int, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
-@extern("C") unsafe func _yugo_sys_dylib_symbol(_ handle: *mut Void, _ name: *u8, _ count: Int, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
+@extern("C") unsafe func _yugo_sys_dylib_open(_ path: *u8, _ count: i64, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
+@extern("C") unsafe func _yugo_sys_dylib_symbol(_ handle: *mut Void, _ name: *u8, _ count: i64, _ output: *mut *mut Void, _ error: *mut NativeError) -> i32
 @extern("C") unsafe func _yugo_sys_dylib_close(_ handle: *mut Void)
 public func supported() -> Bool { unsafe { return _yugo_sys_dylib_supported() != 0 } }
 // Library and Symbol handles count atomically: a loaded library is process-wide state, and
@@ -46,7 +46,7 @@ public struct Library {
         for byte in name { if byte == 0 { return .err(empty_error(.invalid)) } }
         var native = NativeError(count: 0, truncated: 0, bytes: [0; 512])
         var address: *mut Void = nil
-        let code = _yugo_sys_dylib_symbol(self.state_.pointee.handle, &name[0], name.count, &address, &native)
+        let code = _yugo_sys_dylib_symbol(self.state_.pointee.handle, &name[0], i64(name.count), &address, &native)
         if code != 0 { return .err(loader_error(code, native)) }
         return .ok(Symbol(state_: self.state_, address_: address))
     }
@@ -76,7 +76,7 @@ public unsafe func open(_ path: ReadSpan<u8>, allocator: borrowing Allocator) ->
     guard case .ok(var owner) = core.try_unique(LibraryState(handle: nil), allocator: allocator)
     else { return .err(empty_error(.allocation)) }
     var native = NativeError(count: 0, truncated: 0, bytes: [0; 512])
-    let code = _yugo_sys_dylib_open(&path[0], path.count, &owner.pointee.handle, &native)
+    let code = _yugo_sys_dylib_open(&path[0], i64(path.count), &owner.pointee.handle, &native)
     if code != 0 { return .err(loader_error(code, native)) }
     switch sync.share_unique(consume owner) {
         case .ok(let shared): return .ok(Library(state_: consume shared))

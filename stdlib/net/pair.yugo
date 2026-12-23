@@ -28,8 +28,8 @@ func native_socket_pair(kind: SocketType, allocator: borrowing Allocator) -> Res
     unsafe {
         socket_status(_yugo_sys_socket_pair(native_kind, &pair))?
     }
-    first.pointee.descriptor = pair.first
-    second.pointee.descriptor = pair.second
+    first.pointee.descriptor = Int(pair.first)
+    second.pointee.descriptor = Int(pair.second)
     return .ok(
         SocketPair(
             first: socket_from_owner(Unique<any SocketBackend & Send>(consume first)),

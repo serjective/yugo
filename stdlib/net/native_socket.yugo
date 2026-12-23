@@ -11,22 +11,22 @@ import system
     var bytes: [u8; 112]
 }
 @repr("C") struct NativeSocketReceive { var source: NativeSocketAddress; var truncated: i32; var reserved: i32 }
-@repr("C") struct NativeSocketPair { var first: Int; var second: Int }
+@repr("C") struct NativeSocketPair { var first: i64; var second: i64 }
 @extern("C") unsafe func _yugo_sys_socket_pair(_ kind: i32, _ output: *mut NativeSocketPair) -> i32
-@extern("C") unsafe func _yugo_sys_socket_buffer(_ descriptor: Int, _ receive: i32, _ requested: i32) -> Int
-@extern("C") unsafe func _yugo_sys_socket_open(_ family: i32, _ kind: i32) -> Int
-@extern("C") unsafe func _yugo_sys_socket_control(_ descriptor: Int, _ operation: i32, _ value: i32, _ address: *NativeSocketAddress, _ output: *mut NativeSocketAddress) -> i32
-@extern("C") unsafe func _yugo_sys_socket_accept(_ descriptor: Int, _ peer: *mut NativeSocketAddress) -> Int
-@extern("C") unsafe func _yugo_sys_socket_send(_ descriptor: Int, _ bytes: *u8, _ count: Int, _ destination: *NativeSocketAddress) -> Int
-@extern("C") unsafe func _yugo_sys_socket_receive(_ descriptor: Int, _ bytes: *mut Void, _ capacity: Int, _ datagram: i32, _ output: *mut NativeSocketReceive) -> Int
-@extern("C") unsafe func _yugo_sys_socket_wait(_ descriptor: Int, _ events: i32, _ timeout: Int) -> i32
+@extern("C") unsafe func _yugo_sys_socket_buffer(_ descriptor: i64, _ receive: i32, _ requested: i32) -> i64
+@extern("C") unsafe func _yugo_sys_socket_open(_ family: i32, _ kind: i32) -> i64
+@extern("C") unsafe func _yugo_sys_socket_control(_ descriptor: i64, _ operation: i32, _ value: i32, _ address: *NativeSocketAddress, _ output: *mut NativeSocketAddress) -> i32
+@extern("C") unsafe func _yugo_sys_socket_accept(_ descriptor: i64, _ peer: *mut NativeSocketAddress) -> i64
+@extern("C") unsafe func _yugo_sys_socket_send(_ descriptor: i64, _ bytes: *u8, _ count: i64, _ destination: *NativeSocketAddress) -> i64
+@extern("C") unsafe func _yugo_sys_socket_receive(_ descriptor: i64, _ bytes: *mut Void, _ capacity: i64, _ datagram: i32, _ output: *mut NativeSocketReceive) -> i64
+@extern("C") unsafe func _yugo_sys_socket_wait(_ descriptor: i64, _ events: i32, _ timeout: i64) -> i32
 
-@extern("C") unsafe func _yugo_sys_socket_send_vectored(_ descriptor: Int, _ vectors: *system.IoVector, _ count: Int, _ destination: *NativeSocketAddress) -> Int
-@extern("C") unsafe func _yugo_sys_socket_receive_vectored(_ descriptor: Int, _ vectors: *system.IoVector, _ count: Int, _ datagram: i32, _ output: *mut NativeSocketReceive) -> Int
+@extern("C") unsafe func _yugo_sys_socket_send_vectored(_ descriptor: i64, _ vectors: *system.IoVector, _ count: i64, _ destination: *NativeSocketAddress) -> i64
+@extern("C") unsafe func _yugo_sys_socket_receive_vectored(_ descriptor: i64, _ vectors: *system.IoVector, _ count: i64, _ datagram: i32, _ output: *mut NativeSocketReceive) -> i64
 
-@repr("C") struct NativeDescriptorReceive { var descriptor: Int; var truncated: i32; var reserved: i32 }
-@extern("C") unsafe func _yugo_sys_socket_send_descriptor(_ socket: Int, _ descriptor: Int, _ bytes: *u8, _ count: Int) -> Int
-@extern("C") unsafe func _yugo_sys_socket_receive_descriptor(_ socket: Int, _ bytes: *mut u8, _ count: Int, _ output: *mut NativeDescriptorReceive) -> Int
+@repr("C") struct NativeDescriptorReceive { var descriptor: i64; var truncated: i32; var reserved: i32 }
+@extern("C") unsafe func _yugo_sys_socket_send_descriptor(_ socket: i64, _ descriptor: i64, _ bytes: *u8, _ count: i64) -> i64
+@extern("C") unsafe func _yugo_sys_socket_receive_descriptor(_ socket: i64, _ bytes: *mut u8, _ count: i64, _ output: *mut NativeDescriptorReceive) -> i64
 public struct ReceivedDescriptor {
     public let count: Int
     public let truncated: Bool
@@ -41,9 +41,10 @@ func socket_status(_ code: i32) -> Result<(), system.Error> {
     if code != 0 { return .err(system.native_error(Int(code))) }
     return .ok(())
 }
-func socket_amount(_ amount: Int) -> Result<Int, system.Error> {
-    if amount < 0 { return .err(system.native_error(-amount)) }
-    return .ok(amount)
+func socket_amount(_ amount: i64) -> Result<Int, system.Error> {
+    if amount < 0 { return .err(system.native_error(Int(-amount))) }
+    if amount > i64(Int.max_value) { return .err(net_error(.overflow)) }
+    return .ok(Int(amount))
 }
 func socket_native_address(_ address: SocketAddress) -> NativeSocketAddress {
     var result = empty_socket_address()
@@ -97,7 +98,7 @@ func native_socket(family: SocketFamily, kind: SocketType, allocator: borrowing 
 struct NativeSocket: SocketBackend {
     unsafe mutating func try_send_descriptor(_ descriptor: Int, payload: ReadSpan<u8>) -> Result<Int, system.Error> {
         if payload.count == 0 { return .err(net_error(.invalid)) }
-        let count = socket_amount(_yugo_sys_socket_send_descriptor(self.descriptor, descriptor, &payload[0], payload.count))?
+        let count = socket_amount(_yugo_sys_socket_send_descriptor(i64(self.descriptor), i64(descriptor), &payload[0], i64(payload.count)))?
         if count > payload.count { return .err(net_error(.invalid)) }
         return .ok(count)
     }
@@ -106,14 +107,14 @@ struct NativeSocket: SocketBackend {
         if bytes.count == 0 { return .err(net_error(.invalid)) }
         var output = NativeDescriptorReceive(descriptor: -1, truncated: 0, reserved: 0)
         unsafe {
-            let count = socket_amount(_yugo_sys_socket_receive_descriptor(self.descriptor, &bytes[0], bytes.count, &output))?
+            let count = socket_amount(_yugo_sys_socket_receive_descriptor(i64(self.descriptor), &bytes[0], i64(bytes.count), &output))?
             if count > bytes.count || output.reserved != 0 || output.truncated < 0 || output.truncated > 1 ||
                 (count == 0 && output.descriptor != -1) || (count > 0 && (output.descriptor < 3 || output.descriptor > 2147483647)) {
-                if output.descriptor >= 0 { _ = system.close(output.descriptor) }
+                if output.descriptor >= 0 && output.descriptor <= 2147483647 { _ = system.close(Int(output.descriptor)) }
                 return .err(net_error(.invalid))
             }
             var descriptor: Optional<system.OwnedDescriptor> = .none
-            if output.descriptor >= 0 { descriptor = .some(system.adopt_owned_descriptor(output.descriptor)?) }
+            if output.descriptor >= 0 { descriptor = .some(system.adopt_owned_descriptor(Int(output.descriptor))?) }
             return .ok(ReceivedDescriptor(count: count, truncated: output.truncated != 0, descriptor_: consume descriptor))
         }
     }
@@ -122,7 +123,7 @@ struct NativeSocket: SocketBackend {
         if let target = destination { address = socket_native_address(target) }
         unsafe {
             let vectors = buffers.native_vectors()
-            let count = socket_amount(_yugo_sys_socket_send_vectored(self.descriptor, &vectors[0], buffers.count(), raw.as_const(&address)))?
+            let count = socket_amount(_yugo_sys_socket_send_vectored(i64(self.descriptor), &vectors[0], i64(buffers.count()), raw.as_const(&address)))?
             if count > buffers.remaining() { return .err(net_error(.invalid)) }
             return .ok(count)
         }
@@ -133,7 +134,7 @@ struct NativeSocket: SocketBackend {
         var count = 0
         unsafe {
             let vectors = buffers.native_vectors()
-            count = socket_amount(_yugo_sys_socket_receive_vectored(self.descriptor, &vectors[0], buffers.count(), mode, &output))?
+            count = socket_amount(_yugo_sys_socket_receive_vectored(i64(self.descriptor), &vectors[0], i64(buffers.count()), mode, &output))?
         }
         if count > buffers.remaining() { return .err(net_error(.invalid)) }
         var source: Optional<SocketAddress> = .none
@@ -143,14 +144,14 @@ struct NativeSocket: SocketBackend {
     mutating func buffer_size(_ buffer: SocketBuffer, requested: Int) -> Result<Int, system.Error> {
         if requested < 0 || requested > 2147483647 { return .err(net_error(.invalid)) }
         let receive: i32 = if buffer == .receive { 1 } else { 0 }
-        unsafe { return socket_amount(_yugo_sys_socket_buffer(self.descriptor, receive, i32(requested))) }
+        unsafe { return socket_amount(_yugo_sys_socket_buffer(i64(self.descriptor), receive, i32(requested))) }
     }
     unsafe func native_descriptor() -> Result<Int, system.Error> {
         if self.descriptor < 0 { return .err(net_error(.bad_descriptor)) }
         return .ok(self.descriptor)
     }
     unsafe mutating func watch(_ reactor: borrowing system.IoReactor, readable: Bool,
-        writable: Bool, deadline: Int) -> Result<system.IoReady, system.Error> {
+        writable: Bool, deadline: i64) -> Result<system.IoReady, system.Error> {
         if self.descriptor < 0 { return .err(net_error(.bad_descriptor)) }
         return reactor.watch_descriptor(self.descriptor, readable: readable, writable: writable, deadline: deadline)
     }
@@ -158,7 +159,7 @@ struct NativeSocket: SocketBackend {
     deinit { if self.descriptor >= 0 { unsafe { _ = system.close(self.descriptor) } } }
     func control(_ operation: i32, _ value: i32, _ address: NativeSocketAddress) -> Result<NativeSocketAddress, system.Error> {
         var output = empty_socket_address()
-        unsafe { socket_status(_yugo_sys_socket_control(self.descriptor, operation, value, &address, &output))? }
+        unsafe { socket_status(_yugo_sys_socket_control(i64(self.descriptor), operation, value, &address, &output))? }
         return .ok(output)
     }
     mutating func bind(_ address: SocketAddress) -> Result<(), system.Error> {
@@ -180,7 +181,7 @@ struct NativeSocket: SocketBackend {
             case .err(_): return .err(net_error(.allocation))
             case .ok(var owner):
                 var peer = empty_socket_address()
-                unsafe { owner.pointee.descriptor = socket_amount(_yugo_sys_socket_accept(self.descriptor, &peer))? }
+                unsafe { owner.pointee.descriptor = socket_amount(_yugo_sys_socket_accept(i64(self.descriptor), &peer))? }
                 let address = socket_portable_address(peer)?
                 return .ok(AcceptedSocket(socket: socket_from_owner(Unique<any SocketBackend & Send>(consume owner)), peer: address))
         }
@@ -191,7 +192,7 @@ struct NativeSocket: SocketBackend {
         var pointer: *u8 = nil
         unsafe { if bytes.count > 0 { pointer = &bytes[0] } }
         let address = target
-        unsafe { return socket_amount(_yugo_sys_socket_send(self.descriptor, pointer, bytes.count, &address)) }
+        unsafe { return socket_amount(_yugo_sys_socket_send(i64(self.descriptor), pointer, i64(bytes.count), &address)) }
     }
     mutating func try_receive(_ bytes: WriteSpan<u8>, datagram: Bool) -> Result<Received, system.Error> {
         var pointer: *mut Void = nil
@@ -200,7 +201,7 @@ struct NativeSocket: SocketBackend {
         if datagram { mode = 1 }
         var output = NativeSocketReceive(source: empty_socket_address(), truncated: 0, reserved: 0)
         var count = 0
-        unsafe { count = socket_amount(_yugo_sys_socket_receive(self.descriptor, pointer, bytes.count, mode, &output))? }
+        unsafe { count = socket_amount(_yugo_sys_socket_receive(i64(self.descriptor), pointer, i64(bytes.count), mode, &output))? }
         var source: Optional<SocketAddress> = .none
         if datagram { source = .some(socket_portable_address(output.source)?) }
         return .ok(Received(count: count, source: source, truncated: output.truncated != 0))
@@ -221,12 +222,12 @@ struct NativeSocket: SocketBackend {
     }
     func local_address() -> Result<SocketAddress, system.Error> { return socket_portable_address(self.control(8, 0, empty_socket_address())?) }
     func peer_address() -> Result<SocketAddress, system.Error> { return socket_portable_address(self.control(9, 0, empty_socket_address())?) }
-    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: Int) -> Result<Readiness, system.Error> {
+    mutating func wait(readable: Bool, writable: Bool, timeout_nanoseconds: i64) -> Result<Readiness, system.Error> {
         var events: i32 = 0
         if readable { events += 1 }
         if writable { events += 2 }
         var result = 0
-        unsafe { result = socket_amount(Int(_yugo_sys_socket_wait(self.descriptor, events, timeout_nanoseconds)))? }
+        unsafe { result = socket_amount(i64(_yugo_sys_socket_wait(i64(self.descriptor), events, timeout_nanoseconds)))? }
         return .ok(Readiness(readable: result % 2 == 1, writable: result >= 2))
     }
     mutating func close() -> Result<(), system.Error> {

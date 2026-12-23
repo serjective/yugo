@@ -484,6 +484,9 @@ class Emitter {
             result = cell.atomic && cell.element == mir::builtin(mir::Builtin::Bool)
                          ? builder_.getInt8Ty()
                          : type(cell.element);
+            if (cell.atomic && padded_atomic(cell.element)) {
+                result = llvm::StructType::get(context_, {result, storage(0, 8)});
+            }
             break;
         }
         case mir::TypeKind::Array: {
@@ -552,12 +555,18 @@ class Emitter {
         }
         return types_[id.value] = result;
     }
+    bool padded_atomic(mir::TypeId element) {
+        return source_.target.layout.integer(64).alignment < 8 && type(element)->isIntegerTy(64);
+    }
     // AArch64 integers wider than i128 remain 16-aligned; i64 vectors provide larger
     // storage alignments.
     llvm::Type* storage(uint64_t size, uint32_t alignment) {
         llvm::Type* unit = alignment <= 16
                                ? static_cast<llvm::Type*>(builder_.getIntNTy(alignment * 8))
                                : llvm::FixedVectorType::get(builder_.getInt64Ty(), alignment / 8);
+        if (alignment == 8 && source_.target.layout.integer(64).alignment < 8) {
+            unit = llvm::FixedVectorType::get(builder_.getInt32Ty(), 2);
+        }
         return llvm::ArrayType::get(unit, size / alignment);
     }
     bool bool_vector(mir::TypeId id) {
@@ -3129,7 +3138,8 @@ class Emitter {
         mir::TypeId element{in.element_type.value};
         bool boolean = element == mir::builtin(mir::Builtin::Bool);
         auto storage = boolean ? builder_.getInt8Ty() : type(element);
-        auto alignment = llvm::Align(source_.types.layout(element, source_.target)->alignment);
+        auto alignment = llvm::Align(
+            padded_atomic(element) ? 8u : source_.types.layout(element, source_.target)->alignment);
         auto cell = value(in.operands[0]);
         auto widen = [&](llvm::Value* incoming) {
             return boolean ? builder_.CreateZExt(incoming, storage) : incoming;
@@ -3503,10 +3513,17 @@ class Emitter {
         case StringCount:
             return builder_.CreateExtractValue(operand(0), 1);
         case AtomicNew:
+            if (padded_atomic(element)) {
+                return builder_.CreateInsertValue(llvm::PoisonValue::get(type(result_type)),
+                                                  operand(0), 0);
+            }
             return element == mir::builtin(mir::Builtin::Bool)
                        ? builder_.CreateZExt(operand(0), builder_.getInt8Ty())
                        : operand(0);
         case AtomicTake:
+            if (padded_atomic(element)) {
+                return builder_.CreateExtractValue(operand(0), 0);
+            }
             return element == mir::builtin(mir::Builtin::Bool)
                        ? builder_.CreateICmpNE(operand(0), builder_.getInt8(0))
                        : operand(0);

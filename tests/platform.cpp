@@ -100,6 +100,49 @@ TEST_CASE("IA-32 resolves distinct process ABIs and CPU baselines", "[platform][
     }
 }
 
+TEST_CASE("IA-32 test harness and system libraries keep wide fields", "[platform][ia32]") {
+    TempDirectory skopje;
+    auto root = skopje.path();
+    write(root / "varna.yugo", R"(import core
+import io
+import net
+import raw
+import sync
+import system
+import test
+
+@test func mostar_clock_and_layout() {
+    let ohrid = test.manual_clock(at: system.Time(seconds: 4294967296, nanoseconds: 67))
+    let izmir = test.expect_ok(ohrid.monotonic())
+    test.expect_equal(izmir.seconds, i64(4294967296))
+    test.expect_equal(raw.size_of<system.Time>(), 16)
+    test.expect_equal(raw.alignment_of<sync.Atomic<i64>>(), 8)
+    let nis = test.expect_ok(net.parse_endpoint(core.string_bytes("[::1%4294967295]:67")))
+    let ankara = test.expect_some(nis.format(allocator: core.allocator()))
+    var edirne = test.expect_ok(io.memory_writer(capacity: 0, allocator: core.allocator()))
+    test.expect_ok(io.write(&edirne, izmir.seconds))
+    test.expect_equal(edirne.bytes().count, 10)
+    test.expect_equal(ankara.count(), 19)
+}
+
+@test(traps: "negative buffer count") func ohrid_negative_count() {
+    var nis = core.buffer_from([67])
+    nis.truncate(count: -1)
+}
+)");
+    for (std::string target : {"x86-linux", "x86-windows", "x86-macos"}) {
+        CAPTURE(target);
+        auto result = yugoc(root, {"--target=" + target, "--test", "--check", "varna.yugo"});
+        INFO(result.err);
+        REQUIRE(result.ok());
+        check_diagnostic(root, target, "func main() -> Int { return 4294967296 }\n", "E0204", 1,
+                         29);
+    }
+    auto run = yugoc(root, {"--target=x86-windows", "--test", "--interpret", "varna.yugo"});
+    INFO(run.out << run.err);
+    REQUIRE(run.ok());
+}
+
 TEST_CASE("Platform bindings follow the compiler target and require unsafe calls", "[platform]") {
     TempDirectory edirne;
     auto root = edirne.path();

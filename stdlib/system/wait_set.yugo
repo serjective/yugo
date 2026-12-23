@@ -25,7 +25,7 @@ struct WaitSlot {
     var state: Int = 0
     var descriptor: Int = -1
     var owned: Bool = false
-    var deadline: Int = 9223372036854775807
+    var deadline: i64 = 9223372036854775807
     var bits: u32 = 0
     var timed_out: Bool = false
 }
@@ -67,22 +67,22 @@ public struct WaitSet {
     public func wake_handle() -> WaitWake {
         return WaitWake(queue_: self.queue_)
     }
-    public func now() -> Result<Int, Error> {
+    public func now() -> Result<i64, Error> {
         let time = self.clock_.pointee.monotonic()?
         if time.seconds < 0 || time.nanoseconds < 0 || time.nanoseconds >= 1000000000 {
             return .err(invalid())
         }
-        if time.seconds > (9223372036854775807 - time.nanoseconds) / 1000000000 {
+        if time.seconds > (i64.max_value - time.nanoseconds) / 1000000000 {
             return .err(Error(kind: .overflow, native_code: 0))
         }
         return .ok(time.seconds * 1000000000 + time.nanoseconds)
     }
-    public func deadline(timeout_nanoseconds: Int) -> Result<Int, Error> {
+    public func deadline(timeout_nanoseconds: i64) -> Result<i64, Error> {
         if timeout_nanoseconds < 0 {
             return .err(invalid())
         }
         let now = self.now()?
-        if timeout_nanoseconds > 9223372036854775807 - now {
+        if timeout_nanoseconds > i64.max_value - now {
             return .err(Error(kind: .overflow, native_code: 0))
         }
         return .ok(now + timeout_nanoseconds)
@@ -100,7 +100,7 @@ public struct WaitSet {
         }
         return .ok(index)
     }
-    mutating func reserve(_ descriptor: Int, owned: Bool, events: Int, deadline: Int)
+    mutating func reserve(_ descriptor: Int, owned: Bool, events: Int, deadline: i64)
         -> Result<WaitToken, Error> {
         if self.closed_ {
             return .err(Error(kind: .bad_descriptor, native_code: 0))
@@ -135,13 +135,13 @@ public struct WaitSet {
         _ descriptor: Int,
         readable: Bool,
         writable: Bool,
-        deadline: Int = 9223372036854775807
+        deadline: i64 = 9223372036854775807
     ) -> Result<WaitToken, Error> {
         if (!readable && !writable) || descriptor < 0 || deadline < 0 {
             return .err(invalid())
         }
         let events = (if readable { 1 } else { 0 }) + (if writable { 2 } else { 0 })
-        let retained = amount(_yugo_sys_descriptor_duplicate(descriptor))?
+        let retained = amount(_yugo_sys_descriptor_duplicate(i64(descriptor)))?
         switch self.reserve(retained, owned: true, events: events, deadline: deadline) {
             case .ok(let token):
                 return .ok(token)
@@ -154,7 +154,7 @@ public struct WaitSet {
         _ descriptor: Int,
         readable: Bool,
         writable: Bool,
-        deadline: Int = 9223372036854775807
+        deadline: i64 = 9223372036854775807
     ) -> Result<WaitToken, Error> {
         if !self.queue_.pointee.scripted() {
             return .err(unsupported())
@@ -165,14 +165,14 @@ public struct WaitSet {
         let events = (if readable { 1 } else { 0 }) + (if writable { 2 } else { 0 })
         return self.reserve(descriptor, owned: false, events: events, deadline: deadline)
     }
-    public mutating func at(_ deadline: Int) -> Result<WaitToken, Error> {
+    public mutating func at(_ deadline: i64) -> Result<WaitToken, Error> {
         return self.reserve(-1, owned: false, events: 0, deadline: deadline)
     }
     public mutating func rearm(
         _ token: WaitToken,
         readable: Bool,
         writable: Bool,
-        deadline: Int = 9223372036854775807
+        deadline: i64 = 9223372036854775807
     ) -> Result<WaitToken, Error> {
         let index = self.index(token)?
         if deadline < 0 {
@@ -259,7 +259,7 @@ public struct WaitSet {
                 return .err(error)
         }
     }
-    mutating func deliver(_ output: WriteSpan<WaitEvent>, now: Int) -> Int {
+    mutating func deliver(_ output: WriteSpan<WaitEvent>, now: i64) -> Int {
         var count = 0
         let start = self.delivery_cursor_
         for distance in 0..<self.slots_.count() {
@@ -290,7 +290,7 @@ public struct WaitSet {
         }
         return count
     }
-    public mutating func wait(_ output: WriteSpan<WaitEvent>, timeout_nanoseconds: Int)
+    public mutating func wait(_ output: WriteSpan<WaitEvent>, timeout_nanoseconds: i64)
         -> Result<Int, Error> {
         if self.closed_ {
             return .err(Error(kind: .bad_descriptor, native_code: 0))
@@ -312,7 +312,7 @@ public struct WaitSet {
                     until = slot.deadline
                 }
             }
-            let timeout = if until <= now { 0 } else { core.min(until - now, 1000000000) }
+            let timeout = if until <= now { i64(0) } else { core.min(until - now, 1000000000) }
             let count = self.queue_.pointee.poll(
                 core.write_span(&events),
                 timeout_nanoseconds: timeout
@@ -394,9 +394,9 @@ public func wait_set(capacity: Int = 64, allocator: borrowing Allocator) -> Resu
     if capacity < 1 || capacity > 1024 {
         return .err(invalid())
     }
-    var handle = -1
+    var handle: i64 = -1
     unsafe {
-        handle = amount(_yugo_sys_reactor_open())?
+        handle = wide_amount(_yugo_sys_reactor_open())?
     }
     return wait_set_from_backend(
         NativeReactor(handle: sync.atomic(handle)),

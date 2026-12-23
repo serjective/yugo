@@ -148,7 +148,7 @@ struct VirtualTree {
         let found = self.lookup(base, path, follow, false, 0)?
         let node = self.nodes.at(found.index)
         let size = node.pointee.data.pointee.with { [] data in data.count() }
-        return .ok(system.PathInfo(size: size, modified_seconds: 0, modified_nanoseconds: 0,
+        return .ok(system.PathInfo(size: i64(size), modified_seconds: 0, modified_nanoseconds: 0,
             kind: node.pointee.kind, permissions: node.pointee.permissions))
     }
     mutating func mkdir(_ base: Int, _ path: ReadSpan<u8>, _ permissions: Int) -> Result<(), system.Error> {

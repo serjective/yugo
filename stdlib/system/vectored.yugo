@@ -5,7 +5,7 @@ public const max_io_slices: Int = 16
 // Same layout as the runtime iovec. Raw snapshots never retain their backing storage.
 @repr("C") public struct IoVector {
     public let base: *Void
-    public let count: Int
+    public let count: i64
 }
 
 public scoped struct IoSlices {
@@ -74,7 +74,7 @@ public scoped struct IoSlices {
             if count != 0 {
                 result[index] = IoVector(
                     base: raw.cast_const<u8, Void>(&view.pointee[start]),
-                    count: count
+                    count: i64(count)
                 )
             }
         }
@@ -166,7 +166,7 @@ public noncopyable scoped struct IoSlicesMut {
                 result[index] = IoVector(
                     base: raw.cast_const<u8,
                         Void>(raw.as_const(&view.pointee[start])),
-                    count: count
+                    count: i64(count)
                 )
             }
         }
@@ -212,18 +212,18 @@ public noncopyable scoped struct IoSlicesMut {
 }
 
 @extern("C") unsafe func _yugo_sys_file_vector(
-    _ descriptor: Int,
+    _ descriptor: i64,
     _ writing: i32,
-    _ offset: Int,
+    _ offset: i64,
     _ vectors: *IoVector,
-    _ count: Int
-) -> Int
-func native_read_vectored(_ descriptor: Int, _ buffers: borrowing IoSlicesMut, _ offset: Int)
+    _ count: i64
+) -> i64
+func native_read_vectored(_ descriptor: Int, _ buffers: borrowing IoSlicesMut, _ offset: i64)
     -> Result<Int, Error> {
     unsafe {
         let vectors = buffers.native_vectors()
         let count = amount(
-            _yugo_sys_file_vector(descriptor, 0, offset, &vectors[0], buffers.count())
+            _yugo_sys_file_vector(i64(descriptor), 0, offset, &vectors[0], i64(buffers.count()))
         )?
         if count > buffers.remaining() {
             return .err(invalid())
@@ -231,12 +231,12 @@ func native_read_vectored(_ descriptor: Int, _ buffers: borrowing IoSlicesMut, _
         return .ok(count)
     }
 }
-func native_write_vectored(_ descriptor: Int, _ buffers: borrowing IoSlices, _ offset: Int)
+func native_write_vectored(_ descriptor: Int, _ buffers: borrowing IoSlices, _ offset: i64)
     -> Result<Int, Error> {
     unsafe {
         let vectors = buffers.native_vectors()
         let count = amount(
-            _yugo_sys_file_vector(descriptor, 1, offset, &vectors[0], buffers.count())
+            _yugo_sys_file_vector(i64(descriptor), 1, offset, &vectors[0], i64(buffers.count()))
         )?
         if count > buffers.remaining() {
             return .err(invalid())

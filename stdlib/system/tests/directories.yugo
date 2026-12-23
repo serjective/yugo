@@ -250,7 +250,7 @@ func vardar_steps(_ root: borrowing system.Directory, mutate: Bool) -> Result<In
         read += prespa.write(core.string_bytes("67"))?
         prespa.close()?
         ohrid.rename(core.string_bytes("prespa"), to: core.string_bytes("struga/prespa"), allocator: allocator)?
-        read += ohrid.info(core.string_bytes("struga/prespa"), allocator: allocator)?.size
+        read += Int(ohrid.info(core.string_bytes("struga/prespa"), allocator: allocator)?.size)
     }
     ohrid.close()?
     return .ok(read)

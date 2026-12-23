@@ -5,7 +5,7 @@ import sync
 // Blocking jobs own both the file and storage. Cancellation never leaves an OS
 // operation using a caller's borrowed buffer.
 @requires_async
-public enum FileIoOperation { case read_at(Int); case write_at(Int); case resize(Int); case synchronize }
+public enum FileIoOperation { case read_at(i64); case write_at(i64); case resize(i64); case synchronize }
 @requires_async
 public struct FileIoRequest {
     public var file: File
@@ -142,7 +142,7 @@ public struct FileIoPool {
     public func pending() -> Int { return self.lease_.pointee.core.pointee.state.with { [] state in state.active } }
     public func buffer_bytes() -> Int { return self.lease_.pointee.core.pointee.state.with { [] state in state.bytes } }
     public func submit(_ request: FileIoRequest, allocator: borrowing Allocator) -> Result<FileJob, FileSubmitError> {
-        var argument = 0
+        var argument: i64 = 0
         switch request.operation {
             case .read_at(let offset): argument = offset
             case .write_at(let offset): argument = offset

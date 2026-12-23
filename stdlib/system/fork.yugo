@@ -10,7 +10,7 @@ public func pipe() -> Result<Pipe, Error> uses Files {
     return Files.pipe()
 }
 
-@extern("C") unsafe func _yugo_sys_pipe(_ reader: *mut Int, _ writer: *mut Int) -> i32
+@extern("C") unsafe func _yugo_sys_pipe(_ reader: *mut i64, _ writer: *mut i64) -> i32
 
 // A target may provide owned pipes without exposing POSIX file descriptors.
 public func pipes_supported() -> Bool {
@@ -21,11 +21,11 @@ func native_pipe() -> Result<Pipe, Error> {
     if !pipes_supported() { return .err(unsupported()) }
     var reader = file_owner(pipe: true)?
     var writer = file_owner(pipe: true)?
-    var read_end = -1
-    var write_end = -1
+    var read_end: i64 = -1
+    var write_end: i64 = -1
     unsafe { status(_yugo_sys_pipe(&read_end, &write_end))? }
-    reader.pointee.descriptor = read_end
-    writer.pointee.descriptor = write_end
+    reader.pointee.descriptor = Int(read_end)
+    writer.pointee.descriptor = Int(write_end)
     return .ok(Pipe(reader: owned_file(consume reader), writer: owned_file(consume writer)))
 }
 
@@ -40,7 +40,7 @@ public unsafe func fork_single_threaded() -> Result<Fork, Error> uses Process {
     return Process.fork_single_threaded()
 }
 
-@extern("C") unsafe func _yugo_sys_fork_single_threaded(_ handle: *mut Int) -> Int
+@extern("C") unsafe func _yugo_sys_fork_single_threaded(_ handle: *mut i64) -> i64
 
 unsafe func native_fork() -> Result<Fork, Error> {
     if !target.is_linux || !native_descriptors_supported() { return .err(unsupported()) }
@@ -48,7 +48,7 @@ unsafe func native_fork() -> Result<Fork, Error> {
         capturing: false), allocator: core.allocator()) {
         case .err(_): return .err(allocation())
         case .ok(var owner):
-            var handle = -1
+            var handle: i64 = -1
             let pid = amount(_yugo_sys_fork_single_threaded(&handle))?
             if pid == 0 { return .ok(.child) }
             owner.pointee.handle = handle

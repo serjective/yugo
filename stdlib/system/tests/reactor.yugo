@@ -51,7 +51,7 @@ struct IzmirBackend: system.ReactorBackend {
         self.queue.pointee.emit(izmir_event(0, 0), izmir_event(0, 0), count: 1)
         return .ok(())
     }
-    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: Int) -> Result<Int, system.Error> {
+    func poll(_ output: WriteSpan<system.ReactorEvent>, timeout_nanoseconds: i64) -> Result<Int, system.Error> {
         switch self.queue.pointee.receive.recv_timeout(nanoseconds: timeout_nanoseconds) {
             case .some(let batch):
                 output[0] = batch.first

@@ -1,14 +1,14 @@
-@extern("C") unsafe func _yugo_sys_child_terminate_group(_ handle: Int, _ force: i32) -> i32
+@extern("C") unsafe func _yugo_sys_child_terminate_group(_ handle: i64, _ force: i32) -> i32
 import core
 
-@repr("C") struct NativeChildSpawn { var handle: Int; var input: Int; var output: Int; var error: Int }
+@repr("C") struct NativeChildSpawn { var handle: i64; var input: i64; var output: i64; var error: i64 }
 @repr("C") struct NativeChildStatus { var kind: i32; var code: i32; var core_dumped: i32; var reserved: i32 }
-@extern("C") unsafe func _yugo_sys_child_spawn(_ request: *u8, _ size: Int, _ output: *mut NativeChildSpawn) -> i32
-@extern("C") unsafe func _yugo_sys_child_wait(_ handle: Int, _ blocking: i32, _ output: *mut NativeChildStatus) -> i32
-@extern("C") unsafe func _yugo_sys_child_terminate(_ handle: Int, _ force: i32) -> i32
-@extern("C") unsafe func _yugo_sys_child_release(_ handle: Int) -> i32
-@extern("C") unsafe func _yugo_sys_pipe_nonblocking(_ descriptor: Int) -> i32
-@extern("C") unsafe func _yugo_sys_child_poll(_ input: Int, _ output: Int, _ error: Int, _ timeout: Int) -> i32
+@extern("C") unsafe func _yugo_sys_child_spawn(_ request: *u8, _ size: i64, _ output: *mut NativeChildSpawn) -> i32
+@extern("C") unsafe func _yugo_sys_child_wait(_ handle: i64, _ blocking: i32, _ output: *mut NativeChildStatus) -> i32
+@extern("C") unsafe func _yugo_sys_child_terminate(_ handle: i64, _ force: i32) -> i32
+@extern("C") unsafe func _yugo_sys_child_release(_ handle: i64) -> i32
+@extern("C") unsafe func _yugo_sys_pipe_nonblocking(_ descriptor: i64) -> i32
+@extern("C") unsafe func _yugo_sys_child_poll(_ input: i64, _ output: i64, _ error: i64, _ timeout: i64) -> i32
 
 func command_mode(_ mode: Stdio) -> Int {
     switch mode { case .inherit: return 0; case .null: return 1; case .pipe: return 2 }
@@ -48,11 +48,11 @@ func spawn_native(_ command: borrowing Command, allocator: borrowing Allocator) 
         case .ok(var owner):
             var output = NativeChildSpawn(handle: -1, input: -1, output: -1, error: -1)
             let request = bytes.span()
-            unsafe { status(_yugo_sys_child_spawn(&request[0], size, &output))? }
+            unsafe { status(_yugo_sys_child_spawn(&request[0], i64(size), &output))? }
             owner.pointee.handle = output.handle
-            owner.pointee.input = output.input
-            owner.pointee.output = output.output
-            owner.pointee.error = output.error
+            owner.pointee.input = Int(output.input)
+            owner.pointee.output = Int(output.output)
+            owner.pointee.error = Int(output.error)
             return .ok(child_from_owner(Unique<any ChildBackend & Send>(consume owner)))
     }
 }
@@ -61,7 +61,7 @@ struct NativeChild: ChildBackend {
         let mode: i32 = if force { 1 } else { 0 }
         unsafe { return status(_yugo_sys_child_terminate_group(self.handle, mode)) }
     }
-    var handle: Int
+    var handle: i64
     var input: Int
     var output: Int
     var error: Int
@@ -120,9 +120,9 @@ struct NativeChild: ChildBackend {
     mutating func prepare_capture() -> Result<(), Error> {
         if self.capturing || self.input < 0 || self.output < 0 || self.error < 0 { return .err(invalid()) }
         unsafe {
-            status(_yugo_sys_pipe_nonblocking(self.input))?
-            status(_yugo_sys_pipe_nonblocking(self.output))?
-            status(_yugo_sys_pipe_nonblocking(self.error))?
+            status(_yugo_sys_pipe_nonblocking(i64(self.input)))?
+            status(_yugo_sys_pipe_nonblocking(i64(self.output)))?
+            status(_yugo_sys_pipe_nonblocking(i64(self.error)))?
         }
         self.capturing = true
         return .ok(())
@@ -158,8 +158,8 @@ struct NativeChild: ChildBackend {
         if descriptor < 0 { return .ok(()) }
         unsafe { return close(descriptor) }
     }
-    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), Error> {
+    mutating func wait_io(timeout_nanoseconds: i64) -> Result<(), Error> {
         if !self.capturing { return .err(invalid()) }
-        unsafe { return status(_yugo_sys_child_poll(self.input, self.output, self.error, timeout_nanoseconds)) }
+        unsafe { return status(_yugo_sys_child_poll(i64(self.input), i64(self.output), i64(self.error), timeout_nanoseconds)) }
     }
 }

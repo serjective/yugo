@@ -50,7 +50,7 @@ where F.Output == Result<T, Error> {
     }
 }
 async func capture_input_async(_ file: inout File, _ input: ReadSpan<u8>, reactor: IoReactor,
-    deadline: Int) -> Result<(), Error> {
+    deadline: i64) -> Result<(), Error> {
     defer { _ = file.close() }
     if reactor.now()? >= deadline { return .err(Error(kind: .timed_out, native_code: 0)) }
     switch await file.write_all_until(input, reactor: reactor, deadline: deadline) {
@@ -58,7 +58,7 @@ async func capture_input_async(_ file: inout File, _ input: ReadSpan<u8>, reacto
         case .err(let error): if error.kind == .broken_pipe { return .ok(()) }; return .err(error)
     }
 }
-async func capture_output_async(_ file: inout File, reactor: IoReactor, deadline: Int,
+async func capture_output_async(_ file: inout File, reactor: IoReactor, deadline: i64,
     budget: sync.Shared<sync.Atomic<Int>>, max_bytes: Int,
     allocator: Allocator) -> Result<core.Buffer<u8>, Error> {
     guard case .some(var output) = core.try_buffer<u8>(capacity: 0, allocator: allocator) else { return .err(allocation()) }

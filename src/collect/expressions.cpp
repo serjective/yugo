@@ -761,7 +761,23 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
                   type_name(constructed) + "(truncating: x)' keeps the low bits of an integer"},
                  {{removal, "", false}}});
         }
-        auto type = expression(value);
+        // An explicit wide integer literal must not overflow the target's
+        // default Int before it reaches its destination. Keep ordinary checked
+        // narrowing and truncating conversions on the original operand type.
+        sem::TypeId context;
+        if (!truncating && sem_.types.integer(constructed)) {
+            auto dest = sem_.types.numeric(constructed);
+            auto width = sem_.types.numeric(sem_.types.named("Int")).bits;
+            if (node(value).kind == NodeKind::Integer &&
+                (dest.bits > width || (dest.bits == width && !dest.is_signed))) {
+                context = constructed;
+            } else if (dest.is_signed && dest.bits > width && node(value).kind == NodeKind::Unary &&
+                       node(value).op == TokenKind::Minus &&
+                       node(node(value).operand()).kind == NodeKind::Integer) {
+                context = constructed;
+            }
+        }
+        auto type = expression(value, context);
         bool family = numeric_family(type).any() || numeric_family(constructed).any();
         if (truncating) {
             auto integral = [&](sem::TypeId t) {

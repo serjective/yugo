@@ -3,25 +3,25 @@ import raw
 import system
 
 @extern("C") unsafe func _yugo_sys_jit_supported() -> i32
-@extern("C") unsafe func _yugo_sys_jit_arena(_ capacity: UInt, _ output: *mut *mut Void) -> i32
+@extern("C") unsafe func _yugo_sys_jit_arena(_ capacity: u64, _ output: *mut *mut Void) -> i32
 @extern("C") unsafe func _yugo_sys_jit_arena_close(_ arena: *mut Void)
 @extern("C") unsafe func _yugo_sys_jit_allocate(
     _ arena: *mut Void,
-    _ size: UInt,
+    _ size: u64,
     _ output: *mut *mut Void
 ) -> i32
 @extern("C") unsafe func _yugo_sys_jit_release(_ allocation: *mut Void)
 @extern("C") unsafe func _yugo_sys_jit_write(
     _ allocation: *mut Void,
-    _ offset: UInt,
+    _ offset: u64,
     _ bytes: *u8,
-    _ size: UInt,
+    _ size: u64,
     _ patch: i32
 ) -> i32
 @extern("C") unsafe func _yugo_sys_jit_publish(_ allocation: *mut Void) -> i32
 @extern("C") unsafe func _yugo_sys_jit_entry(
     _ allocation: *mut Void,
-    _ offset: UInt,
+    _ offset: u64,
     _ output: *mut *mut Void
 ) -> i32
 @extern("C") unsafe func _yugo_sys_jit_synchronize()
@@ -58,7 +58,7 @@ public struct CodeArena {
         }
         var handle: *mut Void = nil
         unsafe {
-            status(_yugo_sys_jit_allocate(self.handle_, UInt(size), &handle))?
+            status(_yugo_sys_jit_allocate(self.handle_, u64(size), &handle))?
         }
         return .ok(Code(handle_: handle, size_: size))
     }
@@ -72,7 +72,7 @@ public func arena(capacity: Int) -> Result<CodeArena, system.Error> {
     }
     var handle: *mut Void = nil
     unsafe {
-        status(_yugo_sys_jit_arena(UInt(capacity), &handle))?
+        status(_yugo_sys_jit_arena(u64(capacity), &handle))?
     }
     return .ok(CodeArena(handle_: handle, capacity_: capacity))
 }
@@ -97,7 +97,7 @@ public struct Code {
                 pointer = &bytes[0]
             }
             return status(
-                _yugo_sys_jit_write(self.handle_, UInt(offset), pointer, UInt(bytes.count), 0)
+                _yugo_sys_jit_write(self.handle_, u64(offset), pointer, u64(bytes.count), 0)
             )
         }
     }
@@ -120,7 +120,7 @@ public struct Code {
             pointer = &bytes[0]
         }
         return status(
-            _yugo_sys_jit_write(self.handle_, UInt(offset), pointer, UInt(bytes.count), 1)
+            _yugo_sys_jit_write(self.handle_, u64(offset), pointer, u64(bytes.count), 1)
         )
     }
     // The pointer is valid only while this Code lives and remains published.
@@ -131,7 +131,7 @@ public struct Code {
             return .err(invalid())
         }
         var pointer: *mut Void = nil
-        status(_yugo_sys_jit_entry(self.handle_, UInt(offset), &pointer))?
+        status(_yugo_sys_jit_entry(self.handle_, u64(offset), &pointer))?
         return .ok(raw.as_const(pointer))
     }
 }

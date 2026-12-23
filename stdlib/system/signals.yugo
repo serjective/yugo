@@ -31,10 +31,10 @@ public struct SignalSubscription {
     private var backend_: Unique<any SignalBackend & Send>
     public mutating func poll() -> Result<SignalSet, Error> { return self.backend_.pointee.poll() }
     public mutating func close() -> Result<(), Error> { return self.backend_.pointee.close() }
-    public mutating func wait(timeout_nanoseconds: Int = 30000000000) -> Result<SignalSet, Error> uses Clock {
+    public mutating func wait(timeout_nanoseconds: i64 = 30000000000) -> Result<SignalSet, Error> uses Clock {
         if timeout_nanoseconds < 0 || timeout_nanoseconds > 300000000000 { return .err(invalid()) }
         let started = process_now()?
-        if timeout_nanoseconds > 9223372036854775807 - started { return .err(invalid()) }
+        if timeout_nanoseconds > i64.max_value - started { return .err(invalid()) }
         let deadline = started + timeout_nanoseconds
         while true {
             let pending = self.poll()?
@@ -47,7 +47,7 @@ public struct SignalSubscription {
         }
     }
     // Signal handlers never call Yugo; polling adds up to 10 ms plus scheduler delay.
-    public mutating async func wait_async(timeout_nanoseconds: Int = 30000000000)
+    public mutating async func wait_async(timeout_nanoseconds: i64 = 30000000000)
         -> Result<SignalSet, Error> uses Io {
         if timeout_nanoseconds < 0 || timeout_nanoseconds > 300000000000 { return .err(invalid()) }
         let reactor = Io.reactor()?
@@ -74,20 +74,20 @@ public func signal_subscription<B: SignalBackend & Send>(_ backend: B,
         case .ok(let owner): return .ok(SignalSubscription(backend_: Unique<any SignalBackend & Send>(consume owner)))
     }
 }
-@extern("C") unsafe func _yugo_sys_signals_open(_ mask: i32) -> Int
-@extern("C") unsafe func _yugo_sys_signals_poll(_ handle: Int) -> i32
-@extern("C") unsafe func _yugo_sys_signals_close(_ handle: Int) -> i32
+@extern("C") unsafe func _yugo_sys_signals_open(_ mask: i32) -> i64
+@extern("C") unsafe func _yugo_sys_signals_poll(_ handle: i64) -> i32
+@extern("C") unsafe func _yugo_sys_signals_close(_ handle: i64) -> i32
 func native_signals(_ selection: SignalSet, allocator: borrowing Allocator) -> Result<SignalSubscription, Error> {
     if selection.is_empty() { return .err(invalid()) }
     guard case .ok(var owner) = core.try_unique(NativeSignals(handle: -1), allocator: allocator)
     else { return .err(allocation()) }
-    unsafe { owner.pointee.handle = amount(_yugo_sys_signals_open(i32(selection.bits_)))? }
+    unsafe { owner.pointee.handle = wide_amount(_yugo_sys_signals_open(i32(selection.bits_)))? }
     return .ok(SignalSubscription(backend_: Unique<any SignalBackend & Send>(consume owner)))
 }
 struct NativeSignals: SignalBackend {
-    var handle: Int
+    var handle: i64
     mutating func poll() -> Result<SignalSet, Error> {
-        unsafe { return .ok(SignalSet(bits_: amount(Int(_yugo_sys_signals_poll(self.handle)))?)) }
+        unsafe { return .ok(SignalSet(bits_: amount(i64(_yugo_sys_signals_poll(self.handle)))?)) }
     }
     mutating func close() -> Result<(), Error> {
         unsafe { status(_yugo_sys_signals_close(self.handle))? }

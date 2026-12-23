@@ -100,7 +100,14 @@ with tempfile.TemporaryDirectory(prefix="yugo-ia32-") as temp:
                 check_image(exe, os_name == "windows")
                 if scalar:
                     audit(helper, exe)
-                (windows if os_name == "windows" else linux).append(exe)
+                programs = windows if os_name == "windows" else linux
+                programs.append(exe)
+                system = prefix.with_suffix(".system.exe")
+                run(*yugo, FIXTURE / "sofia.yugo", "-o", system)
+                check_image(system, os_name == "windows")
+                if scalar:
+                    audit(system)
+                programs.append(system)
                 if os_name == "linux" and args.rng:
                     collection = prefix.with_suffix(".hash")
                     run(*yugo, FIXTURE / "beograd.yugo", "-o", collection)

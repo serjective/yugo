@@ -1,15 +1,15 @@
 import core
 import raw
 
-@repr("C") struct NativeTime { var seconds: Int; var nanoseconds: Int }
-public struct Time: core.Equatable, core.Comparable, core.Format { public let seconds: Int; public let nanoseconds: Int }
+@repr("C") struct NativeTime { var seconds: i64; var nanoseconds: i64 }
+public struct Time: core.Equatable, core.Comparable, core.Format { public let seconds: i64; public let nanoseconds: i64 }
 @extern("C") unsafe func _yugo_sys_time(_ clock: i32, _ output: *mut NativeTime) -> i32
-@extern("C") unsafe func _yugo_sys_sleep(_ seconds: Int, _ nanoseconds: Int) -> i32
-@extern("C") unsafe func _yugo_sys_random(_ data: *mut Void, _ count: UInt) -> i32
-@extern("C") unsafe func _yugo_sys_pid() -> Int
+@extern("C") unsafe func _yugo_sys_sleep(_ seconds: i64, _ nanoseconds: i64) -> i32
+@extern("C") unsafe func _yugo_sys_random(_ data: *mut Void, _ count: u64) -> i32
+@extern("C") unsafe func _yugo_sys_pid() -> i64
 @extern("C") unsafe func _yugo_sys_exit(_ code: i32)
-@extern("C") unsafe func _yugo_sys_process_count(_ environment: i32) -> Int
-@extern("C") unsafe func _yugo_sys_process_bytes(_ environment: i32, _ index: Int, _ data: *mut Void, _ capacity: Int) -> Int
+@extern("C") unsafe func _yugo_sys_process_count(_ environment: i32) -> i64
+@extern("C") unsafe func _yugo_sys_process_bytes(_ environment: i32, _ index: i64, _ data: *mut Void, _ capacity: i64) -> i64
 func time(_ clock: i32) -> Result<Time, Error> {
     var value = NativeTime(seconds: 0, nanoseconds: 0)
     var code: i32 = 0
@@ -18,17 +18,16 @@ func time(_ clock: i32) -> Result<Time, Error> {
     return .ok(Time(seconds: value.seconds, nanoseconds: value.nanoseconds))
 }
 func process_entries(_ environment: i32, _ allocator: borrowing Allocator) -> Result<core.Array<core.Array<u8>>, Error> {
-    var count = 0
-    unsafe { count = _yugo_sys_process_count(environment) }
-    if count == -1 { return .err(Error(kind: .unavailable, native_code: 0)) }
-    if count < 0 { return .err(native_error(-count)) }
+    var raw_count: i64 = 0
+    unsafe { raw_count = _yugo_sys_process_count(environment) }
+    if raw_count == -1 { return .err(Error(kind: .unavailable, native_code: 0)) }
+    let count = amount(raw_count)?
     switch core.try_buffer<core.Array<u8>>(capacity: count, allocator: allocator) {
     case .none: return .err(allocation())
     case .some(var entries):
         for index in 0..<count {
             var size = 0
-            unsafe { size = _yugo_sys_process_bytes(environment, index, nil, 0) }
-            if size < 0 { return .err(native_error(-size)) }
+            unsafe { size = amount(_yugo_sys_process_bytes(environment, i64(index), nil, 0))? }
             switch core.try_buffer<u8>(capacity: size, allocator: allocator) {
             case .none: return .err(allocation())
             case .some(var bytes):
@@ -36,8 +35,8 @@ func process_entries(_ environment: i32, _ allocator: borrowing Allocator) -> Re
                 if size != 0 {
                     let view = bytes.mutable_span()
                     var copied = 0
-                    unsafe { copied = _yugo_sys_process_bytes(environment, index, raw.erase(&view[0]), size) }
-                    if copied < 0 { return .err(native_error(-copied)) }
+                    unsafe { copied = amount(_yugo_sys_process_bytes(environment, i64(index), raw.erase(&view[0]), i64(size)))? }
+                    if copied != size { return .err(invalid()) }
                 }
                 entries.append(core.freeze(consume bytes))
             }

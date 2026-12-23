@@ -74,7 +74,7 @@ struct BelgradeChild: system.ChildBackend {
         if error { self.err += count } else { self.out += count }
         return .ok(count)
     }
-    mutating func wait_io(timeout_nanoseconds: Int) -> Result<(), system.Error> { return .ok(()) }
+    mutating func wait_io(timeout_nanoseconds: i64) -> Result<(), system.Error> { return .ok(()) }
 }
 func refused() -> system.Error { return system.Error(kind: .unsupported, native_code: 0) }
 struct AnkaraProcess: system.Process {
@@ -143,12 +143,12 @@ func ankara_process() -> AnkaraProcess {
 }
 
 struct EdirneClock: system.Clock {
-    let ticks: sync.Shared<sync.Atomic<Int>>
+    let ticks: sync.Shared<sync.Atomic<i64>>
     func monotonic() -> Result<system.Time, system.Error> {
         return .ok(system.Time(seconds: 0, nanoseconds: self.ticks.pointee.fetch_add(67, ordering: .relaxed)))
     }
     func wall() -> Result<system.Time, system.Error> { return self.monotonic() }
-    func sleep(seconds: Int, nanoseconds: Int) -> Result<(), system.Error> { return .ok(()) }
+    func sleep(seconds: i64, nanoseconds: i64) -> Result<(), system.Error> { return .ok(()) }
     func share() -> sync.Shared<any system.Clock & Send & Sync> {
         return sync.Shared<any system.Clock & Send & Sync>(sync.shared(self))
     }
@@ -159,7 +159,7 @@ struct EdirneClock: system.Clock {
     let command = system.command("edirne", arguments: empty, allocator: allocator)?
     let process = ankara_process()
     provide system.Process = process {
-        provide system.Clock = EdirneClock(ticks: sync.shared(sync.atomic(0))) {
+        provide system.Clock = EdirneClock(ticks: sync.shared(sync.atomic(i64(0)))) {
             test.expect_equal(test.expect_err(command.output(input: core.string_bytes(""),
                 timeout_nanoseconds: 67, allocator: allocator)).kind, system.ErrorKind.timed_out)
         }
