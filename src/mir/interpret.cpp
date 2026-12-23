@@ -2436,9 +2436,18 @@ class Interpreter {
         }
         case BytesPointer:
         case StringBytes:
-        case SpanBase:
             result.address = operand(0).address;
             break;
+        case SpanBase: {
+            // SpanSplit keeps its displacement in elements, separately from the
+            // allocation address. A raw pointer carries only the address.
+            auto view = operand(0);
+            result.address =
+                view.span_offset
+                    ? memory_.offset(view.address, element, static_cast<int64_t>(view.span_offset))
+                    : view.address;
+            break;
+        }
         case BytesCount:
             result.integer = operand(0).integer;
             break;
@@ -4907,6 +4916,15 @@ class Interpreter {
                     auto target = operand(0).integer;
                     if (!target || target >= module_.functions.size()) {
                         trap(in.span, "null thread function pointer");
+                    }
+                    // The interpreter uses virtual workers. Reject invalid sizes
+                    // without transferring the input or scheduling a callback.
+                    if (in.operands.size() == 3) {
+                        auto stack = target_int(operand(2).integer);
+                        if (stack && stack < YUGO_THREAD_MIN_STACK) {
+                            result = variant(1, operand(1));
+                            break;
+                        }
                     }
                     auto result_type = fn.locals[in.result.value].type;
                     auto payload = module_.types.enumeration(result_type).variants[0].payload;

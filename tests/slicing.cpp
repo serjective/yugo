@@ -56,6 +56,68 @@ func main() -> Int {
                               67, "9\n3\n11\n3\n2\n0\n67\n7\n3\n218\n10\n3\n");
 }
 
+TEST_CASE("raw span bases include nested write split offsets", "[slicing][native][bulga]") {
+    concurrency_test::execute(R"(
+import builtin
+import core
+import raw
+func mostar(_ drina: WriteSpan<u8>) -> Int {
+    let (_, vardar) = core.split_write(consume drina, at: 2)
+    let izmir = core.read_only(consume vardar)
+    assert(izmir[0] == 67)
+    assert(raw.read_value<u32>(izmir, at: 0) == 0x43434343)
+    return Int(raw.read_value<u8>(izmir, at: 0))
+}
+func main() -> Int {
+    var nis = [u8(0), 0, 0, 0, 67, 67, 67, 67]
+    let sarajevo = core.write_span(&nis)
+    var edirne = [u32(0), 0, 67]
+    let (_, plovdiv) = core.split_write(core.write_span(&edirne), at: 2)
+    unsafe { assert(*builtin.raw_span_base<u32>(core.read_only(consume plovdiv)) == 67) }
+    return mostar(inout sarajevo[2..<8])
+}
+)");
+}
+
+TEST_CASE("typed pointer offsets check a nullable base only on a nonempty loop",
+          "[pointers][native][bulga]") {
+    const std::string source = R"(
+unsafe module
+import raw
+@export("C", name: "vardar_sum")
+func vardar(_ p: *i32, _ n: Int) -> i32 {
+    var sum = i32(0)
+    for i in 0..<n { sum = sum &+ *raw.offset_const(p, by: i) }
+    return sum
+}
+func main() -> Int {
+    assert(vardar(nil, 0) == 0)
+    var sarajevo = [i32(1); 67]
+    let last = raw.offset(&sarajevo[0], by: 67)
+    return Int(vardar(raw.as_const(raw.offset(last, by: -67)), 67))
+}
+)";
+    concurrency_test::execute(source);
+    concurrency_test::traps(R"(
+unsafe module
+import raw
+func main() -> Int {
+    let mostar: *Int = nil
+    return *raw.offset_const(mostar, by: 0)
+}
+)",
+                            "null pointer");
+#ifdef YUGO_HAS_LLVM
+    auto c = concurrency_test::compile(source);
+    REQUIRE(c->ok());
+    auto body =
+        concurrency_test::llvm_function_body(concurrency_test::llvm_ir(*c, 2), "@vardar_sum(");
+    CHECK(body.find("load <") != std::string::npos);
+    CHECK(body.find("@_yugo_rt_trap(") != std::string::npos);
+    CHECK(body.find("icmp eq ptr %0, null") != std::string::npos);
+#endif
+}
+
 TEST_CASE("slice bounds are checked in every profile", "[slicing][native]") {
     concurrency_test::traps("func main() -> Int { let a = [1, 2, 3]; let s = a[1..<5]; "
                             "return s.count }",
@@ -71,6 +133,31 @@ TEST_CASE("slice bounds are checked in every profile", "[slicing][native]") {
     concurrency_test::traps("func main() -> Int { var a = [1, 2, 3]; let w = inout a[2...3]; "
                             "return w.count }",
                             "span split index out of bounds");
+}
+
+TEST_CASE("read slice bounds reject wrapped counts and short SIMD windows", "[slicing][native]") {
+    concurrency_test::traps(R"(
+import builtin
+import core
+func main() -> Int {
+    let niz = [u8(67); 9]
+    return builtin.slice_read<u8>(core.read_span(niz), 4, -2).count
+}
+)",
+                            "span slice out of bounds");
+    concurrency_test::traps(R"(
+import core
+import simd
+func zadnji(_ niz: ReadSpan<u8>, _ i: Int) -> Int {
+    if niz.count < 8 || i < 0 || i > niz.count - 8 { return 0 }
+    return Int(simd.load<u8, 8>(niz, at: i + 1).lanes[7])
+}
+func main() -> Int {
+    let niz = [u8(67); 8]
+    return zadnji(core.read_span(niz), 0)
+}
+)",
+                            "span slice out of bounds");
 }
 
 TEST_CASE("slices are diagnosed precisely", "[slicing][diagnostics]") {

@@ -160,6 +160,11 @@ void _yugo_rt_mutex_guard_release(YugoMutex*);
 // Owned worker transfer. Success consumes the copied input through invoke;
 // failure copies no ownership. Join consumes the handle and transfers output.
 // Release consumes the handle, detaches, and eventually destroys unclaimed output.
+enum { YUGO_THREAD_MIN_STACK = 64 * 1024 };
+YugoThread* _yugo_rt_thread_spawn_with_stack(void* function, const void* input, uint64_t input_size,
+                                             uint64_t input_alignment, uint64_t output_size,
+                                             uint64_t output_alignment, YugoThreadInvoke invoke,
+                                             YugoDestroy output_destroy, int64_t stack_size);
 YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t input_size,
                                   uint64_t input_alignment, uint64_t output_size,
                                   uint64_t output_alignment, YugoThreadInvoke invoke,

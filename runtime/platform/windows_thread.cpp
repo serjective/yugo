@@ -60,6 +60,16 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
                                   uint64_t input_alignment, uint64_t output_size,
                                   uint64_t output_alignment, YugoThreadInvoke invoke,
                                   YugoDestroy destroy) {
+    return _yugo_rt_thread_spawn_with_stack(function, input, input_size, input_alignment,
+                                            output_size, output_alignment, invoke, destroy, 0);
+}
+YugoThread* _yugo_rt_thread_spawn_with_stack(void* function, const void* input, uint64_t input_size,
+                                             uint64_t input_alignment, uint64_t output_size,
+                                             uint64_t output_alignment, YugoThreadInvoke invoke,
+                                             YugoDestroy destroy, int64_t stack_size) {
+    if (stack_size && (stack_size < YUGO_THREAD_MIN_STACK || stack_size > INTPTR_MAX)) {
+        return nullptr;
+    }
     if (!function || !input || !invoke) {
         return nullptr;
     }
@@ -78,8 +88,9 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
     state->function = function;
     state->output_size = output_size;
     state->invoke = invoke;
-    // Reserve 8 MiB, matching Yugo's Linux worker stacks.
-    state->handle = CreateThread(nullptr, 8 * 1024 * 1024, worker, state, 0x10000, &state->id);
+    // STACK_SIZE_PARAM_IS_A_RESERVATION, matching Linux's default reserve.
+    auto bytes = stack_size ? static_cast<size_t>(stack_size) : 8 * 1024 * 1024;
+    state->handle = CreateThread(nullptr, bytes, worker, state, 0x10000, &state->id);
     if (!state->handle) {
         free_state(state);
         return nullptr;

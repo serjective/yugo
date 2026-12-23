@@ -8,9 +8,11 @@ private func run_inherited<T: Send, R: Send>(_ job: (Contextual, (T) -> R, T)) -
     release_scratch()
     return consume result
 }
-public func try_spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T) -> Result<Thread<R>, T> {
+// Zero keeps the platform default. A positive request is in bytes.
+public func try_spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T,
+                                        stack_size: Int = 0) -> Result<Thread<R>, T> {
     let job = (capture_contextual(), worker, consume value)
-    switch builtin.thread_spawn<(Contextual, (T) -> R, T), R>(run_inherited<T, R>, consume job) {
+    switch builtin.thread_spawn<(Contextual, (T) -> R, T), R>(run_inherited<T, R>, consume job, stack_size) {
     case .ok(let thread): return .ok(consume thread)
     case .err(let returned):
         let (_, _, original) = consume returned

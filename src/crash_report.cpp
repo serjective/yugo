@@ -199,6 +199,15 @@ Diagnostic crash_diagnostic(const CrashReport& report, const Sources& sources, S
     diagnostic.severity = severity;
     diagnostic.code = report.code.empty() ? "R0001" : report.code;
     diagnostic.message = report.message.empty() ? "runtime failure" : report.message;
+    // Resolve the fault only after the crashed process has stopped. A caller's
+    // return address cannot reliably identify the overflowing function.
+    if (report.code == "R0003" && !report.frames.empty() && report.frames.front().fault &&
+        !report.frames.front().symbols.empty() &&
+        !report.frames.front().symbols.front().function.empty()) {
+        diagnostic.message += " in " + report.frames.front().symbols.front().function;
+    } else if (severity == Severity::Note) {
+        diagnostic.message = "backtrace of the runtime failure";
+    }
     auto locate = [&](const std::string& file, uint32_t line, uint32_t column) {
         auto span = locate_source(sources, file, line, column);
         return span.value_or(SourceSpan{});
@@ -232,6 +241,9 @@ Diagnostic crash_diagnostic(const CrashReport& report, const Sources& sources, S
     }
     if (!report.signal.empty()) {
         diagnostic.notes.push_back("signal " + report.signal);
+    }
+    if (report.code == "R0003") {
+        diagnostic.notes.push_back("inspect native frames with --stack-usage=frames.json");
     }
     std::string frames = crash_frames_text(report);
     size_t start = 0;

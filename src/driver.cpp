@@ -1312,7 +1312,9 @@ int symbolize_report(std::span<const std::string> arguments, std::ostream& out, 
         if (json) {
             diagnostics.emit(crash_diagnostic(*report, sources));
         } else {
-            out << report->code << ": " << report->message;
+            out << report->code << ": "
+                << (report->code == "R0003" ? crash_diagnostic(*report, sources).message
+                                            : report->message);
             if (!report->file.empty()) {
                 out << " at " << report->file << ':' << report->line << ':' << report->column;
             }
@@ -1668,9 +1670,7 @@ int run_attached_program(Compilation& c, const Options& options,
         if (auto crash = read_crash_report(*text, error)) {
             symbolize_crash(*crash, program, options.dsymutil, error);
             name_crash_frames(*crash, c.module);
-            auto backtrace = crash_diagnostic(*crash, c.sources, Severity::Note);
-            backtrace.message = "backtrace of the runtime failure";
-            c.diagnostics.emit(std::move(backtrace));
+            c.diagnostics.emit(crash_diagnostic(*crash, c.sources, Severity::Note));
         }
         std::filesystem::remove(report_path, ignored);
     }
@@ -2642,9 +2642,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
             } else {
                 err << run.err;
                 if (crash) {
-                    auto backtrace = crash_diagnostic(*crash, c.sources, Severity::Note);
-                    backtrace.message = "backtrace of the runtime failure";
-                    c.diagnostics.emit(std::move(backtrace));
+                    c.diagnostics.emit(crash_diagnostic(*crash, c.sources, Severity::Note));
                 }
             }
             if (run.timed_out || !run.error.empty() || run.signal) {

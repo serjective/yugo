@@ -273,6 +273,7 @@ void Collector::check_primitive(const sem::Function& function) {
         auto output = types.parameter(function.generics[1]).type;
         add(types.function({{payload}, output, false}));
         add(payload);
+        add(types.named("Int"));
         result = types.result(types.owner(O::Thread, output), payload);
         break;
     }

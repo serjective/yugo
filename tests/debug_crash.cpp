@@ -250,6 +250,12 @@ func main() -> Int {
     CHECK(overflow.report->code == "R0003");
     CHECK(overflow.report->frames.size() == 64);
     CHECK(crash_frames_text(*overflow.report).find("repeats") != std::string::npos);
+    for (auto severity : {Severity::Error, Severity::Note}) {
+        auto diagnostic = crash_diagnostic(*overflow.report, deep->sources, severity);
+        CHECK(diagnostic.message == "stack overflow in Main.dive");
+    }
+    overflow.report->frames.front().symbols.clear();
+    CHECK(crash_diagnostic(*overflow.report, deep->sources).message == "stack overflow");
 }
 TEST_CASE("YUGO_BACKTRACE prints raw frames and worker traps report their thread",
           "[debugging][crash]") {

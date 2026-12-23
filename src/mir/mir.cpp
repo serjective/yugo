@@ -1837,7 +1837,7 @@ class Verifier {
             }
             break;
         case Op::ThreadSpawn: {
-            if (!count(2)) {
+            if (in.operands.size() != 3 && !count(2)) {
                 break;
             }
             auto callable = type(in.operands[0]), input = type(in.operands[1]);
@@ -1847,6 +1847,13 @@ class Verifier {
             bool scoped_handle = module_.types.valid(thread) &&
                                  module_.types[thread].kind == TypeKind::Guard &&
                                  module_.types.guard(thread).kind == GuardKind::ScopedThread;
+            if (in.operands.size() == 3) {
+                if (scoped_handle) {
+                    reject(in.span, "only an owned thread accepts a stack size");
+                    break;
+                }
+                same(type(in.operands[2]), module_.types.named("Int"));
+            }
             if (module_.types[callable].kind != TypeKind::Function ||
                 (!scoped_handle && !owner(thread, OwnerKind::Thread))) {
                 reject(in.span, "thread spawn requires a function pointer and a Thread result");

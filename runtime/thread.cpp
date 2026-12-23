@@ -8,6 +8,7 @@
 #include <cstring>
 #include <new>
 #include <pthread.h>
+#include <unistd.h>
 
 // The worker and the owned join handle each hold one reference. The output is
 // initialized before the worker releases its reference; only the final release
@@ -71,6 +72,16 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
                                   uint64_t input_alignment, uint64_t output_size,
                                   uint64_t output_alignment, YugoThreadInvoke invoke,
                                   YugoDestroy destroy) {
+    return _yugo_rt_thread_spawn_with_stack(function, input, input_size, input_alignment,
+                                            output_size, output_alignment, invoke, destroy, 0);
+}
+YugoThread* _yugo_rt_thread_spawn_with_stack(void* function, const void* input, uint64_t input_size,
+                                             uint64_t input_alignment, uint64_t output_size,
+                                             uint64_t output_alignment, YugoThreadInvoke invoke,
+                                             YugoDestroy destroy, int64_t stack_size) {
+    if (stack_size && (stack_size < YUGO_THREAD_MIN_STACK || stack_size > INTPTR_MAX)) {
+        return nullptr;
+    }
     if (!function || !input || !invoke) {
         return nullptr;
     }
@@ -91,7 +102,23 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
         return nullptr;
     }
     std::memcpy(state->input, input, static_cast<size_t>(input_size));
-    if (pthread_create(&state->thread, nullptr, worker, state)) {
+    int error;
+    if (stack_size) {
+        pthread_attr_t attributes;
+        error = pthread_attr_init(&attributes);
+        if (!error) {
+            auto page = static_cast<size_t>(getpagesize());
+            auto bytes = (static_cast<size_t>(stack_size) + page - 1) & ~(page - 1);
+            error = pthread_attr_setstacksize(&attributes, bytes);
+            if (!error) {
+                error = pthread_create(&state->thread, &attributes, worker, state);
+            }
+            pthread_attr_destroy(&attributes);
+        }
+    } else {
+        error = pthread_create(&state->thread, nullptr, worker, state);
+    }
+    if (error) {
         // No worker exists and no language ownership transferred. Reclaim only
         // raw storage, leaving the caller's input live for Result.err.
         free_state(state);

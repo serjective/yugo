@@ -16,26 +16,26 @@ struct Counts {
     std::atomic<unsigned> payload_drops{0};
     bool valid = true;
     bool dirty = false;
-    std::unordered_map<void*, std::pair<uint64_t, uint64_t>> allocations;
+    std::unordered_map<void*, std::pair<uintptr_t, uintptr_t>> allocations;
 };
-void* counted_allocate(void* context, uint64_t size, uint64_t alignment) {
+void* counted_allocate(void* context, uintptr_t size, uintptr_t alignment) {
     auto& counts = *static_cast<Counts*>(context);
     std::lock_guard lock(counts.mutex);
     if (++counts.attempts == counts.fail_at) {
         return nullptr;
     }
     void* result = nullptr;
-    if (posix_memalign(&result, std::max<uint64_t>(alignment, sizeof(void*)),
-                       std::max<uint64_t>(size, 1))) {
+    if (posix_memalign(&result, std::max<uintptr_t>(alignment, sizeof(void*)),
+                       std::max<uintptr_t>(size, 1))) {
         return nullptr;
     }
     counts.allocations[result] = {size, alignment};
     if (counts.dirty) {
-        std::memset(result, 67, std::max<uint64_t>(size, 1));
+        std::memset(result, 67, std::max<uintptr_t>(size, 1));
     }
     return result;
 }
-void counted_free(void* context, void* value, uint64_t size, uint64_t alignment) {
+void counted_free(void* context, void* value, uintptr_t size, uintptr_t alignment) {
     auto& counts = *static_cast<Counts*>(context);
     std::lock_guard lock(counts.mutex);
     auto found = counts.allocations.find(value);
@@ -116,9 +116,9 @@ TEST_CASE("owners are one allocation that fails as a whole", "[runtime][arc]") {
             CHECK(counts.attempts == 1);
             REQUIRE(counts.allocations.size() == 1);
             auto [block, geometry] = *counts.allocations.begin();
-            auto offset = std::max<uint64_t>(type.alignment, 16);
-            CHECK(geometry == std::pair<uint64_t, uint64_t>{offset + 67,
-                                                            std::max<uint64_t>(type.alignment, 8)});
+            auto offset = std::max<uintptr_t>(type.alignment, 16);
+            CHECK(geometry == std::pair<uintptr_t, uintptr_t>{
+                                  offset + 67, std::max<uintptr_t>(type.alignment, 8)});
             CHECK(yugo_owner_payload(unique, type.alignment) ==
                   static_cast<unsigned char*>(block) + offset);
             _yugo_rt_unique_release(unique, &type);

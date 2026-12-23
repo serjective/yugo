@@ -104,6 +104,65 @@ std::filesystem::path written(const TempDirectory& directory, std::string_view n
 }
 }
 
+TEST_CASE("growing a buffer does not duplicate large elements on the worker stack",
+          "[stack][bulga][large-storage]") {
+    TempDirectory sarajevo;
+    auto source = written(sarajevo, "ohrid.yugo", R"(
+import core
+struct Mostar { var cells: [u64; 24576] = [0; 24576] }
+@inline(.never)
+func edirne(_ book: inout core.Buffer<Mostar>) {
+    book.append(Mostar())
+}
+@inline(.never)
+func izmir(_ slot: out Mostar) {
+    slot.cells = [u64(67); 24576]
+}
+func skopje(_ seed: Int) -> Int {
+    var book = core.buffer<Mostar>(capacity: 0)
+    edirne(&book)
+    assert(book.count() == 1 && book[0].cells[24575] == 0)
+    assert(core.try_append_in_place(&book, izmir))
+    assert(book[1].cells[24575] == 67)
+    return seed
+}
+func main() -> Int {
+    guard case .ok(let worker) = core.try_spawn(skopje, 67, stack_size: 1024 * 1024 + 1)
+        else { return 1 }
+    return core.join(consume worker)
+}
+)");
+    for (std::string optimization : {"-O0", "-O2"}) {
+        CAPTURE(optimization);
+        auto report = sarajevo.path() / "ohrid.json";
+        auto program = sarajevo.path() / "ohrid";
+        auto built = drive({optimization, "--stack-usage=" + report.string(), source.string(), "-o",
+                            program.string()});
+        INFO(built.err);
+        REQUIRE(built.exit == 0);
+        auto document = read_json(report);
+        bool caller = false;
+        for (const auto& function : document.find("functions")->items()) {
+            auto name = function.string_field("name").value_or("");
+            auto bytes = function.integer_field("frame").value_or(0);
+            INFO(name << " frame " << bytes);
+            caller |= name == "Main.edirne";
+            if (optimization == "-O2" || name == "Main.izmir" ||
+                name.starts_with("core.try_append_in_place") ||
+                name.starts_with("core.Buffer.try_append") ||
+                name.starts_with("core.Buffer.grow")) {
+                CHECK(bytes < 16384);
+            } else {
+                CHECK(bytes < 208 * 1024);
+            }
+        }
+        REQUIRE(caller);
+        auto run = run_process({program.string()}, 60);
+        INFO(run.err);
+        CHECK(run.exit_code == 67);
+    }
+}
+
 TEST_CASE("frame limits warn at the function with its largest locals", "[stack]") {
     TempDirectory sarajevo;
     auto source = written(sarajevo, "stog.yugo", stog_source).string();
@@ -170,7 +229,13 @@ TEST_CASE("frame limits warn at the function with its largest locals", "[stack]"
 
 TEST_CASE("stack reports list frames, calls and worst cases", "[stack]") {
     TempDirectory sarajevo;
-    auto source = written(sarajevo, "stog.yugo", stog_source).string();
+    // At O0 the repeated byte initializer may remain a loop. Include an
+    // explicit bulk transfer so the report still has an external call.
+    auto source = written(sarajevo, "stog.yugo", stog_source + R"(
+@export("C", name: "stog_kopija")
+func kopija(_ dst: *mut [u8; 4096], _ src: *[u8; 4096]) { *dst = *src }
+)")
+                      .string();
     struct Build {
         std::string target, optimization;
     };
@@ -243,7 +308,8 @@ TEST_CASE("stack reports list frames, calls and worst cases", "[stack]") {
         bool external = false;
         for (const auto& [symbol, function] : functions) {
             for (const auto& name : function->find("external")->items()) {
-                external |= name.string() == "memset" || name.string() == "memcpy";
+                external |= name.string() == "memset" || name.string() == "memcpy" ||
+                            name.string() == "memmove";
             }
         }
         CHECK(external);

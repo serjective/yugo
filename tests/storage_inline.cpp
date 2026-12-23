@@ -3,6 +3,28 @@
 
 using namespace yugo;
 
+TEST_CASE("in-place append preserves the element destructor across growth",
+          "[storage][native][bulga]") {
+    concurrency_test::execute(R"(
+import core
+struct Ohrid {
+    var owner: Unique<Int>
+    deinit { print(self.owner.pointee) }
+}
+func izmir(_ slot: out Ohrid) {
+    slot.owner = core.unique(67)
+}
+func main() -> Int {
+    var skopje = core.buffer<Ohrid>(capacity: 1)
+    assert(core.try_append_in_place(&skopje, izmir))
+    assert(core.try_append_in_place(&skopje, izmir))
+    skopje.clear()
+    return 67
+}
+)",
+                              {.output = "67\n67\n"});
+}
+
 TEST_CASE("storage consumes its exact arena reservation", "[storage][native][storage-layout]") {
     collection_test::execute(R"(
 import core

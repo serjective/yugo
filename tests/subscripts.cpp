@@ -755,6 +755,36 @@ std::string function_ir(const std::string& ir, std::string_view symbol) {
 }
 }
 
+TEST_CASE("overlapping SIMD loads share a proven read span bound", "[subscripts][codegen][simd]") {
+    const std::string source = R"(
+import raw
+import simd
+@export("C", name: "mostar_par")
+unsafe func par(_ bajti: *u8, _ duzina: Int, _ pocetak: Int) -> u32 {
+    if duzina < 0 { return 0 }
+    let red = raw.read_span(bajti, count: duzina)
+    if red.count < 9 || pocetak < 0 || pocetak > red.count - 9 { return 0 }
+    let lijevo = simd.load<u8, 8>(red, at: pocetak)
+    let desno = simd.load<u8, 8>(red, at: pocetak + 1)
+    var zbir = u32(0)
+    for i in 0..<8 { zbir &+= u32(lijevo.lanes[i]) &* u32(desno.lanes[i]) }
+    return zbir
+}
+func main() -> Int { return 0 }
+)";
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        auto c = collection_test::compile_source(source, true, profile);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto emitted =
+            emit_llvm(c->module, c->sources, c->diagnostics, {OutputKind::LLVM, 2, true});
+        REQUIRE(emitted.success);
+        auto body = function_ir(emitted.bytes, "mostar_par");
+        REQUIRE(body.find("load ") != std::string::npos);
+        CHECK(body.find("@_yugo_rt_trap(") == std::string::npos);
+    }
+}
+
 TEST_CASE("subscript loops compile to span loads", "[subscripts][codegen]") {
     auto c = collection_test::compile_source(R"(
 import core

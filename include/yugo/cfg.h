@@ -411,6 +411,8 @@ enum class Op {
     ArenaAllocator,
     ArenaReset,
     GuardAcquire,
+    // (worker, owned input[, Int stack bytes]) -> Result<handle, input>.
+    // The optional size is for owned workers. Zero uses the platform default.
     ThreadSpawn,
     ThreadJoin,
     // Submits GPU work: (worker, value, queue) -> GpuPending. Begins a batch on the queue,

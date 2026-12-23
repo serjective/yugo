@@ -34,9 +34,13 @@ YugoThread* queue_last = nullptr;
 Atomic<uint32_t> queue_version{0};
 Atomic<uint32_t> reaper_ready{0};
 ThreadIdentity reaper_identity{};
-bool stack_allocate(void*& pointer, uint64_t& size) {
+bool stack_allocate(void*& pointer, uint64_t& size, uint64_t requested = 0) {
     auto page = static_cast<uint64_t>(_yugo_sys_page_size());
-    size = 8 * 1024 * 1024 + 2 * page;
+    auto bytes = requested ? requested : 8 * 1024 * 1024;
+    size = ((bytes + page - 1) & ~(page - 1)) + 2 * page;
+    if (size > INTPTR_MAX) {
+        return false;
+    }
     if (_yugo_sys_map(size, 0, &pointer)) {
         return false;
     }
@@ -156,6 +160,16 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
                                   uint64_t input_alignment, uint64_t output_size,
                                   uint64_t output_alignment, YugoThreadInvoke invoke,
                                   YugoDestroy destroy) {
+    return _yugo_rt_thread_spawn_with_stack(function, input, input_size, input_alignment,
+                                            output_size, output_alignment, invoke, destroy, 0);
+}
+YugoThread* _yugo_rt_thread_spawn_with_stack(void* function, const void* input, uint64_t input_size,
+                                             uint64_t input_alignment, uint64_t output_size,
+                                             uint64_t output_alignment, YugoThreadInvoke invoke,
+                                             YugoDestroy destroy, int64_t stack_size) {
+    if (stack_size && (stack_size < YUGO_THREAD_MIN_STACK || stack_size > INTPTR_MAX)) {
+        return nullptr;
+    }
     if (!function || !input || !invoke || !ensure_reaper()) {
         return nullptr;
     }
@@ -171,7 +185,8 @@ YugoThread* _yugo_rt_thread_spawn(void* function, const void* input, uint64_t in
     state->output_size = output_size;
     state->invoke = invoke;
     state->destroy = destroy;
-    if (!state->input || !state->output || !stack_allocate(state->stack, state->stack_size)) {
+    if (!state->input || !state->output ||
+        !stack_allocate(state->stack, state->stack_size, stack_size)) {
         free_state(state, false);
         return nullptr;
     }

@@ -51,7 +51,7 @@ public func try_read_kutu<T>(_ value: borrowing Kutu<T>) -> Optional<KutuReadGua
 public func try_write_kutu<T>(_ value: borrowing Kutu<T>) -> Optional<KutuWriteGuard<T>> from value
 public func try_lock_mutex<T>(_ value: borrowing Mutex<T>) -> Optional<MutexGuard<T>> from value
 public func lock_mutex<T>(_ value: borrowing Mutex<T>) -> Optional<MutexGuard<T>> from value
-public func thread_spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T) -> Result<Thread<R>, T>
+public func thread_spawn<T: Send, R: Send>(_ worker: (T) -> R, _ value: T, _ stack_size: Int = 0) -> Result<Thread<R>, T>
 public func thread_join<R>(_ thread: Thread<R>) -> R
 public func thread_spawn_scoped<F: ?Owned & CallOnce<() -> R> & Send, R: Send, C: Send>(_ worker: ((C, F)) -> R, _ value: (C, F)) -> Result<ScopedThread<R>, (C, F)> from value
 public func thread_join_scoped<R>(_ thread: ScopedThread<R>) -> R

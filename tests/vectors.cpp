@@ -63,6 +63,44 @@ ProcessResult native_with_misaligned(Compilation& compilation, unsigned optimiza
 #endif
 }
 
+TEST_CASE("repeated SIMD lanes lower to splats without a pattern fill", "[vector][bulga]") {
+    const std::string source = R"(
+unsafe module
+import raw
+import simd
+typealias Vardar = simd.Vector<i32, 4>
+@inline(.always)
+func izmir(_ v: i32) -> Vardar { return [v; 4] }
+@inline(.never)
+func mostar(_ p: *mut Vardar, _ n: Int, _ v: i32) {
+    for i in 0..<n {
+        var a = izmir(v)
+        let dst = raw.offset(p, by: i)
+        let b = raw.read_unaligned(raw.as_const(dst))
+        for k in 0..<4 { a.lanes[k] = a.lanes[k] &+ b.lanes[k] &* 3 }
+        raw.write_unaligned(dst, value: a)
+    }
+}
+func main() -> Int {
+    let edirne: simd.Vector<Bool, 3> = [true; 3]
+    let skopje: simd.Vector<i16, 8> = [1; 8]
+    assert(edirne.lanes[2])
+    var nis: [Vardar; 8] = [[i32(1); 4]; 8]
+    mostar(&nis[0], 8, 63)
+    return Int(nis[3].lanes[2]) + Int(skopje.lanes[7])
+}
+)";
+    execute(source);
+#ifdef YUGO_HAS_LLVM
+    auto c = compile(source);
+    REQUIRE(c->ok());
+    auto ir = concurrency_test::llvm_ir(*c, 2);
+    auto body = concurrency_test::llvm_function_body(ir, "@yugo_Main_mostar_");
+    CHECK(body.find("store <") != std::string::npos);
+    CHECK(body.find("memset") == std::string::npos);
+#endif
+}
+
 TEST_CASE("vectors have the layout of hardware vectors", "[vector]") {
     std::ostringstream source, expected;
     source << "import raw\nimport simd\nstruct Konak<V> {\n    let tag: u8\n    let v: V\n}\n"
@@ -974,13 +1012,17 @@ func bitola_pick(_ values: ReadSpan<i32>) -> simd.Vector<i32, 4> {
     return simd.select(simd.lanes_less(a, b), a, b)
 }
 func main() -> Int {
-    let bytes = [u8(1); 32]
-    let a: simd.Vector<u8, 16> = [1; 16]
+    // Keep both comparison inputs live through optimization. Two identical
+    // splats let LLVM replace the entire lane mask with a constant.
+    var bytes = core.buffer<u8>(capacity: 32)
+    for i in 0..<32 { bytes.append(u8(i % 16)) }
+    let a = simd.load<u8, 16>(bytes.span(), at: 0)
+    let b = simd.load<u8, 16>(bytes.span(), at: 16)
     var values = core.buffer<i32>(capacity: 8)
     for i in 0..<8 { values.append(i32(truncating: (i * 67) % 13)) }
     let pick = bitola_pick(values.span())
-    let scanned = ohrid_scan(core.read_span(bytes))
-    return scanned + Int(truncating: struga_bits(a, a) & 1) + Int(pick.lanes[0]) + 34
+    let scanned = ohrid_scan(bytes.span())
+    return scanned + Int(truncating: struga_bits(a, b) & 1) + Int(pick.lanes[0]) + 34
 }
 )",
                      true, Profile::Release);

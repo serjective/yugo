@@ -5,6 +5,26 @@ noncopyable struct Kamen {
     let tezina: Int
 }
 
+func izgradi(_ kamen: out Kamen) {
+    kamen.tezina = 67
+}
+func nedostupan(_ mostar: out [Int; 128]) {
+    core.panic("initializer ran after allocation failed")
+}
+@test func append_in_place_initializes_only_reserved_storage() {
+    var skopje = core.buffer<Kamen>(capacity: 1)
+    test.expect_true(core.try_append_in_place(&skopje, izgradi), "reserved slot")
+    test.expect_true(core.try_append_in_place(&skopje, izgradi), "after growth")
+    test.expect_equal(skopje.count(), 2)
+    test.expect_equal(skopje[0].tezina, 67)
+    test.expect_equal(skopje[1].tezina, 67)
+    let arena = core.arena(capacity: 256)
+    let allocator = core.arena_allocator(arena)
+    var nis = test.expect_some(core.try_buffer<[Int; 128]>(capacity: 0, allocator: allocator))
+    test.expect_false(core.try_append_in_place(&nis, nedostupan), "arena cannot grow")
+    test.expect_equal(nis.count(), 0)
+}
+
 @test func buffer_appends_and_indexes() {
     var bafer = core.buffer<Int>(capacity: 2)
     test.expect_equal(bafer.count(), 0)

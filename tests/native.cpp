@@ -28,6 +28,51 @@ static ProcessResult native(std::string text, unsigned optimization = 0,
     REQUIRE(linked.ok());
     return run_process({binary.string()});
 }
+TEST_CASE("narrow aggregate fields agree across the register and stack boundary",
+          "[native][bulga]") {
+    for (unsigned optimization : {0u, 2u}) {
+        auto result = native(R"(
+struct Mostar {
+    var left: Bool = false
+    var above: Bool = false
+    var right: Bool = false
+    var below: Bool = false
+    var width: Int = 0
+    var height: Int = 0
+    var filter: Bool = false
+    var smooth: Bool = false
+}
+struct Izmir { var a: i8 = 3; var b: i8 = 4; var code: u8 = 0 }
+@inline(.never)
+unsafe func vardar(_ dst: *mut u8, _ b: Int, _ c: Int, _ d: Int, _ f: Int,
+                   _ g: Int, _ h: Int, _ e: Mostar) -> Int {
+    assert(!e.left && e.above && !e.right && !e.below)
+    assert(e.width == 3 && e.height == 7 && !e.filter && e.smooth)
+    return Int(*dst) + b + c + d + f + g + h
+}
+unsafe func nis(_ dst: *mut u8, _ p: Int, _ b: *mut Izmir, _ soft: Bool) -> Int {
+    let c = Int((*b).code)
+    var e = Mostar()
+    e.above = true
+    e.width = 3
+    e.height = 7
+    e.smooth = soft
+    return vardar(dst, 2, 3, 4, if c == 13 { 0 } else { c },
+                  3*Int(if p == 0 { (*b).a } else { (*b).b }),
+                  if p == 0 { Int((*b).code)-1 } else { -1 }, e)
+}
+unsafe func main() -> Int {
+    var bosna = u8(50)
+    var edirne = Izmir()
+    return nis(&bosna, 0, &edirne, true)
+}
+)",
+                             optimization);
+        INFO(result.err);
+        CHECK(result.exit_code == 67);
+    }
+}
+
 TEST_CASE("LLVM executes control flow and aggregates at O0 and O2", "[native]") {
     for (unsigned optimization : {0u, 2u}) {
         auto result = native(R"(

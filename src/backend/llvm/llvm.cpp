@@ -2676,11 +2676,20 @@ class Emitter {
             auto function = value(in.operands[0]);
             guard(builder_.CreateIsNull(function), in.span, YUGO_TRAP_NULL_POINTER,
                   "null thread function pointer");
-            handle = runtime(
-                "_yugo_rt_thread_spawn", builder_.getPtrTy(),
-                {function, locals_[in.operands[1].value], builder_.getInt64(input_layout.size),
-                 builder_.getInt64(input_layout.alignment), builder_.getInt64(output_layout.size),
-                 builder_.getInt64(output_layout.alignment), thread_invoker(callable), destroy});
+            std::vector<llvm::Value*> arguments{function,
+                                                locals_[in.operands[1].value],
+                                                builder_.getInt64(input_layout.size),
+                                                builder_.getInt64(input_layout.alignment),
+                                                builder_.getInt64(output_layout.size),
+                                                builder_.getInt64(output_layout.alignment),
+                                                thread_invoker(callable),
+                                                destroy};
+            auto symbol = "_yugo_rt_thread_spawn";
+            if (in.operands.size() == 3) {
+                arguments.push_back(wide_count(value(in.operands[2])));
+                symbol = "_yugo_rt_thread_spawn_with_stack";
+            }
+            handle = runtime(symbol, builder_.getPtrTy(), std::move(arguments));
         } else if (in.op == Op::OwnerAllocate) {
             auto owner = source_.types.owner(owner_type);
             auto allocator = builder_.CreateLoad(builder_.getPtrTy(), value(in.operands[1]));
@@ -2805,16 +2814,38 @@ class Emitter {
                       builder_.CreateNUWAdd(count, builder_.getInt64(1)));
         builder_.CreateBr(done);
         builder_.SetInsertPoint(slow);
-        auto result = runtime(
-            "_yugo_rt_storage_append", builder_.getInt8Ty(),
-            {storage, locals_[in.operands[1].value], owner_type_global(storage_element(in))});
-        auto appended = builder_.CreateICmpNE(result, builder_.getInt8(0));
+        llvm::Value* appended;
+        bool separate_fill = large(storage_element(in));
+        if (separate_fill) {
+            // Keep the input address private even on the compaction path. Otherwise
+            // the external call forces a stack copy even for a constant initializer.
+            // Success here implies compaction to begin == 0. No user code can run
+            // between extending the storage and initializing its last slot.
+            auto result =
+                runtime("_yugo_rt_storage_extend_uninit", builder_.getInt8Ty(),
+                        {storage, builder_.getInt64(1), owner_type_global(storage_element(in))});
+            appended = builder_.CreateICmpNE(result, builder_.getInt8(0));
+            auto fill = llvm::BasicBlock::Create(context_, "storage.fill", function);
+            builder_.CreateCondBr(appended, fill, done);
+            builder_.SetInsertPoint(fill);
+            auto target = builder_.CreateInBoundsGEP(
+                element, storage_data(storage_element(in), storage), count);
+            store_local(target, in.operands[1], storage_element(in));
+        } else {
+            auto result = runtime(
+                "_yugo_rt_storage_append", builder_.getInt8Ty(),
+                {storage, locals_[in.operands[1].value], owner_type_global(storage_element(in))});
+            appended = builder_.CreateICmpNE(result, builder_.getInt8(0));
+        }
         auto slow_end = builder_.GetInsertBlock();
         builder_.CreateBr(done);
         builder_.SetInsertPoint(done);
-        auto moved = builder_.CreatePHI(builder_.getInt1Ty(), 2);
+        auto moved = builder_.CreatePHI(builder_.getInt1Ty(), separate_fill ? 3 : 2);
         moved->addIncoming(builder_.getTrue(), fast);
         moved->addIncoming(appended, slow_end);
+        if (separate_fill) {
+            moved->addIncoming(builder_.getFalse(), slow);
+        }
         return moved;
     }
     llvm::Value* storage_truncate(const mir::Instruction& in, llvm::Value* storage) {
@@ -3322,8 +3353,14 @@ class Emitter {
             return operand(0);
         case Offset:
         case OffsetConst:
-            // GEP is intentionally not inbounds: the source contract governs the
-            // originating allocation, and no extra optimizer promise is needed.
+            // Typed offsets stay within one allocation or one past it. Null plus
+            // zero is permitted and still traps on dereference. This lets LLVM
+            // test the base once instead of testing each derived loop address.
+            // Keep absolute device addresses and explicit address arithmetic
+            // outside this contract.
+            if (source_.target.has_runtime()) {
+                return builder_.CreateInBoundsGEP(type(element), operand(0), operand(1));
+            }
             return builder_.CreateGEP(type(element), operand(0), operand(1));
         case Uninit:
             return llvm::UndefValue::get(type(result_type));
@@ -3383,10 +3420,13 @@ class Emitter {
         case SliceRead: {
             auto view = operand(0), start = operand(1), count = operand(2);
             auto length = builder_.CreateExtractValue(view, 1);
-            guard(
-                builder_.CreateOr(builder_.CreateICmpUGT(start, length),
-                                  builder_.CreateICmpUGT(count, builder_.CreateSub(length, start))),
-                in.span, YUGO_TRAP_BOUNDS, "span slice out of bounds");
+            // Range syntax supplies count as (upper - start) modulo the index width.
+            // Recovering the end exposes the caller's upper bound after inlining.
+            // Test unsigned wrap as well so direct (start, count) calls stay checked.
+            auto end = builder_.CreateAdd(start, count);
+            guard(builder_.CreateOr(builder_.CreateICmpULT(end, start),
+                                    builder_.CreateICmpUGT(end, length)),
+                  in.span, YUGO_TRAP_BOUNDS, "span slice out of bounds");
             auto pointer =
                 builder_.CreateGEP(type(element), builder_.CreateExtractValue(view, 0), start);
             auto result = builder_.CreateInsertValue(view, pointer, 0);
@@ -5165,6 +5205,24 @@ class Emitter {
             auto seed =
                 large(array.element) && !ssa_locals_[operand.value] ? nullptr : value(operand);
             auto destination = locals_[in.result.value];
+            // A SIMD repeat is a scalar array followed by a vector constructor.
+            // Keep short numeric repeats in registers before loop idiom recognition
+            // can turn their initialization into a pattern-fill library call.
+            if (seed && array.count >= 2 && array.count <= 16 &&
+                (source_.types.integer(array.element) || source_.types.floating(array.element) ||
+                 array.element == mir::builtin(mir::Builtin::Bool))) {
+                auto layout = *layouts_.layout(result_type);
+                if (layout.size <= 64) {
+                    if (seed->getType()->isIntegerTy(1)) {
+                        seed = builder_.CreateZExt(seed, builder_.getInt8Ty());
+                    }
+                    auto splat =
+                        builder_.CreateVectorSplat(static_cast<unsigned>(array.count), seed);
+                    builder_.CreateAlignedStore(splat, destination, llvm::Align(layout.alignment));
+                    stored = true;
+                    break;
+                }
+            }
             auto entry = builder_.GetInsertBlock();
             auto function = entry->getParent();
             auto test = llvm::BasicBlock::Create(context_, "repeat.test", function);
@@ -6993,6 +7051,62 @@ class Emitter {
             }
         }
     }
+    // A large result can be built in the caller's slot. When returns use
+    // different locals, only share it between private temporaries defined in
+    // their own return blocks. Their lifetimes cannot overlap on any path.
+    std::vector<bool> direct_returns() const {
+        std::vector<bool> slots(function_->locals.size());
+        mir::LocalId first;
+        bool single = true;
+        for (const auto& block : function_->blocks) {
+            const auto& term = block.terminator;
+            if (term.kind == mir::TermKind::Return && term.value) {
+                single &= !first || first == term.value;
+                first = term.value;
+            }
+        }
+        if (single) {
+            if (first && !function_->locals[first.value].parameter) {
+                slots[first.value] = true;
+            }
+            return slots;
+        }
+        std::vector<bool> used(slots.size());
+        for (const auto& block : function_->blocks) {
+            const auto& term = block.terminator;
+            bool defines_return = false;
+            for (const auto& in : block.instructions) {
+                if (in.result) {
+                    auto i = in.result.value;
+                    const auto& local = function_->locals[i];
+                    if (term.kind == mir::TermKind::Return && term.value == in.result) {
+                        defines_return = true;
+                        slots[i] = !local.parameter &&
+                                   local.origin == mir::LocalOrigin::Temporary &&
+                                   local.name.empty();
+                    } else {
+                        used[i] = true;
+                    }
+                }
+                for (auto id : in.operands) {
+                    used[id.value] = true;
+                }
+                for (auto id : in.outputs) {
+                    used[id.value] = true;
+                }
+                if (in.place.base.is_local()) {
+                    used[in.place.base.value] = true;
+                }
+            }
+            if (term.value && !defines_return) {
+                used[term.value.value] = true;
+            }
+        }
+        for (size_t i = 1; i < slots.size(); ++i) {
+            slots[i] = slots[i] && !used[i];
+        }
+        return slots;
+    }
     void emit_body(size_t index) {
         if (function_->coroutine) {
             coroutine_body(index);
@@ -7021,21 +7135,7 @@ class Emitter {
             argument += plan.parameters[i].split ? 2 : 1;
         }
         first_argument_ = first_argument;
-        mir::LocalId return_slot;
-        if (plan.result.by_address) {
-            bool single = true;
-            for (const auto& block : function_->blocks) {
-                const auto& term = block.terminator;
-                if (term.kind != mir::TermKind::Return || !term.value) {
-                    continue;
-                }
-                single &= !return_slot || return_slot == term.value;
-                return_slot = term.value;
-            }
-            if (!single || !return_slot || function_->locals[return_slot.value].parameter) {
-                return_slot = {};
-            }
-        }
+        auto return_slots = plan.result.by_address ? direct_returns() : std::vector<bool>{};
         auto entry = llvm::BasicBlock::Create(context_, "entry", function);
         builder_.SetInsertPoint(entry);
         if (source_.target.os == OperatingSystem::Windows && function_->exported && !source_.main) {
@@ -7066,7 +7166,7 @@ class Emitter {
                     declare(i, view, {llvm::dwarf::DW_OP_deref});
                 }
             } else if ((local.parameter && plan.parameters[i - 1].by_address) ||
-                       mir::LocalId{static_cast<uint32_t>(i)} == return_slot) {
+                       (plan.result.by_address && return_slots[i])) {
                 locals_[i] =
                     local.parameter ? function->getArg(first_argument[i - 1]) : function->getArg(0);
                 auto view =
@@ -7164,7 +7264,7 @@ class Emitter {
                 }
                 if (term.value) {
                     if (plan.result.by_address) {
-                        if (term.value != return_slot) {
+                        if (!return_slots[term.value.value]) {
                             copy_value(function->getArg(0), locals_[term.value.value],
                                        function_->result);
                         }
@@ -7871,10 +7971,19 @@ class Emitter {
         target_options.FunctionSections = environment || triple.isOSBinFormatCOFF();
         target_options.DataSections = environment;
         make_target_ = [=, this]() {
-            return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
+            auto machine = std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
                 triple, source_.target.cpu, llvm_cpu_features(source_.target.cpu_features),
                 target_options, environment ? llvm::Reloc::Static : llvm::Reloc::PIC_, std::nullopt,
                 level));
+            // On Darwin ARM64, GlobalISel packs narrow aggregate fields into
+            // adjacent stack bytes while its SelectionDAG fallback uses word
+            // slots. A fallback in just one function breaks the calling convention.
+            if (machine && triple.isAArch64() && triple.isOSDarwin() &&
+                level == llvm::CodeGenOptLevel::None) {
+                machine->setGlobalISel(false);
+                machine->setO0WantsFastISel(false);
+            }
+            return machine;
         };
         target_ = make_target_();
         if (!target_) {
@@ -8217,7 +8326,7 @@ class Emitter {
             llvm::raw_svector_ostream bitstream(bitcode);
             llvm::WriteBitcodeToFile(module_, bitstream);
             Sha256 digest;
-            digest.update("yugo-unit-object-1\n");
+            digest.update("yugo-unit-object-2\n");
             digest.update(target_->getTargetCPU().str() + "\n" +
                           target_->getTargetFeatureString().str() + "\n" +
                           std::to_string(options.optimization) + "\n");

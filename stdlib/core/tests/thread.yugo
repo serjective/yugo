@@ -20,6 +20,14 @@ func otvori(_ pismo: Pismo) -> Int {
     let nit = test.expect_ok(core.try_spawn(otvori, Pismo(sadrzaj: 67)))
     test.expect_equal(core.join(consume nit), 67)
 }
+@test func try_spawn_accepts_stack_bytes_and_preserves_input_on_failure() {
+    for size in [-1, 1, 65535] {
+        let pismo = test.expect_err(core.try_spawn(otvori, Pismo(sadrzaj: 67), stack_size: size))
+        test.expect_equal(pismo.sadrzaj, 67)
+    }
+    let nit = test.expect_ok(core.try_spawn(otvori, Pismo(sadrzaj: 67), stack_size: 1024 * 1024))
+    test.expect_equal(core.join(consume nit), 67)
+}
 @test func closures_move_their_captures_to_the_thread() {
     let pismo = Pismo(sadrzaj: 60)
     let nit = core.spawn_closure({ [p = consume pismo] consuming () -> Int in return p.sadrzaj + 7 })

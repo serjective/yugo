@@ -420,6 +420,14 @@ func main() -> Int {
         FAIL("missing operation");
         throw std::logic_error("unreachable");
     };
+    SECTION("a scoped spawn cannot acquire a stack argument") {
+        auto compilation = c();
+        REQUIRE(compilation->ok());
+        auto& module = compilation->module;
+        auto& spawn = find(module, mir::Op::ThreadSpawn);
+        spawn.operands.push_back(spawn.operands.front());
+        rejected(module, "only an owned thread accepts a stack size");
+    }
     SECTION("an owned thread cannot carry scoped input") {
         auto compilation = c();
         INFO(compilation->diagnostics.render_text(compilation->sources));
