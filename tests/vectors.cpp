@@ -101,6 +101,132 @@ func main() -> Int {
 #endif
 }
 
+TEST_CASE("dependent rounds of widening lane loops stay vectorized before inlining",
+          "[vector][bulga][lane-loops]") {
+    // Three rounds are enough for the unrolled scalar expressions to exceed
+    // SLP's search depth. Compare every lane with an independent scalar loop.
+    const std::string source = R"(
+unsafe module
+import raw
+import simd
+typealias Drina = simd.Vector<i16, 8>
+@inline(.always)
+func izmir(_ t: *mut Drina, _ a: Int, _ b: Int, _ c: i32, _ s: i32) {
+    let p = raw.read_unaligned(raw.as_const(raw.offset(t, by: a)))
+    let q = raw.read_unaligned(raw.as_const(raw.offset(t, by: b)))
+    var x = p
+    var y = q
+    for i in 0..<8 {
+        let u = i32(p.lanes[i]) &* c &- i32(q.lanes[i]) &* s
+        x.lanes[i] = i16(truncating: (u &+ 2048) >> 12)
+    }
+    for i in 0..<8 {
+        let v = i32(p.lanes[i]) &* s &+ i32(q.lanes[i]) &* c
+        y.lanes[i] = i16(truncating: (v &+ 2048) >> 12)
+    }
+    raw.write_unaligned(raw.offset(t, by: a), value: x)
+    raw.write_unaligned(raw.offset(t, by: b), value: y)
+}
+@inline(.never)
+func mostar(_ out: *mut Drina) {
+    var skopje: [Drina; 8] = [[i16(0); 8]; 8]
+    let t: *mut Drina = &skopje[0]
+    const for i in 0..<8 {
+        skopje[i] = raw.read_unaligned(raw.as_const(raw.offset(out, by: i)))
+    }
+    const for k in 0..<3 {
+        const for i in 0..<4 {
+            izmir(t, i, 7 - (i ^ k), i32(4000 - 60*i - k), i32(800 + 100*i + k))
+        }
+    }
+    const for i in 0..<8 {
+        raw.write_unaligned(raw.offset(out, by: i), value: skopje[i])
+    }
+}
+func main() -> Int {
+    let nis: Drina = [-32768, -32767, -2048, -1, 0, 67, 2048, 32767]
+    var vardar: [Drina; 8] = [nis; 8]
+    for i in 0..<8 { vardar[i] = nis &+ [i16(i); 8] }
+    mostar(&vardar[0])
+    for lane in 0..<8 {
+        var ohrid = [i16(0); 8]
+        for i in 0..<8 { ohrid[i] = nis.lanes[lane] &+ i16(i) }
+        for k in 0..<3 {
+            for i in 0..<4 {
+                let j = 7 - (i ^ k)
+                let c = i32(4000 - 60*i - k)
+                let s = i32(800 + 100*i + k)
+                let p = i32(ohrid[i])
+                let q = i32(ohrid[j])
+                ohrid[i] = i16(truncating: (p*c - q*s + 2048) >> 12)
+                ohrid[j] = i16(truncating: (p*s + q*c + 2048) >> 12)
+            }
+        }
+        for i in 0..<8 { assert(vardar[i].lanes[lane] == ohrid[i]) }
+    }
+    return 67
+}
+)";
+    execute(source);
+#ifdef YUGO_HAS_LLVM
+    for (const auto* target : {"arm64-macos", "x86_64-macos", "x86-linux"}) {
+        CAPTURE(target);
+        CompileOptions options;
+        options.target.triple = target;
+        options.load_module = collection_test::library;
+        options.profile = Profile::Release;
+        auto c = yugo::compile({{"ohrid.yugo", source}}, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto ir = concurrency_test::llvm_ir(*c, 2);
+        auto body = concurrency_test::llvm_function_body(ir, "@yugo_Main_mostar_");
+        CHECK(body.find("sext <8 x i16>") != std::string::npos);
+        CHECK(body.find("trunc <8 x i32>") != std::string::npos);
+        CHECK(body.find("extractelement") == std::string::npos);
+        CHECK(body.find("@yugo_Main_izmir_") == std::string::npos);
+        std::istringstream lines(body);
+        unsigned products = 0;
+        for (std::string line; std::getline(lines, line);) {
+            if (line.find(" = mul ") != std::string::npos) {
+                INFO(line);
+                CHECK(line.find("<8 x i32>") != std::string::npos);
+                ++products;
+            }
+        }
+        CHECK(products > 0);
+    }
+#endif
+}
+
+TEST_CASE("lane loops preserve dependencies and scalar traps", "[vector][lane-loops]") {
+    execute(R"(
+import simd
+func main() -> Int {
+    var skopje: simd.Vector<i32, 8> = [0, 0, 0, 0, 0, 0, 0, 59]
+    for i in 0..<8 { skopje.lanes[i] = skopje.lanes[(i + 7) % 8] &+ 1 }
+    return Int(skopje.lanes[7])
+}
+)");
+    concurrency_test::traps(R"(
+import simd
+func main() -> Int {
+    var nis: simd.Vector<i16, 8> = [0, 1, 2, 3, 4, 5, 6, 32767]
+    for i in 0..<8 { nis.lanes[i] = nis.lanes[i] + 1 }
+    return Int(nis.lanes[0])
+}
+)",
+                            "integer overflow");
+    concurrency_test::traps(R"(
+import simd
+func main() -> Int {
+    var izmir: simd.Vector<i32, 8> = [1, 2, 3, 4, 5, 6, 7, 32]
+    for i in 0..<8 { izmir.lanes[i] = i32(67) >> izmir.lanes[i] }
+    return Int(izmir.lanes[0])
+}
+)",
+                            "invalid shift count");
+}
+
 TEST_CASE("vectors have the layout of hardware vectors", "[vector]") {
     std::ostringstream source, expected;
     source << "import raw\nimport simd\nstruct Konak<V> {\n    let tag: u8\n    let v: V\n}\n"

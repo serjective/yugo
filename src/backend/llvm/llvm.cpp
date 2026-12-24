@@ -2,6 +2,7 @@
 #include "column_parameters.h"
 #include "constant_switches.h"
 #include "debug_info.h"
+#include "lane_loops.h"
 #include "pointer_guards.h"
 #include "sysv_abi.h"
 #include "temporary_slots.h"
@@ -8278,6 +8279,17 @@ class Emitter {
             passes.registerFunctionAnalyses(functions);
             passes.registerLoopAnalyses(loops);
             passes.crossRegisterProxies(loops, functions, cgscc, modules);
+            if (options.optimization >= 2 && source_.target.simd) {
+                auto early = lane_loop_pipeline();
+                for (auto& function : module_) {
+                    auto it = definitions_.find(&function);
+                    if (it != definitions_.end() && !function.isDeclaration() &&
+                        has_lane_loop(source_.types, source_.functions[it->second]) &&
+                        function.getInstructionCount() <= 4096) {
+                        early.run(function, functions);
+                    }
+                }
+            }
             auto level = options.optimization == 1   ? llvm::OptimizationLevel::O1
                          : options.optimization == 3 ? llvm::OptimizationLevel::O3
                                                      : llvm::OptimizationLevel::O2;
