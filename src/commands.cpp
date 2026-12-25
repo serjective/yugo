@@ -1,4 +1,5 @@
 #include "commands.h"
+#include "project/patches.h"
 #include "yugo/build/graph.h"
 #include "yugo/json.h"
 #include "yugo/project.h"
@@ -16,9 +17,9 @@ int fail(const Diagnostics& diagnostics, const Sources& sources, bool json, std:
 }
 namespace {
 constexpr std::string_view command_words[] = {
-    "init",   "new",   "build",    "run",     "test",           "check",
-    "verify", "clean", "metadata", "fetch",   "update",         "add",
-    "vendor", "proof", "install",  "package", "__build-compile"};
+    "init",   "new",   "build",    "run",     "test",    "check",
+    "verify", "clean", "metadata", "fetch",   "update",  "add",
+    "vendor", "proof", "patch",    "install", "package", "__build-compile"};
 
 bool parse_command(std::span<const std::string> arguments, Command& command,
                    Diagnostics& diagnostics) {
@@ -73,6 +74,12 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
             }
         } else if (auto v = command.name == "install" ? value("--prefix") : std::nullopt) {
             command.install_prefix = *v;
+        } else if (auto v = command.name == "patch" ? value("--module") : std::nullopt) {
+            command.patch_module = *v;
+        } else if (auto v = command.name == "patch" ? value("--function") : std::nullopt) {
+            command.patch_function = *v;
+        } else if (auto v = command.name == "patch" ? value("--output") : std::nullopt) {
+            command.patch_output = *v;
         } else if (auto v = command.name == "package" ? value("--output") : std::nullopt) {
             command.package_output = *v;
         } else if (auto v = command.name == "build" ? value("--progress") : std::nullopt) {
@@ -174,10 +181,24 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
             "-o, -I, --package-root, --module-name and --test do not apply to yugoc " +
                 command.name + ": the project layout decides them");
     }
-    bool takes_positional = command.name == "test" || command.name == "init" ||
-                            command.name == "new" || command.name == "update" ||
-                            command.name == "add" || command.name == "proof" ||
-                            command.name == "build" || command.name == "run";
+    if (command.name == "patch") {
+        const auto& args = command.positional;
+        bool init = args.size() == 2 && args.front() == "init" && !command.patch_function.empty() &&
+                    command.patch_output.ends_with(".yugopatch");
+        bool inspect = args.size() == 1 &&
+                       (args[0] == "check" || args[0] == "diff" || args[0] == "list") &&
+                       command.patch_module.empty() && command.patch_function.empty() &&
+                       command.patch_output.empty();
+        if (!init && !inspect) {
+            diagnostics.error("E0001", {},
+                              "use yugoc patch check, list, diff or init NAME [--module MODULE] "
+                              "--function [Type.]name --output FILE.yugopatch");
+        }
+    }
+    bool takes_positional =
+        command.name == "patch" || command.name == "test" || command.name == "init" ||
+        command.name == "new" || command.name == "update" || command.name == "add" ||
+        command.name == "proof" || command.name == "build" || command.name == "run";
     if (command.name == "proof" &&
         (command.positional.size() != 1 ||
          (command.positional[0] != "init" && command.positional[0] != "export" &&
@@ -740,6 +761,9 @@ int compile_package(project::PackageGraph graph, Options options,
     options.objects.insert(options.objects.end(), artifacts->objects.begin(),
                            artifacts->objects.end());
     auto observed_prelude = prelude;
+    observed_prelude.explain_diagnostics = [&](Compilation& c) {
+        project::explain_patched_bodies(graph, prelude.sources, c);
+    };
     observed_prelude.observe = [&](Compilation& compilation) {
         for (size_t p = 1; p < graph.packages.size(); ++p) {
             if (!graph.packages[p].ffi.empty()) {
@@ -822,7 +846,9 @@ std::unique_ptr<project::PackageIndex> package_index(const Project& project, con
 bool resolve(Project& project, const Command& command, Sources& sources, Diagnostics& diagnostics,
              const ResolveSettings& settings) {
     FileLock build_lock;
-    if (project.manifest.build.script) {
+    if (project.manifest.build.script || !project.manifest.source_dependencies.empty() ||
+        std::any_of(project.manifest.dependencies.begin(), project.manifest.dependencies.end(),
+                    [](const auto& d) { return !d.patches.empty(); })) {
         std::error_code ec;
         auto directory = project.manifest.root / "build/.yugo";
         std::filesystem::create_directories(directory, ec);
@@ -854,15 +880,21 @@ bool resolve(Project& project, const Command& command, Sources& sources, Diagnos
     if (!resolution) {
         return false;
     }
-    auto text = resolution->lock.text();
-    if (resolution->lock_changed && command.locked) {
+    project.graph = std::move(resolution->graph);
+    project.lock = std::move(resolution->lock);
+    // Worker invocations only need the Yugo graph. The parent prepared native inputs.
+    if (!command.name.empty() && !prepare_build_sources(project, command, sources, diagnostics)) {
+        return false;
+    }
+    auto text = project.lock->text();
+    if (command.locked && (!existing || existing->text() != text)) {
         std::set<std::string> before, after;
         if (existing) {
             for (const auto& package : existing->packages) {
                 before.insert(package.id);
             }
         }
-        for (const auto& package : resolution->lock.packages) {
+        for (const auto& package : project.lock->packages) {
             after.insert(package.id);
         }
         std::vector<std::string> notes;
@@ -891,6 +923,16 @@ bool resolve(Project& project, const Command& command, Sources& sources, Diagnos
                           {}});
         return false;
     }
+    if (command.dry_run || command.name == "patch") {
+        return true;
+    }
+    if (settings.new_manifest) {
+        std::string error;
+        if (!write_file_atomic(project.manifest.path, *settings.new_manifest, error)) {
+            diagnostics.error("E0002", {}, error);
+            return false;
+        }
+    }
     if (!command.locked && text != written) {
         std::string error;
         if (!write_file_atomic(lock_path, text, error)) {
@@ -898,8 +940,6 @@ bool resolve(Project& project, const Command& command, Sources& sources, Diagnos
             return false;
         }
     }
-    project.graph = std::move(resolution->graph);
-    project.lock = std::move(resolution->lock);
     return true;
 }
 
@@ -1031,8 +1071,8 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
     if (command.name != "clean" && !resolve(project, command, sources, diagnostics)) {
         return fail(diagnostics, sources, json, err);
     }
-    if (command.name != "clean" && !prepare_build_sources(project, command, diagnostics)) {
-        return fail(diagnostics, sources, json, err);
+    if (command.name == "patch") {
+        return patch_command(project, command, sources, diagnostics, out, err);
     }
     if (command.name == "fetch") {
         return fetch_command(project, command, sources, diagnostics, out, err);

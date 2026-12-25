@@ -56,6 +56,13 @@ struct Requirement {
 
 enum class PackageKind { Executable, Library };
 enum class SourceKind { Git, Path, Archive };
+struct PatchFile {
+    std::string path;
+    SourceSpan span;
+    bool structural() const {
+        return path.ends_with(".yugopatch");
+    }
+};
 struct Dependency {
     std::string alias;
     SourceSpan alias_span, span;
@@ -67,6 +74,7 @@ struct Dependency {
     bool build = false;
     std::optional<uint32_t> effects;
     SourceSpan effects_span;
+    std::vector<PatchFile> patches = {};
 };
 struct Constraint {
     std::string source;
@@ -143,6 +151,7 @@ struct ProofSettings {
 struct SourceDependency {
     std::string name, path, url, sha256;
     SourceSpan span;
+    std::vector<PatchFile> patches = {};
 };
 struct ToolchainSnapshot {
     std::string path, sha256;
@@ -233,6 +242,8 @@ struct PackageNode {
     // grant intersected with its parent's.
     std::optional<Authority> authority;
     std::vector<FfiModule> ffi;
+    // Only set when root is a derived tree. Vendoring uses the verified original.
+    std::filesystem::path upstream = {};
 };
 struct PackageGraph {
     std::vector<PackageNode> packages;
@@ -290,12 +301,18 @@ struct LockedPackage {
     std::optional<std::vector<std::string>> effects;
     bool unsafe = false;
 };
+struct LockedPatches {
+    std::string base, tree;
+    std::vector<std::string> digests;
+};
 struct Lock {
     std::vector<std::pair<std::string, std::string>> build_dependencies, build_scripts,
         source_dependencies;
     std::string inputs;
     std::vector<std::pair<std::string, std::string>> dependencies, dev_dependencies;
     std::vector<LockedPackage> packages;
+    // Keyed by package lock ID or "source:<name>" for native archives.
+    std::map<std::string, LockedPatches> patches = {};
     std::string text() const;
 };
 std::optional<Lock> parse_lock(const Sources& sources, FileId file, Diagnostics& diagnostics);

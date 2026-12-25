@@ -56,14 +56,6 @@ std::optional<project::Manifest> reparse(const Project& project, std::string tex
     return project::parse_manifest(sources, file, project.manifest.path,
                                    project::ManifestRole::Root, diagnostics);
 }
-bool write_manifest(const Project& project, const std::string& text, Diagnostics& diagnostics) {
-    std::string error;
-    if (!write_file_atomic(project.manifest.path, text, error)) {
-        diagnostics.error("E0002", {}, error);
-        return false;
-    }
-    return true;
-}
 bool copy_tree(const std::filesystem::path& from, const std::filesystem::path& to,
                std::string& error, size_t max_file_bytes = 16 << 20) {
     std::error_code ec;
@@ -227,8 +219,29 @@ int update_command(Project& project, const Command& command, Sources& sources,
         }
         edits.push_back(*insertion);
     }
-    render(diagnostics, sources, json, err);
     auto updated = toml::apply_edits(original, edits);
+    if (!updated) {
+        diagnostics.error("E0001", {}, "could not apply dependency edits to yugo.toml");
+        return fail(diagnostics, sources, json, err);
+    }
+    if (!report.empty() || !project.manifest.source_dependencies.empty()) {
+        auto manifest = reparse(project, *updated, sources, diagnostics);
+        if (!manifest) {
+            return fail(diagnostics, sources, json, err);
+        }
+        project.manifest = std::move(*manifest);
+        ResolveSettings settings;
+        settings.new_manifest = *updated;
+        settings.ignore_lock = true;
+        settings.prerelease = command.prerelease;
+        settings.vendored = false;
+        auto validation = command;
+        validation.dry_run |= report.empty();
+        if (!resolve(project, validation, sources, diagnostics, settings)) {
+            return fail(diagnostics, sources, json, err);
+        }
+    }
+    render(diagnostics, sources, json, err);
     if (report.empty()) {
         out << "Every dependency is at the newest release on its line\n";
     }
@@ -237,22 +250,6 @@ int update_command(Project& project, const Command& command, Sources& sources,
     }
     for (const auto& note : notes) {
         out << "Note: " << note << "\n";
-    }
-    if (command.dry_run || report.empty()) {
-        return 0;
-    }
-    Diagnostics after(command.options.compile.max_errors);
-    auto manifest = reparse(project, *updated, sources, after);
-    if (!manifest || !write_manifest(project, *updated, after)) {
-        return fail(after, sources, json, err);
-    }
-    project.manifest = std::move(*manifest);
-    ResolveSettings settings;
-    settings.ignore_lock = true;
-    settings.prerelease = command.prerelease;
-    settings.vendored = false;
-    if (!resolve(project, command, sources, after, settings)) {
-        return fail(after, sources, json, err);
     }
     return 0;
 }
@@ -358,8 +355,8 @@ int add_command(Project& project, const Command& command, Sources& sources,
     project.manifest = std::move(*manifest);
     ResolveSettings settings;
     settings.vendored = false;
-    if (!resolve(project, command, sources, diagnostics, settings) ||
-        !write_manifest(project, updated, diagnostics)) {
+    settings.new_manifest = updated;
+    if (!resolve(project, command, sources, diagnostics, settings)) {
         return fail(diagnostics, sources, json, err);
     }
     render(diagnostics, sources, json, err);
@@ -409,11 +406,9 @@ int vendor_command(Project& project, const Command& command, Sources& sources,
                                   {}});
             }
         }
-        project.lock = lock;
         auto verification = command;
         verification.locked = true;
-        if (diagnostics.has_errors() ||
-            !prepare_build_sources(project, verification, diagnostics)) {
+        if (diagnostics.has_errors() || !resolve(project, verification, sources, diagnostics)) {
             return fail(diagnostics, sources, json, err);
         }
         render(diagnostics, sources, json, err);
@@ -425,14 +420,7 @@ int vendor_command(Project& project, const Command& command, Sources& sources,
     if (!resolve(project, command, sources, diagnostics, settings)) {
         return fail(diagnostics, sources, json, err);
     }
-    std::optional<project::Lock> lock;
-    std::string written;
-    if (!read_lock(project, sources, diagnostics, lock, written)) {
-        return fail(diagnostics, sources, json, err);
-    }
-    if (!prepare_build_sources(project, command, diagnostics)) {
-        return fail(diagnostics, sources, json, err);
-    }
+    const auto& lock = project.lock;
     for (const auto& source : project.manifest.source_dependencies) {
         if (source.url.empty()) {
             continue;
@@ -441,8 +429,9 @@ int vendor_command(Project& project, const Command& command, Sources& sources,
         std::error_code ec;
         std::filesystem::create_directories(destination.parent_path(), ec);
         TempDirectory stage(destination.parent_path(), ".source-");
-        if (!copy_tree(project.source_paths.at(source.name), stage.path() / source.name, error,
-                       128 << 20)) {
+        if (!copy_tree((source.patches.empty() ? project.source_paths : project.source_upstreams)
+                           .at(source.name),
+                       stage.path() / source.name, error, 128 << 20)) {
             diagnostics.error("E0565", source.span, error);
             return fail(diagnostics, sources, json, err);
         }
@@ -474,7 +463,8 @@ int vendor_command(Project& project, const Command& command, Sources& sources,
         }
         std::error_code ec;
         std::filesystem::remove_all(vendor / directory, ec);
-        if (!copy_tree(node.root, vendor / directory, error)) {
+        if (!copy_tree(node.upstream.empty() ? node.root : node.upstream, vendor / directory,
+                       error)) {
             diagnostics.error("E0002", {}, error);
             return fail(diagnostics, sources, json, err);
         }

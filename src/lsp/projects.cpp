@@ -13,11 +13,11 @@ using StandardLoader = std::function<ModuleLoadResult(std::string_view)>;
 struct ProjectState {
     project::PackageGraph graph;
     std::unique_ptr<project::ModuleResolver> resolver;
-    std::vector<std::filesystem::path> ffi_dependencies;
-    std::string ffi_stamp;
+    std::vector<std::filesystem::path> inputs;
+    std::string input_stamp;
     std::map<std::string, std::map<uint32_t, ForeignSourceLocation>> origins;
 };
-std::string ffi_stamp(const std::vector<std::filesystem::path>& dependencies) {
+std::string input_stamp(const std::vector<std::filesystem::path>& dependencies) {
     std::string result;
     for (const auto& path : dependencies) {
         std::string error;
@@ -160,15 +160,20 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
         if (dependencies) {
             for (const auto& dependency : dependencies->items()) {
                 if (auto path = dependency.string_field("path")) {
-                    state->ffi_dependencies.emplace_back(*path);
+                    state->inputs.emplace_back(*path);
                 }
             }
         }
     }
     for (const auto& package : state->graph.packages) {
-        state->ffi_dependencies.push_back(package.root / "yugo.toml");
+        state->inputs.push_back(package.root / "yugo.toml");
     }
-    setup.dependencies = state->ffi_dependencies;
+    for (const auto& dependency : manifest->dependencies) {
+        for (const auto& patch : dependency.patches) {
+            state->inputs.push_back(root / patch.path);
+        }
+    }
+    setup.dependencies = state->inputs;
     setup.disabled_warnings = manifest->build.disabled_warnings;
     setup.enabled_warnings = manifest->build.enabled_warnings;
     setup.source_origin = [state](std::string_view file,
@@ -183,7 +188,7 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
         }
         return std::prev(origin)->second;
     };
-    state->ffi_stamp = ffi_stamp(state->ffi_dependencies);
+    state->input_stamp = input_stamp(state->inputs);
     state->resolver = std::make_unique<project::ModuleResolver>(
         state->graph,
         tests ? project::ModuleResolver::Build::IntegrationTests
@@ -232,6 +237,10 @@ ProjectLocator project_locator(StandardLoader standard, std::string compiler) {
         }
         auto root = manifest->parent_path();
         std::error_code ec;
+        if (root.filename() == "tree" && root.parent_path().parent_path().filename() == "patched" &&
+            root.parent_path().parent_path().parent_path().filename() == ".yugo") {
+            return ProjectFile{Role::Dependency, root};
+        }
         if (root.parent_path().filename() == "vendor" &&
             std::filesystem::exists(root.parent_path() / "yugo-vendor.toml", ec)) {
             return ProjectFile{Role::Dependency, root};
@@ -257,7 +266,7 @@ ProjectLocator project_locator(StandardLoader standard, std::string compiler) {
         auto found = memo->setups.find(key);
         if (found != memo->setups.end() && found->second.first == stamp) {
             auto state = std::static_pointer_cast<ProjectState>(found->second.second.state);
-            if (!state || state->ffi_stamp == ffi_stamp(state->ffi_dependencies)) {
+            if (state && state->input_stamp == input_stamp(state->inputs)) {
                 return found->second.second;
             }
         }

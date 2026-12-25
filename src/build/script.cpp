@@ -887,6 +887,13 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
             auto path = build::expand(std::string(*compiler), context, {});
             auto help = run_process({path, "--help"}, 10);
+            if (project.lock && !project.lock->patches.empty() &&
+                (!help.ok() || help.out.find("patch init ") == std::string::npos)) {
+                diagnostics.error("E0565", project.manifest.build.script_span,
+                                  "pinned compiler " + path +
+                                      " needs support for dependency patches and yugo.lock v2");
+                return fail(diagnostics, sources, command.options.json, err);
+            }
             if (help.ok() && help.out.find("--dependency-record=") != std::string::npos) {
                 context.recording_compilers.insert(std::string(*compiler));
                 continue;

@@ -447,7 +447,8 @@ void Server::State::files_changed(const json::Value& params) {
         auto root = file.filename() == "yugo-vendor.toml" ? file.parent_path().parent_path()
                                                           : file.parent_path();
         if (file.extension() == ".h" || file.extension() == ".hpp" || file.extension() == ".inc" ||
-            file.extension() == ".c") {
+            file.extension() == ".c" || file.extension() == ".patch" ||
+            file.extension() == ".diff" || file.extension() == ".yugopatch") {
             if (auto manifest = project::find_manifest(file.parent_path())) {
                 root = manifest->parent_path();
             }

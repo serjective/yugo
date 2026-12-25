@@ -96,6 +96,7 @@ struct Prelude {
     std::function<bool(Compilation&)> observe = {};
     BuildProgress* progress = nullptr;
     std::string_view build_name = {};
+    std::function<void(Compilation&)> explain_diagnostics = {};
 };
 int execute(Options& options, std::vector<SourceInput> inputs, std::ostream& out, std::ostream& err,
             const std::string& executable, const Prelude* prelude = nullptr);

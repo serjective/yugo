@@ -1,3 +1,4 @@
+#include "git_support.h"
 #include "lsp_support.h"
 #include "project_support.h"
 #include <cstdlib>
@@ -248,4 +249,40 @@ TEST_CASE("project units take their warnings from the manifest", "[lsp][projects
     auto again = w.client.diagnostics(w.uri_of(main_file));
     REQUIRE(again);
     CHECK(codes(*again) == std::vector<std::string>{"W0002", "W0007"});
+}
+
+TEST_CASE("project setup watches project-owned patches in offline vendor mode",
+          "[lsp][projects][patches]") {
+    REQUIRE_GIT();
+    TempDirectory belgrade;
+    auto ankara = std::filesystem::canonical(belgrade.path()) / "ankara";
+    yugo::git_test::Repository tarih(belgrade.path());
+    tarih.release("1.0.0", 65);
+    write(ankara / "yugo.toml",
+          manifest("ankara", "[dependencies]\ntarih = {git = \"" + tarih.url +
+                                 "\", version = \"1\", patches = [\"patches/izmir.patch\"]}\n"));
+    write(ankara / "src/main.yugo", "import tarih\nfunc main() -> Int {return tarih.year()}\n");
+    auto izmir = ankara / "patches/izmir.patch";
+    auto edit = [](int year) {
+        return "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n@@ -1 +1 @@\n"
+               "-public func year() -> Int { return 65 }\n+public func year() -> Int { return " +
+               std::to_string(year) + " }\n";
+    };
+    write(izmir, edit(67));
+    REQUIRE(
+        yugoc(ankara, {"vendor"}, 60, {{"YUGO_CACHE", (belgrade.path() / "cache").string()}}).ok());
+    auto locator = project_options().projects;
+    auto first = locator.prepare(ankara, false, {});
+    INFO(first.error);
+    REQUIRE(first.state);
+    CHECK(std::find(first.dependencies.begin(), first.dependencies.end(), izmir) !=
+          first.dependencies.end());
+    write(izmir, edit(68));
+    auto second = locator.prepare(ankara, false, {});
+    CHECK(second.state);
+    CHECK(first.state != second.state);
+    write(izmir, "broken");
+    CHECK_FALSE(locator.prepare(ankara, false, {}).error.empty());
+    write(izmir, edit(67));
+    CHECK(locator.prepare(ankara, false, {}).error.empty());
 }

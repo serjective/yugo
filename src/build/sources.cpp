@@ -1,28 +1,24 @@
 #include "../commands.h"
-#include "yugo/build/graph.h"
+#include "../project/patches.h"
 #include <algorithm>
 
 namespace yugo {
-bool prepare_build_sources(Project& project, const Command& command, Diagnostics& diagnostics) {
+bool prepare_build_sources(Project& project, const Command& command, Sources& sources,
+                           Diagnostics& diagnostics) {
     if (!project.lock || (project.manifest.source_dependencies.empty() &&
                           project.lock->source_dependencies.empty())) {
         return true;
     }
-    FileLock lock;
-    std::string lock_error, written;
-    auto directory = project.manifest.root / "build/.yugo";
-    std::error_code ec;
-    std::filesystem::create_directories(directory, ec);
-    if (ec || !lock.acquire(directory / "package.lock", 30000, lock_error)) {
-        diagnostics.error("E0565", {}, ec ? ec.message() : lock_error);
-        return false;
-    }
-    Sources sources;
-    if (!read_lock(project, sources, diagnostics, project.lock, written) || !project.lock) {
-        return false;
-    }
     std::vector<std::pair<std::string, std::string>> identities;
     std::unique_ptr<project::PackageIndex> index;
+    std::erase_if(project.lock->patches, [&](const auto& item) {
+        return item.first.starts_with("source:") &&
+               std::none_of(project.manifest.source_dependencies.begin(),
+                            project.manifest.source_dependencies.end(), [&](const auto& source) {
+                                return !source.patches.empty() &&
+                                       item.first == "source:" + source.name;
+                            });
+    });
     for (const auto& source : project.manifest.source_dependencies) {
         std::filesystem::path path;
         std::string identity, error;
@@ -54,6 +50,11 @@ bool prepare_build_sources(Project& project, const Command& command, Diagnostics
                 }
                 identity = "archive:" + source.sha256 + " " + *tree;
             } else {
+                if (command.name == "vendor" && command.verify) {
+                    diagnostics.error("E0532", source.span,
+                                      "missing vendored sources for " + source.name);
+                    return false;
+                }
                 if (!index) {
                     project::CacheOptions options;
                     auto cache = user_cache_directory(process_environment);
@@ -100,6 +101,17 @@ bool prepare_build_sources(Project& project, const Command& command, Diagnostics
             return false;
         }
         identities.emplace_back(source.name, identity);
+        if (!source.patches.empty()) {
+            auto effective = project::prepare_patches(
+                project.manifest.root, path, identity.substr(identity.find(' ') + 1),
+                "source:" + source.name, source.patches, command.locked, *project.lock, sources,
+                diagnostics);
+            if (!effective) {
+                return false;
+            }
+            project.source_upstreams.emplace(source.name, path);
+            path = *effective;
+        }
         project.source_paths.emplace(source.name, path);
     }
     std::sort(identities.begin(), identities.end());
@@ -113,11 +125,6 @@ bool prepare_build_sources(Project& project, const Command& command, Diagnostics
             return false;
         }
         project.lock->source_dependencies = std::move(identities);
-        std::string error;
-        if (!write_file_atomic(project.manifest.root / "yugo.lock", project.lock->text(), error)) {
-            diagnostics.error("E0565", {}, error);
-            return false;
-        }
     }
     return true;
 }

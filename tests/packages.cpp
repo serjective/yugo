@@ -120,10 +120,10 @@ TEST_CASE("the lock is kept current and --locked refuses changes", "[packages][d
     CHECK(yugoc(app, {"check"}).exit_code == 0);
     CHECK(read(app / "yugo.lock").find("sub 1.0.1") != std::string::npos);
 
-    write(app / "yugo.lock", "version = 2\n[root]\ninputs = \"x\"\n");
+    write(app / "yugo.lock", "version = 3\n[root]\ninputs = \"x\"\n");
     auto newer = yugoc(app, {"check"});
     CHECK(newer.exit_code == 1);
-    CHECK(newer.err.find("yugo.lock:1:11: error[E0530]: yugo.lock has version 2") !=
+    CHECK(newer.err.find("yugo.lock:1:11: error[E0530]: yugo.lock has version 3") !=
           std::string::npos);
     write(app / "yugo.lock",
           "version = 1\n[root]\ninputs = \"x\"\ndependencies = { a = \"gone\" }\n");

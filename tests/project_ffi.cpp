@@ -1,3 +1,4 @@
+#include "git_support.h"
 #include "lsp_support.h"
 #include "yugo/json.h"
 #include "yugo/support.h"
@@ -226,4 +227,34 @@ TEST_CASE("C project editor definitions reach headers and header events refresh 
     diagnostics = client.diagnostics(uri(main));
     REQUIRE(diagnostics);
     CHECK_FALSE(error_codes(*diagnostics).empty());
+}
+
+TEST_CASE("FFI preparation compiles the patched Git source", "[project-ffi][native][patches]") {
+    REQUIRE_GIT();
+    TempDirectory nis;
+    git_test::Repository ankara(nis.path(), "ankara");
+    put(ankara.path / "yugo.toml",
+        project_test::manifest("ankara",
+                               "[ffi.balkan]\nheaders = [\"ankara.h\"]\nallow = "
+                               "[\"ankara_*\"]\nsources = [\"ankara.c\"]\n",
+                               "1.0.0"));
+    put(ankara.path / "src/lib.yugo", "import balkan\npublic func answer() -> Int { unsafe { "
+                                      "return Int(balkan.ankara_value()) } }\n");
+    put(ankara.path / "ankara.h", "int ankara_value(void);\n");
+    put(ankara.path / "ankara.c", "int ankara_value(void) { return 65; }\n");
+    git_test::git(ankara.path, {"add", "--all"});
+    git_test::git(ankara.path, {"commit", "--quiet", "-m", "ankara"});
+    git_test::git(ankara.path, {"tag", "v1.0.0"});
+    auto bursa = nis.path() / "bursa";
+    put(bursa / "yugo.toml",
+        project_test::manifest("bursa", "[dependencies.ankara]\ngit = \"" + ankara.url +
+                                            "\"\nversion = \"1\"\npatches = [\"nis.diff\"]\n"));
+    put(bursa / "src/main.yugo", "import ankara\nfunc main() -> Int { return ankara.answer() }\n");
+    put(bursa / "nis.diff",
+        "--- a/ankara.c\n+++ b/ankara.c\n@@ -1 +1 @@\n"
+        "-int ankara_value(void) { return 65; }\n+int ankara_value(void) { return 67; }\n");
+    auto result =
+        project_test::yugoc(bursa, {"run"}, 120, {{"YUGO_CACHE", (nis.path() / "cache").string()}});
+    INFO(result.err);
+    CHECK(result.exit_code == 67);
 }

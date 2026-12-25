@@ -183,6 +183,14 @@ TEST_CASE("archive dependencies are downloaded, verified and cached", "[packages
     std::filesystem::remove(fixtures / "baklava-0.3.1.tar.gz");
     CHECK(yugoc(app, {"run", "--interpret", "--frozen"}, 240, environment).exit_code == 67);
 
+    auto ohrid = read(app / "yugo.toml");
+    ohrid.insert(ohrid.rfind('}'), ", patches = [\"edirne.patch\"]");
+    write(app / "yugo.toml", ohrid);
+    write(app / "edirne.patch", "--- a/src/baklava.yugo\n+++ b/src/baklava.yugo\n"
+                                "@@ -1 +1 @@\n-public func year() -> Int { return 67 }\n"
+                                "+public func year() -> Int { return 68 }\n");
+    CHECK(yugoc(app, {"run", "--interpret", "--offline"}, 240, environment).exit_code == 68);
+
     use("baklava-0.3.1.tar", digest("baklava-0.3.1.tar"));
     CHECK(yugoc(app, {"run", "--interpret"}, 240, environment).exit_code == 67);
     auto offline_miss = [&] {

@@ -46,9 +46,9 @@ struct Repository {
     }
     std::string name;
 };
-}
+} // namespace yugo::git_test
 #define REQUIRE_GIT()                                                                              \
-    if (!have_git()) {                                                                             \
+    if (!::yugo::git_test::have_git()) {                                                           \
         SKIP("git is not available; set YUGO_TEST_GIT");                                           \
     }
 #endif

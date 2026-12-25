@@ -796,6 +796,21 @@ TEST_CASE("raw source archives are fetched explicitly and verified when vendored
     INFO(vendored.err);
     REQUIRE(vendored.ok());
     auto file = root / "vendor/sources/ankara/ankara.c";
+    SECTION("native patches leave the vendored archive pristine") {
+        write(root / "edirne.patch",
+              "--- a/ankara.c\n+++ b/ankara.c\n@@ -1 +1 @@\n"
+              "-int ankara(void) {return 67;}\n+int ankara(void) {return 68;}\n");
+        write(root / "yugo.toml", read(root / "yugo.toml") + "patches = [\"edirne.patch\"]\n");
+        auto patched = yugoc(root, {"vendor", "--offline"}, 240, environment);
+        INFO(patched.err);
+        REQUIRE(patched.ok());
+        CHECK(read(file) == read(upstream / "ankara.c"));
+        CHECK(yugoc(root, {"vendor", "--verify", "--offline"}, 240, environment).ok());
+        auto paths = yugoc(root, {"metadata", "--format=json", "--frozen"}, 240, environment);
+        INFO(paths.err);
+        REQUIRE(paths.ok());
+        CHECK(paths.out.find("/patched/") != std::string::npos);
+    }
     REQUIRE(std::filesystem::is_regular_file(file));
     CHECK(yugoc(root, {"vendor", "--verify", "--offline"}, 240, environment).ok());
     std::filesystem::permissions(file, std::filesystem::perms::owner_write,

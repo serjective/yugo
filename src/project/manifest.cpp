@@ -304,6 +304,39 @@ class Reader {
     bool ok_ = true;
 };
 
+std::vector<PatchFile> read_patches(Reader& reader, toml::ValueId table, bool local, bool native) {
+    std::vector<PatchFile> result;
+    auto list = reader.typed(table, "patches", toml::Kind::Array, "patches");
+    if (!list) {
+        return result;
+    }
+    if (!reader.root()) {
+        reader.warning("W0502", list->span, "ignoring patches outside the root project");
+        return result;
+    }
+    if (local || list->items.size() > 128) {
+        reader.error("E0566", list->span,
+                     local ? "patches need a Git or archive dependency"
+                           : "a dependency may have at most 128 patches");
+        return result;
+    }
+    for (auto item : list->items) {
+        const auto& value = reader[item];
+        PatchFile patch{value.string, value.span};
+        if (value.kind != toml::Kind::String || !unsafe_package_path(patch.path).empty() ||
+            !(patch.structural() || patch.path.ends_with(".diff") ||
+              patch.path.ends_with(".patch"))) {
+            reader.error("E0566", value.span,
+                         "expected a project-relative .patch, .diff or .yugopatch path");
+        } else if (native && patch.structural()) {
+            reader.error("E0566", value.span, "structural patches require a Yugo package");
+        } else {
+            result.push_back(std::move(patch));
+        }
+    }
+    return result;
+}
+
 void read_dependencies(Reader& reader, toml::ValueId root, std::string_view section, bool dev,
                        Manifest& manifest) {
     auto table = reader.table(root, section, section);
@@ -348,7 +381,7 @@ void read_dependencies(Reader& reader, toml::ValueId root, std::string_view sect
             continue;
         }
         reader.allow(entry.value, "[" + path + "]",
-                     {"git", "version", "rev", "path", "url", "sha256", "effects"});
+                     {"git", "version", "rev", "path", "url", "sha256", "effects", "patches"});
         if (auto list =
                 reader.typed(entry.value, "effects", toml::Kind::Array, path + ".effects")) {
             uint32_t granted = 0;
@@ -388,6 +421,7 @@ void read_dependencies(Reader& reader, toml::ValueId root, std::string_view sect
         auto sha256 = reader.string(entry.value, "sha256", path + ".sha256");
         bool has_version =
             reader.typed(entry.value, "version", toml::Kind::String, path + ".version") != nullptr;
+        dependency.patches = read_patches(reader, entry.value, bool(local), false);
         int sources = int(bool(git)) + int(bool(local)) + int(bool(url));
         if (sources != 1) {
             reader.error("E0513", value.span,
@@ -1011,7 +1045,8 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
                 if (!table) {
                     continue;
                 }
-                reader.allow(table, "source-dependencies." + entry.key, {"path", "url", "sha256"});
+                reader.allow(table, "source-dependencies." + entry.key,
+                             {"path", "url", "sha256", "patches"});
                 SourceDependency source;
                 source.name = entry.key;
                 source.span = entry.key_span;
@@ -1034,6 +1069,7 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
                     reader.error("E0514", source.span,
                                  "source archives need an HTTPS URL and SHA-256 checksum");
                 }
+                source.patches = read_patches(reader, table, !source.path.empty(), true);
                 manifest.source_dependencies.push_back(std::move(source));
             }
         }

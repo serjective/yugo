@@ -12,6 +12,7 @@ struct Command {
     std::vector<std::string> positional;
     std::string manifest_path, package_name, format = "toml";
     std::string proof_backend;
+    std::string patch_module, patch_function, patch_output;
     std::vector<std::string> build_targets, build_suites, build_excludes;
     std::vector<std::pair<std::string, std::string>> build_options;
     std::string build_preset, install_prefix, package_output, build_host_compiler;
@@ -32,6 +33,7 @@ struct Project {
     project::PackageGraph graph;
     std::map<std::string, std::filesystem::path> source_paths = {};
     std::optional<project::Lock> lock = {};
+    std::map<std::string, std::filesystem::path> source_upstreams = {};
 };
 int fail(const Diagnostics& diagnostics, const Sources& sources, bool json, std::ostream& err);
 std::unique_ptr<project::PackageIndex> package_index(const Project& project, const Command& command,
@@ -41,10 +43,12 @@ bool read_lock(const Project& project, Sources& sources, Diagnostics& diagnostic
                std::optional<project::Lock>& lock, std::string& written);
 struct ResolveSettings {
     bool ignore_lock = false, prerelease = false, vendored = true;
+    std::optional<std::string_view> new_manifest = {};
 };
 bool resolve(Project& project, const Command& command, Sources& sources, Diagnostics& diagnostics,
              const ResolveSettings& settings = {});
-bool prepare_build_sources(Project& project, const Command& command, Diagnostics& diagnostics);
+bool prepare_build_sources(Project& project, const Command& command, Sources& sources,
+                           Diagnostics& diagnostics);
 bool record_authority(Project& project, bool locked, Compilation& compilation);
 int scripted_command(Project& project, const Command& command, Sources& sources,
                      Diagnostics& diagnostics, std::ostream& out, std::ostream& err,
@@ -55,6 +59,8 @@ int update_command(Project& project, const Command& command, Sources& sources,
                    Diagnostics& diagnostics, std::ostream& out, std::ostream& err);
 int add_command(Project& project, const Command& command, Sources& sources,
                 Diagnostics& diagnostics, std::ostream& out, std::ostream& err);
+int patch_command(Project& project, const Command& command, Sources& sources,
+                  Diagnostics& diagnostics, std::ostream& out, std::ostream& err);
 int vendor_command(Project& project, const Command& command, Sources& sources,
                    Diagnostics& diagnostics, std::ostream& out, std::ostream& err);
 }

@@ -1,0 +1,26 @@
+#pragma once
+#include "yugo/project.h"
+
+namespace yugo::project {
+bool forbidden_patch_path(std::string path);
+// Returns an immutable, verified source root. The original stays available for vendoring.
+std::optional<std::filesystem::path> prepare_patches(const std::filesystem::path& root,
+                                                     const std::filesystem::path& upstream,
+                                                     const std::string& base, const std::string& id,
+                                                     const std::vector<PatchFile>& patches,
+                                                     bool locked, Lock& lock, Sources& sources,
+                                                     Diagnostics& diagnostics);
+void explain_patched_bodies(const PackageGraph& graph, const Sources& inputs,
+                            Compilation& compilation);
+struct BodyOrigin {
+    std::string path;
+    uint32_t offset;
+    SourceSpan patch;
+};
+bool apply_structural_patch(const std::filesystem::path& stage, FileId file,
+                            std::vector<BodyOrigin>& origins, Sources& sources,
+                            Diagnostics& diagnostics);
+std::optional<std::string> initial_patch(const std::filesystem::path& root, std::string_view module,
+                                         std::string_view selector, Sources& sources,
+                                         Diagnostics& diagnostics);
+} // namespace yugo::project

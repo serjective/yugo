@@ -1,3 +1,4 @@
+#include "patches.h"
 #include "yugo/project.h"
 #include "yugo/sha256.h"
 
@@ -14,6 +15,13 @@ namespace yugo::project {
 namespace {
 std::string inputs_digest(const Manifest& manifest) {
     std::vector<std::string> lines;
+    auto patch_inputs = [&](const std::vector<PatchFile>& patches) {
+        std::string result;
+        for (const auto& patch : patches) {
+            result += " patch " + std::to_string(patch.path.size()) + ":" + patch.path;
+        }
+        return result;
+    };
     for (const auto& dependency : manifest.dependencies) {
         std::string line = (dependency.build ? "build "
                             : dependency.dev ? "dev "
@@ -32,11 +40,14 @@ std::string inputs_digest(const Manifest& manifest) {
             line += "archive " + dependency.url + " " + dependency.sha256;
             break;
         }
+        if (!dependency.patches.empty()) {
+            line += patch_inputs(dependency.patches);
+        }
         lines.push_back(std::move(line));
     }
     for (const auto& source : manifest.source_dependencies) {
         lines.push_back("source " + source.name + " " + source.path + " " + source.url + " " +
-                        source.sha256);
+                        source.sha256 + patch_inputs(source.patches));
     }
     for (const auto& [name, snapshot] : manifest.toolchains) {
         lines.push_back("toolchain " + name + " " + snapshot.sha256);
@@ -214,6 +225,11 @@ class Resolver {
             return std::nullopt;
         }
         if (auto replaced = replacements_.find(source); replaced != replacements_.end()) {
+            if (!dependency.patches.empty()) {
+                error("E0566", dependency.patches.front().span,
+                      "cannot patch a [replace] dependency");
+                return std::nullopt;
+            }
             std::filesystem::path directory = replaced->second->path;
             if (directory.is_relative()) {
                 directory = root_.root / directory;
@@ -574,6 +590,39 @@ class Resolver {
             return std::nullopt;
         }
         grant_authority(graph, grants);
+        // Resolve aliases first. A selected node has exactly one effective source tree.
+        std::map<uint32_t, const Dependency*> patched;
+        for (const auto& dependency : root_.dependencies) {
+            if (dependency.patches.empty()) {
+                continue;
+            }
+            const auto& root = graph.packages.front();
+            const auto& edges = dependency.build ? root.build_dependencies
+                                : dependency.dev ? root.dev_dependencies
+                                                 : root.dependencies;
+            for (const auto& [alias, target] : edges) {
+                if (alias != dependency.alias) {
+                    continue;
+                }
+                auto [it, inserted] = patched.emplace(target, &dependency);
+                if (!inserted && !std::equal(dependency.patches.begin(), dependency.patches.end(),
+                                             it->second->patches.begin(), it->second->patches.end(),
+                                             [](auto& a, auto& b) { return a.path == b.path; })) {
+                    error("E0566", dependency.patches.front().span,
+                          "conflicting patch lists for aliases " + alias + " and " +
+                              it->second->alias);
+                    return std::nullopt;
+                }
+            }
+        }
+        Resolution resolution;
+        if (existing_) {
+            for (const auto& [id, entry] : existing_->patches) {
+                if (id.starts_with("source:")) {
+                    resolution.lock.patches.emplace(id, entry);
+                }
+            }
+        }
         std::vector<uint32_t> pending;
         for (uint32_t i = 1; i < graph.packages.size(); ++i) {
             if (visits_[visit_of[i]].kind == SourceKind::Git) {
@@ -637,6 +686,19 @@ class Resolver {
                 return std::nullopt;
             }
             node.root = visit.root;
+            if (auto it = patched.find(i); it != patched.end()) {
+                if (existing_ && existing_->patches.contains(ids[i])) {
+                    resolution.lock.patches.emplace(ids[i], existing_->patches.at(ids[i]));
+                }
+                auto effective =
+                    prepare_patches(root_.root, visit.root, visit.tree, ids[i], it->second->patches,
+                                    options_.locked, resolution.lock, sources_, diagnostics_);
+                if (!effective) {
+                    return std::nullopt;
+                }
+                node.upstream = visit.root;
+                node.root = *effective;
+            }
             std::string problem;
             auto listed = list_sources(node.root, problem, !node.build_script);
             if (!listed && node.build_script) {
@@ -651,7 +713,6 @@ class Resolver {
             node.sources = std::move(*listed);
         }
         assign_keys(graph);
-        Resolution resolution;
         resolution.lock.inputs = inputs_digest(root_);
         if (existing_) {
             resolution.lock.source_dependencies = existing_->source_dependencies;

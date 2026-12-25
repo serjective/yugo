@@ -155,3 +155,313 @@ TEST_CASE("concurrent builds share one cache", "[packages]") {
     }
     CHECK(packages == 1);
 }
+
+namespace {
+std::string edirne_diff(int before, int after) {
+    return "diff --git a/src/tarih.yugo b/src/tarih.yugo\n"
+           "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n@@ -1 +1 @@\n"
+           "-public func year() -> Int { return " +
+           std::to_string(before) +
+           " }\n"
+           "+public func year() -> Int { return " +
+           std::to_string(after) + " }\n";
+}
+std::string patched_tarih(const Repository& tarih, std::string patches) {
+    return "tarih = { git = \"" + tarih.url + "\", version = \"1.0\", patches = [" + patches +
+           "] }\n";
+}
+} // namespace
+
+TEST_CASE("ordered project patches, locked reuse and pristine vendor", "[packages][patches]") {
+    REQUIRE_GIT();
+    Project sofia;
+    Repository tarih(sofia.directory.path());
+    tarih.release("1.0.0", 65);
+    sofia.write_app(patched_tarih(tarih, R"("edirne.patch", "izmir.diff")"));
+    git(sofia.app, {"init", "--quiet"});
+    write(sofia.app / "edirne.patch", edirne_diff(65, 66));
+    write(sofia.app / "izmir.diff", edirne_diff(66, 67));
+    auto cold = sofia.run({"run", "--interpret"});
+    INFO(cold.err);
+    REQUIRE(cold.exit_code == 67);
+    auto lock = read(sofia.app / "yugo.lock");
+    CHECK(lock.find("version = 2") != std::string::npos);
+    CHECK(lock.find("[[patch]]") != std::string::npos);
+    auto malformed = lock;
+    malformed.replace(malformed.find("version = 2"), 11, "version = 1");
+    write(sofia.app / "yugo.lock", malformed);
+    CHECK(sofia.run({"check", "--locked"}).err.find("E0530") != std::string::npos);
+    write(sofia.app / "yugo.lock", lock);
+    sofia.environment.emplace_back("YUGO_GIT", "/nonexistent/git");
+    CHECK(sofia.run({"run", "--interpret", "--frozen"}).exit_code == 67);
+    sofia.environment.pop_back();
+    write(sofia.app / "izmir.diff", edirne_diff(66, 68));
+    CHECK(sofia.run({"check", "--locked"}).err.find("E0531") != std::string::npos);
+    write(sofia.app / "izmir.diff", edirne_diff(66, 67));
+    sofia.write_app(patched_tarih(tarih, R"("izmir.diff", "edirne.patch")"));
+    CHECK(sofia.run({"check", "--locked"}).err.find("E0531") != std::string::npos);
+    CHECK(sofia.run({"check"}).err.find("E0567") != std::string::npos);
+    CHECK(read(sofia.app / "yugo.lock") == lock);
+    sofia.write_app(patched_tarih(tarih, R"("edirne.patch", "izmir.diff")"));
+    REQUIRE(sofia.run({"vendor", "--offline"}).ok());
+    CHECK(read(sofia.app / "vendor/tarih@1.0.0/src/tarih.yugo") ==
+          read(tarih.path / "src/tarih.yugo"));
+    std::filesystem::remove_all(sofia.cache);
+    std::filesystem::remove_all(sofia.app / "build/.yugo/patched");
+    CHECK(sofia.run({"vendor", "--verify", "--offline"}).ok());
+    CHECK(sofia.run({"run", "--interpret", "--frozen"}).exit_code == 67);
+    for (const auto& entry :
+         std::filesystem::directory_iterator(sofia.app / "build/.yugo/patched")) {
+        if (entry.is_directory()) {
+            write(entry.path() / "tree/src/tarih.yugo", "tampered");
+        }
+    }
+    CHECK(sofia.run({"check", "--frozen"}).err.find("E0557") != std::string::npos);
+}
+
+TEST_CASE("failed patch updates preserve the selected package and project files",
+          "[packages][patches]") {
+    REQUIRE_GIT();
+    Project ankara;
+    Repository tarih(ankara.directory.path());
+    tarih.release("1.0.0", 65);
+    ankara.write_app(patched_tarih(tarih, R"("edirne.patch")"));
+    write(ankara.app / "edirne.patch", edirne_diff(65, 67));
+    REQUIRE(ankara.run({"check"}).ok());
+    auto lock = read(ankara.app / "yugo.lock");
+    auto original = read(ankara.app / "yugo.toml");
+    tarih.release("1.1.0", 68);
+    CHECK(ankara.run({"update", "--dry-run"}).err.find("E0567") != std::string::npos);
+    CHECK(ankara.run({"update"}).err.find("E0567") != std::string::npos);
+    CHECK(read(ankara.app / "yugo.toml") == original);
+    CHECK(read(ankara.app / "yugo.lock") == lock);
+    CHECK(ankara.run({"run", "--interpret", "--frozen"}).exit_code == 67);
+}
+
+TEST_CASE("guarded patches follow Git edits through both authoring and builds",
+          "[packages][patches]") {
+    REQUIRE_GIT();
+    Project izmir;
+    Repository tarih(izmir.directory.path());
+    tarih.release("1.0.0", 65);
+    izmir.write_app(patched_tarih(tarih, R"("edirne.patch")"));
+    write(izmir.app / "edirne.patch", edirne_diff(65, 66));
+    auto init = std::vector<std::string>{
+        "patch", "init", "tarih", "--function", "year", "--output", "patches/sofia.yugopatch"};
+    auto invalid_path = init;
+    invalid_path.back() = ".git/sofia.yugopatch";
+    CHECK(izmir.run(invalid_path).err.find("E0566") != std::string::npos);
+    auto made = izmir.run(init);
+    INFO(made.err);
+    REQUIRE(made.ok());
+    CHECK_FALSE(izmir.run(init).ok());
+    auto path = izmir.app / "patches/sofia.yugopatch";
+    auto generated = read(path);
+    REQUIRE(generated.starts_with("expecting \"sha256:"));
+    REQUIRE(generated.find("return 66") != std::string::npos);
+    auto edited = generated;
+    edited.replace(edited.find("return 66"), 9, "return 67");
+    write(path, "require func year() -> Int\n" + edited);
+    izmir.write_app(patched_tarih(tarih, R"("edirne.patch", "patches/sofia.yugopatch")"));
+    auto check = izmir.run({"patch", "check"});
+    INFO(check.err);
+    REQUIRE(check.ok());
+    CHECK_FALSE(std::filesystem::exists(izmir.app / "yugo.lock"));
+    auto diff = izmir.run({"patch", "diff"});
+    INFO(diff.err);
+    INFO(diff.out);
+    CHECK(diff.out.find("-public func year() -> Int { return 65 }") != std::string::npos);
+    CHECK(diff.out.find("+public func year() -> Int { return 67 }") != std::string::npos);
+    auto list = izmir.run({"patch", "list"});
+    CHECK(list.out.find("tarih 1.0.0 ") != std::string::npos);
+    CHECK(list.out.find("edirne.patch\n  patches/sofia.yugopatch") != std::string::npos);
+    REQUIRE(izmir.run({"run", "--interpret"}).exit_code == 67);
+    if (native_builds) {
+        CHECK(izmir.run({"run", "--frozen", "-O0"}).exit_code == 67);
+        CHECK(izmir.run({"run", "--release", "--frozen", "-O2"}).exit_code == 67);
+    }
+    auto lock = read(izmir.app / "yugo.lock");
+    write(path, "replace body func year() -> Int { return 67 }\n");
+    CHECK(izmir.run({"check"}).err.find("E0568") != std::string::npos);
+    write(path, "require struct Ankara\n" + edited);
+    CHECK(izmir.run({"check"}).err.find("E0569") != std::string::npos);
+    write(path, edited + edited);
+    CHECK(izmir.run({"check"}).err.find("overlapping") != std::string::npos);
+    auto invalid = edited;
+    invalid.replace(invalid.find("return 67"), 9, "return mostar_missing()");
+    write(path, invalid);
+    auto diagnostic = izmir.run({"check", "--diagnostics=json"});
+    INFO(diagnostic.err);
+    CHECK(diagnostic.err.find("sofia.yugopatch") != std::string::npos);
+    CHECK(izmir.run({"check"}).err.find("replacement body supplied here") != std::string::npos);
+    write(path, "require func year() -> Int\n" + edited);
+    REQUIRE(izmir.run({"check"}).ok());
+    write(izmir.app / "edirne.patch", edirne_diff(65, 68));
+    auto conflict = izmir.run({"check", "--diagnostics=json"});
+    INFO(conflict.err);
+    CHECK(conflict.err.find("E0571") != std::string::npos);
+    CHECK(conflict.err.find("sofia.yugopatch") != std::string::npos);
+    CHECK(read(izmir.app / "yugo.lock") == lock);
+}
+
+TEST_CASE("structural selectors guard methods and survive source moves", "[packages][patches]") {
+    REQUIRE_GIT();
+    Project bursa;
+    Repository tarih(bursa.directory.path());
+    auto dir = tarih.path / "src/tuna";
+    write(dir / "ankara.yugo", "public struct Bursa {}\n");
+    write(dir / "mostar.yugo",
+          "extension Bursa { public func izmir(_ simit: Int) -> Int { return simit } }\n");
+    tarih.release("1.0.0", 65);
+    bursa.write_app(git_dependency(tarih, "1.0"));
+    auto init = bursa.run({"patch", "init", "tarih", "--module", "tuna", "--function",
+                           "Bursa.izmir", "--output", "tuna.yugopatch"});
+    INFO(init.err);
+    REQUIRE(init.ok());
+    auto patch = read(bursa.app / "tuna.yugopatch");
+    REQUIRE(patch.starts_with("module tuna\n"));
+    REQUIRE(patch.find("return simit") != std::string::npos);
+    patch.insert(patch.find("expecting"), "require struct Bursa\n");
+    patch.replace(patch.find("return simit"), 12, "return simit + 67");
+    write(bursa.app / "tuna.yugopatch", patch);
+    bursa.write_app(patched_tarih(tarih, R"("tuna.yugopatch")"));
+    REQUIRE(bursa.run({"fetch"}).ok());
+    std::filesystem::rename(dir / "mostar.yugo", dir / "varna.yugo");
+    write(dir / "varna.yugo",
+          "func ankara() {}\nextension Bursa {\n"
+          " public func izmir(_ simit: Int) -> Int {\n // comment\nreturn simit\n} }\n");
+    tarih.release("1.1.0", 65);
+    auto moved = bursa.run({"update"});
+    INFO(moved.err);
+    REQUIRE(moved.ok());
+    CHECK(bursa.run({"patch", "diff"}).out.find("return simit + 67") != std::string::npos);
+    write(dir / "varna.yugo",
+          "extension Bursa { public func izmir(_ simit: Int) -> Int { return\nsimit } }\n");
+    tarih.release("1.2.0", 65);
+    CHECK(bursa.run({"update"}).err.find("E0571") != std::string::npos);
+    write(dir / "varna.yugo",
+          "extension Bursa { public func izmir(_ simit: u8) -> Int { return simit } }\n");
+    tarih.release("1.3.0", 65);
+    CHECK(bursa.run({"update"}).err.find("E0569") != std::string::npos);
+    write(dir / "varna.yugo", "const if true { extension Bursa { public func izmir(_ simit: Int) "
+                              "-> Int { return simit } } }\n");
+    tarih.release("1.4.0", 65);
+    CHECK(bursa.run({"update"}).err.find("E0570") != std::string::npos);
+}
+
+TEST_CASE("shared dependency patches and invalid patch paths", "[packages][patches]") {
+    REQUIRE_GIT();
+    Project plovdiv;
+    Repository tarih(plovdiv.directory.path());
+    tarih.release("1.0.0", 65);
+    const auto turkiye = patched_tarih(tarih, R"("edirne.patch")");
+    std::string varna = "varna = { git = \"" + tarih.url + "\", version = \"1\"";
+    plovdiv.write_app(turkiye + varna + " }\n");
+    write(plovdiv.app / "src/main.yugo",
+          "import varna\nfunc main() -> Int {return varna.year()}\n");
+    write(plovdiv.app / "edirne.patch", edirne_diff(65, 67));
+    CHECK(plovdiv.run({"run", "--interpret"}).exit_code == 67);
+    plovdiv.write_app(turkiye + varna + ", patches = [\"varna.patch\"] }\n");
+    CHECK(plovdiv.run({"check"}).err.find("E0566") != std::string::npos);
+    plovdiv.write_app(turkiye + "[replace]\n\"" + tarih.url + "\" = { path = \"../tarih\" }\n");
+    CHECK(plovdiv.run({"check"}).err.find("E0566") != std::string::npos);
+    plovdiv.write_app(patched_tarih(tarih, R"("../edirne.patch")"));
+    CHECK(plovdiv.run({"check"}).err.find("E0566") != std::string::npos);
+    plovdiv.write_app(turkiye);
+    auto lock = read(plovdiv.app / "yugo.lock");
+    for (const auto* change :
+         {"bad patch\n", "--- /dev/null\n+++ b/../plovdiv\n@@ -0,0 +1 @@\n+tamper\n",
+          "--- a/yugo.toml\n+++ b/yugo.toml\n@@ -1 +1 @@\n-[package]\n+[build]\n",
+          "diff --git a/edirne b/edirne\nnew file mode 120000\n--- /dev/null\n+++ b/edirne\n@@ "
+          "-0,0 +1 @@\n+../tarih\n"}) {
+        write(plovdiv.app / "edirne.patch", change);
+        CHECK(plovdiv.run({"fetch"}).err.find("E0567") != std::string::npos);
+    }
+    CHECK(read(plovdiv.app / "yugo.lock") == lock);
+}
+
+TEST_CASE("transitive imports inherit only the root project's patches", "[packages][patches]") {
+    REQUIRE_GIT();
+    Project edirne;
+    Repository tarih(edirne.directory.path());
+    tarih.release("1.0.0", 65);
+    auto ankara = edirne.directory.path() / "ankara";
+    write(ankara / "yugo.toml",
+          manifest("ankara", "[dependencies]\n" + patched_tarih(tarih, R"("missing.patch")")));
+    write(ankara / "src/ankara.yugo",
+          "import tarih\npublic func izmir() -> Int { return tarih.year() }\n");
+    edirne.write_app(patched_tarih(tarih, R"("sofia.patch")") +
+                     "ankara = { path = \"../ankara\" }\n");
+    write(edirne.app / "sofia.patch", edirne_diff(65, 67));
+    write(edirne.app / "src/main.yugo",
+          "import ankara\nfunc main() -> Int { return ankara.izmir() }\n");
+    auto result = edirne.run({"run", "--interpret"});
+    INFO(result.err);
+    REQUIRE(result.exit_code == 67);
+    CHECK(result.err.find("W0502") != std::string::npos);
+}
+
+TEST_CASE("concurrent patch preparation publishes complete files", "[packages][patches]") {
+    REQUIRE_GIT();
+    Project balkan;
+    Repository tarih(balkan.directory.path());
+    tarih.release("1.0.0", 65);
+    balkan.write_app(patched_tarih(tarih, R"("sofia.diff")"));
+    write(balkan.app / "sofia.diff", edirne_diff(65, 67) +
+                                         "diff --git a/edirne b/edirne\nnew file mode 100644\n--- "
+                                         "/dev/null\n+++ b/edirne\n@@ -0,0 +1 @@\n+67\n");
+    REQUIRE(balkan.run({"fetch"}).ok());
+    std::filesystem::remove_all(balkan.app / "build/.yugo/patched");
+    ProcessOptions options;
+    options.environment = balkan.environment;
+    options.directory = balkan.app;
+    options.input = std::string_view{};
+    auto prepare = [&] {
+        return run_process({YUGO_TEST_COMPILER, "metadata", "--frozen"}, options);
+    };
+    ProcessResult sarajevo;
+    std::thread rodop([&] { sarajevo = prepare(); });
+    auto edirne = prepare();
+    rodop.join();
+    CHECK(edirne.ok());
+    CHECK(sarajevo.ok());
+    CHECK(edirne.out == sarajevo.out);
+    CHECK(balkan.run({"run", "--interpret", "--frozen"}).exit_code == 67);
+}
+
+TEST_CASE("approved build scripts run from the patched tree", "[packages][patches]") {
+    REQUIRE_GIT();
+    if (!native_builds) {
+        SKIP("native host compiler required");
+    }
+    Project bursa;
+    Repository varna(bursa.directory.path(), "varna");
+    write(varna.path / "yugo.toml",
+          manifest("varna", "[build]\nscript = \"build.yugo\"\n", "1.0.0"));
+    write(varna.path / "build.yugo", "this is an invalid build script\n");
+    git(varna.path, {"add", "--all"});
+    git(varna.path, {"commit", "--quiet", "-m", "varna"});
+    git(varna.path, {"tag", "v1.0.0"});
+    write(bursa.app / "yugo.toml",
+          manifest("bursa", "[build]\nscript = \"build.yugo\"\n"
+                            "approved-scripts = [\"varna\"]\n[build-dependencies.varna]\ngit = \"" +
+                                varna.url + "\"\nversion = \"1\"\npatches = [\"izmir.diff\"]\n"));
+    write(bursa.app / "build.yugo", R"(import build
+func plan(_ b: inout build.Builder) {
+    let _ = b.add(build.copy("consumer").file("{artifact:varna/symbol}", to: "result.txt"))
+})");
+    write(bursa.app / "izmir.diff", R"(--- a/build.yugo
++++ b/build.yugo
+@@ -1 +1,4 @@
+-this is an invalid build script
++import build
++func plan(_ b: inout build.Builder) {
++    let _ = b.add(build.write("symbol", "symbol.txt", "Sofia"))
++}
+)");
+    REQUIRE(bursa.run({"fetch"}).ok());
+    CHECK_FALSE(std::filesystem::exists(bursa.app / "build/.yugo/planners"));
+    auto result = bursa.run({"build", "--frozen"});
+    INFO(result.err);
+    CHECK(result.ok());
+}

@@ -229,7 +229,7 @@ if(YUGO_ENABLE_LLVM)
 endif()
 add_library(yugo_project src/project/version.cpp src/project/manifest.cpp src/project/sources.cpp src/project/graph.cpp
     src/project/lock.cpp src/project/resolve.cpp src/project/tree.cpp src/project/cache.cpp
-    src/project/tar.cpp src/project/vendor.cpp src/project/ffi.cpp)
+    src/project/structural_patch.cpp src/project/patches.cpp src/project/tar.cpp src/project/vendor.cpp src/project/ffi.cpp)
 target_link_libraries(yugo_project PUBLIC yugo_frontend PRIVATE yugo_options)
 if(TARGET yugo-bindgen)
     target_compile_definitions(yugo_project PRIVATE YUGO_BUILD_BINDGEN="$<TARGET_FILE:yugo-bindgen>"
@@ -238,7 +238,7 @@ endif()
 add_library(yugo_build src/build/graph.cpp src/build/native.cpp src/build/system.cpp src/build/inputs.cpp
     src/build/execute.cpp src/build/products.cpp)
 target_link_libraries(yugo_build PUBLIC yugo_support PRIVATE yugo_options Threads::Threads)
-add_library(yugo_driver src/driver.cpp src/validation_cache.cpp src/library_cache.cpp src/module_cache.cpp src/commands.cpp src/query_command.cpp src/package_commands.cpp src/build/script.cpp src/build/sources.cpp src/build.cpp src/build_progress.cpp src/device_toolchain.cpp src/crash_report.cpp src/test_runner.cpp)
+add_library(yugo_driver src/driver.cpp src/validation_cache.cpp src/library_cache.cpp src/module_cache.cpp src/commands.cpp src/query_command.cpp src/package_commands.cpp src/patch_commands.cpp src/build/script.cpp src/build/sources.cpp src/build.cpp src/build_progress.cpp src/device_toolchain.cpp src/crash_report.cpp src/test_runner.cpp)
 set(YUGO_CODEGEN_IDENTITY_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/codegen_identity.h")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(YUGO_ENABLE_LLVM)

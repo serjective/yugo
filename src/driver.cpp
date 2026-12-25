@@ -60,6 +60,9 @@ Project commands:
                           Add a dependency to yugo.toml
   update [NAME...] [--dry-run] [--pre]  Raise minimums to the newest release on their line
   vendor [--verify]       Copy dependencies into vendor/ (builds then use them)
+  patch check|list|diff   Validate patches, list them or preview source changes
+  patch init NAME [--module MODULE] --function [Type.]name --output FILE.yugopatch
+                          Generate a guarded replacement from the effective dependency
   --manifest-path PATH    Use this yugo.toml instead of searching upward
   --locked, --offline, --frozen  Keep yugo.lock as it is, avoid the network, or both
   Compiler options below apply on top of yugo.toml; `yugoc -- FILE` compiles a file
@@ -2121,6 +2124,9 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     auto finish = [&](int status) {
         if (progress) {
             progress->clear();
+        }
+        if (prelude && prelude->explain_diagnostics && !c.diagnostics.all().empty()) {
+            prelude->explain_diagnostics(c);
         }
         render(c.diagnostics, c.sources, options.json, err);
         if (options.timings && !options.json) {
