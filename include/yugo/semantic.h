@@ -15,6 +15,7 @@ using TypeId = Id<struct TypeTag>;
 using FunctionId = Id<struct FunctionTag>;
 using ParameterId = Id<struct ParameterTag>;
 using ProtocolId = Id<struct ProtocolTag>;
+using OpaqueResultId = Id<struct OpaqueResultTag>;
 using AssociatedId = Id<struct AssociatedTag>;
 using AssociatedConstantId = Id<struct AssociatedConstantTag>;
 using PredicateId = Id<struct PredicateTag>;
@@ -146,6 +147,25 @@ struct GenericParameter {
     bool effect_row = false;
     // Extent brands name no values and must be erased before MIR.
     bool brand = false;
+    // A rigid result application, never a formal argument or an equality variable.
+    OpaqueResultId opaque;
+};
+struct OpaqueResult {
+    NodeId syntax;
+    std::string producer, symbol;
+    std::vector<ParameterId> formals;
+    GenericParameter bounds;
+    struct Binding {
+        Atom member;
+        std::string name;
+        NodeId syntax;
+        TypeId type;
+    };
+    std::vector<Binding> bindings;
+    // Written by body checking only. Never participates in public normalization.
+    TypeId implementation;
+    NodeId first_return;
+    bool failed = false;
 };
 struct TypeConstraint {
     NodeId syntax;
@@ -351,6 +371,8 @@ class Types {
     std::unordered_map<std::string, TypeId> names_;
     std::unordered_map<std::string, TypeId> constructed_;
     std::deque<GenericParameter> parameters_{GenericParameter{}};
+    std::deque<OpaqueResult> results_{OpaqueResult{}};
+    std::unordered_map<uint32_t, TypeId> representations_;
     std::deque<SizeExpression> expressions_{SizeExpression{}};
     std::unordered_map<std::string, ParameterId> interned_sizes_;
     struct ConstantSize {
@@ -539,6 +561,23 @@ class Types {
                parameter(std::get<ParameterId>((*this)[id].data)).effect_row;
     }
     ParameterId parameter(GenericParameter parameter, std::string name);
+    OpaqueResultId opaque_id(TypeId id) const {
+        if (!valid(id) || (*this)[id].kind != TypeKind::Parameter) {
+            return {};
+        }
+        return parameter(std::get<ParameterId>((*this)[id].data)).opaque;
+    }
+    OpaqueResult& opaque(OpaqueResultId id) {
+        return results_.at(id.value);
+    }
+    const OpaqueResult& opaque(OpaqueResultId id) const {
+        return results_.at(id.value);
+    }
+    TypeId declare_opaque(OpaqueResult result);
+    TypeId apply_opaque(OpaqueResultId id, std::vector<Argument> arguments, unsigned depth);
+    // Only executable representation and dispatch selection may open the result.
+    TypeId representation(TypeId type, unsigned depth = 0);
+    bool contains_opaque(TypeId type, bool inline_only = false);
     GenericParameter& parameter(ParameterId id) {
         return parameters_.at(id.value);
     }
@@ -718,6 +757,7 @@ inline bool diverging_primitive(Primitive primitive) {
 }
 struct Function {
     NodeId syntax;
+    OpaqueResultId opaque_result;
     // Continue-mode recovery: the signature failed (parameters or result may be null),
     // so the body is not checked and calls to it skip label and arity checks.
     bool poisoned = false;

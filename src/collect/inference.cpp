@@ -45,7 +45,8 @@ std::vector<sem::Argument> Collector::infer_arguments(
             argument.size = parameter.boolean ? resolve_flag(syntax) : resolve_size(syntax);
         } else if (node(syntax).kind != NodeKind::Type &&
                    node(syntax).kind != NodeKind::TypeMember &&
-                   node(syntax).kind != NodeKind::DynamicType) {
+                   node(syntax).kind != NodeKind::DynamicType &&
+                   node(syntax).kind != NodeKind::OpaqueResult) {
             error(syntax, "E0250", "this generic argument must be a type");
             valid = false;
         } else {
@@ -156,7 +157,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
             return false;
         }
         auto metadata = sem_.types[type];
-        if (metadata.kind == sem::TypeKind::Parameter) {
+        if (metadata.kind == sem::TypeKind::Parameter && !sem_.types.opaque_id(type)) {
             auto id = std::get<sem::ParameterId>(metadata.data);
             if (variables.contains(id.value)) {
                 return bindings.contains(id.value);
@@ -177,7 +178,7 @@ std::vector<sem::Argument> Collector::infer_arguments(
                     return false;
                 }
             }
-        } else if (metadata.definition) {
+        } else if (metadata.definition || sem_.types.opaque_id(type)) {
             for (auto argument : metadata.arguments) {
                 if (argument.type ? !known(argument.type, depth + 1)
                                   : !unbound_variables(argument.size).empty()) {
@@ -294,8 +295,10 @@ std::vector<sem::Argument> Collector::infer_arguments(
                 }
                 match(x.bindings[i].second, y.bindings[i].second, origin, depth + 1);
             }
-        } else if (p.definition || a.definition) {
-            if (p.definition != a.definition || p.arguments.size() != a.arguments.size()) {
+        } else if (p.definition || a.definition || sem_.types.opaque_id(pattern) ||
+                   sem_.types.opaque_id(actual)) {
+            if (p.definition != a.definition || p.arguments.size() != a.arguments.size() ||
+                sem_.types.opaque_id(pattern) != sem_.types.opaque_id(actual)) {
                 incompatible();
                 return;
             }

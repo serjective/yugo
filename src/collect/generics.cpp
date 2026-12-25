@@ -806,6 +806,7 @@ Collector::generic_arguments(const std::vector<sem::ParameterId>& parameters,
         } else if (node(syntax[i]).kind != NodeKind::Type &&
                    node(syntax[i]).kind != NodeKind::TypeMember &&
                    node(syntax[i]).kind != NodeKind::DynamicType &&
+                   node(syntax[i]).kind != NodeKind::OpaqueResult &&
                    node(syntax[i]).kind != NodeKind::Directive &&
                    node(syntax[i]).kind != NodeKind::Call) {
             error(syntax[i], "E0250", "this generic argument must be a type");

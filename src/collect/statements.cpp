@@ -384,7 +384,19 @@ bool Collector::block(NodeId id, bool nested) {
             reported = true;
             unreachable(diverging, statement, statements.back());
         }
-        bool exits = check_statement(statement);
+        // Still type-check dead code, but it cannot determine an opaque result.
+        bool exits;
+        if (auto opaque = sem_.functions[function_.value].opaque_result; diverging && opaque) {
+            auto& result = sem_.types.opaque(opaque);
+            auto previous = result.implementation;
+            auto first = result.first_return;
+            result.implementation = {};
+            exits = check_statement(statement);
+            result.implementation = previous;
+            result.first_return = first;
+        } else {
+            exits = check_statement(statement);
+        }
         info(statement).no_completion = diverges(statement);
         returns = returns || exits ||
                   (node(statement).kind != NodeKind::Break &&
@@ -624,12 +636,20 @@ bool Collector::check_statement(NodeId id) {
     }
     case NodeKind::Return: {
         if (syntax.modifiers & Become) {
+            if (sem_.functions[function_.value].opaque_result) {
+                error(id, "E0310", "use an ordinary return for an opaque result");
+                return true;
+            }
             return check_become(id);
         }
         if (!defer_loop_depths_.empty()) {
             error(id, "E0284", "return cannot escape a deferred block");
         }
         const auto& current = sem_.functions[function_.value];
+        if (current.opaque_result) {
+            opaque_return(id);
+            return true;
+        }
         auto expected = current.coroutine() ? current.output : current.result;
         if (infers_result() && !infers_wrapper_result()) {
             auto actual = syntax.operand() ? expression(syntax.operand()) : sem_.types.tuple({});

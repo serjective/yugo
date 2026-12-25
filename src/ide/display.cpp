@@ -150,6 +150,24 @@ std::string Snapshot::declaration_text(NodeId id) const {
             return synthesized_text(id);
         }
         auto end = node.body() ? c.ast[node.body()].span.begin : whole.end;
+        // A requirement with no result annotation can end at the last parameter
+        // in the node index. Include the closing delimiter in its display only.
+        if (node.kind == NodeKind::Function && !node.body() && !node.return_type() &&
+            !node.effects() && !node.constraints.count && !node.contracts.count) {
+            const auto& stream = tokens(node.span.file);
+            auto next = std::lower_bound(
+                stream.begin(), stream.end(), end,
+                [](const Token& token, uint32_t offset) { return token.span.begin < offset; });
+            while (next != stream.end() &&
+                   (next->kind == TokenKind::LParen || next->kind == TokenKind::Newline ||
+                    next->kind == TokenKind::Comma || next->kind == TokenKind::Greater ||
+                    next->kind == TokenKind::ShiftRight)) {
+                ++next;
+            }
+            if (next != stream.end() && next->kind == TokenKind::RParen) {
+                end = next->span.end;
+            }
+        }
         return range(modifier_start(text, node.span.begin), end);
     }
     case NodeKind::Struct:

@@ -79,6 +79,9 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
             "concrete type instantiation exceeded its depth or has an unbound parameter");
         return {};
     }
+    if (source.opaque_id(semantic)) {
+        return type(source.representation(semantic), {}, depth + 1);
+    }
     if (c_.collect_state && source[semantic].declaration) {
         c_.collect_state->check_constant_conformance(semantic, source[semantic].declaration);
     }
@@ -235,7 +238,11 @@ mir::TypeId Instances::type(sem::TypeId semantic, const sem::Substitution& subst
             bool conditional_drop =
                 !record.drop_condition.empty() &&
                 std::none_of(record.drop_condition.begin(), record.drop_condition.end(),
-                             [&](auto condition) { return source.needs_drop(condition); });
+                             [&](auto condition) {
+                                 return source.contains_opaque(condition, true)
+                                            ? destination.needs_drop(type(condition, {}, depth + 1))
+                                            : source.needs_drop(condition);
+                             });
             if (record.destructor && !conditional_drop) {
                 std::vector<sem::Argument> arguments = metadata.arguments;
                 auto destructor = request(record.destructor, std::move(arguments),
@@ -772,6 +779,7 @@ mir::TypeId Instances::dynamic_type(sem::TypeId semantic, unsigned depth) {
 }
 mir::WitnessId Instances::witness(sem::TypeId concrete, sem::TypeId erased, SourceSpan origin,
                                   uint32_t parent, unsigned depth) {
+    concrete = c_.semantics.types.representation(concrete);
     auto key = std::to_string(concrete.value) + ":" + std::to_string(erased.value);
     if (auto found = witnesses_.find(key); found != witnesses_.end()) {
         return found->second;
@@ -1031,7 +1039,7 @@ void Instances::prepare() {
                     continue;
                 }
                 if (semantics.functions[target.value].requirement) {
-                    auto self = arguments.at(0).type;
+                    auto self = semantics.types.representation(arguments.at(0).type);
                     auto witness = semantics.witness(self, target);
                     if (!witness) {
                         c_.diagnostics.error("E0251", c_.ast[call].span,
@@ -1236,6 +1244,7 @@ namespace yugo::detail {
 mir::FunctionId Instances::callable_entry(sem::TypeId concrete, sem::TypeId contract,
                                           SourceSpan origin, uint32_t parent, bool boxed) {
     auto& semantics = c_.semantics;
+    concrete = semantics.types.representation(concrete);
     auto& module = c_.module;
     auto data = semantics.types.dynamic(contract);
     auto signature = semantics.types.function(data.callable_signature);

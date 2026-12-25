@@ -1163,6 +1163,11 @@ TypeId Types::projection(TypeId base, Atom member, std::string_view spelling, un
         return {};
     }
     const auto type = (*this)[base];
+    if (opaque_id(base)) {
+        auto binding = type.associated.find(member.value);
+        return binding == type.associated.end() ? TypeId{}
+                                                : substitute(binding->second.type, {}, depth + 1);
+    }
     if (type.kind == TypeKind::Dynamic) {
         for (auto [name, binding] : dynamic(base).bindings) {
             if (name == member) {
@@ -1405,6 +1410,15 @@ TypeId Types::substitute_impl(TypeId id, const Substitution& substitutions, unsi
         return id;
     }
     auto type = (*this)[id];
+    if (auto result = opaque_id(id)) {
+        bool changed = false;
+        for (auto& argument : type.arguments) {
+            auto actual = substitute(argument, substitutions, depth + 1);
+            changed |= actual != argument;
+            argument = actual;
+        }
+        return changed ? apply_opaque(result, std::move(type.arguments), depth + 1) : id;
+    }
     if (type.kind == TypeKind::Dynamic) {
         auto data = dynamic(id);
         if (data.callable_signature) {
@@ -2053,6 +2067,15 @@ bool Types::symbolic_impl(TypeId id, unsigned depth, PropertyMemo& memo) {
         }
         if (type.kind == TypeKind::Effects) {
             return bool(effect_set(id).row);
+        }
+        if (opaque_id(id)) {
+            for (auto argument : type.arguments) {
+                if (argument.type ? symbolic_impl(argument.type, depth + 1, memo)
+                                  : bool(argument.size.parameter)) {
+                    return true;
+                }
+            }
+            return false;
         }
         if (type.kind == TypeKind::Parameter) {
             return !parameter(std::get<ParameterId>(type.data)).brand;

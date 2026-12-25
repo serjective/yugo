@@ -287,7 +287,11 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
                 }
             };
             const auto metadata = (*this)[id];
-            if (metadata.kind == TypeKind::Parameter) {
+            if (opaque_id(id)) {
+                for (auto argument : metadata.arguments) {
+                    push(argument.type);
+                }
+            } else if (metadata.kind == TypeKind::Parameter) {
                 push(parameter(std::get<ParameterId>(metadata.data)).projection_base);
             } else if (metadata.kind == TypeKind::Dynamic) {
                 push(dynamic(id).callable_signature);
@@ -372,7 +376,7 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
                                   std::move(related));
         };
         if (!constraint.rhs) {
-            if ((*this)[left].kind == TypeKind::Parameter) {
+            if ((*this)[left].kind == TypeKind::Parameter && !opaque_id(left)) {
                 auto& target = parameter(std::get<ParameterId>((*this)[left].data));
                 merge(target, parameter(constraint.bound));
                 invalidate_normalization();
@@ -385,6 +389,24 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
             continue;
         }
         auto a = (*this)[left], b = (*this)[right];
+        // Only a declaration's own variables can acquire bounds or equality representatives.
+        if (opaque_id(left) || opaque_id(right)) {
+            if (opaque_id(left)) {
+                std::swap(left, right);
+                std::swap(a, b);
+            }
+            if (opaque_id(left) || a.kind != TypeKind::Parameter || occurs(left, right)) {
+                fail();
+            }
+            auto variable = std::get<ParameterId>(a.data);
+            if (constraints_complete && !holds({constraint.syntax, right, {}, variable})) {
+                fail();
+            }
+            parameter(variable).equivalent = right;
+            parameter(variable).equality_origin = constraint.syntax;
+            invalidate_normalization();
+            continue;
+        }
         if (a.kind == TypeKind::Parameter || b.kind == TypeKind::Parameter) {
             // Prefer binding a plain variable to a projection, so known owners can
             // propagate their associated values into remaining inference slots.
@@ -540,7 +562,7 @@ void Types::assume(const std::vector<TypeConstraint>& constraints) {
         for (const auto& constraint : constraints) {
             if (!constraint.rhs) {
                 auto left = substitute(constraint.lhs, {});
-                if (left && (*this)[left].kind == TypeKind::Parameter) {
+                if (left && (*this)[left].kind == TypeKind::Parameter && !opaque_id(left)) {
                     merge(parameter(std::get<ParameterId>((*this)[left].data)),
                           parameter(constraint.bound));
                 } else if (constraints_complete && left && !holds(constraint)) {

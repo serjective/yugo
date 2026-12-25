@@ -640,9 +640,16 @@ class Parser {
             take();
             node.modifiers |= Stdcall;
         }
-        if (word("any")) {
+        // Keep a type named 'some' usable before a body, a clause or a delimiter.
+        bool opaque = word("some") && current(1).kind == TokenKind::Identifier;
+        if (opaque) {
+            auto next = atoms_.get(current(1).atom);
+            opaque = next != "from" && next != "uses" && next != "where" && next != "requires" &&
+                     next != "ensures" && next != "decreases" && next != "modifies";
+        }
+        if (word("any") || opaque) {
             take();
-            node.kind = NodeKind::DynamicType;
+            node.kind = opaque ? NodeKind::OpaqueResult : NodeKind::DynamicType;
             auto token = expect(TokenKind::Identifier);
             Node protocol{NodeKind::Type, token.span};
             protocol.name_offset = token.span.begin;
@@ -676,7 +683,7 @@ class Parser {
                 newlines();
                 auto close = current().span;
                 if (!close_angle()) {
-                    fail(current(), "expected '>' after dynamic associated bindings");
+                    fail(current(), "expected '>' after associated bindings");
                 }
                 close.end = close.begin + 1;
                 node.span = joined(start.span, close);
@@ -684,8 +691,12 @@ class Parser {
             node.children = ast_.list(bindings);
             std::vector<NodeId> capabilities;
             while (accept(TokenKind::Amp)) {
+                bool maybe = opaque && accept(TokenKind::Question);
                 auto capability = expect(TokenKind::Identifier);
                 Node bound{NodeKind::Type, capability.span};
+                if (maybe) {
+                    bound.marks |= MaybeScoped;
+                }
                 bound.name = capability.atom;
                 bound.name_offset = capability.span.begin;
                 capabilities.push_back(ast_.add(bound));

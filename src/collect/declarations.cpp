@@ -238,7 +238,11 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
             error(parameter, "E0847", "an out parameter cannot hold a view");
         }
     }
-    auto result = destructor ? builtin(mir::Builtin::Void) : resolve_type(syntax.return_type());
+    auto result =
+        destructor ? builtin(mir::Builtin::Void)
+        : syntax.return_type() && node(syntax.return_type()).kind == NodeKind::OpaqueResult
+            ? declare_opaque_result(id, function)
+            : resolve_type(syntax.return_type());
     function.result = result;
     NodeId default_handler;
     NodeId reference_attribute;
@@ -414,6 +418,12 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
         error(id, "E0844", "a @naked function is never inlined, so it cannot be @inline");
     }
     declare_evidence(id, function, owner);
+    if (function.opaque_result &&
+        (function.external || function.exported || function.naked || function.gpu_entry ||
+         gpu_target || reference_attribute || function.requests || yield_entry_of(id))) {
+        error(syntax.return_type(), "E0310",
+              "an opaque result requires the ordinary Yugo calling convention");
+    }
     if (naked_attribute) {
         naked_declaration(id, naked_attribute, function, owner,
                           features_attribute ? "@target_features" : naked_conflict);
@@ -697,6 +707,9 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
         }
     }
     check_primitive(function);
+    if (function.opaque_result) {
+        opaque_functions_.push_back(sid);
+    }
     sem_.functions.push_back(std::move(function));
     if (default_handler) {
         pending_default_handlers_.push_back({sid, default_handler});
@@ -1400,6 +1413,7 @@ void Collector::run() {
     for (auto [type, where] : pending_dynamic_types_) {
         check_dynamic_type(type, where);
     }
+    check_opaque_headers();
     for (const auto& function : sem_.functions) {
         if (function.poisoned) {
             continue;
@@ -1633,6 +1647,9 @@ void Collector::run() {
                 .count();
         (package ? c_.scope_statistics.package_body_check
                  : c_.scope_statistics.dependency_body_check) += spent;
+    }
+    if (!halted()) {
+        finish_opaque_results();
     }
     if (!halted()) {
         expand_group_programs();

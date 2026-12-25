@@ -327,7 +327,7 @@ bool Collector::mentions_parameter(sem::TypeId type,
         return false;
     }
     const auto& t = sem_.types[type];
-    if (t.kind == sem::TypeKind::Parameter) {
+    if (t.kind == sem::TypeKind::Parameter && !sem_.types.opaque_id(type)) {
         auto id = std::get<sem::ParameterId>(t.data);
         if (std::find(parameters.begin(), parameters.end(), id) != parameters.end()) {
             return true;

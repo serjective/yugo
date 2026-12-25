@@ -43,6 +43,13 @@ std::string TypeIdentities::describe(sem::TypeId id, unsigned depth) {
     const auto& type = types[id];
     auto child = [&](sem::TypeId inner) { return inner ? of(inner, depth + 1) : std::string("-"); };
     std::string text = "k" + std::to_string(static_cast<int>(type.kind)) + ":";
+    if (auto result = types.opaque_id(id)) {
+        text += "opaque(" + types.opaque(result).symbol;
+        for (const auto& argument : type.arguments) {
+            text += "," + this->argument(argument, depth + 1);
+        }
+        return text + ")";
+    }
     if (type.definition && !type.arguments.empty()) {
         text += "apply(" + child(type.definition);
         for (const auto& argument : type.arguments) {

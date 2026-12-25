@@ -162,6 +162,10 @@ sem::TypeId Collector::resolve_type_impl(NodeId id, NodeId initializer, bool exp
         }
         return project_type(owner, syntax.name, id);
     }
+    if (syntax.kind == NodeKind::OpaqueResult) {
+        error(id, "E0310", "'some' is only supported as the entire result of a function or method");
+        return {};
+    }
     if (syntax.kind == NodeKind::DynamicType) {
         return resolve_dynamic_type(id);
     }

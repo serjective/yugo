@@ -340,6 +340,20 @@ void Collector::check_public_associated_type(sem::TypeId type, NodeId binding, b
             for (auto [_, type] : data.bindings) {
                 push(type);
             }
+        } else if (auto result = sem_.types.opaque_id(current)) {
+            const auto& bounds = sem_.types.opaque(result).bounds;
+            for (auto protocol : bounds.protocols) {
+                if (exposes(modifiers, node(sem_.protocols[protocol.value].syntax).modifiers)) {
+                    error(binding, code, exposure(modifiers, "opaque result", "protocols"));
+                }
+            }
+            push(sem_.types.callable(current));
+            for (auto [_, associated] : metadata.associated) {
+                push(associated.type);
+            }
+            for (auto argument : metadata.arguments) {
+                push(argument.type);
+            }
         } else if (metadata.definition) {
             for (auto argument : metadata.arguments) {
                 push(argument.type);

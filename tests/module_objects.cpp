@@ -101,6 +101,54 @@ ProcessResult link_and_run(const std::vector<std::string>& objects) {
 const std::string morava_output = "60\n1\n7\n60\n1\n7\n";
 }
 
+TEST_CASE("opaque results specialize through module boundaries with private payloads",
+          "[opaque][module-objects]") {
+    CompileOptions options;
+    options.load_module = [](std::string_view name) -> ModuleLoadResult {
+        if (name == "izmir") {
+            return {{{"izmir.yugo", R"(
+public protocol Eser { func oku() -> Int }
+private struct Kule<F: Call<() -> Int>>: Eser {
+    let ev: F
+    public func oku() -> Int { return self.ev() }
+}
+public func yap(_ sayi: Int) -> some Eser {
+    return Kule(ev: { [sayi] () -> Int in return sayi })
+}
+)"}},
+                    {}};
+        }
+        return {{{"nis.yugo", R"(
+import izmir
+public func oku<T: izmir.Eser>(_ kule: borrowing T) -> Int { return kule.oku() }
+public func kale() -> some izmir.Eser { return izmir.yap(67) }
+)"}},
+                {}};
+    };
+    auto c = compile_for_host({{"saray.yugo", R"(
+import nis
+import izmir
+func main() -> Int { let kule = nis.kale(); return nis.oku(kule) }
+)"}},
+                              options);
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    for (unsigned level : {0u, 2u}) {
+        BackendOptions emit{OutputKind::Object, level, true};
+        emit.debug_info = DebugInfoLevel::Full;
+        emit.optimized_units = level != 0;
+        auto units =
+            emit_llvm_units(c->module, c->sources, c->diagnostics, emit, module_names(*c), 2);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(units.success);
+        std::vector<std::string> objects;
+        for (const auto& object : units.objects) {
+            objects.push_back(object.bytes);
+        }
+        CHECK(link_and_run(objects).exit_code == 67);
+    }
+}
+
 TEST_CASE("module objects link into the program one object builds",
           "[modulcache][module-objects]") {
     auto c = morava();

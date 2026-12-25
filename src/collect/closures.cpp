@@ -45,6 +45,15 @@ bool Collector::incomplete_closure(NodeId id) const {
 }
 
 sem::TypeId Collector::closure(NodeId id, sem::TypeId expected) {
+    if (auto result = sem_.types.opaque_id(expected); result && incomplete_closure(id)) {
+        if (auto contract = sem_.types.callable(expected)) {
+            const auto& data = sem_.types.dynamic(contract);
+            ClosureContext context;
+            context.signature = sem_.types.function(data.callable_signature);
+            context.mode = data.call_mode;
+            return closure_with(id, {}, &context);
+        }
+    }
     if (expected && sem_.types[expected].kind == sem::TypeKind::Function &&
         incomplete_closure(id)) {
         ClosureContext context;
@@ -838,8 +847,10 @@ bool Types::satisfies_callable(TypeId type, TypeId contract) {
 namespace yugo::detail {
 sem::TypeId Collector::resolve_callable(NodeId id) {
     auto syntax = node(id);
-    auto spelling = name(syntax.kind == NodeKind::DynamicType ? node(syntax.dynamic_protocol()).name
-                                                              : syntax.name);
+    auto spelling =
+        name((syntax.kind == NodeKind::DynamicType || syntax.kind == NodeKind::OpaqueResult)
+                 ? node(syntax.dynamic_protocol()).name
+                 : syntax.name);
     auto arguments = c_.ast.children(id);
     if (arguments.size() != 1) {
         error(id, "E0262", "a callable contract requires one explicit function signature");
@@ -864,6 +875,9 @@ sem::TypeId Collector::resolve_callable(NodeId id) {
         error(id, "E0262", "a consuming callback cannot return a view 'from self'");
     }
     std::unordered_set<uint32_t> seen;
+    if (syntax.kind == NodeKind::OpaqueResult) {
+        return sem_.types.dynamic(std::move(contract));
+    }
     for (auto capability : c_.ast.children(syntax.constraints)) {
         auto value = name(node(capability).name);
         if (!seen.insert(node(capability).name.value).second ||

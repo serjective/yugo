@@ -402,6 +402,11 @@ class Collector {
         }
         Depth depth(*this, id);
         auto syntax = node(id);
+        if (syntax.kind == NodeKind::OpaqueResult) {
+            c_.diagnostics.error("E0310", syntax.span,
+                                 "logical signatures cannot introduce opaque results");
+            throw InvalidSpecification{};
+        }
         if ((syntax.marks & Optional) && optional) {
             auto inner = resolve_annotation(id, false);
             if (inner.logical == void_type) {
@@ -3182,6 +3187,40 @@ class Collector {
 
 #include "proof_models.inc"
 
+    // Proofs have no abstract sort for an opaque result. Reject the boundary
+    // before building obligations, including instantiations by unverified code.
+    void check_opaque_boundaries() {
+        auto& sem = c_.semantics;
+        if (p_.executables.empty() ||
+            std::none_of(sem.functions.begin(), sem.functions.end(),
+                         [](const auto& f) { return bool(f.opaque_result); })) {
+            return;
+        }
+        auto reject = [&](SourceSpan span) {
+            c_.diagnostics.error("E0310", span,
+                                 "verification of opaque results is not supported yet");
+        };
+        for (uint32_t i = 1; i < sem.functions.size(); ++i) {
+            const auto& function = sem.functions[i];
+            bool verified = p_.executables.contains(i);
+            auto opaque = [&](const auto& value) { return sem.types.contains_opaque(value.type); };
+            if (verified && (sem.types.contains_opaque(function.result) ||
+                             std::any_of(function.locals.begin(), function.locals.end(), opaque))) {
+                reject(function.span);
+                continue;
+            }
+            for (auto call : function.calls) {
+                const auto& info = sem.info[call.value];
+                if ((verified || p_.executables.contains(info.target)) &&
+                    (opaque(info) ||
+                     std::any_of(info.arguments.begin(), info.arguments.end(), opaque))) {
+                    reject(node(call).span);
+                    break;
+                }
+            }
+        }
+    }
+
   public:
     explicit Collector(Compilation& c) : c_(c), p_(c.proofs) {}
     void run() {
@@ -3232,6 +3271,11 @@ class Collector {
         }
         collect_closures();
         bind_witnesses();
+        auto before_opaque = c_.diagnostics.error_count();
+        check_opaque_boundaries();
+        if (c_.diagnostics.error_count() != before_opaque) {
+            return;
+        }
         for (uint32_t i = 1; i < p_.functions.size() && !c_.diagnostics.full(); ++i) {
             if (generated_models_.contains(i)) {
                 continue;

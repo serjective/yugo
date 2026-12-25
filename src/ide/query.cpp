@@ -396,8 +396,27 @@ struct Engine {
     json::Value members() {
         auto symbol = target();
         auto listed = snapshot.members(symbol);
+        auto subject = snapshot.type_of(symbol);
+        const auto& types = c.semantics.types;
+        if (auto id = types.opaque_id(subject); id && listed.empty()) {
+            const auto& result = types.opaque(id);
+            for (auto pid : result.bounds.protocols) {
+                const auto& protocol = c.semantics.protocols[pid.value];
+                for (auto method : protocol.inherited_requirements) {
+                    listed.push_back(
+                        {SymbolKind::Method, c.semantics.functions[method.value].syntax});
+                }
+                auto found = types.protocol_associated.find(pid.value);
+                if (found != types.protocol_associated.end()) {
+                    for (auto member : found->second) {
+                        listed.push_back({SymbolKind::AssociatedType,
+                                          types.associated_types[member.value].syntax});
+                    }
+                }
+            }
+        }
         if (listed.empty()) {
-            if (auto declaration = snapshot.type_declaration(snapshot.type_of(symbol))) {
+            if (auto declaration = snapshot.type_declaration(subject)) {
                 if (auto type = snapshot.symbol_of(declaration)) {
                     listed = snapshot.members(*type);
                 }
@@ -405,7 +424,16 @@ struct Engine {
         }
         auto result = json::Value::array();
         for (const auto& member : listed) {
-            if (!budget.take(result, brief(member))) {
+            auto item = brief(member);
+            if (types.opaque_id(subject) && member.kind == SymbolKind::AssociatedType) {
+                const auto& bindings = types[subject].associated;
+                auto binding = bindings.find(c.ast[member.declaration].name.value);
+                if (binding != bindings.end()) {
+                    item.set("type",
+                             type_text(binding->second.type, c.ast[symbol.declaration].span.file));
+                }
+            }
+            if (!budget.take(result, std::move(item))) {
                 break;
             }
         }

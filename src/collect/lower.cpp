@@ -5379,6 +5379,10 @@ void analyze_bodies(Compilation& compilation) {
     compilation.scope_statistics.analyzed = std::count(analyzed.begin() + 1, analyzed.end(), true);
     for (uint32_t i = 1; i < semantics.functions.size(); ++i) {
         bodies[i] = signature(semantics.functions[i], {});
+        if (auto result = semantics.functions[i].opaque_result) {
+            // Analyze the producer's actual exit, keeping every call prototype public.
+            bodies[i].result = semantics.types.opaque(result).implementation;
+        }
         if (semantics.functions[i].coroutine()) {
             // The body produces the output; calls elsewhere produce the frame.
             bodies[i].result = semantics.functions[i].output;

@@ -371,3 +371,37 @@ TEST_CASE("members and conformances include other files' extensions", "[query][i
     INFO(conformances.size());
     CHECK(contains(conformances, "core.Equatable"));
 }
+
+TEST_CASE("opaque result queries and completion expose only the contract", "[opaque][query]") {
+    for (bool recover : {false, true}) {
+        Bazaar saray(R"(
+protocol Eser {
+    associatedtype Ad
+    func oku(_ sayi: inout Self.Ad)
+}
+struct Kule: Eser {
+    typealias Ad = Int
+    let sayi: Int
+    func oku(_ sayi: inout Int) { sayi = self.sayi }
+}
+func izmir() -> some Eser<Ad = Int> { return Kule(sayi: 67) }
+func main() { let ev = izmir(); var sayi = 0; ev.oku(&sayi); print(sayi) }
+)",
+                     recover);
+        auto location = saray.at("let ev", 0, 4);
+        auto description = result(saray.ask(R"({"query":"describe","at":")" + location + "\"}"));
+        CHECK(field(description, "type") == "some Eser<Ad = Int> (izmir)");
+        auto list = result(saray.ask(R"({"query":"members","at":")" + location + "\"}"));
+        REQUIRE(paths(list) == std::vector<std::string>{"Main.Eser.oku", "Main.Eser.Ad"});
+        CHECK(field(list.items()[0], "signature") == "func oku(_ sayi: inout Self.Ad)");
+        CHECK(field(list.items()[1], "type") == "Int");
+        auto offset = saray.source.find("ev.oku") + 3;
+        auto offered = saray.snapshot->completions(FileId{1}, offset);
+        bool method = false;
+        for (const auto& item : offered.items) {
+            method |= item.label == "oku";
+            CHECK(item.label != "sayi");
+        }
+        CHECK(method);
+    }
+}

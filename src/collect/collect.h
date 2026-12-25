@@ -368,6 +368,11 @@ class Collector {
     sem::TypeId resolve_type(NodeId id, NodeId initializer = {}, bool expand_optional = true);
     sem::TypeId resolve_type_impl(NodeId id, NodeId initializer, bool expand_optional);
     sem::TypeId resolve_dynamic_type(NodeId id);
+    sem::TypeId declare_opaque_result(NodeId id, sem::Function& function);
+    void check_opaque_headers();
+    void opaque_return(NodeId statement);
+    void finish_opaque_results();
+    std::vector<sem::FunctionId> opaque_functions_;
     void check_dynamic_type(sem::TypeId type, NodeId where);
     bool dynamic_requirement_invalid(sem::FunctionId requirement, sem::TypeId type);
     void declare_evidence(NodeId id, sem::Function& function, sem::TypeId owner);

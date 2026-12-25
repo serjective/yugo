@@ -136,6 +136,12 @@ sem::TypeId Collector::directive(NodeId id) {
     if (!subject) {
         return {};
     }
+    if (sem_.types.opaque_id(subject) &&
+        (spelling.starts_with("field") || spelling.starts_with("case") ||
+         spelling.starts_with("method") || spelling.starts_with("generic_argument") ||
+         spelling == "has_destructor")) {
+        return fail("the representation of an opaque result is private");
+    }
     if (sem_.types.symbolic(subject)) {
         if (field_default_context_ && !function_) {
             throw meta::Failure(syntax.span, "a field default cannot depend on generic parameters");
@@ -401,12 +407,18 @@ sem::TypeId Collector::directive(NodeId id) {
             auto end = text.find_first_of("<([");
             auto dot = text.substr(0, end).find_last_of('.');
             if (dot != std::string::npos) {
-                text = text.substr(dot + 1);
+                text = (sem_.types.opaque_id(subject) ? "some " : "") + text.substr(dot + 1);
             }
         }
         string(std::move(text));
     } else if (spelling == "kind") {
         switch (kind) {
+        case sem::TypeKind::Parameter:
+            if (!sem_.types.opaque_id(subject)) {
+                return fail("unsupported reflected type kind");
+            }
+            string("opaque");
+            break;
         case sem::TypeKind::Record:
             string("struct");
             break;
@@ -550,9 +562,15 @@ sem::TypeId Collector::directive(NodeId id) {
                spelling == "associated_type") {
         auto definition = sem_.types[subject].definition ? sem_.types[subject].definition : subject;
         std::vector<NodeId> bindings;
-        for (auto member : c_.ast.children(sem_.types[definition].declaration)) {
-            if (node(member).kind == NodeKind::AssociatedBinding && accessible(member, id)) {
-                bindings.push_back(member);
+        if (auto result = sem_.types.opaque_id(subject)) {
+            for (const auto& binding : sem_.types.opaque(result).bindings) {
+                bindings.push_back(binding.syntax);
+            }
+        } else {
+            for (auto member : c_.ast.children(sem_.types[definition].declaration)) {
+                if (node(member).kind == NodeKind::AssociatedBinding && accessible(member, id)) {
+                    bindings.push_back(member);
+                }
             }
         }
         if (spelling == "associated_type_count") {
@@ -625,6 +643,10 @@ sem::TypeId Collector::directive(NodeId id) {
         boolean(sem_.types.shareable(subject));
     } else if (spelling == "size_of" || spelling == "alignment_of" || spelling == "stride_of" ||
                spelling == "field_offset") {
+        if (sem_.types.contains_opaque(subject, true)) {
+            error(id, "E0353", "layout depends on an opaque result's private representation");
+            return {};
+        }
         cfg::LayoutQuery<sem::Types, sem::TypeId> layout(sem_.types, c_.module.target.layout);
         auto result = layout.layout(subject);
         if (!result) {

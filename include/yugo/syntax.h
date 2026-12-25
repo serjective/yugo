@@ -27,6 +27,7 @@ enum class NodeKind : uint8_t {
     AssociatedBinding,
     TypeMember,
     DynamicType,
+    OpaqueResult,
     DynamicBinding,
     TypeConstraint,
     InferredArgument,
@@ -285,11 +286,11 @@ class Node {
         first_ = id;
     }
     NodeId dynamic_protocol() const {
-        assert(kind == NodeKind::DynamicType);
+        assert(kind == NodeKind::DynamicType || kind == NodeKind::OpaqueResult);
         return first_;
     }
     void set_dynamic_protocol(NodeId id) {
-        assert(kind == NodeKind::DynamicType);
+        assert(kind == NodeKind::DynamicType || kind == NodeKind::OpaqueResult);
         first_ = id;
     }
     NodeId initializer() const {
