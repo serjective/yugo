@@ -381,6 +381,13 @@ Value run_asm_block(const Module& module, Memory& memory, const Function& functi
             host.trap(machine.span, error.message);
         }
         if (outcome == cfg::AsmOutcome::Unmodelled) {
+            if (is_x86(module.target.architecture)) {
+                if (step.opcode < std::size(cfg::x86_instructions)) {
+                    host.trap(machine.span,
+                              cfg::x86_mxcsr_problem(cfg::x86_instructions[step.opcode]));
+                }
+                host.trap(machine.span, "unknown x86 assembly instruction");
+            }
             host.trap(machine.span, "the interpreter has no model for this form of '" +
                                         std::string(cfg::arm64_mnemonic(
                                             static_cast<cfg::Arm64Opcode>(step.opcode))) +

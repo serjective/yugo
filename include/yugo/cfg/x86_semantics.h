@@ -609,7 +609,9 @@ template <class Machine> class X86Step {
             return;
         }
         Pair y{};
-        if (op.form == F::Packed || op.form == F::Align || op.form == F::Permute ||
+        if (op.form == F::FloatShuffle || op.form == F::FloatUnpack ||
+            (op.form == F::FloatPermute && a.back().kind != AsmArgument::Immediate) ||
+            op.form == F::Packed || op.form == F::Align || op.form == F::Permute ||
             op.form == F::Blend || op.form == F::LanePermute || op.form == F::HalfMove) {
             y = vector(1 + op.vex, wide);
         } else if (op.form == F::PackedShift && a.back().kind != AsmArgument::Immediate) {
@@ -620,7 +622,25 @@ template <class Machine> class X86Step {
         }
         Pair result{};
         for (unsigned h = 0; h < 1u + wide; ++h) {
-            if (op.form == F::Blend) {
+            if (op.form == F::FloatUnpack) {
+                result[h] = lanes(32, [&](unsigned k) {
+                    unsigned offset = name == "unpckhps" ? 2 : 0;
+                    return lane(k & 1 ? y[h] : x[h], offset + k / 2, 32);
+                });
+            } else if (op.form == F::FloatShuffle || op.form == F::FloatPermute) {
+                result[h] = lanes(32, [&](unsigned k) {
+                    if (a.back().kind == AsmArgument::Immediate) {
+                        auto input = op.form == F::FloatShuffle && k >= 2 ? y[h] : x[h];
+                        return lane(input, (imm >> (k * 2)) & 3, 32);
+                    }
+                    auto index = d.extract(y[h], k * 32, 2);
+                    auto item = lane(x[h], 0, 32);
+                    for (unsigned i = 1; i < 4; ++i) {
+                        item = d.select(d.equal(index, con(2, i)), lane(x[h], i, 32), item);
+                    }
+                    return item;
+                });
+            } else if (op.form == F::Blend) {
                 auto mask = op.vex ? vector(3, wide)[h]
                                    : m.vector({asm_no_operand, {AsmRegisterClass::Vector, 0}});
                 result[h] = lanes(8, [&](unsigned i) {
@@ -676,7 +696,7 @@ template <class Machine> class X86Step {
 };
 template <class Machine>
 AsmOutcome x86_step(Machine& m, const AsmBlock& block, const AsmStep& step, Architecture arch) {
-    if (step.opcode >= std::size(x86_instructions)) {
+    if (step.opcode >= std::size(x86_instructions) || x86_instructions[step.opcode].uses_mxcsr()) {
         return AsmOutcome::Unmodelled;
     }
     X86Step<Machine>(m, block, step, arch).run();

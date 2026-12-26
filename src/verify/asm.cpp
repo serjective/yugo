@@ -65,6 +65,18 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     if (arch != Architecture::Arm64 && !is_x86(arch)) {
         unsupported(in.span, "asm blocks have no verification model for this architecture");
     }
+    // Report the missing execution state at the instruction even if the
+    // enclosing function also uses an unsupported vector element type.
+    if (is_x86(arch)) {
+        for (const auto& step : block.steps) {
+            if (step.opcode < std::size(cfg::x86_instructions)) {
+                const auto& op = cfg::x86_instructions[step.opcode];
+                if (op.uses_mxcsr()) {
+                    unsupported(block.line_spans.at(step.line), cfg::x86_mxcsr_problem(op));
+                }
+            }
+        }
+    }
     auto bit_vector = [&](unsigned width) {
         return logic_.sort("(_ BitVec " + std::to_string(width) + ")");
     };

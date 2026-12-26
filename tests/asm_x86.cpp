@@ -574,3 +574,76 @@ func main() {
     }
     CHECK(has_error(codec_errors("var a:xmm; pextrw [skadar], a, #1"), "E0831"));
 }
+
+TEST_CASE("packed float permutations preserve bits and obey AVX widths", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i32,8> = [1,2,3,4,5,6,7,67]
+    let sultan = asm -> (drina: simd.Vector<i32,8>) {
+        vpermilps drina, nis, #27
+        vunpcklps drina, drina, nis
+        vshufps drina, drina, nis, #0
+    }
+    assert(sultan.lanes[0]==4 && sultan.lanes[2]==1)
+    return Int(sultan.lanes[4])
+})",
+                 {"x86_64-linux", "+avx"});
+    CHECK(has_error(codec_errors("var a:xmm; vfmadd213ps a, a, a", {"x86_64-linux", "+avx2"}),
+                    "E0831"));
+    CHECK(has_error(codec_errors("var a:xmm; vmulps a, a, a"), "E0831"));
+    CHECK(has_error(codec_errors("var a:xmm; vpermilps a, [skadar], a", {"x86_64-linux", "+avx"}),
+                    "E0862"));
+    CHECK(has_error(codec_errors("var a:xmm; mulps a, a, a"), "E0862"));
+    CHECK(
+        has_error(codec_errors("var a:xmm; vfmadd132ps a, a", {"x86_64-linux", "+fma"}), "E0862"));
+}
+
+TEST_CASE("packed arithmetic and conversions diagnose missing MXCSR state",
+          "[asm-x86][asm-proof]") {
+    for (const auto& op : cfg::x86_instructions) {
+        if (!op.uses_mxcsr()) {
+            continue;
+        }
+        for (bool wide : {false, true}) {
+            if (wide && !op.vex) {
+                continue;
+            }
+            CAPTURE(op.name, wide);
+            std::string source = R"(
+@verify
+unsafe func sofia() {
+    asm {
+        var a: )";
+            source += wide ? "ymm; vmovdqu" : "xmm; pxor";
+            source += " a, a; ";
+            source += op.name;
+            source += op.vex && op.form != cfg::X86Form::FloatConvert ? " a, a, a" : " a, a";
+            source += R"(
+    }
+}
+func main() { unsafe { sofia() } }
+)";
+            auto c = compile(source, {"x86_64-linux", op.form == cfg::X86Form::FloatFma ? "+fma"
+                                                      : op.vex                          ? "+avx"
+                                                                                        : ""});
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            auto result = mir::interpret(c->module);
+            INFO(result.error);
+            CHECK_FALSE(result.ok());
+            CHECK(result.error.find("MXCSR") != std::string::npos);
+            CHECK(result.error.find(op.name) != std::string::npos);
+#ifdef YUGO_TEST_Z3
+            VerificationOptions options;
+            options.solver = YUGO_TEST_Z3;
+            auto& report = verify(*c, options);
+            auto report_text = verification_json(report, c->sources);
+            INFO(report_text);
+            REQUIRE(report.functions.size() == 1);
+            CHECK(report.functions[0].status == VerificationStatus::Unsupported);
+            CHECK(report_text.find("MXCSR") != std::string::npos);
+#endif
+        }
+    }
+}

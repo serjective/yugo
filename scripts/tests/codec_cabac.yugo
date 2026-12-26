@@ -3,8 +3,14 @@ import core
 // One CABAC context transition. The top bit of range is the normalization bit.
 // Return the rotated row too, so the test checks the chosen bin and transition.
 @target_features(.lzcnt, .bmi2)
-unsafe func skopje(_ span: u64, _ gap: u64, _ used: u64, _ model: u64, _ states: *mut u8,
-                   _ index: Int) -> (u64, u64, u64, u64) {
+unsafe func skopje(
+    _ span: u64,
+    _ gap: u64,
+    _ used: u64,
+    _ model: u64,
+    _ states: *mut u8,
+    _ index: Int
+) -> (u64, u64, u64, u64) {
     return asm -> (width: u64, offset: u64, total: u64, picked: u64) {
         var count: r("rcx")
         var lps, mask: r
@@ -56,10 +62,10 @@ func main() {
         let model = seed | 0x0080808080000000
         let used = u64(i % 55)
         let index = i % 16
-        let (a,b,c,d) = ohrid(span,gap,used,model)
+        let (a, b, c, d) = ohrid(span, gap, used, model)
         unsafe {
-            let (e,f,g,h) = skopje(span,gap,used,model,&states[0],index)
-            assert(a==e && b==f && c==g && d==h)
+            let (e, f, g, h) = skopje(span, gap, used, model, &states[0], index)
+            assert(a == e && b == f && c == g && d == h)
         }
         assert(states[index] == u8(truncating: d))
     }

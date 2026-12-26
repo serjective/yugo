@@ -40,7 +40,13 @@ enum class X86Form {
     ClearUpper,
     LanePermute,
     HalfMove,
-    Broadcast128
+    Broadcast128,
+    FloatBinary,
+    FloatConvert,
+    FloatFma,
+    FloatUnpack,
+    FloatShuffle,
+    FloatPermute
 };
 struct X86Instruction {
     std::string_view name;
@@ -48,6 +54,10 @@ struct X86Instruction {
     unsigned lane;
     std::optional<CpuFeature> feature;
     bool vex;
+    constexpr bool uses_mxcsr() const {
+        return form == X86Form::FloatBinary || form == X86Form::FloatConvert ||
+               form == X86Form::FloatFma;
+    }
     constexpr bool flags() const {
         using F = X86Form;
         return form == F::Test || form == F::Binary || form == F::Compare || form == F::Shift ||
@@ -57,7 +67,10 @@ struct X86Instruction {
     }
     constexpr bool reads_destination() const {
         using F = X86Form;
-        return form == F::Binary || form == F::Shift || form == F::Rotate ||
+        return form == F::FloatFma ||
+               (!vex &&
+                (form == F::FloatBinary || form == F::FloatUnpack || form == F::FloatShuffle)) ||
+               form == F::Binary || form == F::Shift || form == F::Rotate ||
                form == F::DoubleShift || form == F::Cmov || form == F::Modify ||
                form == F::Multiply || (!vex && (form == F::Blend || form == F::HalfMove)) ||
                (!vex && (form == X86Form::Packed || form == X86Form::PackedShift ||
@@ -280,7 +293,6 @@ inline constexpr X86Instruction x86_instructions[] = {
     V(movdqa, VectorMove, 0, Sse2),
     {"vzeroupper", X86Form::ClearUpper, 0, CpuFeature::Avx, true},
 #undef P
-#undef V
 #define Y(name, form, bits) {"v" #name, X86Form::form, bits, CpuFeature::Avx2, true}
     Y(pblendd, Align, 32),
     Y(permd, LanePermute, 32),
@@ -295,9 +307,27 @@ inline constexpr X86Instruction x86_instructions[] = {
     Y(extracti128, Extract, 128),
     Y(inserti128, Insert, 128),
     Y(perm2i128, Permute, 128),
-    Y(permq, Shuffle, 64)
+    Y(permq, Shuffle, 64),
 #undef Y
-};
+    V(addps, FloatBinary, 32, Sse2),
+    V(subps, FloatBinary, 32, Sse2),
+    V(mulps, FloatBinary, 32, Sse2),
+    V(minps, FloatBinary, 32, Sse2),
+    V(maxps, FloatBinary, 32, Sse2),
+    V(cvtps2dq, FloatConvert, 32, Sse2),
+    V(cvtdq2ps, FloatConvert, 32, Sse2),
+    V(shufps, FloatShuffle, 32, Sse2),
+    V(unpcklps, FloatUnpack, 32, Sse2),
+    V(unpckhps, FloatUnpack, 32, Sse2),
+#undef V
+    {"vpermilps", X86Form::FloatPermute, 32, CpuFeature::Avx, true},
+    {"vfmadd132ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
+    {"vfmadd213ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
+    {"vfmadd231ps", X86Form::FloatFma, 32, CpuFeature::Fma, true}};
+inline std::string x86_mxcsr_problem(const X86Instruction& op) {
+    return "no exact model for '" + std::string(op.name) +
+           "': packed floating-point arithmetic and conversion require MXCSR state";
+}
 inline unsigned x86_width(uint8_t view) {
     switch (view) {
     case 'b':
@@ -323,6 +353,10 @@ inline std::optional<CpuFeature> x86_feature(const X86Instruction& op,
                                              std::span<const AsmStepOperand> args) {
     if (op.name == "pextrw" && !args.empty() && args[0].kind == AsmArgument::Memory) {
         return CpuFeature::Sse41;
+    }
+    // AVX already includes the full YMM width for packed single precision.
+    if (op.form >= X86Form::FloatBinary) {
+        return op.feature;
     }
     if (op.vex && op.form != X86Form::VectorMove && op.form != X86Form::Test && !args.empty() &&
         (args[0].reg.view == 'y' ||
@@ -485,8 +519,17 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     case F::Broadcast128:
         ok = a.size() == 2 && v == 'y' && mem(1);
         break;
+    case F::FloatBinary:
+    case F::FloatUnpack:
+    case F::FloatFma:
     case F::Packed:
         ok = a.size() == 2u + op.vex && packed_pair();
+        break;
+    case F::FloatConvert:
+        ok = a.size() == 2 && packed_source(1);
+        break;
+    case F::FloatPermute:
+        ok = a.size() == 3 && ((packed_source(1) && byte(2)) || packed_pair());
         break;
     case F::Unary:
         ok = a.size() == 2 && x86_vector(v) &&
@@ -499,6 +542,7 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     case F::Shuffle:
         ok = a.size() == 3 && packed_source(1) && byte(2) && (op.lane != 64 || v == 'y');
         break;
+    case F::FloatShuffle:
     case F::Permute:
     case F::Align:
         ok = a.size() == 3u + op.vex && packed_pair() && byte(2 + op.vex) &&

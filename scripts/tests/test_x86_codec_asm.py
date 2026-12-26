@@ -123,6 +123,7 @@ func main() {
         unsafe { ran = edirne([1,2,3,4,5,6,67,8]) == 67 }
     }
     assert(ran)
+    assert(x86.is_supported(.fma))
     print(67)
 }
 """)
@@ -130,7 +131,7 @@ func main() {
         exe = folder / "rumeli"
         run(COMPILER, TARGET, path, opt, "-o", exe)
         assert run(exe) == [b"67"], "AVX2 path did not run"
-    print("Native AVX2 dispatch executed", flush=True)
+    print("Native AVX2 dispatch executed, FMA advertised", flush=True)
 
 
 def vector_cases():
@@ -164,6 +165,70 @@ def vector_cases():
     yield "ymm", "vpermd a, a, b"
     yield "ymm", "vbroadcasti128 a, [bolu]"
     yield "ymm", "vzeroupper"
+
+
+def float_permutations():
+    for prefix, width in [("", "xmm"), ("v", "xmm"), ("v", "ymm")]:
+        pair = "a, a, " if prefix else "a, "
+        for source in ("b", "[bolu]"):
+            for op in ("unpcklps", "unpckhps"):
+                yield width, f"{prefix}{op} {pair}{source}"
+            yield width, f"{prefix}shufps {pair}{source}, #27"
+            if prefix:
+                yield width, f"vpermilps a, {source}, #67"
+                yield width, f"vpermilps a, a, {source}"
+
+
+def native_math():
+    # Exact binary32 inputs and expected bits. Exercise all three FMA orderings
+    # with distinct operands, then a cancellation that requires a fused product.
+    two, three, five = 0x40000000, 0x40400000, 0x40a00000
+    for prefix, count in [("", 4), ("v", 4), ("v", 8)]:
+        for op, expected in [("addps", five), ("subps", 0xbf800000), ("mulps", 0x40c00000),
+                             ("minps", two), ("maxps", three)]:
+            yield count, prefix + op + (" a, a, b" if prefix else " a, b"), two, three, five, expected
+        yield count, prefix + "cvtps2dq a, b", two, three, five, 3
+        yield count, prefix + "cvtdq2ps a, b", two, 3, five, three
+        if prefix:
+            for order, expected in [(132, 0x41500000), (213, 0x41300000), (231, 0x41880000)]:
+                yield count, f"vfmadd{order}ps a, b, c", two, three, five, expected
+            yield count, "vfmadd213ps a, b, c", 0x3f800001, 0x3f7ffffe, 0xbf800000, 0xa8800000
+
+
+def check_native_math(folder):
+    cases = list(native_math())
+    code = """import simd
+unsafe func main() {
+"""
+    expected = []
+    for i, (count, body, nis, bolu, edirne, result) in enumerate(cases):
+        vector = f"simd.Vector<u32,{count}>"
+        move = "vmovdqu" if count == 8 else "movdqu"
+        for reg, bits in [("izmir", nis), ("b", bolu), ("c", edirne)]:
+            if reg == "c" and ", c" not in body:
+                continue
+            values = ",".join([str(bits)] * count)
+            code += f"    let {reg}{i}: {vector} = [{values}]\n"
+        instruction = body.replace(", b", f", b{i}").replace(", c", f", c{i}")
+        code += f"""
+    let sofia{i} = asm -> (a: {vector}) {{
+        {move} a, izmir{i}
+        {instruction}
+    }}
+    for lane in 0..<{count} {{ print(sofia{i}.lanes[lane]) }}
+"""
+        expected.extend([str(result).encode()] * count)
+    path = folder / "ankara.yugo"
+    path.write_text(code + "}\n")
+    for opt in ("-O0", "-O2"):
+        exe = folder / "ankara"
+        run(COMPILER, TARGET, "--cpu-features=+fma", path, opt, "-o", exe)
+        actual = run(exe)
+        assert len(expected) == len(actual)
+        for i, (lhs, rhs) in enumerate(zip(expected, actual)):
+            if lhs != rhs:
+                raise AssertionError((opt, i, lhs, rhs))
+    print(f"{len(cases)} native floating-point cases matched exact bits at O0 and O2", flush=True)
 
 
 def memory_cases():
@@ -267,6 +332,8 @@ func main() {
 
 def main(folder):
     check_dispatch(folder)
+    check_native_math(folder)
+    check_vectors(folder, float_permutations())
     check_scalar(folder)
     check_vectors(folder, vector_cases())
     memory = list(memory_cases())
