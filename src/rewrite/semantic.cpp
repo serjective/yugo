@@ -130,24 +130,30 @@ bool resolve(Patterns& patterns, const Compilation& c, const std::vector<FileId>
     return true;
 }
 
+enum class Snapshot { Original, Proposed };
+
 void analysis_error(const Compilation& compilation, const std::vector<FileId>& files,
-                    SourceSpan rule, Diagnostics& diagnostics) {
+                    SourceSpan rule, Diagnostics& diagnostics, Snapshot snapshot) {
+    bool proposed = snapshot == Snapshot::Proposed;
     for (const auto& error : compilation.diagnostics.all()) {
         if (error.severity != Severity::Error) {
             continue;
         }
         auto span = error.span;
-        Diagnostic report{Severity::Error,
-                          "E0588",
-                          "cannot check rewrite input: " + error.code + " " + error.message,
-                          rule,
-                          {},
-                          error.notes,
-                          {}};
+        Diagnostic report{
+            Severity::Error,
+            "E0588",
+            (proposed ? "cannot type-check proposed rewrite: " : "cannot check rewrite input: ") +
+                error.code + " " + error.message,
+            rule,
+            {},
+            error.notes,
+            {}};
         if (span.file && files[span.file.value]) {
             span.file = files[span.file.value];
             report.span = span;
-            report.labels.push_back({rule, "semantic constraint requested here"});
+            report.labels.push_back(
+                {rule, proposed ? "rewrite requested here" : "semantic constraint requested here"});
         } else if (span.file) {
             auto position = compilation.sources.position(span);
             report.notes.push_back(compilation.sources.file(span.file).name + ":" +
@@ -159,7 +165,74 @@ void analysis_error(const Compilation& compilation, const std::vector<FileId>& f
     }
     diagnostics.error("E0588", rule, "rewrite input analysis did not complete");
 }
+
+std::unique_ptr<Compilation> check_inputs(const Sources& sources, std::span<const FileId> inputs,
+                                          SourceSpan requested, Diagnostics& diagnostics,
+                                          const Configure& configure, std::vector<FileId>& files,
+                                          std::unordered_set<uint32_t>* skipped,
+                                          Snapshot snapshot) {
+    CompileOptions options;
+    std::vector<SourceInput> module;
+    std::unordered_map<std::string, FileId> originals;
+    for (auto file : inputs) {
+        const auto& source = sources.file(file);
+        if (!originals.emplace(source.name, file).second) {
+            diagnostics.error("E0588", {file, 0, 0}, "expected unique rewrite source paths");
+            return {};
+        }
+        module.push_back({source.name, source.text});
+    }
+    if (configure && !configure(options, module)) {
+        if (!diagnostics.has_errors()) {
+            diagnostics.error("E0588", requested, "cannot configure rewrite input analysis");
+        }
+        return {};
+    }
+    options.depth = CheckDepth::Types;
+    options.recovery = Recovery::Stop;
+    options.body_scope = BodyScope::All;
+    options.validation.reset();
+    auto compilation = compile(std::move(module), std::move(options));
+    const auto& c = *compilation;
+    files.resize(c.sources.size() + 1);
+    for (uint32_t i = 1; i < files.size(); ++i) {
+        const auto& loaded = c.sources.file(FileId{i});
+        if (auto it = originals.find(loaded.name); it != originals.end()) {
+            if (sources.file(it->second).text != loaded.text) {
+                diagnostics.error("E0588", {it->second, 0, 0}, "source changed during analysis");
+                return {};
+            }
+            files[i] = it->second;
+            originals.erase(it);
+        }
+    }
+    if (!c.ok() || c.cancelled) {
+        analysis_error(c, files, requested, diagnostics, snapshot);
+        return {};
+    }
+    // Hosts may partition the inputs into modules, but cannot silently omit a
+    // selected file. Target-specific sources are filtered by the frontend itself.
+    for (const auto& [name, file] : originals) {
+        if (source_matches_target(name, c.module.target)) {
+            diagnostics.error("E0588", {file, 0, 0}, "input was missing from the checked modules");
+            return {};
+        }
+        if (skipped) {
+            skipped->insert(file.value);
+        }
+    }
+    return compilation;
+}
 } // namespace
+
+// Recheck the proposed package without matching the rules a second time. The
+// original selectors and expected counts may no longer hold after migration.
+bool check_result(const Sources& sources, std::span<const FileId> inputs, SourceSpan rule,
+                  Diagnostics& diagnostics, const Configure& configure) {
+    std::vector<FileId> files;
+    return bool(check_inputs(sources, inputs, rule, diagnostics, configure, files, nullptr,
+                             Snapshot::Proposed));
+}
 
 bool Analysis::check(const Sources& sources, std::span<const FileId> inputs, Patterns& patterns,
                      Diagnostics& diagnostics, const Configure& configure) {
@@ -169,58 +242,15 @@ bool Analysis::check(const Sources& sources, std::span<const FileId> inputs, Pat
         return true;
     }
     auto requested = first->constraints.front().span;
-    CompileOptions options;
-    std::vector<SourceInput> module;
-    std::unordered_map<std::string, FileId> originals;
-    for (auto file : inputs) {
-        const auto& source = sources.file(file);
-        if (!originals.emplace(source.name, file).second) {
-            diagnostics.error("E0588", {file, 0, 0}, "expected unique rewrite source paths");
-            return false;
-        }
-        module.push_back({source.name, source.text});
-    }
-    if (configure && !configure(options, module)) {
-        if (!diagnostics.has_errors()) {
-            diagnostics.error("E0588", requested, "cannot configure rewrite input analysis");
-        }
-        return false;
-    }
-    options.depth = CheckDepth::Types;
-    options.recovery = Recovery::Stop;
-    options.body_scope = BodyScope::All;
-    options.validation.reset();
-    auto compilation = compile(std::move(module), std::move(options));
-    const auto& c = *compilation;
-    std::vector<FileId> files(c.sources.size() + 1);
-    for (uint32_t i = 1; i < files.size(); ++i) {
-        const auto& loaded = c.sources.file(FileId{i});
-        if (auto it = originals.find(loaded.name); it != originals.end()) {
-            if (sources.file(it->second).text != loaded.text) {
-                diagnostics.error("E0588", {it->second, 0, 0}, "source changed during analysis");
-                return false;
-            }
-            files[i] = it->second;
-            originals.erase(it);
-        }
-    }
-    if (!c.ok() || c.cancelled) {
-        analysis_error(c, files, requested, diagnostics);
-        return false;
-    }
-    // Hosts may partition the inputs into modules, but cannot silently omit a
-    // selected file. Target-specific sources are filtered by the frontend itself.
     bool typed_only = std::all_of(patterns.rules.begin(), patterns.rules.end(),
                                   [](const Rule& rule) { return !rule.constraints.empty(); });
-    for (const auto& [name, file] : originals) {
-        if (source_matches_target(name, c.module.target)) {
-            diagnostics.error("E0588", {file, 0, 0}, "input was missing from the checked modules");
-            return false;
-        }
-        if (typed_only) {
-            skipped.insert(file.value);
-        }
+    std::vector<FileId> files;
+    auto compilation = check_inputs(sources, inputs, requested, diagnostics, configure, files,
+                                    typed_only ? &skipped : nullptr, Snapshot::Original);
+    if (!compilation) {
+        return false;
     }
+    const auto& c = *compilation;
     if (!resolve(patterns, c, files, diagnostics)) {
         return false;
     }

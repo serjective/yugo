@@ -52,6 +52,11 @@
           "default": "yugodbg",
           "description": "Path to the yugodbg executable (the Yugo debug adapter)."
         },
+        "yugo.rewrite.path": {
+          "type": "string",
+          "default": "yugo-rewrite",
+          "description": "Path to the standalone Yugo project rewrite tool."
+        },
         "yugo.compiler.path": {
           "type": "string",
           "default": "yugoc",
@@ -192,6 +197,11 @@
       }
     ],
     "commands": [
+      {
+        "command": "yugo.rewrite",
+        "title": "Rewrite Project",
+        "category": "Yugo"
+      },
       {
         "command": "yugo.build",
         "title": "Build Project",

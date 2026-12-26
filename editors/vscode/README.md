@@ -15,3 +15,14 @@ Syntax highlighting and debugging for Yugo.
 
 Set `yugo.debugger.path` if `yugodbg` is not on your `PATH`. See
 [docs/debugging.md](../../docs/debugging.md) for the full debugger reference.
+
+## Project rewrites
+
+Save the project, open a project file and run **Yugo: Rewrite Project**
+from the Command Palette in a trusted workspace. Choose a rule file and
+review each change in the **Yugo Rewrite** output. **Apply Edits** rechecks
+the preview and submits a single workspace edit. Review the modified
+buffers before saving them. Dismiss the prompt or choose **Cancel** to
+leave the files alone.
+
+Set `yugo.rewrite.path` if `yugo-rewrite` is outside your PATH.

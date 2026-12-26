@@ -51,6 +51,10 @@ struct Analysis {
                  std::span<const NodeId> bindings) const;
 };
 
+std::string splice(const Sources& sources, SourceSpan range, std::span<const Match> edits);
+bool check_result(const Sources& sources, std::span<const FileId> inputs, SourceSpan rule,
+                  Diagnostics& diagnostics, const Configure& configure);
+
 constexpr size_t max_matches = 2048;
 bool read_rules(const Sources& sources, FileId file, Atoms& atoms, Patterns& patterns,
                 Diagnostics& diagnostics);

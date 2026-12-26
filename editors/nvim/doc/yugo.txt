@@ -69,6 +69,7 @@ Users of nvim-lspconfig may instead register the server themselves: >lua
 `require('yugo').setup({opts})` accepts (defaults shown): >lua
     require('yugo').setup({
       cmd = { 'yugo-lsp' },     -- language server command
+      rewrite = 'yugo-rewrite', -- for :YugoRewrite
       compiler = 'yugoc',       -- for :YugoCheck, :YugoRun, :YugoMir
       debugger = 'yugodbg',     -- for nvim-dap
       module_paths = {},        -- -I roots; relative to the workspace root
@@ -133,6 +134,15 @@ the project's root instead of compiling the file alone, the language server
 analyzes the whole package, and yugo.toml and yugo.lock buffers get their own
 diagnostics (other TOML files are left alone). `yugo.toml` comes before `.git`
 in the default `root_markers`. See docs/projects.md in the repository.
+
+                                                                *:YugoRewrite*
+:YugoRewrite {file}
+                Preview the rule file against all ordinary local modules.
+                Save the rules and project inputs first. Inspect the diff,
+                then press a to apply or q to cancel. The command rechecks
+                the preview and edits buffers without saving. Use |:ls| to
+                inspect the modified buffers. Requires `yugo-rewrite`.
+                Works with the language server disabled.
 
                                                                   *:YugoBuild*
 :YugoBuild[!]   Run `yugoc build` (with ! `--release`) in the buffer's project,

@@ -1,5 +1,6 @@
 #include "../project/patches.h"
 #include "../resources_internal.h"
+#include "workspace.h"
 #include "yugo/executable.h"
 #include "yugo/json.h"
 #include "yugo/project.h"
@@ -18,7 +19,11 @@ constexpr std::string_view usage =
     "Usage: yugo-rewrite --rules FILE [--json] SOURCE...\n"
     "       yugo-rewrite --rules FILE [--json] --package DIR [--dependency NAME]\n"
     "                    [--module NAME] [--output FILE.yugopatch [--expect-preview DIGEST]]\n"
+    "       yugo-rewrite --rules FILE --package DIR [--module NAME]\n"
+    "                    (--workspace-edit [--expect-preview DIGEST] | --apply --expect-preview "
+    "DIGEST)\n"
     "Preview syntax and type-aware rewrites. Dependency lookup is offline.\n"
+    "Use --workspace-edit for JSON editor edits. Only --apply modifies local sources.\n"
     "Use --module . for the root. Output creates a new package-relative patch.\n";
 
 FileId load(const fs::path& path, size_t limit, Sources& sources, Diagnostics& diagnostics) {
@@ -293,7 +298,7 @@ bool write_patch(const Package& context, Sources& sources, FileId rules,
 }
 
 void display(const Sources& sources, const std::vector<rewrite::Match>& matches, bool as_json,
-             const std::string& digest, const std::string& output) {
+             const std::string& digest, const std::string& output, bool applied) {
     auto records = json::Value::array();
     for (const auto& match : matches) {
         auto span = match.expression;
@@ -332,13 +337,18 @@ void display(const Sources& sources, const std::vector<rewrite::Match>& matches,
         if (!digest.empty()) {
             report.set("previewDigest", digest);
         }
+        if (applied) {
+            report.set("applied", true);
+        }
         if (!output.empty()) {
             report.set("output", output);
         }
         std::cout << report.dump() << '\n';
     } else {
         std::cout << matches.size() << (matches.size() == 1 ? " match" : " matches")
-                  << (output.empty() ? " (preview only)\n" : "\n");
+                  << (applied          ? " applied\n"
+                      : output.empty() ? " (preview only)\n"
+                                       : "\n");
         if (!digest.empty()) {
             std::cout << "Preview digest " << digest << '\n';
         }
@@ -349,7 +359,9 @@ void display(const Sources& sources, const std::vector<rewrite::Match>& matches,
 }
 
 void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool as_json) {
+    namespace workspace = rewrite::workspace;
     Package context;
+    bool apply = false, editor = false;
     std::string rules, package, dependency, output, expected;
     const std::map<std::string_view, std::string*> options{
         {"--rules", &rules},           {"--package", &package},
@@ -365,7 +377,11 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
         if (arg == "--json") {
             continue;
         }
-        if (auto it = options.find(arg); it != options.end()) {
+        if (arg == "--apply" && !apply) {
+            apply = true;
+        } else if (arg == "--workspace-edit" && !editor) {
+            editor = true;
+        } else if (auto it = options.find(arg); it != options.end()) {
             auto& value = *it->second;
             if (!value.empty() || ++i == argc || !*argv[i] ||
                 std::string_view(argv[i]).starts_with("-")) {
@@ -382,10 +398,13 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
     }
     bool files = !paths.empty();
     bool project_mode = !package.empty();
+    bool local = apply || editor;
     if (rules.empty() || files == project_mode ||
         (!project_mode &&
          (!dependency.empty() || !context.module_filter.empty() || !output.empty())) ||
-        (!expected.empty() && output.empty())) {
+        (local && (!project_mode || !dependency.empty() || !output.empty())) ||
+        (apply && (editor || expected.empty())) ||
+        (!expected.empty() && output.empty() && !local)) {
         diagnostics.error("E0001", {}, std::string(usage));
         return;
     }
@@ -395,6 +414,9 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
     }
     if (project_mode) {
         context.root = fs::canonical(package);
+        if (local && !workspace::local_package(context.root, diagnostics)) {
+            return;
+        }
         std::string error;
         auto listed = project::list_sources(context.root, error, false);
         if (!listed) {
@@ -430,8 +452,11 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
     std::set<fs::path> seen;
     size_t remaining = 64u << 20;
     for (const auto& [path, module] : paths) {
+        if (local && !workspace::local_source(context.root, path, diagnostics)) {
+            return;
+        }
         if (!seen.insert(fs::weakly_canonical(path)).second) {
-            if (!output.empty()) {
+            if (!output.empty() || local) {
                 diagnostics.error("E0589", {}, "duplicate source path in package");
                 return;
             }
@@ -451,7 +476,9 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
             modules.emplace(file, module);
         }
     }
-    auto configure = [&](CompileOptions& options, std::vector<SourceInput>& files) {
+    bool typed = false;
+    rewrite::Configure configure = [&](CompileOptions& options, std::vector<SourceInput>& files) {
+        typed = true;
         options.load_module = standard_loader(argv[0]);
         return !project_mode || context.configure(options, files, sources, diagnostics);
     };
@@ -466,14 +493,29 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
     }
     if (!expected.empty() && digest != expected) {
         diagnostics.error("E0590", {rule_file, 0, 0},
-                          "preview changed, review the current matches before generating a patch");
+                          "preview changed, review the current matches again");
         return;
     }
     if (!output.empty() &&
         !write_patch(context, sources, rule_file, modules, result, output, diagnostics)) {
         return;
     }
-    display(sources, result, as_json, digest, output);
+    if (local) {
+        auto changes = workspace::prepare(sources, inputs, result, diagnostics,
+                                          typed ? configure : rewrite::Configure{});
+        if (diagnostics.has_errors()) {
+            return;
+        }
+        if (editor) {
+            std::cout << workspace::describe(sources, changes, digest).dump() << '\n';
+            return;
+        }
+        if (!workspace::apply(context.root, context.module_filter, sources, rule_file, inputs,
+                              changes, diagnostics)) {
+            return;
+        }
+    }
+    display(sources, result, as_json, digest, output, apply);
 }
 } // namespace
 
@@ -484,7 +526,9 @@ int main(int argc, char** argv) {
     }
     yugo::Sources sources;
     yugo::Diagnostics diagnostics;
-    bool json = std::find(argv + 1, argv + argc, std::string_view("--json")) != argv + argc;
+    bool json = std::any_of(argv + 1, argv + argc, [](std::string_view arg) {
+        return arg == "--json" || arg == "--workspace-edit";
+    });
     try {
         run(argc, argv, sources, diagnostics, json);
     } catch (const std::exception& e) {

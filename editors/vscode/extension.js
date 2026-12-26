@@ -52,6 +52,8 @@ function activate(context) {
         },
     };
     context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory("yugo", factory));
+    context.subscriptions.push(vscode.commands.registerCommand("yugo.rewrite", () =>
+        require("./rewrite").review(vscode, context, projectRoot())));
     const commands = {
         "yugo.build": ["build"],
         "yugo.run": ["run"],

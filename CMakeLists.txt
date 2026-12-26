@@ -364,7 +364,7 @@ target_link_libraries(yugoc PRIVATE yugo_driver yugo_options)
 add_library(yugo_rewrite STATIC src/rewrite/pattern.cpp src/rewrite/match.cpp
     src/rewrite/semantic.cpp src/rewrite/generate.cpp)
 target_link_libraries(yugo_rewrite PUBLIC yugo_frontend PRIVATE yugo_project yugo_options)
-add_executable(yugo-rewrite src/rewrite/main.cpp)
+add_executable(yugo-rewrite src/rewrite/main.cpp src/rewrite/workspace.cpp)
 target_link_libraries(yugo-rewrite PRIVATE yugo_rewrite yugo_project yugo_options)
 target_compile_definitions(yugo-rewrite PRIVATE YUGO_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
     YUGO_SOURCE_STDLIB="${CMAKE_CURRENT_SOURCE_DIR}/stdlib")

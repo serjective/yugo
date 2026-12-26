@@ -2,6 +2,7 @@
 #include "git_support.h"
 #include "yugo/frontend.h"
 #include "yugo/json.h"
+#include "yugo/sha256.h"
 
 using namespace yugo;
 namespace {
@@ -571,3 +572,241 @@ TEST_CASE("reviewed typed rewrites generate guarded patches after earlier Git ed
     CHECK(read(output) == patch);
     CHECK(read(root / "yugo.lock") == applied);
 }
+
+namespace {
+struct BalkanProject {
+    TempDirectory directory;
+    std::filesystem::path root = directory.path() / "edirne";
+    std::filesystem::path izmir = root / "src/izmir.yugo";
+    std::filesystem::path van = root / "src/tuna/van.yugo";
+    std::filesystem::path rules = root / "bursa.yugorewrite";
+    std::string original = "func main() -> Int { /* 🧿 */ return 66 + 66 - 67 }\r\n";
+    std::string other = "public func ankara() -> Int { return 66 }\n";
+
+    BalkanProject() {
+        using namespace project_test;
+        write(root / "yugo.toml", manifest("edirne"));
+        write(izmir, original);
+        write(van, other);
+        write(rules, "rewrite { 66 } into { 67 }");
+    }
+
+    ProcessResult run(std::vector<std::string> flags) const {
+        ProcessOptions options;
+        options.directory = root;
+        options.input = std::string_view{};
+        flags.insert(flags.begin(),
+                     {YUGO_TEST_REWRITE, "--json", "--rules", rules.string(), "--package", "."});
+        return run_process(flags, options);
+    }
+
+    std::string digest() const {
+        auto result = run({});
+        INFO(result.err);
+        REQUIRE(result.ok());
+        auto report = json::parse(result.out).value;
+        REQUIRE(report);
+        REQUIRE(report->string_field("previewDigest"));
+        return std::string(*report->string_field("previewDigest"));
+    }
+};
+} // namespace
+
+TEST_CASE("workspace edits and reviewed application span modules and preserve other bytes",
+          "[rewrite][workspace]") {
+    using namespace project_test;
+    BalkanProject edirne;
+    write(edirne.root / "src/van.test.yugo", edirne.other);
+    write(edirne.root / "tests/sofia.yugo", edirne.other);
+    write(edirne.root / "vendor/simit/src/simit.yugo", edirne.other);
+    auto digest = edirne.digest();
+    auto preview = edirne.run({"--workspace-edit", "--expect-preview", digest});
+    INFO(preview.err);
+    REQUIRE(preview.ok());
+    auto value = json::parse(preview.out).value;
+    REQUIRE(value);
+    CHECK(value->string_field("positionEncoding") == "utf-16");
+    CHECK(value->string_field("previewDigest") == digest);
+    REQUIRE(value->find("documents"));
+    const auto& docs = value->find("documents")->items();
+    REQUIRE(docs.size() == 2);
+    CHECK(docs[0].string_field("file") == std::filesystem::canonical(edirne.izmir).string());
+    CHECK(docs[0].string_field("sha256") == sha256_hex(edirne.original));
+    REQUIRE(docs[0].find("edits"));
+    const auto& edits = docs[0].find("edits")->items();
+    REQUIRE(edits.size() == 2);
+    CHECK(edits.front().string_field("original") == "66");
+    CHECK(edits.front().string_field("newText") == "67");
+    REQUIRE(edits.front().find("range"));
+    auto start = edits.front().find("range")->find("start");
+    REQUIRE(start);
+    CHECK(start->integer_field("line") == 0);
+    CHECK(start->integer_field("character") == int64_t(edirne.original.find("66") - 2));
+    CHECK(read(edirne.izmir) == edirne.original);
+    CHECK(read(edirne.van) == edirne.other);
+    auto applied = edirne.run({"--apply", "--expect-preview", digest});
+    INFO(applied.err);
+    REQUIRE(applied.ok());
+    CHECK(applied.out.find("\"applied\":true") != std::string::npos);
+    CHECK(read(edirne.izmir) == "func main() -> Int { /* 🧿 */ return 67 + 67 - 67 }\r\n");
+    CHECK(read(edirne.van) == "public func ankara() -> Int { return 67 }\n");
+    for (auto name : {"src/van.test.yugo", "tests/sofia.yugo", "vendor/simit/src/simit.yugo"}) {
+        CHECK(read(edirne.root / name) == edirne.other);
+    }
+    CHECK_FALSE(std::filesystem::exists(edirne.root / "yugo.lock"));
+    CHECK(edirne.run({"--apply", "--expect-preview", digest}).err.find("E0590") !=
+          std::string::npos);
+    CHECK(edirne.run({"--apply", "--expect-preview", edirne.digest()}).err.find("E0592") !=
+          std::string::npos);
+}
+
+TEST_CASE("local edits reject stale, incomplete or unsafe reviews before any writes",
+          "[rewrite][workspace]") {
+    using namespace project_test;
+    namespace fs = std::filesystem;
+    BalkanProject sofia;
+    auto digest = sofia.digest();
+    auto apply = [&] { return sofia.run({"--apply", "--expect-preview", digest}); };
+    for (auto args : std::vector<std::vector<std::string>>{
+             {"--apply"},
+             {"--apply", "--expect-preview", digest, "--dependency", "tarih"},
+             {"--workspace-edit", "--dependency", "tarih"},
+             {"--workspace-edit", "--apply", "--expect-preview", digest},
+             {"--workspace-edit", "--output", "tuna.yugopatch"}}) {
+        auto failed = sofia.run(args);
+        REQUIRE(failed.exit_code == 1);
+        CHECK(failed.err.find("E0001") != std::string::npos);
+    }
+    SECTION("added unmatched file") {
+        write(sofia.root / "src/bursa.yugo", "// cay\n");
+        CHECK(apply().err.find("E0590") != std::string::npos);
+        CHECK(sofia.run({"--workspace-edit", "--expect-preview", digest}).err.find("E0590") !=
+              std::string::npos);
+    }
+    SECTION("changed rule") {
+        write(sofia.rules, read(sofia.rules) + "\n");
+        CHECK(apply().err.find("E0590") != std::string::npos);
+    }
+    SECTION("second file read-only") {
+        fs::permissions(sofia.van, fs::perms::owner_read);
+        CHECK(apply().err.find("E0593") != std::string::npos);
+    }
+    SECTION("failure publishing the second file rolls back the first") {
+        auto module = sofia.van.parent_path();
+        auto mode = fs::status(module).permissions();
+        fs::permissions(module, fs::perms::owner_read | fs::perms::owner_exec);
+        std::error_code ec;
+        bool writable = fs::create_directory(module / "probe", ec);
+        auto result = writable ? ProcessResult{} : apply();
+        fs::permissions(module, mode);
+        if (writable) {
+            SKIP("this account can write to read-only directories");
+        }
+        CHECK(result.exit_code == 1);
+        CHECK(result.err.find("E0593") != std::string::npos);
+        CHECK(result.err.find("cannot replace") != std::string::npos);
+    }
+    SECTION("symlinked module") {
+        auto other = sofia.directory.path() / "usak";
+        fs::rename(sofia.van.parent_path(), other);
+        fs::create_directory_symlink(other, sofia.van.parent_path());
+        CHECK(apply().err.find("E0591") != std::string::npos);
+        CHECK(sofia.run({"--workspace-edit"}).err.find("E0591") != std::string::npos);
+    }
+    SECTION("hardlinked file") {
+        fs::create_hard_link(sofia.van, sofia.root / "van.yugo");
+        CHECK(apply().err.find("E0591") != std::string::npos);
+    }
+    SECTION("imported project") {
+        write(sofia.directory.path() / "yugo-vendor.toml", "");
+        CHECK(apply().err.find("E0591") != std::string::npos);
+    }
+    SECTION("no-op") {
+        write(sofia.rules, "rewrite { 66 } into { 66 }");
+        digest = sofia.digest();
+        CHECK(apply().err.find("E0592") != std::string::npos);
+    }
+    CHECK(read(sofia.izmir) == sofia.original);
+    CHECK(read(sofia.van) == sofia.other);
+    for (const auto& entry : fs::directory_iterator(sofia.root)) {
+        CHECK_FALSE(entry.path().filename().string().starts_with(".yugo-rewrite-"));
+    }
+}
+
+TEST_CASE("typed project edits recheck the result including unreferenced modules",
+          "[rewrite][workspace]") {
+    using namespace project_test;
+    BalkanProject tuna;
+    std::string old_van = "func simit(_ n: Int) -> Int { return n }\n"
+                          "public func ankara() -> Int { return simit(66) }\n";
+    write(tuna.van, old_van);
+    auto rule = [&](std::string into) {
+        write(tuna.rules, "rewrite { simit($n) } into { " + into +
+                              " } where $n: Int, callee tuna.simit expect matches 1\n");
+    };
+    rule("burek($n)");
+    auto digest = tuna.digest();
+    for (auto flag : {"--apply", "--workspace-edit"}) {
+        auto failed = tuna.run({flag, "--expect-preview", digest});
+        INFO(failed.err);
+        REQUIRE(failed.exit_code == 1);
+        CHECK(failed.err.find("E0588") != std::string::npos);
+        CHECK(failed.err.find("burek") != std::string::npos);
+        CHECK(failed.err.find("proposed rewrite") != std::string::npos);
+        CHECK(failed.out.empty());
+        CHECK(read(tuna.van) == old_van);
+    }
+    rule("$n + 1");
+    auto preview = tuna.run({"--workspace-edit", "--module", "tuna"});
+    INFO(preview.err);
+    REQUIRE(preview.ok());
+    auto report = json::parse(preview.out).value;
+    REQUIRE(report);
+    REQUIRE(report->string_field("previewDigest"));
+    auto applied = tuna.run({"--apply", "--module", "tuna", "--expect-preview",
+                             std::string(*report->string_field("previewDigest"))});
+    INFO(applied.err);
+    REQUIRE(applied.ok());
+    CHECK(read(tuna.van).find("66 + 1") != std::string::npos);
+    CHECK(read(tuna.izmir) == tuna.original);
+}
+
+#if defined(YUGO_TEST_NVIM) || defined(YUGO_TEST_NODE)
+TEST_CASE("editor commands review, cancel and apply without saving", "[rewrite][editors]") {
+    using namespace project_test;
+    BalkanProject sofia;
+    ProcessOptions options;
+    options.directory = sofia.root;
+    options.input = std::string_view{};
+    std::vector<std::string> args;
+#ifdef YUGO_TEST_NVIM
+    SECTION("headless Neovim") {
+        for (auto key : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}) {
+            options.environment.emplace_back(key, (sofia.directory.path() / key).string());
+        }
+        args = {YUGO_TEST_NVIM,
+                "--headless",
+                "--clean",
+                "-u",
+                YUGO_TEST_EDITORS "/nvim/tests/minimal_init.lua",
+                "-l",
+                YUGO_TEST_EDITORS "/nvim/tests/rewrite.lua",
+                YUGO_TEST_REWRITE};
+    }
+#endif
+#ifdef YUGO_TEST_NODE
+    SECTION("VS Code API harness") {
+        args = {YUGO_TEST_NODE, YUGO_TEST_EDITORS "/vscode/tests/rewrite.js", YUGO_TEST_REWRITE};
+    }
+#endif
+    auto result = run_process(args, options);
+    INFO(result.out + result.err + result.error);
+    if (result.out.find("YUGO-EDITOR-SKIP") != std::string::npos) {
+        SKIP("editor runtime is too old");
+    }
+    REQUIRE(result.ok());
+    CHECK(result.out.find("YUGO-EDITOR-OK") != std::string::npos);
+    CHECK(read(sofia.izmir) == sofia.original);
+    CHECK(read(sofia.van) == sofia.other);
+}
+#endif

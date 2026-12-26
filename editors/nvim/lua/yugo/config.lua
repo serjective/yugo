@@ -6,6 +6,7 @@ M.defaults = {
   cmd = { 'yugo-lsp' },
   -- Compiler and debugger used by :YugoCheck/:YugoRun/:YugoMir and nvim-dap.
   compiler = 'yugoc',
+  rewrite = 'yugo-rewrite',
   debugger = 'yugodbg',
   -- Module roots (-I) for the server, the commands and the debugger. Relative
   -- entries resolve against the workspace root.
@@ -41,6 +42,7 @@ function M.apply(opts)
   end
   vim.validate('cmd', merged.cmd, 'table')
   vim.validate('compiler', merged.compiler, 'string')
+  vim.validate('rewrite', merged.rewrite, 'string')
   vim.validate('debugger', merged.debugger, 'string')
   vim.validate('module_paths', merged.module_paths, 'table')
   vim.validate('package_roots', merged.package_roots, 'table')

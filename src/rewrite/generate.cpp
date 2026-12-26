@@ -6,13 +6,9 @@
 #include <set>
 
 namespace yugo::rewrite {
-namespace {
-namespace fs = std::filesystem;
-constexpr size_t max_bytes = 16u << 20;
-
 // The same ordered edits can be spliced into one body for the patch, or
 // independently into the whole file for the round-trip comparison.
-std::string splice(const Sources& sources, SourceSpan range, std::span<const Match> edits) {
+std::string detail::splice(const Sources& sources, SourceSpan range, std::span<const Match> edits) {
     std::string text;
     for (const auto& edit : edits) {
         text += sources.text({range.file, range.begin, edit.expression.begin});
@@ -22,6 +18,11 @@ std::string splice(const Sources& sources, SourceSpan range, std::span<const Mat
     text += sources.text(range);
     return text;
 }
+
+namespace {
+namespace fs = std::filesystem;
+constexpr size_t max_bytes = 16u << 20;
+using detail::splice;
 
 std::optional<std::string> render(Sources& sources, std::string_view module,
                                   std::span<const FileId> files, std::span<const Match> matches,
