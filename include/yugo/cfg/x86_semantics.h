@@ -330,7 +330,21 @@ template <class Machine> class X86Step {
     Pair vector(unsigned i, bool wide) {
         const auto& arg = a[i];
         if (arg.kind == AsmArgument::Memory) {
-            return {m.load(address(arg), 16), wide ? m.load(address(arg, 16), 16) : con(128)};
+            unsigned bytes = wide ? 32 : 16;
+            if (op.form == F::Unary && name.starts_with("pmov")) {
+                bytes = bytes * op.lane / widened_lane();
+            } else if (op.form == F::Broadcast) {
+                bytes = op.lane / 8;
+            }
+            auto base = address(arg);
+            // Legacy packed SSE instructions use aligned m128 operands.
+            // Short widening loads have no such requirement. Aligned moves
+            // (including vmovdqa) check both load and store sides separately.
+            if (!op.vex && bytes == 16 && op.form != F::VectorMove) {
+                m.aligned(base, 16);
+            }
+            auto lo = m.load(base, std::min(bytes, 16u));
+            return {resize(lo, 128), bytes == 32 ? m.load(address(arg, 16), 16) : con(128)};
         }
         return {m.vector(arg.reg), arg.reg.view == 'y' ? m.vector(high(arg.reg)) : con(128)};
     }
@@ -574,7 +588,9 @@ template <class Machine> class X86Step {
         auto x = vector(op.reads_destination() ? 0 : 1, wide);
         if (op.form == F::Extract) {
             if (op.lane != 128) {
-                write(resize(lane(x[0], imm % (128 / op.lane), op.lane), op.lane == 64 ? 64 : 32));
+                auto item = lane(x[0], imm % (128 / op.lane), op.lane);
+                write(a[0].kind == AsmArgument::Memory ? item
+                                                       : resize(item, op.lane == 64 ? 64 : 32));
             } else {
                 save({x[imm & 1], con(128)}, false);
             }
@@ -582,7 +598,7 @@ template <class Machine> class X86Step {
         }
         if (op.form == F::Insert) {
             if (op.lane == 128) {
-                x[imm & 1] = m.vector(a[2].reg);
+                x[imm & 1] = vector(2, false)[0];
             } else {
                 auto item = read(1 + op.vex, op.lane);
                 x[0] = lanes(op.lane, [&](unsigned k) {

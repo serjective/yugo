@@ -18,7 +18,7 @@ def run(*args):
     return proc.stdout.splitlines()
 
 
-def compare(folder, source, names, expected=None):
+def compare(folder, source, names, expected=None, words=1):
     path = folder / "edirne.yugo"
     path.write_text(source)
     args = [COMPILER, TARGET, FEATURES, path, "-g0"]
@@ -31,7 +31,7 @@ def compare(folder, source, names, expected=None):
         assert len(reference) == len(actual)
         for i, (lhs, rhs) in enumerate(zip(reference, actual)):
             if lhs != rhs:
-                raise AssertionError((opt, names[i % len(names)], i // len(names), lhs, rhs))
+                raise AssertionError((opt, names[i // words % len(names)], i // (len(names) * words), lhs, rhs))
     print(f"{len(names)} cases, {len(reference)} lines matched at O0 and O2", flush=True)
 
 
@@ -166,6 +166,50 @@ def vector_cases():
     yield "ymm", "vzeroupper"
 
 
+def memory_cases():
+    packed = """
+        pavgb pavgw paddb paddw paddd paddq psubb psubw psubd psubq paddusb paddusw paddsb
+        paddsw psubusb psubusw psubsb psubsw pand por pxor pandn pmullw pmulhw pmulhuw
+        pmaddwd pminub pmaxub pminsw pmaxsw pcmpeqb pcmpeqw pcmpeqd pcmpgtb pcmpgtw
+        pcmpgtd packuswb packsswb packssdw punpcklbw punpcklwd punpckldq punpcklqdq
+        punpckhbw punpckhwd punpckhdq punpckhqdq pshufb pmaddubsw phaddw phaddd phsubw
+        phsubd pmulld pmuldq packusdw pminuw pmaxuw pminsd pmaxsd pminud pmaxud
+        pmulhrsw psadbw pmuludq psignb psignw psignd phaddsw psllw pslld psllq psrlw
+        psrld psrlq psraw psrad
+    """
+    for prefix, width in [("", "xmm"), ("v", "xmm"), ("v", "ymm")]:
+        pair = "a, a, [bolu]" if prefix else "a, [bolu]"
+        for op in packed.split():
+            yield width, f"{prefix}{op} {pair}"
+        for op in ("palignr", "pblendw"):
+            yield width, f"{prefix}{op} {pair}, #7"
+        yield width, f"{prefix}pblendvb {pair}" + (", b" if prefix else "")
+        yield width, f"{prefix}ptest a, [bolu]; setc word.b; sete word2.b; shl word2, #1; " + (
+            "or word, word2; movq low, word; vpbroadcastq a, low" if width == "ymm" else
+            "or word, word2; movq a, word")
+        for op in "pabsb pabsw pabsd pmovzxbw pmovsxbw pmovzxwd pmovsxwd pmovzxdq pmovsxdq pmovzxbd pmovsxbd pmovzxbq".split():
+            yield width, f"{prefix}{op} a, [bolu]"
+        for op in "pshufd pshufhw pshuflw".split():
+            yield width, f"{prefix}{op} a, [bolu], #67"
+        if width == "xmm":
+            for lane in "bwdq":
+                yield width, f"{prefix}pinsr{lane} {pair}, #67"
+                yield width, (f"movdqu [skadar], a; {prefix}pextr{lane} [skadar], b, #67; "
+                              "movdqu a, [skadar]")
+        if prefix:
+            for lane in "bwdq":
+                yield width, f"vpbroadcast{lane} a, [bolu]"
+            yield width, f"vpblendd {pair}, #67"
+            for op in "vpsllvd vpsrlvd vpsravd".split():
+                yield width, f"{op} {pair}"
+    yield "ymm", "vpermd a, a, [bolu]"
+    yield "ymm", "vpermq a, [bolu], #67"
+    yield "ymm", "vperm2i128 a, a, [bolu], #33"
+    yield "ymm", "vinserti128 a, a, [bolu], #1"
+    yield "ymm", ("vmovdqu [skadar], a; vextracti128 [skadar], b, #1; "
+                  "vmovdqu a, [skadar]")
+
+
 def check_vectors(folder, cases):
     code = """unsafe module
 import raw
@@ -218,13 +262,16 @@ func main() {
     }
 }
 """
-    compare(folder, code, [n for n in names for _ in range(4)])
+    compare(folder, code, names, words=4)
 
 
 def main(folder):
     check_dispatch(folder)
     check_scalar(folder)
     check_vectors(folder, vector_cases())
+    memory = list(memory_cases())
+    for start in range(0, len(memory), 80):
+        check_vectors(folder, memory[start:start + 80])
     compare(folder, Path(__file__).with_name("codec_cabac.yugo").read_text(), ["CABAC"], [b"4096"])
 
 

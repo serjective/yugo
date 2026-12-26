@@ -490,3 +490,87 @@ unsafe func main() -> Int {
 })",
                  {"x86_64-linux", "+avx"});
 }
+
+TEST_CASE("packed memory operands access exactly the encoded source", "[asm-x86][asm-proof]") {
+    struct Varna {
+        const char* body;
+        unsigned bytes;
+    };
+    for (auto [body, bytes] :
+         {Varna{"pmovzxbw a, [nis]", 8}, Varna{"vpmovzxbw b, [nis]", 16},
+          Varna{"pmovsxbd a, [nis]", 4}, Varna{"vpmovzxbq b, [nis]", 4},
+          Varna{"vpbroadcastb b, [nis]", 1}, Varna{"vbroadcasti128 b, [nis]", 16},
+          Varna{"vpaddd b, b, [nis]", 32}, Varna{"vpsllw b, b, [nis]", 16},
+          Varna{"vinserti128 b, b, [nis], #1", 16}, Varna{"pinsrw a, [nis], #1", 2}}) {
+        for (unsigned size : {bytes - 1, bytes}) {
+            CAPTURE(body, size);
+            auto count = std::to_string(size);
+            auto source = std::string(R"(
+import core
+@verify
+unsafe func varna(_ nis: ReadSpan<u8>) requires nis.count == )") +
+                          count + R"(
+{
+    asm {
+        var a: xmm
+        var b: ymm
+        vpxor b, b, b
+        pxor a, a
+        )" + body + R"(
+    }
+}
+func main() {
+    let sofia = [u8(67);32]
+    unsafe { varna(sofia[0..<)" +
+                          count + R"(]) }
+})";
+            auto c = compile(source, {"x86_64-linux", "+avx2"});
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            auto result = mir::interpret(c->module);
+            INFO(result.error);
+            CHECK(result.ok() == (size == bytes));
+#ifdef YUGO_TEST_Z3
+            VerificationOptions options;
+            options.solver = YUGO_TEST_Z3;
+            auto& report = verify(*c, options);
+            INFO(verification_json(report, c->sources));
+            REQUIRE(report.functions.size() == 1);
+            CHECK(report.functions[0].status ==
+                  (size == bytes ? VerificationStatus::Proved : VerificationStatus::Unproven));
+#endif
+        }
+    }
+}
+
+TEST_CASE("legacy m128 arithmetic requires alignment and VEX accepts unaligned data", "[asm-x86]") {
+    for (auto op :
+         {"paddb a, [nis]", "movdqa a, [nis]", "vmovdqa a, [nis]", "vpaddb a, a, [nis]"}) {
+        CAPTURE(op);
+        auto c = compile(std::string(R"(
+unsafe func sofia(_ nis: *mut u8) {
+    asm {
+        var a:xmm
+        movdqu a, [nis]
+        )") + op + R"(
+    }
+}
+func main() {
+    var bursa = [u8(67);32]
+    unsafe { sofia(&bursa[0]) }
+})",
+                         {"x86_64-linux", "+avx"});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK(result.ok() == std::string_view(op).starts_with("vp"));
+        if (!result.ok()) {
+            CHECK(result.error.find("alignment") != std::string::npos);
+        }
+    }
+    for (auto body : {"var a:ymm; vpaddd a, [skadar], a", "var a:xmm; pshufb [skadar], a",
+                      "var a:xmm; vpblendvb a, a, a, [skadar]"}) {
+        CHECK(has_error(codec_errors(body, {"x86_64-linux", "+avx2"}), "E0862"));
+    }
+    CHECK(has_error(codec_errors("var a:xmm; pextrw [skadar], a, #1"), "E0831"));
+}

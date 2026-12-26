@@ -321,6 +321,9 @@ inline bool x86_vector(uint8_t view) {
 }
 inline std::optional<CpuFeature> x86_feature(const X86Instruction& op,
                                              std::span<const AsmStepOperand> args) {
+    if (op.name == "pextrw" && !args.empty() && args[0].kind == AsmArgument::Memory) {
+        return CpuFeature::Sse41;
+    }
     if (op.vex && op.form != X86Form::VectorMove && op.form != X86Form::Test && !args.empty() &&
         (args[0].reg.view == 'y' ||
          (op.form == X86Form::Mask && args.size() > 1 && args[1].reg.view == 'y'))) {
@@ -345,6 +348,10 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     auto v = view(0);
     auto w = x86_width(v);
     auto vec = [&](size_t i) { return x86_vector(v) && view(i) == v; };
+    // Only the ModRM r/m source may be replaced by memory.
+    auto packed_source = [&](size_t i) { return x86_vector(v) && (vec(i) || mem(i)); };
+    auto xmm_source = [&](size_t i) { return view(i) == 'x' || mem(i); };
+    auto packed_pair = [&] { return (!op.vex || vec(1)) && packed_source(1 + op.vex); };
     auto byte = [&](size_t i) { return imm(i) && a[i].value >= 0 && a[i].value <= 255; };
     for (auto& arg : a) {
         if (arg.kind == A::Register) {
@@ -460,55 +467,57 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
         ok = a.size() == 2 && v == 'd' && x86_vector(view(1));
         break;
     case F::Test:
-        ok = a.size() == 2 && vec(1);
+        ok = a.size() == 2 && packed_source(1);
         break;
     case F::HalfMove:
         ok = a.size() == 2u + op.vex && v == 'x' && vec(1) && (!op.vex || vec(2));
         break;
     case F::Blend:
-        ok = op.vex ? (a.size() == 4 && vec(1) && vec(2) && vec(3))
-                    : (a.size() == 2 && v == 'x' && vec(1));
+        ok = op.vex ? (a.size() == 4 && packed_pair() && vec(3))
+                    : (a.size() == 2 && v == 'x' && packed_source(1));
         break;
     case F::ClearUpper:
         ok = a.empty();
         break;
     case F::LanePermute:
-        ok = a.size() == 3 && v == 'y' && vec(1) && vec(2);
+        ok = a.size() == 3 && v == 'y' && packed_pair();
         break;
     case F::Broadcast128:
         ok = a.size() == 2 && v == 'y' && mem(1);
         break;
     case F::Packed:
-        ok = a.size() == 2u + op.vex && vec(1) && (!op.vex || vec(2));
+        ok = a.size() == 2u + op.vex && packed_pair();
         break;
     case F::Unary:
         ok = a.size() == 2 && x86_vector(v) &&
-             (op.operation().starts_with("pmov") ? view(1) == 'x' : vec(1));
+             (op.operation().starts_with("pmov") ? xmm_source(1) : packed_source(1));
         break;
     case F::PackedShift:
         ok = a.size() == 2u + op.vex && x86_vector(v) && (!op.vex || vec(1)) &&
-             (byte(1 + op.vex) || (op.lane < 128 && view(1 + op.vex) == 'x'));
+             (byte(1 + op.vex) || (op.lane < 128 && xmm_source(1 + op.vex)));
         break;
     case F::Shuffle:
-        ok = a.size() == 3 && vec(1) && byte(2) && (op.lane != 64 || v == 'y');
+        ok = a.size() == 3 && packed_source(1) && byte(2) && (op.lane != 64 || v == 'y');
         break;
     case F::Permute:
     case F::Align:
-        ok = a.size() == 3u + op.vex && vec(1) && (!op.vex || vec(2)) && byte(2 + op.vex) &&
+        ok = a.size() == 3u + op.vex && packed_pair() && byte(2 + op.vex) &&
              (op.form != F::Permute || v == 'y');
         break;
     case F::Broadcast:
-        ok = a.size() == 2 && x86_vector(v) && view(1) == 'x';
+        ok = a.size() == 2 && x86_vector(v) && xmm_source(1);
         break;
     case F::Extract:
-        ok = a.size() == 3 && byte(2) &&
-             (op.lane == 128 ? (v == 'x' && view(1) == 'y')
-                             : (v == (op.lane == 64 ? 'q' : 'd') && view(1) == 'x'));
+        ok = a.size() == 3 && byte(2) && (op.lane != 64 || arch == Architecture::X86_64) &&
+             (op.lane == 128 ? (view(1) == 'y' && xmm_source(0))
+                             : (view(1) == 'x' && (mem(0) || v == (op.lane == 64 ? 'q' : 'd'))));
         break;
     case F::Insert:
         ok = a.size() == 3u + op.vex && byte(2 + op.vex) && (!op.vex || vec(1)) &&
-             (op.lane == 128 ? (v == 'y' && view(1 + op.vex) == 'x')
-                             : (v == 'x' && view(1 + op.vex) == (op.lane == 64 ? 'q' : 'd')));
+             (op.lane != 64 || arch == Architecture::X86_64) &&
+             (op.lane == 128 ? (v == 'y' && xmm_source(1 + op.vex))
+                             : (v == 'x' && (mem(1 + op.vex) ||
+                                             view(1 + op.vex) == (op.lane == 64 ? 'q' : 'd'))));
         break;
     }
     return ok ? ""

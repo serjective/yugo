@@ -241,7 +241,9 @@ std::string asm_step_text(Architecture architecture, const AsmBlock& block, cons
                     text += "*" + std::to_string(operand.amount);
                 }
             }
-            if (operand.word || operand.has_amount) {
+            if (is_x86(architecture) && operand.word) {
+                text += "." + std::string(operand.word == 8 ? "b" : operand.word == 16 ? "w" : "d");
+            } else if (operand.word || operand.has_amount) {
                 text += " w" + std::to_string(operand.word) + "<<" + std::to_string(operand.amount);
             }
             if (operand.value) {
