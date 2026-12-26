@@ -415,7 +415,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                     width,
                     {}};
         }
-        SymbolicBits general(const cfg::AsmRegisterUse& use) {
+        SymbolicBits general(const cfg::AsmRegisterUse& use, unsigned /*overwritten*/ = 0) {
             if (use.operand != cfg::asm_no_operand) {
                 return now.general.at(use.operand);
             }
@@ -470,7 +470,11 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         }
         void undefined_scan(const cfg::AsmRegisterUse& use, TermId zero) {
             auto result = general(use);
-            set_general(use, d.select(zero, unknown(result.width), result));
+            // A word scan only invalidates the low 16 bits.
+            auto undef = use.view == 'w'
+                             ? d.concat(d.extract(result, 16, result.width - 16), unknown(16))
+                             : unknown(result.width);
+            set_general(use, d.select(zero, undef, result));
         }
         TermId parity() {
             return now.parity;

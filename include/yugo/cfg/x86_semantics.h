@@ -99,7 +99,7 @@ template <class Machine> class X86Step {
         auto dst = a[0].reg;
         auto w = d.width(value);
         if (w < 32) {
-            auto old = m.general(dst);
+            auto old = m.general(dst, w);
             m.set_general(dst, d.concat(d.extract(old, w, word - w), value));
         } else {
             m.set_general(dst, resize(value, word));
@@ -243,9 +243,20 @@ template <class Machine> class X86Step {
         case F::Set:
             write(boolean(condition(), 8));
             return;
-        case F::Cmov:
-            write(d.select(condition(), read(1, w), read(0, w)));
+        case F::Cmov: {
+            auto taken = condition();
+            // An unselected register can hold an undefined scan result. A
+            // memory source, however, is fetched even on the untaken path.
+            if constexpr (std::is_same_v<T, bool>) {
+                if (!taken && a[1].kind == AsmArgument::Memory) {
+                    (void)read(1, w);
+                }
+                write(read(taken ? 1 : 0, w));
+            } else {
+                write(d.select(taken, read(1, w), read(0, w)));
+            }
             return;
+        }
         case F::Move:
             write(read(1, w));
             return;
@@ -276,6 +287,16 @@ template <class Machine> class X86Step {
         }
         default:
             break;
+        }
+        if (name == "xor" && a[0].kind == AsmArgument::Register &&
+            a[1].kind == AsmArgument::Register && a[0].reg.operand == a[1].reg.operand &&
+            a[0].reg.pin == a[1].reg.pin) {
+            // Collect treats self-XOR as a definition even after a failed scan.
+            auto on = d.truth(true), off = d.truth(false);
+            m.set_flags(off, on, off, off);
+            m.set_parity(on);
+            write(con(w));
+            return;
         }
         auto x = read(0, w);
         if (name == "not") {

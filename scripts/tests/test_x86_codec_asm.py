@@ -61,6 +61,10 @@ def scalar():
                 yield f"{op} {a}, nis.{view}"
             for op in ("bsr", "bsf"):
                 yield f"{op} {a}, nis.{view}; jne kraj; mov sava, #67; kraj:"
+                yield f"{op} {a}, nis.{view}; cmovz {a}, {b}"
+                yield (f"var varna: r; mov varna, bolu; {op} varna.{view}, nis.{view}; "
+                       f"cmovnz {a}, varna.{view}")
+                yield f"{op} {a}, nis.{view}; xor {a}, {a}"
             yield f"bt {a}, {b}; setc sava.b"
             yield f"imul {a}, {b}"
             yield f"imul {a}, {b}, #67"

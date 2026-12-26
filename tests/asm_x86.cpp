@@ -318,6 +318,19 @@ func veci(_ nis: Int, _ bolu: Int) -> Int
     }
 }
 @verify
+func zeta(_ tok: Int) -> Int
+    ensures tok == 0 ==> result == 67
+{
+    unsafe {
+        return asm -> (sava: Int) {
+            var nis: r
+            mov nis, #67
+            bsr sava, tok
+            cmovz sava, nis
+        }
+    }
+}
+@verify
 func zbir(_ nis: simd.Vector<u8,16>, _ bolu: simd.Vector<u8,16>) -> simd.Vector<u8,16>
     ensures result.lanes[15] == nis.lanes[15] &+ bolu.lanes[15]
 {
@@ -337,7 +350,7 @@ func main() {}
         options.solver = YUGO_TEST_Z3;
         auto& report = verify(*c, options);
         INFO(verification_json(report, c->sources));
-        REQUIRE(report.functions.size() == 2);
+        REQUIRE(report.functions.size() == 3);
         for (auto& function : report.functions) {
             CHECK(function.status == VerificationStatus::Proved);
         }
@@ -439,7 +452,30 @@ TEST_CASE("zero bit scans leave an undefined destination but define ZF", "[asm-x
         CHECK_FALSE(result.ok());
         CHECK(result.error.find("undefined") != std::string::npos);
         check_balkan(source + "; jne kraj; mov sava, #67; kraj: } }", {"x86_64-linux", ""});
+        check_balkan(source + "; mov nis, #67; cmovz sava, nis; } }", {"x86_64-linux", ""});
+        check_balkan(source + "; xor sava, sava; add sava, #67; } }", {"x86_64-linux", ""});
     }
+}
+
+TEST_CASE("untaken conditional moves still fetch the memory source", "[asm-x86]") {
+    auto c = compile(R"(
+import core
+unsafe func varna(_ nis: ReadSpan<u8>) {
+    asm {
+        var skadar: r
+        mov skadar, #67
+        test skadar, skadar
+        cmovz skadar, [nis]
+    }
+}
+func main() {
+    let sofia = [u8(67); 7]
+    unsafe { varna(sofia[0..<7]) }
+})",
+                     {"x86_64-linux", ""});
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    CHECK_FALSE(mir::interpret(c->module).ok());
 }
 
 TEST_CASE("codec SIMD high products wrap and shifts use the full low qword", "[asm-x86]") {

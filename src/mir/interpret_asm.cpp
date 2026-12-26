@@ -2,8 +2,8 @@
 #include "yugo/cfg/arm64_semantics.h"
 #include "yugo/cfg/scalar_evaluation.h"
 #include "yugo/cfg/x86_semantics.h"
+#include <array>
 #include <bit>
-#include <bitset>
 
 namespace yugo::mir::interpreter_detail {
 namespace {
@@ -26,7 +26,7 @@ class Machine {
                                                   : use.operand;
     }
     void undefined_scan(const cfg::AsmRegisterUse& use, bool zero) {
-        undefined_.set(location(use), zero);
+        undefined_[location(use)] = zero ? cfg::x86_width(use.view) : 0;
     }
     bool parity() const {
         return parity_;
@@ -34,15 +34,15 @@ class Machine {
     void set_parity(bool value) {
         parity_ = value;
     }
-    ConcreteBits general(const cfg::AsmRegisterUse& use) {
-        if (undefined_.test(location(use))) {
+    ConcreteBits general(const cfg::AsmRegisterUse& use, unsigned overwritten = 0) {
+        if (undefined_[location(use)] > overwritten) {
             host_.trap(span, "bsf/bsr left this register undefined on a zero source");
         }
         return use.operand != cfg::asm_no_operand ? general_[use.operand]
                                                   : pinned_general_[use.pin.number & 31];
     }
     void set_general(const cfg::AsmRegisterUse& use, ConcreteBits value) {
-        undefined_.reset(location(use));
+        undefined_[location(use)] = 0;
         (use.operand != cfg::asm_no_operand ? general_[use.operand]
                                             : pinned_general_[use.pin.number & 31]) = value;
     }
@@ -202,7 +202,7 @@ class Machine {
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}};
-    std::bitset<cfg::asm_operand_limit + 32> undefined_;
+    std::array<uint8_t, cfg::asm_operand_limit + 32> undefined_{};
     bool parity_ = false;
     bool n_ = false, z_ = false, c_ = false, v_ = false;
     std::optional<uint32_t> target_;
