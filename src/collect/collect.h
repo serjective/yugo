@@ -253,7 +253,7 @@ class Collector {
     // was checked once as written (no static regions, staging or expansion).
     std::vector<Diagnostic> body_warnings_;
     unsigned body_depth_ = 0;
-    enum class DefaultState : uint8_t { Evaluating, Failed, EmptyOptional };
+    enum class DefaultState : uint8_t { Evaluating, Failed, TypedInitializer };
     std::unordered_map<uint32_t, DefaultState> default_states_;
     bool field_default_context_ = false;
     std::vector<NodeId> declarations_;

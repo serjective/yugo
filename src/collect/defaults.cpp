@@ -39,7 +39,7 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
     }
     auto [state, fresh] = default_states_.try_emplace(value.value, DefaultState::Evaluating);
     if (!fresh) {
-        if (state->second == DefaultState::EmptyOptional) {
+        if (state->second == DefaultState::TypedInitializer) {
             return true;
         }
         if (state->second == DefaultState::Evaluating) {
@@ -69,13 +69,20 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
                           sem_.types.enumeration(type).family == mir::EnumFamily::Optional;
     const bool constant_capable = meta::constant_capable(sem_.types, type);
     const auto kind = node(value).kind;
-    const std::string restricted = "'" + type_name(type) + "' has no compile-time constants, " +
-                                   "so this " + (field ? "field" : "parameter");
-    if (!constant_capable && !optional) {
-        return fail(restricted + " cannot have a default");
-    }
-    if (!constant_capable && kind != NodeKind::Nil && kind != NodeKind::Member) {
-        return fail(restricted + " can only default to its empty case, nil or .none");
+    auto restricted = [&] {
+        return "'" + type_name(type) + "' has no compile-time constants, so this " +
+               (field ? "field" : "parameter");
+    };
+    if (!constant_capable) {
+        if (field && sem_.types[type].kind == sem::TypeKind::Pointer) {
+            if (kind != NodeKind::Nil) {
+                return fail("a raw pointer field can only default to nil");
+            }
+        } else if (!optional) {
+            return fail(restricted() + " cannot have a default");
+        } else if (kind != NodeKind::Nil && kind != NodeKind::Member) {
+            return fail(restricted() + " can only default to its empty case, nil or .none");
+        }
     }
     struct Saved {
         Collector& c;
@@ -103,8 +110,8 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
     expansion_substitutions_.clear();
     unsafe_depth_ = 0;
     field_default_context_ = field;
-    // A nonconstant-capable Optional's empty variant is a fresh owned value, not
-    // shared constant data. Do not relax the evaluator's payload/copy restrictions.
+    // Lower a null pointer or an empty Optional like an explicit argument at each
+    // omission. Neither needs to become shared constant data.
     if (!constant_capable) {
         auto errors = c_.diagnostics.error_count();
         auto actual = expression(value, type);
@@ -113,10 +120,11 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
             return fail({});
         }
         // none is variant 0 of every Optional.
-        if (info(value).resolution != sem::Resolution::Variant || info(value).target != 0) {
-            return fail(restricted + " can only default to its empty case, nil or .none");
+        if (optional &&
+            (info(value).resolution != sem::Resolution::Variant || info(value).target != 0)) {
+            return fail(restricted() + " can only default to its empty case, nil or .none");
         }
-        default_states_[value.value] = DefaultState::EmptyOptional;
+        default_states_[value.value] = DefaultState::TypedInitializer;
         return true;
     }
     meta::ConstantId result;
@@ -130,7 +138,7 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
              failure.span,
              failure.trace,
              {field ? "a field default must be a closed compile-time constant, "
-                      "or nil/.none for a concrete Optional"
+                      "nil for a concrete raw pointer, or nil/.none for a concrete Optional"
                     : "a default argument is a compile-time constant: a literal, "
                       "nil, an enum case, a constant struct, a const name or a const call"},
              {}});

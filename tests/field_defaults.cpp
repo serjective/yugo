@@ -81,6 +81,32 @@ func main() -> Int {
 )");
 }
 
+TEST_CASE("raw pointer fields default to typed nulls and accept explicit addresses",
+          "[field-defaults][pointers]") {
+    collection_test::execute(R"(
+@repr("C") struct Mostar {
+    var prolaz: *mut Void = nil
+    let izvor: *Int = (nil)
+    var cilj: *mut Int = nil
+}
+struct Torba<T> { let prolaz: *mut Void = nil; let teret: T }
+func main() -> Int {
+    let sarajevo = Mostar()
+    assert(sarajevo.prolaz == nil && sarajevo.izvor == nil && sarajevo.cilj == nil)
+    let skopje = Torba(teret: 60)
+    assert(skopje.prolaz == nil)
+    var izmir = 7
+    unsafe {
+        let kotor = Mostar(izvor: &skopje.teret, cilj: &izmir)
+        assert(kotor.prolaz == nil)
+        *kotor.cilj += *kotor.izvor
+    }
+    assert(Mostar().cilj == nil)
+    return izmir
+}
+)");
+}
+
 TEST_CASE("owning optional field defaults retain ordinary cleanup and evaluation order",
           "[field-defaults]") {
     collection_test::execute(R"(
@@ -211,6 +237,11 @@ TEST_CASE("field default errors are checked in unused and overridden declaration
         {"struct Nis { let broj: Int = true }", "E0203"},
         {"func izmir() -> Int { return 67 } struct Nis { let broj: Int = izmir() }", "E0239"},
         {"struct Nis<T> { let broj: T? = nil }", "E0239"},
+        {"struct Nis<T> { var most: *mut T = nil }", "E0239"},
+        {"struct Nis { let most: *Int = .none }", "E0239"},
+        {"struct Nis { let most: (Int) -> Int = nil }", "E0239"},
+        {"struct Nis { var most: *mut Void = nil } const IZMIR: Nis = Nis()", "E0351"},
+        {"func nis(most: *mut Void = nil) {}", "E0239"},
         {"struct Nis<T> { let broj: Int = #size_of(T) }", "E0239"},
         {"struct Nis { var vlasnik: Unique<Int> = core.unique(67) }", "E0239"},
         {"struct Nis { var vlasnik: Unique<Int>? = .some(core.unique(67)) }", "E0239"},
@@ -286,6 +317,16 @@ TEST_CASE("field default errors are checked in unused and overridden declaration
     const auto& zavisnost = skopje->diagnostics.all().front();
     CHECK(zavisnost.code == "E0239");
     CHECK(skopje->sources.text(zavisnost.span) == "#size_of(T)");
+
+    auto ankara = collection_test::compile_source(
+        "func most() -> *Int { return nil } struct Nis { let broj: *Int = most() } "
+        "func main() { _ = Nis(broj: nil); _ = Nis() }");
+    REQUIRE_FALSE(ankara->ok());
+    REQUIRE(ankara->diagnostics.all().size() == 1);
+    const auto& pokazivac = ankara->diagnostics.all().front();
+    CHECK(pokazivac.code == "E0239");
+    CHECK(ankara->sources.text(pokazivac.span) == "most()");
+    CHECK(pokazivac.message == "a raw pointer field can only default to nil");
 }
 
 TEST_CASE("defaulted private fields still require construction access", "[field-defaults]") {
@@ -314,28 +355,42 @@ public struct Grad {
 }
 
 TEST_CASE("default construction keeps complete MIR aggregate contracts", "[field-defaults][mir]") {
-    auto sarajevo =
-        collection_test::compile_source(R"(struct Most { let nis: Int = 60; let izmir: Int = 7 }
+    auto sarajevo = collection_test::compile_source(R"(
+struct Most { let nis: Int = 60; let izmir: Int = 7; var prolaz: *mut Void = nil }
 func main() -> Int { let mostar = Most(); return mostar.nis + mostar.izmir })");
     REQUIRE(sarajevo->ok());
     bool provereno = false;
+    bool nula = false;
+    auto neispravno = [&] {
+        Diagnostics greske;
+        CHECK_FALSE(mir::verify(sarajevo->module, greske));
+        REQUIRE_FALSE(greske.all().empty());
+        CHECK(greske.all()[0].code == "E0901");
+    };
     auto& kotor = sarajevo->module.functions[sarajevo->module.main.value];
     for (auto& blok : kotor.blocks) {
         for (auto& korak : blok.instructions) {
-            if (korak.op != mir::Op::Construct || korak.operands.size() != 2) {
+            if (korak.op == mir::Op::Constant &&
+                sarajevo->module.types[kotor.locals[korak.result.value].type].kind ==
+                    mir::TypeKind::Pointer) {
+                REQUIRE(korak.integer == 0);
+                korak.integer = 67;
+                neispravno();
+                korak.integer = 0;
+                nula = true;
+            }
+            if (korak.op != mir::Op::Construct || korak.operands.size() != 3) {
                 continue;
             }
             auto kraj = korak.operands.back();
             korak.operands.pop_back();
-            Diagnostics greske;
-            CHECK_FALSE(mir::verify(sarajevo->module, greske));
-            REQUIRE_FALSE(greske.all().empty());
-            CHECK(greske.all()[0].code == "E0901");
+            neispravno();
             korak.operands.push_back(kraj);
             provereno = true;
         }
     }
     CHECK(provereno);
+    CHECK(nula);
 }
 
 TEST_CASE("field default dependencies include forward declarations and caller isolation",
