@@ -18,6 +18,9 @@ public struct Sampler {
     // A value in low...high. Both ends, their neighbours, zero and values near `low` come up
     // far more often than a uniform draw would give them: sizes stay small and edges are met.
     public mutating func between(_ low: Int, _ high: Int) -> Int {
+        return Int(truncating: self.between_wide(i64(low), i64(high)))
+    }
+    public mutating func between_wide(_ low: i64, _ high: i64) -> i64 {
         let width = u64(truncating: high) &- u64(truncating: low)
         let choice = self.bits() % 8
         let draw = self.bits()
@@ -38,7 +41,7 @@ public struct Sampler {
         if offset > width {
             offset = offset % (width &+ 1)
         }
-        return Int(truncating: u64(truncating: low) &+ offset)
+        return i64(truncating: u64(truncating: low) &+ offset)
     }
     // How one buffer is filled: 0 all zeros, 1 all ones, 2 the type's extremes, else random.
     public mutating func pattern() -> Int {

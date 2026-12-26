@@ -62,10 +62,10 @@ TEST_CASE("a paired function is built from its asm or from its reference", "[asm
     CHECK_FALSE(lowers_asm(*elsewhere));
     CHECK(mir::interpret(elsewhere->module).result == 67);
 
-    // Without a reference the block has nowhere to go on that target.
+    // On a target without a dialect an unpaired block has nowhere to go.
     std::string alone = kafana;
     alone.erase(alone.find("@reference(kafana_portable)\n"), 28);
-    CHECK(has_error(errors(alone, {"x86_64-linux", ""}), "E0867"));
+    CHECK(has_error(errors(alone, {"riscv64-linux", ""}), "E0867"));
 }
 
 TEST_CASE("a paired function passed as a value uses its reference too", "[asm-reference]") {

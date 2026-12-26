@@ -29,6 +29,8 @@ struct AsmOperand {
     AsmRegister reg;
     // General or Vector for a Scratch operand, which names no register; None otherwise.
     AsmRegisterClass scratch = AsmRegisterClass::None;
+    // Only x86-64 YMM scratch operands need a 32-byte allocation.
+    bool wide = false;
 };
 constexpr uint32_t asm_no_operand = UINT32_MAX;
 struct AsmSegment {

@@ -98,6 +98,15 @@ struct Selector {
     const TargetFlags& flags;
     std::unordered_set<uint32_t> qualifiers;
 
+    Selector(Compilation& compilation, const TargetFlags& target_flags, FileId file)
+        : c(compilation), flags(target_flags) {
+        for (auto import : c.file_scopes[file.value].imports) {
+            if (c.atoms.get(c.ast[import.syntax].name) == "target") {
+                qualifiers.insert(import.qualifier.value);
+            }
+        }
+    }
+
     std::optional<bool> condition(NodeId id, unsigned depth = 0) {
         const auto& node = c.ast[id];
         if (node.marks & Recovered) {
@@ -192,18 +201,18 @@ struct Selector {
 };
 } // namespace
 
+std::optional<bool> target_condition(Compilation& c, NodeId id, const TargetFlags& flags) {
+    Selector selector{c, flags, c.ast[id].span.file};
+    return selector.condition(id);
+}
+
 void select_declarations(Compilation& c, FileId file, size_t start, const TargetFlags& flags) {
     auto parsed = std::span(c.ast.declarations);
     if (c.selection.branches.empty()) {
         auto previous = parsed.first(start);
         c.selection.roots.assign(previous.begin(), previous.end());
     }
-    Selector selector{c, flags, {}};
-    for (auto import : c.file_scopes[file.value].imports) {
-        if (c.atoms.get(c.ast[import.syntax].name) == "target") {
-            selector.qualifiers.insert(import.qualifier.value);
-        }
-    }
+    Selector selector{c, flags, file};
     for (auto id : parsed.subspan(start)) {
         selector.visit(id);
     }

@@ -1,6 +1,7 @@
 #include "interpret_asm.h"
 #include "yugo/cfg/arm64_semantics.h"
 #include "yugo/cfg/scalar_evaluation.h"
+#include "yugo/cfg/x86_semantics.h"
 #include <bit>
 
 namespace yugo::mir::interpreter_detail {
@@ -12,9 +13,9 @@ using cfg::ConcreteDomain;
 // operand, or is a pinned machine register.
 class Machine {
   public:
-    Machine(Memory& memory, const cfg::AsmBlock& block, const AsmHost& host)
-        : memory_(memory), host_(host), general_(block.operands.size()),
-          vector_(block.operands.size(), ConcreteBits{0, 128, 0, 0}) {}
+    Machine(Memory& memory, const cfg::AsmBlock& block, const AsmHost& host, bool ia32)
+        : ia32_(ia32), memory_(memory), host_(host), general_(block.operands.size()),
+          vector_(block.operands.size() * (block.uses_ymm ? 2 : 1), ConcreteBits{0, 128, 0, 0}) {}
 
     ConcreteDomain& domain() {
         return domain_;
@@ -134,7 +135,8 @@ class Machine {
     uint64_t offset_in(const ConcreteBits& word) {
         // Outside the allocation this wraps to an offset no allocation has; the access
         // check then reports it.
-        return static_cast<uint64_t>(word.value) - memory_.region_base(word.region);
+        auto offset = static_cast<uint64_t>(word.value) - memory_.region_base(word.region);
+        return ia32_ ? static_cast<uint32_t>(offset) : offset;
     }
     Address located(const ConcreteBits& address, unsigned delta, unsigned bytes, bool writing) {
         if (address.extent) {
@@ -157,6 +159,7 @@ class Machine {
         return {{}, {}, address.region, offset_in(address) + delta, builtin(Builtin::U8)};
     }
 
+    bool ia32_;
     Memory& memory_;
     const AsmHost& host_;
     ConcreteDomain domain_;
@@ -184,8 +187,10 @@ class Machine {
 void enter(const Module& module, Machine& machine, uint32_t operand, TypeId type,
            const Value& value, const AsmHost& host) {
     const auto& types = module.types;
-    auto kind =
-        asm_operand_class(types, type, module.target.architecture, module.target.cpu_features);
+    auto kind = types[type].kind == TypeKind::Record
+                    ? AsmRegisterClass::Vector
+                    : asm_operand_class(types, type, module.target.architecture,
+                                        module.target.cpu_features);
     if (kind == AsmRegisterClass::General) {
         if (types[type].kind == TypeKind::Pointer) {
             machine.general_registers()[operand] = machine.pointer(value);
@@ -205,13 +210,13 @@ void enter(const Module& module, Machine& machine, uint32_t operand, TypeId type
         machine.general_registers()[operand] = {bits, 64, 0, 0};
         return;
     }
-    unsigned __int128 packed = 0;
+    unsigned __int128 packed[2] = {};
     if (types.floating(type)) {
         auto precision = types.numeric(type).precision;
         if (precision == 53) {
-            packed = std::bit_cast<uint64_t>(value.floating);
+            packed[0] = std::bit_cast<uint64_t>(value.floating);
         } else if (precision == 24) {
-            packed = std::bit_cast<uint32_t>(static_cast<float>(value.floating));
+            packed[0] = std::bit_cast<uint32_t>(static_cast<float>(value.floating));
         } else {
             host.trap(machine.span, "the interpreter passes no f16 value to assembly");
         }
@@ -226,18 +231,25 @@ void enter(const Module& module, Machine& machine, uint32_t operand, TypeId type
                            ? std::bit_cast<uint64_t>(lanes[k].floating)
                            : std::bit_cast<uint32_t>(static_cast<float>(lanes[k].floating));
             }
-            packed |= static_cast<unsigned __int128>(lane & cfg::scalar_mask(lane_bits))
-                      << (k * lane_bits);
+            packed[k * lane_bits / 128] |=
+                static_cast<unsigned __int128>(lane & cfg::scalar_mask(lane_bits))
+                << (k * lane_bits % 128);
         }
     }
-    machine.vector_registers()[operand] = {packed, 128, 0, 0};
+    machine.vector_registers()[operand] = {packed[0], 128, 0, 0};
+    if (machine.vector_registers().size() > machine.general_registers().size()) {
+        machine.vector_registers()[operand + machine.general_registers().size()] = {packed[1], 128,
+                                                                                    0, 0};
+    }
 }
 Value leave(const Module& module, Machine& machine, uint32_t operand, TypeId type,
             const AsmHost& host) {
     const auto& types = module.types;
     Value result;
-    auto kind =
-        asm_operand_class(types, type, module.target.architecture, module.target.cpu_features);
+    auto kind = types[type].kind == TypeKind::Record
+                    ? AsmRegisterClass::Vector
+                    : asm_operand_class(types, type, module.target.architecture,
+                                        module.target.cpu_features);
     if (kind == AsmRegisterClass::General) {
         auto word = machine.general_registers()[operand];
         if (types[type].kind == TypeKind::Pointer) {
@@ -266,7 +278,12 @@ Value leave(const Module& module, Machine& machine, uint32_t operand, TypeId typ
     Value lanes;
     for (uint64_t k = 0; k < types.array(array).count; ++k) {
         Value lane;
-        auto bits = static_cast<uint64_t>(packed >> (k * lane_bits)) & cfg::scalar_mask(lane_bits);
+        auto part =
+            k * lane_bits < 128
+                ? packed
+                : machine.vector_registers()[operand + machine.general_registers().size()].value;
+        auto bits =
+            static_cast<uint64_t>(part >> (k * lane_bits % 128)) & cfg::scalar_mask(lane_bits);
         if (types.floating(element)) {
             lane.floating = lane_bits == 64 ? std::bit_cast<double>(bits)
                                             : std::bit_cast<float>(static_cast<uint32_t>(bits));
@@ -292,10 +309,10 @@ Value run_asm_block(const Module& module, Memory& memory, const Function& functi
                   "the interpreter does not execute template assembly; an asm block "
                   "(`asm { ... }`) runs here");
     }
-    if (module.target.architecture != Architecture::Arm64) {
+    if (module.target.architecture != Architecture::Arm64 && !is_x86(module.target.architecture)) {
         host.trap(instruction.span, "the interpreter has no asm model for this architecture");
     }
-    Machine machine(memory, block, host);
+    Machine machine(memory, block, host, module.target.architecture == Architecture::X86);
     machine.span = instruction.span;
     // Writing operands take their types from the result: the one output, or a tuple of them.
     auto [reading, writing] = cfg::asm_arity(block);
@@ -319,6 +336,11 @@ Value run_asm_block(const Module& module, Memory& memory, const Function& functi
             enter(module, machine, k, function.locals[local.value].type, inputs.at(input), host);
             ++input;
         }
+        if (module.target.architecture == Architecture::X86) {
+            auto& reg = machine.general_registers()[k];
+            reg.width = 32;
+            reg.value &= UINT32_MAX;
+        }
     }
     for (uint32_t pc = 0; pc < block.steps.size();) {
         const auto& step = block.steps[pc];
@@ -326,7 +348,9 @@ Value run_asm_block(const Module& module, Memory& memory, const Function& functi
         host.tick(machine.span);
         cfg::AsmOutcome outcome = cfg::AsmOutcome::Unmodelled;
         try {
-            outcome = cfg::arm64_step(machine, block, step);
+            outcome = is_x86(module.target.architecture)
+                          ? cfg::x86_step(machine, block, step, module.target.architecture)
+                          : cfg::arm64_step(machine, block, step);
         } catch (const MemoryError& error) {
             host.trap(machine.span, error.message);
         }

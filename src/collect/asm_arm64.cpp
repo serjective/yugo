@@ -213,6 +213,7 @@ class Arm64Dialect final : public AsmDialect {
     }
 };
 } // namespace
+const AsmDialect* x86_dialect(Architecture);
 const AsmDialect* asm_dialect(Architecture architecture) {
     static const Arm64Dialect arm64;
     switch (architecture) {
@@ -220,6 +221,7 @@ const AsmDialect* asm_dialect(Architecture architecture) {
         return &arm64;
     case Architecture::X86:
     case Architecture::X86_64:
+        return x86_dialect(architecture);
     case Architecture::RiscV64:
         return nullptr;
     }
@@ -227,7 +229,8 @@ const AsmDialect* asm_dialect(Architecture architecture) {
 }
 std::string asm_dialect_architectures() {
     std::string names;
-    for (auto architecture : {Architecture::Arm64, Architecture::X86_64, Architecture::RiscV64}) {
+    for (auto architecture :
+         {Architecture::Arm64, Architecture::X86_64, Architecture::X86, Architecture::RiscV64}) {
         if (asm_dialect(architecture)) {
             names +=
                 (names.empty() ? "" : ", ") + std::string(architecture_info(architecture).name);

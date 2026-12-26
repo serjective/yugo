@@ -4175,7 +4175,8 @@ class Emitter {
             if (kind == AsmRegisterClass::Vector) {
                 return source_.types.layout(value, source_.target)->size == 32 ? 't' : 'x';
             }
-            auto bits = source_.types[value].kind == mir::TypeKind::Pointer
+            auto bits = source_.types[value].kind == mir::TypeKind::Pointer ||
+                                source_.types[value].kind == mir::TypeKind::Span
                             ? source_.target.layout.data_pointer.bits
                             : source_.types.numeric(value).bits;
             return bits == 8 ? 'b' : bits == 16 ? 'w' : bits == 32 ? 'k' : 'q';
@@ -4647,9 +4648,19 @@ class Emitter {
                 output_types.push_back(field.type);
             }
         }
-        auto i64 = builder_.getInt64Ty();
+        const auto word_bits = source_.target.layout.data_pointer.bits;
+        auto word_type = builder_.getIntNTy(word_bits);
+        // Structured x86 instructions can observe the whole XMM register, even
+        // when a short vector or scalar supplied only its low bits.
+        bool structured_x86 = is_x86(source_.target.architecture) && !block.line_spans.empty();
         auto machine = [&](mir::TypeId value, AsmRegisterClass kind) -> llvm::Type* {
-            return kind == AsmRegisterClass::General ? i64 : type(value);
+            if (kind == AsmRegisterClass::General) {
+                return word_type;
+            }
+            if (structured_x86 && source_.types.layout(value, source_.target)->size < 16) {
+                return llvm::FixedVectorType::get(builder_.getInt8Ty(), 16);
+            }
+            return type(value);
         };
         std::vector<mir::TypeId> values(block.operands.size());
         std::vector<AsmRegisterClass> classes(block.operands.size(), AsmRegisterClass::None);
@@ -4658,6 +4669,16 @@ class Emitter {
         std::vector<llvm::Type*> output_machine, input_machine;
         bool x86 = is_x86(source_.target.architecture);
         auto features = source_.target.cpu_features | function_->cpu_features;
+        // IA-32 only has four allocatable low bytes. LLVM's q constraint
+        // restricts a byte-view operand to this subset.
+        std::vector<bool> low_byte(block.operands.size());
+        if (source_.target.architecture == Architecture::X86) {
+            for (auto& piece : block.segments) {
+                if (piece.operand != cfg::asm_no_operand && piece.modifier == 'b') {
+                    low_byte[piece.operand] = true;
+                }
+            }
+        }
         bool avx = x86 && features.contains(CpuFeature::Avx);
         auto register_name = [&](AsmRegisterClass kind, unsigned number) {
             if (avx && kind == AsmRegisterClass::Vector) {
@@ -4672,6 +4693,7 @@ class Emitter {
         for (size_t i = 0; i < block.operands.size(); ++i) {
             const auto& operand = block.operands[i];
             if (operand.direction == cfg::AsmDirection::Sym) {
+                ++input; // The function address consumes a local even without a register.
                 continue;
             }
             if (operand.direction == cfg::AsmDirection::Scratch) {
@@ -4682,6 +4704,10 @@ class Emitter {
                             ? output_types[output++]
                             : function_->locals[in.operands[input].value].type;
             input += cfg::asm_reads(operand.direction);
+            if (source_.target.architecture == Architecture::X86 &&
+                source_.types.numeric(values[i]).bits == 8) {
+                low_byte[i] = true;
+            }
             classes[i] = mir::asm_operand_class(source_.types, values[i],
                                                 source_.target.architecture, features);
         }
@@ -4706,14 +4732,17 @@ class Emitter {
             numbers[i] = static_cast<unsigned>(outputs.size());
             auto constraint = operand.reg.kind != AsmRegisterClass::None
                                   ? asm_register(operand.reg, values[i])
-                                  : std::string(classes[i] == AsmRegisterClass::General ? "r"
-                                                : x86                                   ? "x"
-                                                                                        : "w");
-            outputs.push_back((operand.direction == cfg::AsmDirection::Out &&
-                                       operand.reg.kind == AsmRegisterClass::None
-                                   ? "=&"
-                                   : "=") +
-                              constraint);
+                                  : std::string(classes[i] == AsmRegisterClass::General
+                                                    ? (low_byte[i] ? "q" : "r")
+                                                : x86 ? "x"
+                                                      : "w");
+            outputs.push_back(
+                ((operand.direction == cfg::AsmDirection::Out ||
+                  (structured_x86 && operand.direction == cfg::AsmDirection::InOut)) &&
+                         operand.reg.kind == AsmRegisterClass::None
+                     ? "=&"
+                     : "=") +
+                constraint);
             output_machine.push_back(machine(values[i], classes[i]));
         }
         // A scratch register is an early-clobber output nobody reads: the allocator keeps
@@ -4724,10 +4753,11 @@ class Emitter {
             }
             numbers[i] = static_cast<unsigned>(outputs.size());
             bool general = classes[i] == AsmRegisterClass::General;
-            outputs.push_back(general ? "=&r" : x86 ? "=&x" : "=&w");
-            output_machine.push_back(general
-                                         ? static_cast<llvm::Type*>(i64)
-                                         : llvm::FixedVectorType::get(builder_.getInt8Ty(), 16));
+            outputs.push_back(general ? (low_byte[i] ? "=&q" : "=&r") : x86 ? "=&x" : "=&w");
+            output_machine.push_back(
+                general ? static_cast<llvm::Type*>(word_type)
+                        : llvm::FixedVectorType::get(builder_.getInt8Ty(),
+                                                     block.operands[i].wide ? 32 : 16));
         }
         std::vector<std::string> clobbers;
         for (unsigned n = 0; n < 32; ++n) {
@@ -4735,7 +4765,7 @@ class Emitter {
             if ((block.general_clobbers & bit) && !(general_uses & bit)) {
                 if (general_inputs & bit) {
                     outputs.push_back("={" + register_name(AsmRegisterClass::General, n) + "}");
-                    output_machine.push_back(i64);
+                    output_machine.push_back(word_type);
                 } else {
                     clobbers.push_back("~{" + register_name(AsmRegisterClass::General, n) + "}");
                 }
@@ -4784,16 +4814,22 @@ class Emitter {
             auto argument = value(local);
             if (classes[i] == AsmRegisterClass::General) {
                 if (source_.types[values[i]].kind == mir::TypeKind::Pointer) {
-                    argument = builder_.CreatePtrToInt(argument, i64);
+                    argument = builder_.CreatePtrToInt(argument, word_type);
                 } else if (source_.types[values[i]].kind == mir::TypeKind::Span) {
                     // A span enters as the address of its first element.
-                    argument =
-                        builder_.CreatePtrToInt(builder_.CreateExtractValue(argument, 0), i64);
-                } else if (source_.types.numeric(values[i]).bits < 64) {
+                    argument = builder_.CreatePtrToInt(builder_.CreateExtractValue(argument, 0),
+                                                       word_type);
+                } else if (source_.types.numeric(values[i]).bits < word_bits) {
                     argument = source_.types.numeric(values[i]).is_signed
-                                   ? builder_.CreateSExt(argument, i64)
-                                   : builder_.CreateZExt(argument, i64);
+                                   ? builder_.CreateSExt(argument, word_type)
+                                   : builder_.CreateZExt(argument, word_type);
                 }
+            } else if (auto reg = machine(values[i], classes[i]);
+                       structured_x86 && reg != argument->getType()) {
+                auto bits = source_.types.layout(values[i], source_.target)->size * 8;
+                auto low = builder_.CreateBitCast(argument, builder_.getIntNTy(bits));
+                argument =
+                    builder_.CreateBitCast(builder_.CreateZExt(low, builder_.getIntNTy(128)), reg);
             }
             if (operand.direction == cfg::AsmDirection::InOut) {
                 inputs.push_back(std::to_string(numbers[i]));
@@ -4802,9 +4838,10 @@ class Emitter {
                 numbers[i] = operand_number++;
                 inputs.push_back(operand.reg.kind != AsmRegisterClass::None
                                      ? asm_register(operand.reg, values[i])
-                                     : std::string(classes[i] == AsmRegisterClass::General ? "r"
-                                                   : x86                                   ? "x"
-                                                                                           : "w"));
+                                     : std::string(classes[i] == AsmRegisterClass::General
+                                                       ? (low_byte[i] ? "q" : "r")
+                                                   : x86 ? "x"
+                                                         : "w"));
             }
             arguments.push_back(argument);
             input_machine.push_back(argument->getType());
@@ -4838,7 +4875,13 @@ class Emitter {
                         ++offset;
                         continue;
                     }
-                    text += c == '$' ? "$$" : std::string(1, c);
+                    // A structured Intel label needs a unique symbol for each inlining.
+                    // Numeric backward references can parse as binary literals.
+                    if (c == '$' && x86 && !block.line_spans.empty()) {
+                        text += "${:uid}_";
+                    } else {
+                        text += c == '$' ? "$$" : std::string(1, c);
+                    }
                     piece += c;
                     ++offset;
                 }
@@ -4925,9 +4968,14 @@ class Emitter {
             if (classes[i] == AsmRegisterClass::General) {
                 if (source_.types[values[i]].kind == mir::TypeKind::Pointer) {
                     produced = builder_.CreateIntToPtr(produced, type(values[i]));
-                } else if (source_.types.numeric(values[i]).bits < 64) {
+                } else if (source_.types.numeric(values[i]).bits < word_bits) {
                     produced = builder_.CreateTrunc(produced, type(values[i]));
                 }
+            } else if (structured_x86 && produced->getType() != type(values[i])) {
+                auto bits = source_.types.layout(values[i], source_.target)->size * 8;
+                auto full = builder_.CreateBitCast(produced, builder_.getIntNTy(128));
+                produced = builder_.CreateBitCast(
+                    builder_.CreateTrunc(full, builder_.getIntNTy(bits)), type(values[i]));
             }
             results.push_back(produced);
         }

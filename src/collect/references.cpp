@@ -1,3 +1,4 @@
+#include "agreement.h"
 #include "asm_dialect.h"
 #include "collect.h"
 
@@ -20,7 +21,40 @@ bool holds_asm_block(const Ast& ast, NodeId id, unsigned depth = 0) {
 }
 }
 
+ReferenceSelection reference_selection(Compilation& c, NodeId attribute, NodeId body,
+                                       const TargetFlags& flags) {
+    auto args = c.ast.children(attribute);
+    ReferenceSelection result;
+    if (args.empty() || args.size() > 3 || c.ast[args[0]].name) {
+        result.valid = false;
+        return result;
+    }
+    NodeId condition;
+    for (auto arg : args.subspan(1)) {
+        auto label = c.atoms.get(c.ast[arg].name);
+        if (label == "where" && !result.where) {
+            result.where = c.ast[arg].operand();
+        } else if (label == "asm_on" && !condition) {
+            condition = c.ast[arg].operand();
+        } else {
+            result.valid = false;
+            return result;
+        }
+    }
+    auto architecture = c.module.target.architecture;
+    bool structured = holds_asm_block(c.ast, body);
+    // Prior to x86 blocks every unguarded structured pair was Arm64-only.
+    result.unbuilt = structured && (!asm_dialect(architecture) ||
+                                    (!condition && architecture != Architecture::Arm64));
+    if (condition) {
+        result.unbuilt |= !target_condition(c, condition, flags).value_or(false);
+    }
+    return result;
+}
+
 void Collector::check_references() {
+    TargetFlags flags;
+
     for (auto [function_id, attribute] : pending_references_) {
         auto fail = [&](std::string message, std::vector<Label> labels = {}) {
             c_.diagnostics.emit({Severity::Error,
@@ -33,10 +67,12 @@ void Collector::check_references() {
         };
         auto arguments = c_.ast.children(attribute);
         std::string spelling;
-        // An optional `where:` states the inputs the generated agreement test may use. It is
-        // compiled as part of that test, so only its place is checked here.
-        bool conditioned = arguments.size() == 2 && name(node(arguments[1]).name) == "where";
-        if ((arguments.size() == 1 || conditioned) && !node(arguments[0]).name) {
+        if (arguments.size() > 1 && flags.empty()) {
+            target_module_source(c_, flags);
+        }
+        auto selection = reference_selection(
+            c_, attribute, node(sem_.functions[function_id.value].syntax).body(), flags);
+        if (selection.valid) {
             const auto written = node(node(arguments[0]).operand());
             if (written.kind == NodeKind::Name) {
                 spelling = name(written.name);
@@ -46,8 +82,8 @@ void Collector::check_references() {
             }
         }
         if (spelling.empty()) {
-            fail("@reference names one function, then at most the inputs its agreement test "
-                 "may use: @reference(portable_function, where: condition)");
+            fail("@reference names one function with optional asm_on and where arguments: "
+                 "@reference(portable_function, asm_on: target.is_arm64, where: condition)");
             continue;
         }
         auto target = named_function(spelling, attribute);
@@ -117,10 +153,7 @@ void Collector::check_references() {
         }
         auto& function = sem_.functions[function_id.value];
         function.reference = target;
-        // The body cannot be built where its asm blocks have no dialect. A template form
-        // `asm("...")` is the target's own text and builds wherever the user compiles it.
-        function.unbuilt = !asm_dialect(c_.module.target.architecture) &&
-                           holds_asm_block(c_.ast, node(function.syntax).body());
+        function.unbuilt = selection.unbuilt;
         function.reference_active = function.unbuilt || c_.options.asm_references;
     }
 }

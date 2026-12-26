@@ -460,7 +460,7 @@ TEST_CASE("asm blocks report their mistakes", "[asm-block][diagnostics]") {
                  "{\n        mov r, #67\n        str r, [p]\n    }\n}\nfunc main() {}\n")
               .at(0)
               .first == "E0823");
-    CHECK(errors(in_block("        mov r, #67"), {"x86_64-linux", ""}).at(0).first == "E0867");
+    CHECK(errors(in_block("        mov r, #67"), {"riscv64-linux", ""}).at(0).first == "E0867");
     CHECK(errors("unsafe func kotor(_ hot: Bool) -> Bool {\n    return asm -> (r: Bool) {\n        "
                  "mov r, hot\n    }\n}\nfunc main() {}\n")
               .at(0)

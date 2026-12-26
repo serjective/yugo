@@ -331,7 +331,13 @@ class Printer {
             }
         }
         for (auto separator : layout_.separators) {
-            gaps_[at(separator.begin)].boundary = true;
+            auto index = at(separator.begin);
+            if (index < count && items_[index].begin == separator.begin) {
+                // An explicit separator retained before a leading dot ends the previous line.
+                gaps_[index].boundary = false;
+                ++index;
+            }
+            gaps_[index].boundary = true;
         }
         std::unordered_set<uint32_t> break_before(layout_.break_before.begin(),
                                                   layout_.break_before.end());
@@ -872,7 +878,8 @@ std::unique_ptr<FormatResult> format_source(std::string name, std::string text,
     std::vector<Item> retained;
     size_t literal = 0;
     uint32_t protected_end = 0;
-    for (auto item : items) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto item = items[i];
         if (item.begin < protected_end) {
             continue;
         }
@@ -884,9 +891,17 @@ std::unique_ptr<FormatResult> format_source(std::string name, std::string text,
             item.end = protected_end;
             item.kind = TokenKind::String;
         }
-        if (!separators.contains(item.begin)) {
-            retained.push_back(item);
+        if (separators.contains(item.begin)) {
+            // A newline alone would parse a following .name as member access.
+            size_t next = i + 1;
+            while (next < items.size() && items[next].comment) {
+                ++next;
+            }
+            if (next == items.size() || items[next].kind != TokenKind::Dot) {
+                continue;
+            }
         }
+        retained.push_back(item);
     }
     bool within_limit = Printer(source, std::move(retained), options, ast, layout).run(*result);
 

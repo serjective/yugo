@@ -7,12 +7,11 @@
 #include <string_view>
 #include <vector>
 
-// Everything a structured asm block needs to know about one architecture. The block
+// Spelling and operand effects for one architecture. The block
 // expander (assembly_block.cpp) owns registers, scopes, labels, regions and fragments and is
 // the same for every target; a dialect answers what an instruction reads and writes, which
 // words are register classes, operand words and conditions, and how a register view is
-// spelled. Supporting an architecture means writing one dialect and its instruction table.
-// LLVM's assembler remains the authority on operand forms and encodings.
+// spelled. The typed steps also have architecture-specific validators and semantics.
 namespace yugo::detail {
 // What an instruction does to its top-level operands, in order.
 enum class AsmEffect : uint8_t {
@@ -93,7 +92,7 @@ class AsmDialect {
 };
 // Null for an architecture without asm blocks.
 const AsmDialect* asm_dialect(Architecture architecture);
-// The architectures that have a dialect, for diagnostics: "arm64".
+// The architectures that have a dialect, for diagnostics.
 std::string asm_dialect_architectures();
 }
 #endif

@@ -8,6 +8,7 @@
 #include "yugo/cfg/raw.h"
 #include "yugo/cfg/scalar.h"
 #include "yugo/cfg/tail.h"
+#include "yugo/cfg/x86_asm.h"
 #include "yugo/frontend.h"
 #include "yugo/threads.h"
 #include <algorithm>
@@ -234,7 +235,7 @@ template <class Context> class Lowerer {
             switch (block.operands[i].direction) {
             case cfg::AsmDirection::Scratch:
                 classes.push_back(block.operands[i].scratch);
-                wide_operands.push_back(false);
+                wide_operands.push_back(block.operands[i].wide);
                 continue;
             case cfg::AsmDirection::In: {
                 auto source = sources ? (*sources)[i].value : written;
@@ -324,7 +325,7 @@ template <class Context> class Lowerer {
             }
         }
         if constexpr (std::is_same_v<Program, mir::Module>) {
-            if (auto limit = cfg::asm_register_limit(architecture)) {
+            if (auto limit = cfg::asm_block_limit(architecture, block)) {
                 asm_register_budget(block, classes, syntax.span, *limit);
             }
             for (const auto& segment : block.segments) {

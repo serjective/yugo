@@ -98,11 +98,11 @@ void check_cycles(Compilation& c) {
 } // namespace
 std::span<const std::string_view> standard_module_names() {
     static constexpr std::string_view names[] = {
-        "core",     "raw",    "text",   "unicode", "io",    "system",  "sync",
-        "task",     "debug",  "test",   "gpu",     "metal", "math",    "simd",
-        "tile",     "arm64",  "x86_64", "net",     "time",  "time_os", "tzdb",
-        "encoding", "locale", "dylib",  "bare",    "bits",  "mmio",    "system.jit",
-        "binary",   "digest", "regexp", "win32",   "linux", "darwin"};
+        "core",       "raw",      "text",   "unicode", "io",    "system", "sync",
+        "task",       "debug",    "test",   "gpu",     "metal", "math",   "simd",
+        "tile",       "arm64",    "x86",    "x86_64",  "net",   "time",   "time_os",
+        "tzdb",       "encoding", "locale", "dylib",   "bare",  "bits",   "mmio",
+        "system.jit", "binary",   "digest", "regexp",  "win32", "linux",  "darwin"};
     return names;
 }
 bool same_package(const Compilation& c, SourceModuleId first, SourceModuleId second) {
@@ -361,7 +361,7 @@ void load_sources(Compilation& c, std::vector<SourceInput> inputs) {
             if (std::exchange(agreement, true) || c.diagnostics.has_errors()) {
                 return false;
             }
-            auto tests = detail::agreement_tests(c, first_declaration);
+            auto tests = detail::agreement_tests(c, first_declaration, target_flags);
             if (tests.empty()) {
                 return false;
             }

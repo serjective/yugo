@@ -1,4 +1,5 @@
 #include "yugo/cfg/arm64_asm.h"
+#include "yugo/cfg/x86_asm.h"
 #include <algorithm>
 
 // Structural checks and the dump form of typed asm steps. The shape rules are the same for
@@ -46,7 +47,8 @@ std::string arm64_register_problem(const AsmRegisterUse& use,
 std::string register_text(Architecture architecture, const AsmRegisterUse& use) {
     auto text = use.operand != asm_no_operand ? "%" + std::to_string(use.operand)
                                               : "$" + asm_register_name(use.pin, architecture);
-    text += ":" + std::to_string(use.view);
+    text += ":" + (is_x86(architecture) ? std::string(1, static_cast<char>(use.view))
+                                        : std::to_string(use.view));
     if (use.lane >= 0) {
         text += "[" + std::to_string(use.lane) + "]";
     }
@@ -158,7 +160,50 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
     case Architecture::Arm64:
         return arm64_step_problem(block, step, classes);
     case Architecture::X86:
-    case Architecture::X86_64:
+    case Architecture::X86_64: {
+        if (step.opcode >= std::size(x86_instructions) || step.condition != asm_no_condition) {
+            return "invalid x86 opcode or condition";
+        }
+        const auto& op = x86_instructions[step.opcode];
+        auto args = std::span(block.step_operands).subspan(step.first, step.count);
+        for (auto& arg : args) {
+            for (auto* use : {&arg.reg, &arg.index}) {
+                if (!use->present()) {
+                    continue;
+                }
+                if (auto problem = register_problem(block, *use); !problem.empty()) {
+                    return problem;
+                }
+                if (use->view == 'y' && !block.uses_ymm) {
+                    return "a YMM step needs upper register storage";
+                }
+                auto kind = class_of(*use, classes);
+                if (kind == AsmRegisterClass::None ||
+                    (kind == AsmRegisterClass::Vector) != x86_vector(use->view)) {
+                    return "x86 register class does not match its view";
+                }
+                if (use->operand == asm_no_operand) {
+                    if (!asm_register_problem(use->pin, true, architecture).empty() ||
+                        !((kind == AsmRegisterClass::General ? block.general_clobbers
+                                                             : block.vector_clobbers) &
+                          (1u << use->pin.number))) {
+                        return "invalid or unclobbered x86 pin";
+                    }
+                }
+            }
+        }
+        if (op.flags() && block.has(AsmPreservesFlags)) {
+            return "x86 flag effects disagree with the block";
+        }
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i].kind == AsmArgument::Memory && op.form != X86Form::Address &&
+                (block.has(AsmNoMemory) ||
+                 (!i && op.writes_destination() && block.has(AsmReadonly)))) {
+                return "x86 memory effects disagree with the block";
+            }
+        }
+        return x86_form_problem(architecture, op, args);
+    }
     case Architecture::RiscV64:
         return "typed asm steps are not defined for this architecture";
     }
@@ -168,6 +213,8 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
 std::string asm_step_text(Architecture architecture, const AsmBlock& block, const AsmStep& step) {
     std::string text = architecture == Architecture::Arm64
                            ? std::string(arm64_mnemonic(static_cast<Arm64Opcode>(step.opcode)))
+                       : is_x86(architecture) && step.opcode < std::size(x86_instructions)
+                           ? std::string(x86_instructions[step.opcode].name)
                            : "op" + std::to_string(step.opcode);
     if (step.condition != asm_no_condition) {
         text += "." + std::to_string(step.condition);
@@ -187,6 +234,9 @@ std::string asm_step_text(Architecture architecture, const AsmBlock& block, cons
             text += "[" + register_text(architecture, operand.reg);
             if (operand.index.present()) {
                 text += "+" + register_text(architecture, operand.index);
+                if (is_x86(architecture) && operand.amount != 1) {
+                    text += "*" + std::to_string(operand.amount);
+                }
             }
             if (operand.word || operand.has_amount) {
                 text += " w" + std::to_string(operand.word) + "<<" + std::to_string(operand.amount);

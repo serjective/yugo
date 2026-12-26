@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "yugo/cfg/arm64_semantics.h"
+#include "yugo/cfg/x86_semantics.h"
 #include <functional>
 #include <set>
 
@@ -58,7 +59,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         unsupported(in.span, "template assembly has no verification model; an asm block "
                              "(`asm { ... }`) has one");
     }
-    if (c_.module.target.architecture != Architecture::Arm64) {
+    const auto arch = c_.module.target.architecture;
+    const unsigned word = arch == Architecture::X86 ? 32 : 64;
+    const size_t slots = block.operands.size();
+    if (arch != Architecture::Arm64 && !is_x86(arch)) {
         unsupported(in.span, "asm blocks have no verification model for this architecture");
     }
     auto bit_vector = [&](unsigned width) {
@@ -223,7 +227,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                 result.counter = true;
                 return result;
             }
-            if ((a.span >= 0) != (b.span >= 0) && a.width == 64) {
+            if ((a.span >= 0) != (b.span >= 0) && (a.width == 64 || a.width == 32)) {
                 const auto& address = a.span >= 0 ? a : b;
                 const auto& delta = a.span >= 0 ? b : a;
                 result.span = address.span;
@@ -244,7 +248,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                 result.counter = true;
                 return result;
             }
-            if (a.span >= 0 && b.span < 0 && a.width == 64) {
+            if (a.span >= 0 && b.span < 0 && (a.width == 64 || a.width == 32)) {
                 result.span = a.span;
                 result.offset = g.op("-", a.offset, integer(b));
             }
@@ -405,7 +409,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             auto& pinned = now.pinned_general.at(use.pin.number & 31);
             if (!pinned) {
-                pinned = unknown(64);
+                pinned = unknown(g.c_.module.target.layout.data_pointer.bits);
             }
             return *pinned;
         }
@@ -608,20 +612,20 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         logic_.signature(convert, {{logic::Context::integer}, bit_vector(bits)});
         return {logic_.app(convert, bit_vector(bits), {value.term}), bits, {}};
     };
-    auto enter = [&](const Value& value,
+    auto enter = [&](size_t index, const Value& value,
                      sem::TypeId type) -> std::pair<AsmRegisterClass, SymbolicBits> {
         if (type == sem::builtin(mir::Builtin::Bool)) {
             return {AsmRegisterClass::General,
-                    domain.select(value.term, domain.constant(64, 1), domain.constant(64, 0))};
+                    domain.select(value.term, domain.constant(word, 1), domain.constant(word, 0))};
         }
         if (types.integer(type)) {
             auto scalar = types.numeric(type);
             auto own = scalar_bits(value, scalar.bits);
             auto extended =
-                scalar.is_signed ? domain.sign_extend(own, 64) : domain.zero_extend(own, 64);
+                scalar.is_signed ? domain.sign_extend(own, word) : domain.zero_extend(own, word);
             // Every value of the type but a u64 above the signed range is its own signed
             // 64-bit reading.
-            if (!width(value.term) && (scalar.is_signed || scalar.bits < 64)) {
+            if (!width(value.term) && (scalar.is_signed || scalar.bits < word)) {
                 extended.exact = value.term;
             }
             return {AsmRegisterClass::General, extended};
@@ -638,6 +642,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             auto lane_bits = types.numeric(lane_type).bits;
             std::optional<SymbolicBits> packed;
             for (uint64_t k = 0; k < shape.count.value; ++k) {
+                if (k * lane_bits == 128 && block.uses_ymm) {
+                    machine.now.vector[index] = *packed;
+                    packed.reset();
+                }
                 Value selected;
                 selected.type = lane;
                 selected.term = logic_.app("select", sort(lane), {array.term, number(k)});
@@ -646,6 +654,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             if (!packed || packed->width > 128) {
                 unsupported(in.span, "this vector operand has no asm verification model");
+            }
+            if (shape.count.value * lane_bits == 256 && block.uses_ymm) {
+                machine.now.vector[index + slots] = *packed;
+                return {AsmRegisterClass::Vector, machine.now.vector[index]};
             }
             return {AsmRegisterClass::Vector, domain.zero_extend(*packed, 128)};
         }
@@ -657,7 +669,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             machine.extents.push_back(
                 {value, span.element, types.numeric(span.element).bits / 8, span.writable});
-            auto address = machine.unknown(64);
+            auto address = machine.unknown(word);
             address.span = static_cast<int>(machine.extents.size() - 1);
             address.offset = number(0);
             return {AsmRegisterClass::General, address};
@@ -681,9 +693,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         // bv2int reads unsigned; wrapping normalisation restores a signed type's range.
         return normalize(value, state, in.span, false);
     };
-    auto leave = [&](const SymbolicBits& general, const SymbolicBits& vector,
-                     TypeId type) -> Value {
+    auto leave = [&](size_t index, TypeId type) -> Value {
         auto native_sem = native_type(type);
+        auto& general = machine.now.general[index];
         if (types.integer(native_sem)) {
             return scalar_value(domain.extract(general, 0, types.numeric(native_sem).bits), type);
         }
@@ -700,7 +712,9 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             std::vector<Value> lanes;
             for (uint64_t k = 0; k < shape.count.value; ++k) {
                 lanes.push_back(scalar_value(
-                    domain.extract(vector, static_cast<unsigned>(k * lane_bits), lane_bits), lane));
+                    domain.extract(machine.now.vector.at(index + slots * (k * lane_bits / 128)),
+                                   static_cast<unsigned>(k * lane_bits % 128), lane_bits),
+                    lane));
             }
             return construct(type, {construct(array, lanes, 0, &state, in.span)}, 0, &state,
                              in.span);
@@ -711,7 +725,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
 
     auto& now = machine.now;
     now.general.assign(block.operands.size(), SymbolicBits{});
-    now.vector.assign(block.operands.size(), SymbolicBits{});
+    now.vector.assign(slots * (block.uses_ymm ? 2 : 1), SymbolicBits{});
     now.pinned_general.assign(32, std::nullopt);
     now.pinned_vector.assign(32, std::nullopt);
     auto unknown_flag = [&] {
@@ -727,16 +741,23 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         if (operand.direction == cfg::AsmDirection::Sym) {
             unsupported(in.span, "an asm sym operand has no verification model");
         }
-        now.general[k] = machine.unknown(64);
+        now.general[k] = machine.unknown(word);
         now.vector[k] = machine.unknown(128);
+        if (block.uses_ymm) {
+            now.vector[k + slots] = machine.unknown(128);
+        }
         if (cfg::asm_reads(operand.direction)) {
             auto local = in.operands.at(input++);
             auto [kind, bits] =
-                enter(state.values.at(local.value), body.locals.at(local.value).type);
+                enter(k, state.values.at(local.value), body.locals.at(local.value).type);
             (kind == AsmRegisterClass::General ? now.general[k] : now.vector[k]) = bits;
         }
     }
     (void)features;
+    auto execute_step = [&](const cfg::AsmStep& step) {
+        return is_x86(arch) ? cfg::x86_step(machine, block, step, arch)
+                            : cfg::arm64_step(machine, block, step);
+    };
 
     // Run the steps in order. `guard` is the condition under which control reaches the
     // current step by falling through; `parked[t]` holds the states that branched to t.
@@ -764,6 +785,8 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             };
             for (size_t k = 0; k < now.general.size(); ++k) {
                 pick(now.general[k], arrival.registers.general[k]);
+            }
+            for (size_t k = 0; k < now.vector.size(); ++k) {
                 pick(now.vector[k], arrival.registers.vector[k]);
             }
             for (size_t k = 0; k < 32; ++k) {
@@ -776,7 +799,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                     auto b = theirs ? *theirs : machine.unknown(bits);
                     mine = domain.select(arrival.guard, b, a);
                 };
-                merge(now.pinned_general[k], arrival.registers.pinned_general[k], 64);
+                merge(now.pinned_general[k], arrival.registers.pinned_general[k], word);
                 merge(now.pinned_vector[k], arrival.registers.pinned_vector[k], 128);
             }
             now.n = domain.choose(arrival.guard, arrival.registers.n, now.n);
@@ -915,7 +938,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             machine.dry = true;
             for (size_t pc = loop.head; pc <= loop.last; ++pc) {
                 machine.branched.reset();
-                (void)cfg::arm64_step(machine, block, block.steps[pc]);
+                (void)execute_step(block.steps[pc]);
             }
             machine.branched.reset();
             machine.dry = false;
@@ -925,10 +948,13 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         auto forget = [&](const SymbolicBits& old) {
             if (old.span >= 0) {
                 // Still an address into the same span, at an offset the invariant states.
-                auto address = machine.unknown(64);
+                auto address = machine.unknown(word);
                 address.span = old.span;
                 address.offset = fresh(math_type, "asm_offset");
                 return address;
+            }
+            if (word == 32) {
+                return machine.unknown(word);
             }
             auto whole = fresh(math_type, "asm_register");
             auto low = op("-", number(0), integer("9223372036854775808"));
@@ -1031,8 +1057,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             machine.branched.reset();
             auto mnemonic =
-                std::string(cfg::arm64_mnemonic(static_cast<cfg::Arm64Opcode>(step.opcode)));
-            if (cfg::arm64_step(machine, block, step) == cfg::AsmOutcome::Unmodelled) {
+                is_x86(arch)
+                    ? std::string(cfg::x86_instructions[step.opcode].name)
+                    : std::string(cfg::arm64_mnemonic(static_cast<cfg::Arm64Opcode>(step.opcode)));
+            if (execute_step(step) == cfg::AsmOutcome::Unmodelled) {
                 unsupported(at, "this form of '" + mnemonic + "' has no verification model");
             }
             if (!machine.branched) {
@@ -1082,13 +1110,12 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
         return result;
     }
     if (writers.size() == 1) {
-        return leave(now.general[writers[0]], now.vector[writers[0]], result.type);
+        return leave(writers[0], result.type);
     }
     auto tuple = native_type(result.type);
     std::vector<Value> fields;
     for (size_t i = 0; i < writers.size(); ++i) {
-        fields.push_back(leave(now.general[writers[i]], now.vector[writers[i]],
-                               native(types.record(tuple).fields.at(i).type)));
+        fields.push_back(leave(writers[i], native(types.record(tuple).fields.at(i).type)));
     }
     return construct(result.type, fields, 0, &state, in.span);
 }

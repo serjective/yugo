@@ -3933,11 +3933,44 @@ class Parser {
         if (at(TokenKind::LBracket)) {
             take();
             std::vector<NodeId> parts;
-            do {
-                parts.push_back(asm_operand());
-            } while (accept(TokenKind::Comma));
+            parts.push_back(asm_operand());
+            // Parse both architectures even in inactive bodies. A scaled address
+            // has named children in order: base, optional index, scale, displacement.
+            bool intel = at(TokenKind::Plus) || at(TokenKind::Minus);
+            if (intel) {
+                auto term = [&](TokenKind op) {
+                    auto token = current();
+                    if (at(TokenKind::Hash)) {
+                        take();
+                    } else if (!at(TokenKind::Integer)) {
+                        fail(current(), "expected an integer or #constant in an address", "E0860");
+                    }
+                    Node part{NodeKind::AsmImmediate, token.span};
+                    part.op = op;
+                    part.set_operand(primary());
+                    part.span = joined(token.span, ast_[part.operand()].span);
+                    parts.push_back(ast_.add(part));
+                };
+                if (at(TokenKind::Plus) && current(1).kind == TokenKind::Identifier) {
+                    take();
+                    parts.push_back(asm_reference());
+                    if (accept(TokenKind::Star)) {
+                        term(TokenKind::Star);
+                    }
+                }
+                if (at(TokenKind::Plus) || at(TokenKind::Minus)) {
+                    term(take().kind);
+                }
+            } else {
+                while (accept(TokenKind::Comma)) {
+                    parts.push_back(asm_operand());
+                }
+            }
             Node memory{NodeKind::AsmMemory,
                         joined(start.span, expect_close(TokenKind::RBracket, start.span))};
+            if (intel) {
+                memory.op = TokenKind::Plus;
+            }
             if (at(TokenKind::Bang) && adjacent()) {
                 memory.op = TokenKind::Bang;
                 memory.span = joined(memory.span, take().span);

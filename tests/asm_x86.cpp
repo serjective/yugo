@@ -1,0 +1,383 @@
+#include "asm_support.h"
+#include "yugo/cfg/x86_asm.h"
+#include "yugo/verify.h"
+
+using namespace yugo;
+using namespace yugo::asm_test;
+
+namespace {
+void check_balkan(const std::string& source, const Build& build) {
+    CAPTURE(build.triple, build.features);
+    auto nis = compile(source, build);
+    INFO(nis->diagnostics.render_text(nis->sources));
+    REQUIRE(nis->ok());
+    auto result = mir::interpret(nis->module);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+#ifdef YUGO_HAS_LLVM
+    for (unsigned opt : {0u, 2u}) {
+        auto object =
+            emit_llvm(nis->module, nis->sources, nis->diagnostics, {OutputKind::Object, opt, true});
+        INFO(nis->diagnostics.render_text(nis->sources));
+        REQUIRE(object.success);
+#if defined(__x86_64__) && defined(__linux__)
+        if (build.triple == "x86_64-linux" && build.features.empty()) {
+            CHECK(concurrency_test::native(*nis, opt).exit_code == 67);
+        }
+#endif
+    }
+#endif
+}
+
+const char* morava = R"(
+import core
+import target
+import x86
+asm func mesavina(izvor: r, cilj: r, red: r) {
+    var zlatibor, drina: xmm
+    movdqu zlatibor, [izvor + red*2 + 1]
+    movdqu drina, [cilj + red*2 + 1]
+    pavgb zlatibor, drina
+    movdqu [cilj + red*2 + 1], zlatibor
+}
+unsafe func varna(_ izvor: ReadSpan<u8>, _ cilj: WriteSpan<u8>, _ visina: Int) {
+    asm {
+        var red: r
+        mov red, #0
+    opet:
+        mesavina(izvor,cilj,red)
+        add red, #8
+        cmp red, visina
+        jb opet
+    }
+}
+func main() -> Int {
+    assert(x86.is_supported(.sse2))
+    let rodopi = [u8(66);34]
+    var balkan = [u8(67);34]
+    balkan[0] = 1
+    balkan[33] = 2
+    balkan[17] = 68
+    unsafe { varna(rodopi[0..<34],inout balkan[0..<34],16) }
+    assert(balkan[0]==1 && balkan[33]==2)
+    for nis in 1..<33 { assert(balkan[nis] == 67) }
+    return Int(balkan[17])
+}
+)";
+} // namespace
+TEST_CASE("Intel addressing and fragment loops use the native pointer width", "[asm-x86]") {
+    for (auto target : {"x86-linux", "x86_64-linux", "x86-windows", "x86_64-windows", "x86-macos",
+                        "x86_64-macos"}) {
+        check_balkan(morava, {target, ""});
+    }
+}
+TEST_CASE("an explicit asm_on selects the implementation for calls and function values",
+          "[asm-x86][asm-reference]") {
+    const std::string source = R"(
+import target
+func ege(_ bolu: Int) -> Int { return bolu + 7 }
+@reference(ege, asm_on: (target.is_x86 || target.is_x86_64) && target.cpu_has_sse2, where: bolu < 100)
+func marmara(_ bolu: Int) -> Int {
+    unsafe { return asm -> (izmit: Int) { mov izmit, bolu; add izmit, #7 } }
+}
+func main() -> Int { let istanbul = marmara; return istanbul(60) }
+)";
+    for (auto profile : {Build{"arm64-linux", ""}, Build{"x86-linux", "-sse2"},
+                         Build{"x86-linux", ""}, Build{"x86_64-linux", ""}}) {
+        auto c = compile(source, profile);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        bool active = is_x86(c->module.target.architecture) && profile.features.empty();
+        CHECK(std::any_of(c->module.functions.begin(), c->module.functions.end(),
+                          [](auto& fn) { return !fn.asm_blocks.empty(); }) == active);
+        CHECK(mir::interpret(c->module).result == 67);
+    }
+    CompileOptions options;
+    options.load_module = collection_test::library;
+    options.target.triple = "x86_64-linux";
+    options.asm_references = true;
+    auto forced = compile_for_host({{"ankara.yugo", source}}, options);
+    REQUIRE(forced->ok());
+    CHECK(std::none_of(forced->module.functions.begin(), forced->module.functions.end(),
+                       [](auto& fn) { return !fn.asm_blocks.empty(); }));
+    CHECK(mir::interpret(forced->module).result == 67);
+    auto invalid = source;
+    invalid.replace(invalid.find("target.is_x86"), 13, "bolu");
+    CHECK(has_error(errors(invalid), "E0366"));
+}
+TEST_CASE("partial writes, signed branches and short XMM operands", "[asm-x86]") {
+    for (auto target : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(R"(
+import simd
+func main() -> Int {
+    let durres: simd.Vector<u8,8> = [67,2,3,4,5,6,7,8]
+    unsafe {
+        let saray = asm -> (sava: simd.Vector<u8,8>) {
+            movdqu sava, durres
+            psrldq sava, #8
+        }
+        assert(saray.lanes[0] == 0 && saray.lanes[7] == 0)
+        return asm -> (edirne: Int) {
+            mov edirne, #0
+            mov edirne.w, #256
+            mov edirne.b, #67
+            cmp edirne, #323
+            jne kraj
+            mov edirne.d, #2147483648
+            cmp edirne.d, #67
+            jge kraj
+            mov edirne.d, #67
+        kraj:
+        }
+    }
+})",
+                     {target, ""});
+    }
+}
+
+TEST_CASE("VEX XMM writes zero the upper half of a pinned YMM", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+func main() -> Int {
+    let durres: simd.Vector<i32,8> = [1,2,3,4,67,6,7,8]
+    unsafe {
+        let cevap = asm -> (sava: simd.Vector<i32,8>) {
+            var skadar: ymm("ymm1")
+            var drina: xmm("xmm1")
+            vmovdqu skadar, durres
+            pxor drina, drina
+            vpermq sava, skadar, #78
+            vpxor drina, drina, drina
+            vpaddd sava, sava, skadar
+        }
+        assert(cevap.lanes[4]==0)
+        return Int(cevap.lanes[0])
+    }
+})",
+                 {"x86_64-linux", "+avx2"});
+}
+
+TEST_CASE("AVX2 halves and SIMD inputs and results survive permutations", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+unsafe func skadar(_ vardar: simd.Vector<i32,8>) -> simd.Vector<i32,8> {
+    return asm -> (nis: simd.Vector<i32,8>) {
+        var mostar: ymm
+        var bosna: xmm
+        vperm2i128 mostar, vardar, vardar, #1
+        vextracti128 bosna, mostar, #0
+        vinserti128 nis, mostar, bosna, #1
+        vpaddd nis, nis, vardar
+    }
+}
+func main() -> Int {
+    let sumadija: simd.Vector<i32,8> = [1,2,3,4,66,71,72,73]
+    unsafe {
+        let odgovor = skadar(sumadija)
+        assert(odgovor.lanes[4]==132 && odgovor.lanes[7]==146)
+        return Int(odgovor.lanes[0])
+    }
+})",
+                 {"x86_64-linux", "+avx2"});
+}
+TEST_CASE("packed arithmetic saturates and shuffles by byte", "[asm-x86]") {
+    const std::string izmir = R"(
+import simd
+func main() -> Int {
+    let trakya: simd.Vector<u8,16> = [255,255,67,0,13,16,1,100,0,12,14,0,1,1,1,1]
+    let adana: simd.Vector<u8,16> = [2,128,0,1,4,5,6,7,8,9,10,11,12,13,14,15]
+    unsafe {
+        let bursa = asm -> (sava: simd.Vector<u8,16>) {
+            var izmit: xmm
+            movdqu izmit, trakya
+            paddusb izmit, trakya
+            movdqu sava, trakya
+            pshufb sava, adana
+            pblendw sava, izmit, #2
+        }
+        assert(bursa.lanes[1]==0 && bursa.lanes[2]==134)
+        return Int(bursa.lanes[0])
+    }
+})";
+    for (auto target : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(izmir, {target, "+sse4_1"});
+    }
+}
+TEST_CASE("assembly scratch slots are reusable after last use but not across backedges",
+          "[asm-x86][asm-block]") {
+    std::string izmir = "unsafe func main() -> Int { return asm -> (sava: Int) {\n";
+    for (int i = 0; i < 29; ++i) {
+        auto name = "drina" + std::to_string(i);
+        izmir += "var " + name + ": x\nmov " + name + ", #67\nmov sava, " + name + "\n";
+    }
+    check_balkan(izmir + "} }", {"arm64-linux", ""});
+    check_balkan(R"(
+unsafe func main() -> Int {
+    return asm -> (sofia: Int) {
+        var a,b: r
+        mov a, #3
+        mov sofia, #61
+    opet:
+        add sofia, a
+        mov b, #1
+        sub a, b
+        jne opet
+    }
+})",
+                 {"x86-linux", ""});
+}
+TEST_CASE("Intel operands, features and memory effects are checked before codegen",
+          "[asm-x86][diagnostics]") {
+    auto report = [](std::string text, Build target = Build{"x86_64-linux", ""}) {
+        return errors(
+            "import core\nunsafe func edirne(_ izmir: ReadSpan<u8>, _ ege: Int) { asm { " + text +
+                " } }\nfunc main() {}",
+            target);
+    };
+    CHECK(has_error(report("var nis: xmm; movdqu [izmir], nis"), "E0863"));
+    CHECK(has_error(report("var nis: xmm; movdqu nis, [izmir + ege*3]"), "E0860"));
+    CHECK(has_error(report("var nis: xmm; pshufb nis, nis"), "E0831"));
+    CHECK(
+        has_error(report("var nis: ymm; vpavgb nis, nis, nis", {"x86_64-linux", "+avx"}), "E0831"));
+    CHECK(has_error(report("var nis: xmm; vpxor nis, nis, nis", {"x86-linux", "+avx2"}), "E0862"));
+    CHECK(has_error(report(R"(var nis: xmm("ymm1"))", {"x86_64-linux", "+avx2"}), "E0862"));
+    CHECK(has_error(report("var nis: xmm", {"x86-linux", "-sse2"}), "E0831"));
+    CHECK(has_error(errors(R"(
+unsafe func main() -> Int {
+    return asm -> (edirne: Int) {
+        var nis, bolu, ankara, bitola, izmir: r
+        mov edirne, #62
+        mov nis, #1
+        mov bolu, #1
+        mov ankara, #1
+        mov bitola, #1
+        mov izmir, #1
+        add edirne, nis
+        add edirne, bolu
+        add edirne, ankara
+        add edirne, bitola
+        add edirne, izmir
+    }
+})",
+                           {"x86-linux", ""}),
+                    "E0820"));
+    CHECK(has_error(report("var nis: ymm", {"x86-linux", ""}), "E0862"));
+    CHECK(has_error(report("var nis: xmm; movdqu nis, [izmir]", {"x86-linux", "-sse2"}), "E0831"));
+    CHECK(has_error(report("var nis: r; mov nis.q, #67", {"x86-linux", ""}), "E0862"));
+    CHECK(has_error(report("var nis: xmm; movdqu nis, ege"), "E0862"));
+    CHECK(has_error(report("add ege, #1"), "E0863"));
+    CHECK(has_error(report("jb kraj; kraj: "), "E0863"));
+    CHECK(has_error(report("var nis: r; mov nis, ege; shr nis, #2; jl kraj; kraj: "), "E0863"));
+}
+TEST_CASE("MIR rejects invalid Intel step shapes and dishonest effects", "[asm-x86][mir]") {
+    auto c = compile(morava, {"x86-linux", ""});
+    REQUIRE(c->ok());
+    for (auto& fn : c->module.functions) {
+        if (fn.asm_blocks.empty()) {
+            continue;
+        }
+        auto& block = fn.asm_blocks.front();
+        SECTION("bad opcode") {
+            block.steps[0].opcode = UINT16_MAX;
+        }
+        SECTION("invalid scale") {
+            auto& arg = block.step_operands[block.steps[1].first + 1];
+            REQUIRE(arg.kind == cfg::AsmArgument::Memory);
+            arg.amount = 3;
+        }
+        SECTION("invalid effects") {
+            block.options |= cfg::AsmReadonly;
+        }
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(c->module, diagnostics));
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all()[0].code == "E0901");
+        return;
+    }
+    FAIL("no assembly in the compiled kernel");
+}
+#ifdef YUGO_TEST_Z3
+TEST_CASE("signed x86 branches and packed arithmetic agree with contracts",
+          "[asm-x86][asm-proof]") {
+    for (auto target : {"x86-linux", "x86_64-linux"}) {
+        auto c = compile(R"(
+import simd
+@verify
+func veci(_ nis: Int, _ bolu: Int) -> Int
+    ensures (nis >= bolu ==> result == nis) && (nis < bolu ==> result == bolu)
+{
+    unsafe {
+        return asm -> (sava: Int) {
+            mov sava, nis
+            cmp nis, bolu
+            jge kraj
+            mov sava, bolu
+        kraj:
+        }
+    }
+}
+@verify
+func zbir(_ nis: simd.Vector<u8,16>, _ bolu: simd.Vector<u8,16>) -> simd.Vector<u8,16>
+    ensures result.lanes[15] == nis.lanes[15] &+ bolu.lanes[15]
+{
+    unsafe {
+        return asm -> (sava: simd.Vector<u8,16>) {
+            movdqu sava, nis
+            paddb sava, bolu
+        }
+    }
+}
+func main() {}
+)",
+                         {target, ""});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        VerificationOptions options;
+        options.solver = YUGO_TEST_Z3;
+        auto& report = verify(*c, options);
+        INFO(verification_json(report, c->sources));
+        REQUIRE(report.functions.size() == 2);
+        for (auto& function : report.functions) {
+            CHECK(function.status == VerificationStatus::Proved);
+        }
+    }
+}
+TEST_CASE("x86 span proofs and execution catch a short final vector", "[asm-x86][asm-proof]") {
+    for (auto width : {31, 32}) {
+        auto source = std::string(R"(
+import core
+@verify
+unsafe func varna(_ skopje: ReadSpan<u8>, _ ohrid: WriteSpan<u8>)
+    requires skopje.count == )") +
+                      std::to_string(width) + R"( && ohrid.count == 32
+    modifies ohrid
+{
+    asm {
+        var a: ymm
+        vmovdqu a, [skopje]
+        vpavgb a, a, a
+        vmovdqu [ohrid], a
+    }
+}
+func main() {
+    let makedonija = [u8(67);32]
+    var pelister = [u8(0);32]
+    unsafe { varna(makedonija[0..<)" +
+                      std::to_string(width) + R"(],inout pelister[0..<32]) }
+})";
+        auto c = compile(source, {"x86_64-linux", "+avx2"});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK(result.ok() == (width == 32));
+        VerificationOptions options;
+        options.solver = YUGO_TEST_Z3;
+        auto& report = verify(*c, options);
+        INFO(verification_json(report, c->sources));
+        REQUIRE(report.functions.size() == 1);
+        CHECK(report.functions[0].status ==
+              (width == 32 ? VerificationStatus::Proved : VerificationStatus::Unproven));
+    }
+}
+#endif

@@ -504,6 +504,12 @@ TEST_CASE("formatter stress campaign", "[.stress][fmt]") {
     token_campaign(seed, iterations);
 }
 
+TEST_CASE("a leading dot after a statement separator stays a separate expression", "[fmt]") {
+    auto nis = formatted("func sofia() { beograd; .izmir = false }\n");
+    CHECK(nis.find("beograd;") != std::string::npos);
+    CHECK(formatted(nis) == nis);
+}
+
 TEST_CASE("loop patterns and safe dereference format idempotently", "[fmt][ergonomics]") {
     const std::string source = "func kotor(_ nis: MutRef<Int>) {\nfor var (sarajevo,(istanbul,_)) "
                                "in [(60,(7,0))] {\n*nis += sarajevo+istanbul\n}\n}\n";

@@ -14,6 +14,7 @@
 #include "yugo/cfg/scoped.h"
 #include "yugo/cfg/tail.h"
 #include "yugo/cfg/validity.h"
+#include "yugo/cfg/x86_asm.h"
 #include "yugo/unicode.h"
 #include <algorithm>
 #include <bit>
@@ -180,7 +181,13 @@ std::string asm_block_text(const cfg::AsmBlock& block, Architecture architecture
         text += i ? ", " : "";
         text += directions[static_cast<unsigned>(operand.direction)];
         if (operand.scratch != AsmRegisterClass::None) {
-            text += operand.scratch == AsmRegisterClass::General ? " x" : " v";
+            if (is_x86(architecture)) {
+                text += operand.scratch == AsmRegisterClass::General ? " r"
+                        : operand.wide                               ? " ymm"
+                                                                     : " xmm";
+            } else {
+                text += operand.scratch == AsmRegisterClass::General ? " x" : " v";
+            }
         }
         if (operand.reg.kind != AsmRegisterClass::None) {
             text += " " + asm_register_name(operand.reg, architecture);
@@ -946,15 +953,19 @@ class Verifier {
         for (const auto& operand : block.operands) {
             if (operand.direction == cfg::AsmDirection::Scratch) {
                 if (operand.reg.kind != AsmRegisterClass::None ||
-                    operand.scratch == AsmRegisterClass::None) {
+                    operand.scratch == AsmRegisterClass::None ||
+                    (x86 && operand.scratch == AsmRegisterClass::Vector &&
+                     !features.contains(CpuFeature::Sse2)) ||
+                    (operand.wide && (operand.scratch != AsmRegisterClass::Vector ||
+                                      !block.uses_ymm || ia32 || !x86))) {
                     reject(in.span, "a scratch asm operand is not one register class");
                     return;
                 }
                 classes.push_back(operand.scratch);
-                wide_operands.push_back(false);
+                wide_operands.push_back(operand.wide);
                 continue;
             }
-            if (operand.scratch != AsmRegisterClass::None) {
+            if (operand.wide || operand.scratch != AsmRegisterClass::None) {
                 reject(in.span, "an asm operand with a value names a scratch class");
                 return;
             }
@@ -1085,6 +1096,33 @@ class Verifier {
                 reject(in.span, "asm step: " + problem);
                 return;
             }
+            if (x86) {
+                auto step = block.steps[i];
+                const auto& op = cfg::x86_instructions[step.opcode];
+                auto args = std::span(block.step_operands).subspan(step.first, step.count);
+                if (auto f = cfg::x86_feature(op, args); f && !features.contains(*f)) {
+                    reject(in.span, "x86 instruction requires a missing target feature");
+                    return;
+                }
+                for (auto& arg : args) {
+                    if (arg.kind == cfg::AsmArgument::Register &&
+                        arg.reg.operand != cfg::asm_no_operand &&
+                        (arg.reg.view == 'y') != wide_operands[arg.reg.operand]) {
+                        reject(in.span, "x86 step register width disagrees with operand");
+                        return;
+                    }
+                }
+                if (op.writes_destination() && args[0].kind == cfg::AsmArgument::Register &&
+                    args[0].reg.operand != cfg::asm_no_operand &&
+                    block.operands[args[0].reg.operand].direction == cfg::AsmDirection::In) {
+                    reject(in.span, "x86 instruction writes an input");
+                    return;
+                }
+            }
+        }
+        if (x86 && cfg::x86_bad_flags(block)) {
+            reject(in.span, "x86 branch reads undefined flags");
+            return;
         }
         if (!block.loops.empty()) {
             std::string problem;
@@ -1095,7 +1133,7 @@ class Verifier {
                 return;
             }
         }
-        if (auto limit = cfg::asm_register_limit(module_.target.architecture)) {
+        if (auto limit = cfg::asm_block_limit(module_.target.architecture, block)) {
             auto demand = cfg::asm_register_demand(block, classes);
             if (demand.general > limit->general || demand.vector > limit->vector) {
                 reject(in.span, "asm holds more registers than the target provides");

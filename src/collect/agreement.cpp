@@ -1,5 +1,4 @@
 #include "agreement.h"
-#include "asm_dialect.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -20,18 +19,6 @@ constexpr Scalar scalars[] = {{"u8", 8, false},   {"u16", 16, false},  {"u32", 3
                               {"u64", 64, false}, {"UInt", 64, false}, {"i8", 8, true},
                               {"i16", 16, true},  {"i32", 32, true},   {"i64", 64, true},
                               {"Int", 64, true}};
-bool holds_asm_block(const Ast& ast, NodeId id, unsigned depth = 0) {
-    if (!id || depth > 256) {
-        return false;
-    }
-    if (ast[id].kind == NodeKind::AsmBlock) {
-        return true;
-    }
-    bool found = false;
-    ast.for_each_child(
-        id, [&](NodeId child) { found = found || holds_asm_block(ast, child, depth + 1); });
-    return found;
-}
 std::string literal(const Scalar& scalar, uint64_t bits) {
     auto mask = scalar.bits == 64 ? ~uint64_t{0} : (uint64_t{1} << scalar.bits) - 1;
     bits &= mask;
@@ -128,7 +115,12 @@ struct Generator {
         for (const auto& scalar : scalars) {
             if (text == scalar.name) {
                 result.kind = Shape::Kind::Integer;
+                static constexpr Scalar narrow[] = {{"Int", 32, true}, {"UInt", 32, false}};
                 result.scalar = &scalar;
+                if (c.module.target.architecture == Architecture::X86 &&
+                    (text == "Int" || text == "UInt")) {
+                    result.scalar = &narrow[text == "UInt"];
+                }
                 return result;
             }
         }
@@ -510,7 +502,8 @@ struct Generator {
             } else if (shape.scalar && input.mode == Input::Mode::Value) {
                 const Scalar wide{"Int", 64, true};
                 body += in + "let " + input.name + ": " + shape.spelling + " = " +
-                        std::string(shape.scalar->name) + "(truncating: agreement_morava.between(" +
+                        std::string(shape.scalar->name) +
+                        "(truncating: agreement_morava.between_wide(" +
                         literal(wide, static_cast<uint64_t>(input.low)) + ", " +
                         literal(wide, static_cast<uint64_t>(input.high)) + "))\n";
             } else {
@@ -655,7 +648,7 @@ struct Generator {
 };
 }
 
-std::string agreement_tests(const Compilation& c, size_t first_declaration) {
+std::string agreement_tests(Compilation& c, size_t first_declaration, const TargetFlags& flags) {
     std::string source;
     Generator generator{c, first_declaration};
     for (auto id : c.active_declarations().subspan(first_declaration)) {
@@ -670,28 +663,25 @@ std::string agreement_tests(const Compilation& c, size_t first_declaration) {
             }
         }
         auto arguments = attribute ? c.ast.children(attribute) : std::span<const NodeId>{};
-        bool conditioned =
-            arguments.size() == 2 && c.atoms.get(c.ast[arguments[1]].name) == "where";
-        if ((arguments.size() != 1 && !conditioned) || !c.ast[arguments[0]].operand() ||
-            c.ast[arguments[0]].name) {
+        if (!attribute) {
+            continue;
+        }
+        auto selection = reference_selection(c, attribute, function.body(), flags);
+        if (!selection.valid || !c.ast[arguments[0]].operand()) {
             continue; // No pair, or a malformed one that Collect reports.
         }
         auto name = std::string(c.atoms.get(function.name));
         auto reference = std::string(c.sources.text(c.ast[c.ast[arguments[0]].operand()].span));
         std::string skip;
-        if (c.options.asm_references || (!asm_dialect(c.module.target.architecture) &&
-                                         holds_asm_block(c.ast, function.body()))) {
+        if (c.options.asm_references || selection.unbuilt) {
             skip = "the asm of '" + name + "' is not built here: this build uses its reference";
         } else if (function.modifiers & Private) {
             skip = "'" + name + "' is private to its file";
         } else if (function.generics.count) {
             skip = "'" + name + "' is generic";
         }
-        auto test =
-            skip.empty()
-                ? generator.pair(id, name, reference,
-                                 conditioned ? c.ast[arguments[1]].operand() : NodeId{}, skip)
-                : std::string();
+        auto test = skip.empty() ? generator.pair(id, name, reference, selection.where, skip)
+                                 : std::string();
         if (source.empty()) {
             source = "import test\n";
         }
