@@ -2,6 +2,7 @@
 #include "yugo/cfg/arm64_semantics.h"
 #include "yugo/cfg/scalar_evaluation.h"
 #include "yugo/cfg/x86_semantics.h"
+#include <array>
 #include <bit>
 
 namespace yugo::mir::interpreter_detail {
@@ -20,11 +21,28 @@ class Machine {
     ConcreteDomain& domain() {
         return domain_;
     }
-    ConcreteBits general(const cfg::AsmRegisterUse& use) {
+    size_t location(const cfg::AsmRegisterUse& use) const {
+        return use.operand == cfg::asm_no_operand ? cfg::asm_operand_limit + use.pin.number
+                                                  : use.operand;
+    }
+    void undefined_scan(const cfg::AsmRegisterUse& use, bool zero) {
+        undefined_[location(use)] = zero ? cfg::x86_width(use.view) : 0;
+    }
+    bool parity() const {
+        return parity_;
+    }
+    void set_parity(bool value) {
+        parity_ = value;
+    }
+    ConcreteBits general(const cfg::AsmRegisterUse& use, unsigned overwritten = 0) {
+        if (undefined_[location(use)] > overwritten) {
+            host_.trap(span, "bsf/bsr left this register undefined on a zero source");
+        }
         return use.operand != cfg::asm_no_operand ? general_[use.operand]
                                                   : pinned_general_[use.pin.number & 31];
     }
     void set_general(const cfg::AsmRegisterUse& use, ConcreteBits value) {
+        undefined_[location(use)] = 0;
         (use.operand != cfg::asm_no_operand ? general_[use.operand]
                                             : pinned_general_[use.pin.number & 31]) = value;
     }
@@ -53,6 +71,12 @@ class Machine {
         z_ = z;
         c_ = c;
         v_ = v;
+    }
+    void aligned(const ConcreteBits& address, unsigned bytes) {
+        if (address.value % bytes) {
+            host_.trap(span, "misaligned x86 assembly access requiring " + std::to_string(bytes) +
+                                 "-byte alignment");
+        }
     }
     ConcreteBits load(const ConcreteBits& address, unsigned bytes) {
         unsigned __int128 value = 0;
@@ -178,6 +202,8 @@ class Machine {
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}};
+    std::array<uint8_t, cfg::asm_operand_limit + 32> undefined_{};
+    bool parity_ = false;
     bool n_ = false, z_ = false, c_ = false, v_ = false;
     std::optional<uint32_t> target_;
 };
@@ -251,7 +277,7 @@ Value leave(const Module& module, Machine& machine, uint32_t operand, TypeId typ
                     : asm_operand_class(types, type, module.target.architecture,
                                         module.target.cpu_features);
     if (kind == AsmRegisterClass::General) {
-        auto word = machine.general_registers()[operand];
+        auto word = machine.general({operand, {}});
         if (types[type].kind == TypeKind::Pointer) {
             result.address = machine.address_of(word, types.pointer(type).element);
             return result;
@@ -355,6 +381,13 @@ Value run_asm_block(const Module& module, Memory& memory, const Function& functi
             host.trap(machine.span, error.message);
         }
         if (outcome == cfg::AsmOutcome::Unmodelled) {
+            if (is_x86(module.target.architecture)) {
+                if (step.opcode < std::size(cfg::x86_instructions)) {
+                    host.trap(machine.span,
+                              cfg::x86_mxcsr_problem(cfg::x86_instructions[step.opcode]));
+                }
+                host.trap(machine.span, "unknown x86 assembly instruction");
+            }
             host.trap(machine.span, "the interpreter has no model for this form of '" +
                                         std::string(cfg::arm64_mnemonic(
                                             static_cast<cfg::Arm64Opcode>(step.opcode))) +

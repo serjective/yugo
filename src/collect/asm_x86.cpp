@@ -40,7 +40,7 @@ class X86Dialect final : public AsmDialect {
         return names;
     }
     std::string_view coverage() const override {
-        return "x86 blocks cover integer and packed integer instructions";
+        return "x86 blocks cover integer, packed integer and packed single-precision instructions";
     }
     std::string suffix_problem(std::string_view, std::string_view) const override {
         return "x86 instructions take no suffix";

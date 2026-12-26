@@ -17,6 +17,11 @@ TEST_CASE("AVX detection requires CPU support and enabled XMM and YMM state", "[
                 CHECK(sofia.contains(CpuFeature::Avx) == edirne);
                 CHECK(sofia.contains(CpuFeature::Avx2) == (edirne && ankara != 0));
                 CHECK(sofia.contains(CpuFeature::Sse2));
+                CHECK_FALSE(sofia.contains(CpuFeature::Fma));
+                auto rumeli =
+                    rt::x86_cpu_features(sarajevo | (1u << 12), 1u << 26, ankara, 0, 0, skopje);
+                CHECK(CpuFeatures{static_cast<uint32_t>(rumeli)}.contains(CpuFeature::Fma) ==
+                      edirne);
             }
         }
     }
@@ -33,13 +38,18 @@ TEST_CASE("AVX detection requires CPU support and enabled XMM and YMM state", "[
     CHECK_FALSE(asm_register_named(Architecture::X86_64, "ymm16"));
     CHECK_FALSE(asm_register_named(Architecture::X86_64, "zmm0"));
     CHECK(has_error(errors("func main() {}", {"arm64-linux", "+avx2"}), "E0830"));
-    for (std::string edirne : {"", "+avx", "+avx2"}) {
+    CHECK(has_error(errors("func main() {}", {"x86-linux", "+fma"}), "E0830"));
+    nis.cpu_feature_request = "+fma";
+    REQUIRE(resolve_cpu_features(nis).empty());
+    CHECK(cpu_feature_names(nis.cpu_features) == "sse2, sse3, ssse3, sse4_1, sse4_2, avx, fma");
+    for (std::string edirne : {"", "+avx", "+avx2", "+fma"}) {
         auto sofia = compile(R"(
 import target
 import x86_64
 func main() -> Int {
     assert(x86_64.is_supported(.avx) == target.cpu_has_avx)
     assert(x86_64.is_supported(.avx2) == target.cpu_has_avx2)
+    assert(x86_64.is_supported(.fma) == target.cpu_has_fma)
     return 67
 })",
                              {"x86_64-linux", edirne});

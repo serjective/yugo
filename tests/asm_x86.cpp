@@ -318,6 +318,19 @@ func veci(_ nis: Int, _ bolu: Int) -> Int
     }
 }
 @verify
+func zeta(_ tok: Int) -> Int
+    ensures tok == 0 ==> result == 67
+{
+    unsafe {
+        return asm -> (sava: Int) {
+            var nis: r
+            mov nis, #67
+            bsr sava, tok
+            cmovz sava, nis
+        }
+    }
+}
+@verify
 func zbir(_ nis: simd.Vector<u8,16>, _ bolu: simd.Vector<u8,16>) -> simd.Vector<u8,16>
     ensures result.lanes[15] == nis.lanes[15] &+ bolu.lanes[15]
 {
@@ -337,7 +350,7 @@ func main() {}
         options.solver = YUGO_TEST_Z3;
         auto& report = verify(*c, options);
         INFO(verification_json(report, c->sources));
-        REQUIRE(report.functions.size() == 2);
+        REQUIRE(report.functions.size() == 3);
         for (auto& function : report.functions) {
             CHECK(function.status == VerificationStatus::Proved);
         }
@@ -381,3 +394,292 @@ func main() {
     }
 }
 #endif
+
+namespace {
+Codes codec_errors(std::string body, Build target = {"x86_64-linux", ""}) {
+    return errors("unsafe func edirne(_ skadar: *mut u8) { asm { "
+                  "var nis, bolu: r; mov nis, #67; mov bolu, #1; " +
+                      body + " } }\nfunc main() {}",
+                  target);
+}
+} // namespace
+
+TEST_CASE("x86 flag readers require the particular flags on every path", "[asm-x86]") {
+    for (auto arm : {"cmovb nis, bolu", "setnz nis.b", "sbb nis, bolu", "adc nis, bolu",
+                     "inc nis; jb kraj", "dec nis; setb nis.b", "js kraj", "jns kraj",
+                     "bsf nis, bolu; setc nis.b", "imul nis, bolu; je kraj",
+                     "var broj: r(\"rcx\"); mov broj, bolu; shr nis, broj.b; js kraj",
+                     "cmp nis, bolu; je izlaz; bt nis, bolu; izlaz: js kraj"}) {
+        CAPTURE(arm);
+        CHECK(has_error(codec_errors(std::string(arm) + "; kraj:"), "E0863"));
+    }
+    CHECK(has_error(codec_errors("shl nis, bolu.b"), "E0862"));
+    CHECK(has_error(codec_errors("movzx nis, [skadar]"), "E0862"));
+    CHECK(has_error(codec_errors("movsxd nis, bolu.d", {"x86-linux", ""}), "E0862"));
+    for (auto instr :
+         {"lzcnt nis, bolu", "tzcnt nis, bolu", "popcnt nis, bolu", "shrx nis, nis, bolu"}) {
+        CHECK(has_error(codec_errors(instr), "E0831"));
+    }
+    check_balkan(R"(
+unsafe func main() -> Int {
+    return asm -> (sava: Int) {
+        var broj: r("rcx")
+        var nis: r
+        mov broj, #0
+        mov sava, #66
+        mov nis, #1
+        cmp broj, nis
+        not nis
+        bswap nis
+        inc nis
+        dec nis
+        shr nis, broj.b
+        shlx nis, nis, broj
+        adc sava, #0
+    }
+})",
+                 {"x86_64-linux", "+bmi2"});
+}
+
+TEST_CASE("zero bit scans leave an undefined destination but define ZF", "[asm-x86]") {
+    for (auto scan : {"bsr", "bsf"}) {
+        std::string source = "unsafe func main() -> Int { return asm -> (sava: Int) { "
+                             "var nis: r; mov nis, #0; " +
+                             std::string(scan) + " sava, nis";
+        auto c = compile(source + " } }", {"x86_64-linux", ""});
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK_FALSE(result.ok());
+        CHECK(result.error.find("undefined") != std::string::npos);
+        check_balkan(source + "; jne kraj; mov sava, #67; kraj: } }", {"x86_64-linux", ""});
+        check_balkan(source + "; mov nis, #67; cmovz sava, nis; } }", {"x86_64-linux", ""});
+        check_balkan(source + "; xor sava, sava; add sava, #67; } }", {"x86_64-linux", ""});
+    }
+}
+
+TEST_CASE("untaken conditional moves still fetch the memory source", "[asm-x86]") {
+    auto c = compile(R"(
+import core
+unsafe func varna(_ nis: ReadSpan<u8>) {
+    asm {
+        var skadar: r
+        mov skadar, #67
+        test skadar, skadar
+        cmovz skadar, [nis]
+    }
+}
+func main() {
+    let sofia = [u8(67); 7]
+    unsafe { varna(sofia[0..<7]) }
+})",
+                     {"x86_64-linux", ""});
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    CHECK_FALSE(mir::interpret(c->module).ok());
+}
+
+TEST_CASE("codec SIMD high products wrap and shifts use the full low qword", "[asm-x86]") {
+    const char* sofia = R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i16,8> = [-32768,-32768,67,3,4,5,6,7]
+    let bolu: simd.Vector<u64,2> = [65536,0]
+    let ege = asm -> (drina: simd.Vector<i16,8>) {
+        movdqu drina, nis
+        pmulhrsw drina, nis
+    }
+    assert(ege.lanes[0] == -32768)
+    let karst = asm -> (drina: simd.Vector<i16,8>) {
+        movdqa drina, nis
+        psllw drina, bolu
+    }
+    assert(karst.lanes[2] == 0)
+    return 67
+})";
+    for (auto arch : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(sofia, {arch, "+ssse3"});
+    }
+    CHECK(has_error(codec_errors("var drina: xmm; pmulhrsw drina, drina"), "E0831"));
+    CHECK(has_error(
+        codec_errors("var drina: xmm; pblendvb drina, drina", {"x86_64-linux", "+sse4_1"}),
+        "E0862"));
+    CHECK(has_error(codec_errors("var drina: xmm; pextrq nis, drina, #0", {"x86-linux", "+sse4_1"}),
+                    "E0862"));
+    CHECK(has_error(
+        codec_errors("var drina: ymm; vpsllw drina, drina, drina", {"x86_64-linux", "+avx2"}),
+        "E0862"));
+    CHECK(has_error(
+        codec_errors("var drina: ymm; vpmovmskb nis.d, drina", {"x86_64-linux", "+avx"}), "E0831"));
+}
+
+TEST_CASE("vzeroupper clears block registers while outside values survive", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i32,8> = [67,2,3,4,5,6,7,8]
+    let bolu=asm -> (drina: simd.Vector<i32,8>) {
+        vzeroupper
+        vmovdqu drina, nis
+    }
+    assert(nis.lanes[7]==8 && bolu.lanes[7]==0)
+    return Int(bolu.lanes[0])
+})",
+                 {"x86_64-linux", "+avx"});
+}
+
+TEST_CASE("packed memory operands access exactly the encoded source", "[asm-x86][asm-proof]") {
+    struct Varna {
+        const char* body;
+        unsigned bytes;
+    };
+    for (auto [body, bytes] :
+         {Varna{"pmovzxbw a, [nis]", 8}, Varna{"vpmovzxbw b, [nis]", 16},
+          Varna{"pmovsxbd a, [nis]", 4}, Varna{"vpmovzxbq b, [nis]", 4},
+          Varna{"vpbroadcastb b, [nis]", 1}, Varna{"vbroadcasti128 b, [nis]", 16},
+          Varna{"vpaddd b, b, [nis]", 32}, Varna{"vpsllw b, b, [nis]", 16},
+          Varna{"vinserti128 b, b, [nis], #1", 16}, Varna{"pinsrw a, [nis], #1", 2}}) {
+        for (unsigned size : {bytes - 1, bytes}) {
+            CAPTURE(body, size);
+            auto count = std::to_string(size);
+            auto source = std::string(R"(
+import core
+@verify
+unsafe func varna(_ nis: ReadSpan<u8>) requires nis.count == )") +
+                          count + R"(
+{
+    asm {
+        var a: xmm
+        var b: ymm
+        vpxor b, b, b
+        pxor a, a
+        )" + body + R"(
+    }
+}
+func main() {
+    let sofia = [u8(67);32]
+    unsafe { varna(sofia[0..<)" +
+                          count + R"(]) }
+})";
+            auto c = compile(source, {"x86_64-linux", "+avx2"});
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            auto result = mir::interpret(c->module);
+            INFO(result.error);
+            CHECK(result.ok() == (size == bytes));
+#ifdef YUGO_TEST_Z3
+            VerificationOptions options;
+            options.solver = YUGO_TEST_Z3;
+            auto& report = verify(*c, options);
+            INFO(verification_json(report, c->sources));
+            REQUIRE(report.functions.size() == 1);
+            CHECK(report.functions[0].status ==
+                  (size == bytes ? VerificationStatus::Proved : VerificationStatus::Unproven));
+#endif
+        }
+    }
+}
+
+TEST_CASE("legacy m128 arithmetic requires alignment and VEX accepts unaligned data", "[asm-x86]") {
+    for (auto op :
+         {"paddb a, [nis]", "movdqa a, [nis]", "vmovdqa a, [nis]", "vpaddb a, a, [nis]"}) {
+        CAPTURE(op);
+        auto c = compile(std::string(R"(
+unsafe func sofia(_ nis: *mut u8) {
+    asm {
+        var a:xmm
+        movdqu a, [nis]
+        )") + op + R"(
+    }
+}
+func main() {
+    var bursa = [u8(67);32]
+    unsafe { sofia(&bursa[0]) }
+})",
+                         {"x86_64-linux", "+avx"});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK(result.ok() == std::string_view(op).starts_with("vp"));
+        if (!result.ok()) {
+            CHECK(result.error.find("alignment") != std::string::npos);
+        }
+    }
+    for (auto body : {"var a:ymm; vpaddd a, [skadar], a", "var a:xmm; pshufb [skadar], a",
+                      "var a:xmm; vpblendvb a, a, a, [skadar]"}) {
+        CHECK(has_error(codec_errors(body, {"x86_64-linux", "+avx2"}), "E0862"));
+    }
+    CHECK(has_error(codec_errors("var a:xmm; pextrw [skadar], a, #1"), "E0831"));
+}
+
+TEST_CASE("packed float permutations preserve bits and obey AVX widths", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i32,8> = [1,2,3,4,5,6,7,67]
+    let sultan = asm -> (drina: simd.Vector<i32,8>) {
+        vpermilps drina, nis, #27
+        vunpcklps drina, drina, nis
+        vshufps drina, drina, nis, #0
+    }
+    assert(sultan.lanes[0]==4 && sultan.lanes[2]==1)
+    return Int(sultan.lanes[4])
+})",
+                 {"x86_64-linux", "+avx"});
+    CHECK(has_error(codec_errors("var a:xmm; vfmadd213ps a, a, a", {"x86_64-linux", "+avx2"}),
+                    "E0831"));
+    CHECK(has_error(codec_errors("var a:xmm; vmulps a, a, a"), "E0831"));
+    CHECK(has_error(codec_errors("var a:xmm; vpermilps a, [skadar], a", {"x86_64-linux", "+avx"}),
+                    "E0862"));
+    CHECK(has_error(codec_errors("var a:xmm; mulps a, a, a"), "E0862"));
+    CHECK(
+        has_error(codec_errors("var a:xmm; vfmadd132ps a, a", {"x86_64-linux", "+fma"}), "E0862"));
+}
+
+TEST_CASE("packed arithmetic and conversions diagnose missing MXCSR state",
+          "[asm-x86][asm-proof]") {
+    for (const auto& op : cfg::x86_instructions) {
+        if (!op.uses_mxcsr()) {
+            continue;
+        }
+        for (bool wide : {false, true}) {
+            if (wide && !op.vex) {
+                continue;
+            }
+            CAPTURE(op.name, wide);
+            std::string source = R"(
+@verify
+unsafe func sofia() {
+    asm {
+        var a: )";
+            source += wide ? "ymm; vmovdqu" : "xmm; pxor";
+            source += " a, a; ";
+            source += op.name;
+            source += op.vex && op.form != cfg::X86Form::FloatConvert ? " a, a, a" : " a, a";
+            source += R"(
+    }
+}
+func main() { unsafe { sofia() } }
+)";
+            auto c = compile(source, {"x86_64-linux", op.form == cfg::X86Form::FloatFma ? "+fma"
+                                                      : op.vex                          ? "+avx"
+                                                                                        : ""});
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            auto result = mir::interpret(c->module);
+            INFO(result.error);
+            CHECK_FALSE(result.ok());
+            CHECK(result.error.find("MXCSR") != std::string::npos);
+            CHECK(result.error.find(op.name) != std::string::npos);
+#ifdef YUGO_TEST_Z3
+            VerificationOptions options;
+            options.solver = YUGO_TEST_Z3;
+            auto& report = verify(*c, options);
+            auto report_text = verification_json(report, c->sources);
+            INFO(report_text);
+            REQUIRE(report.functions.size() == 1);
+            CHECK(report.functions[0].status == VerificationStatus::Unsupported);
+            CHECK(report_text.find("MXCSR") != std::string::npos);
+#endif
+        }
+    }
+}

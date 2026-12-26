@@ -1,0 +1,73 @@
+import core
+
+// One CABAC context transition. The top bit of range is the normalization bit.
+// Return the rotated row too, so the test checks the chosen bin and transition.
+@target_features(.lzcnt, .bmi2)
+unsafe func skopje(
+    _ span: u64,
+    _ gap: u64,
+    _ used: u64,
+    _ model: u64,
+    _ states: *mut u8,
+    _ index: Int
+) -> (u64, u64, u64, u64) {
+    return asm -> (width: u64, offset: u64, total: u64, picked: u64) {
+        var count: r("rcx")
+        var lps, mask: r
+        mov count, span
+        shr count, #58
+        and count, #24
+        mov lps, model
+        ror lps, count.b
+        mov mask, #0x7f80000000000000
+        and lps, mask
+        mov width, span
+        sub width, lps
+        mov offset, gap
+        sub offset, lps
+        cmovb width, lps
+        cmovb offset, gap
+        mov picked, model
+        mov count, #23
+        mov mask, #31
+        cmovb count, mask
+        ror picked, count.b
+        mov [states + index], picked.b
+        lzcnt count, width
+        shlx width, width, count
+        shlx offset, offset, count
+        mov total, used
+        add total, count
+    }
+}
+
+func ohrid(_ span: u64, _ gap: u64, _ used: u64, _ model: u64) -> (u64, u64, u64, u64) {
+    let lps = core.rotate_right(model, by: Int((span >> 58) & 24)) & 0x7f80000000000000
+    let width = if gap >= lps { span - lps } else { lps }
+    let offset = if gap >= lps { gap - lps } else { gap }
+    let shift = core.leading_zeros(width)
+    let picked = core.rotate_right(model, by: if gap >= lps { 23 } else { 31 })
+    return (width << u64(shift), offset << u64(shift), used + u64(shift), picked)
+}
+
+func main() {
+    var seed = u64(67)
+    var states = [u8(0); 16]
+    for i in 0..<4096 {
+        seed = seed &* 6364136223846793005 &+ 1
+        let span = seed | 0x8000000000000000
+        seed = seed &* 6364136223846793005 &+ 1
+        let gap = seed % span
+        seed = seed &* 6364136223846793005 &+ 1
+        let model = seed | 0x0080808080000000
+        let used = u64(i % 55)
+        let index = i % 16
+        let (a, b, c, d) = ohrid(span, gap, used, model)
+        unsafe {
+            let (e, f, g, h) = skopje(span, gap, used, model, &states[0], index)
+            assert(a == e && b == f && c == g && d == h)
+        }
+        assert(states[index] == u8(truncating: d))
+    }
+    print(4096)
+}

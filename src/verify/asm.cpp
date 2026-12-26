@@ -65,6 +65,18 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     if (arch != Architecture::Arm64 && !is_x86(arch)) {
         unsupported(in.span, "asm blocks have no verification model for this architecture");
     }
+    // Report the missing execution state at the instruction even if the
+    // enclosing function also uses an unsupported vector element type.
+    if (is_x86(arch)) {
+        for (const auto& step : block.steps) {
+            if (step.opcode < std::size(cfg::x86_instructions)) {
+                const auto& op = cfg::x86_instructions[step.opcode];
+                if (op.uses_mxcsr()) {
+                    unsupported(block.line_spans.at(step.line), cfg::x86_mxcsr_problem(op));
+                }
+            }
+        }
+    }
     auto bit_vector = [&](unsigned width) {
         return logic_.sort("(_ BitVec " + std::to_string(width) + ")");
     };
@@ -389,7 +401,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     struct Registers {
         std::vector<SymbolicBits> general, vector;
         std::vector<std::optional<SymbolicBits>> pinned_general, pinned_vector;
-        TermId n, z, c, v;
+        TermId n, z, c, v, parity;
     };
     class Machine {
       public:
@@ -403,7 +415,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                     width,
                     {}};
         }
-        SymbolicBits general(const cfg::AsmRegisterUse& use) {
+        SymbolicBits general(const cfg::AsmRegisterUse& use, unsigned /*overwritten*/ = 0) {
             if (use.operand != cfg::asm_no_operand) {
                 return now.general.at(use.operand);
             }
@@ -455,6 +467,20 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             } else {
                 now.pinned_vector.at(use.pin.number & 31) = value;
             }
+        }
+        void undefined_scan(const cfg::AsmRegisterUse& use, TermId zero) {
+            auto result = general(use);
+            // A word scan only invalidates the low 16 bits.
+            auto undef = use.view == 'w'
+                             ? d.concat(d.extract(result, 16, result.width - 16), unknown(16))
+                             : unknown(result.width);
+            set_general(use, d.select(zero, undef, result));
+        }
+        TermId parity() {
+            return now.parity;
+        }
+        void set_parity(TermId value) {
+            now.parity = value;
         }
         TermId n() {
             return now.n;
@@ -529,6 +555,16 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                 target = g.indexed(std::move(target), at_index);
             }
             return targets;
+        }
+        void aligned(const SymbolicBits& address, unsigned bytes) {
+            if (dry) {
+                return;
+            }
+            auto low = d.band(address, d.constant(address.width, bytes - 1));
+            auto goal = d.equal(low, d.constant(address.width, 0));
+            g.add_obligation(*state, g.logic_.implies(*guard, goal), "alignment", at,
+                             "this x86 memory operand requires " + std::to_string(bytes) +
+                                 "-byte alignment");
         }
         SymbolicBits load(const SymbolicBits& address, unsigned bytes) {
             if (dry) {
@@ -735,6 +771,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     now.z = unknown_flag();
     now.c = unknown_flag();
     now.v = unknown_flag();
+    now.parity = unknown_flag();
     size_t input = 0;
     for (size_t k = 0; k < block.operands.size(); ++k) {
         const auto& operand = block.operands[k];
@@ -806,6 +843,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             now.z = domain.choose(arrival.guard, arrival.registers.z, now.z);
             now.c = domain.choose(arrival.guard, arrival.registers.c, now.c);
             now.v = domain.choose(arrival.guard, arrival.registers.v, now.v);
+            now.parity = domain.choose(arrival.guard, arrival.registers.parity, now.parity);
             guard = logic_.either(guard, arrival.guard);
         }
         parked[pc].clear();
@@ -990,6 +1028,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             now.z = unknown_flag();
             now.c = unknown_flag();
             now.v = unknown_flag();
+            now.parity = unknown_flag();
         }
         for (auto index : written.spans) {
             if (index < 0) {

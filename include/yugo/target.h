@@ -33,8 +33,8 @@ struct CpuFeatureInfo {
     uint32_t hwcap, hwcap2;
     bool simd;
     bool available_on(Architecture arch) const {
-        return architecture == arch ||
-               (architecture == Architecture::X86_64 && arch == Architecture::X86);
+        return architecture == arch || (architecture == Architecture::X86_64 &&
+                                        arch == Architecture::X86 && feature != CpuFeature::Fma);
     }
 };
 struct CpuFeatures {
