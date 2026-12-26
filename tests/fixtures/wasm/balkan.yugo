@@ -1,5 +1,6 @@
 unsafe module
 import bare
+import core
 import raw
 
 @align(16) struct BursaArena: ZeroValid { var bytes: [u8; 512] }
@@ -33,6 +34,11 @@ static let nis_call: (Int) -> Int = sarajevo
 @export("C") func ankara(_ index: Int) -> Int {
     let numbers: [Int; 2] = [67; 2]
     return numbers[index]
+}
+@export("C") func kavala(_ value: Int) -> Int {
+    if value < 0 { core.panic("negative value") }
+    assert(value == 67)
+    return value
 }
 @export("C") func ohrid(_ value: Bool) -> Bool { return !value }
 @export("C") func izmit(_ x: i8, _ y: u16) -> Int { return Int(x) + Int(y) }

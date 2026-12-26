@@ -1400,7 +1400,15 @@ class Emitter {
         site->setSection(".rodata.yugo_trap_sites");
         return site;
     }
-    void environment_trap(llvm::Constant* site, llvm::Value* a, llvm::Value* b) {
+    void environment_trap(SourceSpan span, uint32_t kind, uint32_t operands,
+                          std::string_view message, llvm::Value* a, llvm::Value* b) {
+        // A standalone module has no trap reporter. Lower directly to Wasm unreachable
+        // unless the caller explicitly asks to retain source metadata.
+        if (source_.target.is_wasm() && trap_messages_ == TrapMessages::None) {
+            builder_.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            return;
+        }
+        auto site = trap_site(span, kind, operands, message);
         auto signature = llvm::FunctionType::get(
             builder_.getVoidTy(),
             {builder_.getPtrTy(), builder_.getInt64Ty(), builder_.getInt64Ty()}, false);
@@ -1408,8 +1416,8 @@ class Emitter {
     }
     void trap(SourceSpan span, uint32_t kind, std::string_view message) {
         if (!source_.target.has_runtime()) {
-            environment_trap(trap_site(span, kind, YUGO_OPERANDS_NONE, message),
-                             builder_.getInt64(0), builder_.getInt64(0));
+            environment_trap(span, kind, YUGO_OPERANDS_NONE, message, builder_.getInt64(0),
+                             builder_.getInt64(0));
             builder_.CreateUnreachable();
             return;
         }
@@ -1458,7 +1466,7 @@ class Emitter {
         }
         if (!source_.target.has_runtime()) {
             // The runtime's comparison kinds 0-4 are YUGO_OPERANDS_SIGNED..FLOAT.
-            environment_trap(trap_site(in.span, YUGO_TRAP_ASSERT, kind + 1, in.text),
+            environment_trap(in.span, YUGO_TRAP_ASSERT, kind + 1, in.text,
                              widen(value(in.operands[1])), widen(value(in.operands[2])));
             builder_.CreateUnreachable();
             builder_.SetInsertPoint(pass);
@@ -5775,8 +5783,8 @@ class Emitter {
             if (!source_.target.has_runtime()) {
                 auto bytes = builder_.CreatePtrToInt(builder_.CreateExtractValue(message, 0),
                                                      builder_.getInt64Ty());
-                environment_trap(trap_site(in.span, YUGO_TRAP_PANIC, YUGO_OPERANDS_BYTES, ""),
-                                 bytes, wide_count(builder_.CreateExtractValue(message, 1)));
+                environment_trap(in.span, YUGO_TRAP_PANIC, YUGO_OPERANDS_BYTES, "", bytes,
+                                 wide_count(builder_.CreateExtractValue(message, 1)));
                 break;
             }
             auto position = sources_.position(in.span);
@@ -8099,10 +8107,13 @@ class Emitter {
         sign_return_address_ = options.sign_return_address;
         branch_targets_ = options.branch_targets;
         strict_align_ = options.strict_align;
-        trap_messages_ = options.trap_messages != TrapMessages::Default ? options.trap_messages
-                         : environment_info(source_.target.environment).trap_text
-                             ? TrapMessages::Full
-                             : TrapMessages::Location;
+        trap_messages_ = options.trap_messages;
+        if (trap_messages_ == TrapMessages::Default) {
+            trap_messages_ = source_.target.is_wasm() ? TrapMessages::None
+                             : environment_info(source_.target.environment).trap_text
+                                 ? TrapMessages::Full
+                                 : TrapMessages::Location;
+        }
         // Align hot loops to 32-byte fetch blocks so unrelated preceding code does not
         // change their instruction-fetch alignment.
         llvm::TargetOptions target_options;

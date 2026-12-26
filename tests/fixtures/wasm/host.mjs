@@ -10,13 +10,16 @@ function load(path) {
 const balkan = load(process.argv[2]);
 assert.deepEqual(WebAssembly.Module.imports(balkan), []);
 assert.deepEqual(WebAssembly.Module.exports(balkan).map(entry => entry.name).sort(),
-    ["ankara", "edirne", "izmit", "memory", "mostar", "ohrid", "sofia", "varna"]);
+    ["ankara", "edirne", "izmit", "kavala", "memory", "mostar", "ohrid", "sofia", "varna"]);
 const instance = () => new WebAssembly.Instance(balkan).exports;
 const ohrid = instance();
 assert.equal(ohrid.varna(60), 67);
 assert.equal(ohrid.varna(0), 7);
 assert.equal(ohrid.sofia(60.25, 6.75), 67);
 assert.equal(ohrid.izmit(-1, 68), 67);
+assert.equal(ohrid.kavala(67), 67);
+assert.throws(() => instance().kavala(-1), WebAssembly.RuntimeError);
+assert.throws(() => instance().kavala(0), WebAssembly.RuntimeError);
 assert.equal(ohrid.ohrid(0), 1);
 assert.equal(ohrid.ohrid(1), 0);
 assert.equal(ohrid.ankara(1), 67);

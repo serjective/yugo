@@ -162,6 +162,38 @@ TEST_CASE("wasm32 compiler actions and embedding", "[wasm][driver]") {
 #endif
 }
 
+#ifdef YUGO_TEST_WASM
+TEST_CASE("wasm32 trap metadata is opt-in", "[wasm][traps]") {
+    auto edirne = compile_edirne(R"(
+import core
+@export("C") func prizren(_ nis: Int) -> Int {
+    if nis < 0 { core.panic("negative nis") }
+    assert(nis == 67)
+    return 67 / nis
+}
+)");
+    INFO(edirne->diagnostics.render_text(edirne->sources));
+    REQUIRE(edirne->ok());
+    for (auto mode :
+         {TrapMessages::Default, TrapMessages::None, TrapMessages::Location, TrapMessages::Full}) {
+        CAPTURE(mode);
+        BackendOptions edirne_options{OutputKind::LLVM, 0};
+        edirne_options.trap_messages = mode;
+        auto ir = emit_llvm(edirne->module, edirne->sources, edirne->diagnostics, edirne_options);
+        INFO(edirne->diagnostics.render_text(edirne->sources));
+        REQUIRE(ir.success);
+        bool located = mode == TrapMessages::Location || mode == TrapMessages::Full;
+        CHECK((ir.bytes.find("edirne.wasm32.yugo") != ir.bytes.npos) == located);
+        CHECK((ir.bytes.find("@yugo_env_trap") != ir.bytes.npos) == located);
+        CHECK((ir.bytes.find("@yugo.trap_site") != ir.bytes.npos) == located);
+        CHECK((ir.bytes.find("division by zero") != ir.bytes.npos) == (mode == TrapMessages::Full));
+        if (!located) {
+            CHECK(ir.bytes.find("call void @llvm.trap()") != ir.bytes.npos);
+        }
+    }
+}
+#endif
+
 #ifdef YUGO_TEST_WASM_LD
 TEST_CASE("wasm32 package and scripted outputs are modules", "[wasm][build]") {
     TempDirectory bursa;
@@ -239,6 +271,9 @@ func main() -> Int {
                                   YUGO_TEST_WASM_EXAMPLE "/kotor.yugo", "-o", "kotor.wasm"});
         INFO(kotor.err);
         REQUIRE(kotor.ok());
+        if (std::string_view(profile) == "release") {
+            CHECK(read(root / "kotor.wasm").find("kotor.yugo") == std::string::npos);
+        }
         auto run =
             run_process({YUGO_TEST_NODE, YUGO_TEST_WASM_FIXTURE "/host.mjs",
                          (root / "a.wasm").string(), (root / "kotor.wasm").string(), profile},
