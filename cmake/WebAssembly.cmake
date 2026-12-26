@@ -7,15 +7,17 @@ endif()
 set(YUGO_WASM_DIR "${CMAKE_CURRENT_BINARY_DIR}/runtime/wasm32")
 set(YUGO_WASM_ARCHIVE "${YUGO_WASM_DIR}/libyugo_wasm.a")
 set(YUGO_WASM_OBJECTS)
-foreach(stem bytes wasm)
+foreach(source runtime/platform/bytes.cpp runtime/platform/wasm.cpp runtime/math.cpp)
+    get_filename_component(stem "${source}" NAME_WE)
     set(object "${YUGO_WASM_DIR}/${stem}.o")
     add_custom_command(OUTPUT "${object}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${YUGO_WASM_DIR}"
         COMMAND "${YUGO_TARGET_CLANG}" --target=wasm32-unknown-unknown -std=c++20
             -ffreestanding -fno-builtin -nostdinc++ -fno-exceptions -fno-rtti
-            -DYUGO_FREESTANDING=1 -I${PROJECT_SOURCE_DIR}/include -O2
-            -c "${PROJECT_SOURCE_DIR}/runtime/platform/${stem}.cpp" -o "${object}"
-        DEPENDS runtime/platform/${stem}.cpp include/yugo/environment.h ${YUGO_RUNTIME_HEADERS}
+            -fno-stack-protector -Wall -Wextra -Werror -DYUGO_FREESTANDING=1
+            -I${PROJECT_SOURCE_DIR}/include -O2
+            -c "${PROJECT_SOURCE_DIR}/${source}" -o "${object}"
+        DEPENDS ${source} include/yugo/environment.h ${YUGO_RUNTIME_HEADERS}
         VERBATIM)
     list(APPEND YUGO_WASM_OBJECTS "${object}")
 endforeach()

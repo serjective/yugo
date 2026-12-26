@@ -1,0 +1,12 @@
+import core
+import math
+
+@export("C") func tara(_ x: f64, _ y: f64, _ z: f64) -> f64 { return core.fma(x, y, z) }
+@export("C") func drina(_ x: f32, _ y: f32, _ z: f32) -> f32 { return core.fma(x, y, z) }
+@export("C") func pirot(_ x: f32) -> f32 { return core.round(x) }
+@export("C") func rila(_ x: f64) -> f64 { return core.round(x) }
+@export("C") func zagreb(_ x: f64) -> f64 { return math.sin(x) }
+@export("C") func bitola(_ x: f32) -> f32 { return math.sin(x) }
+@export("C") func trabzon(_ x: f64) -> f64 { return math.erfc(x) }
+@export("C") func antalya(_ x: f32) -> f32 { return math.erfc(x) }
+@export("C") func skadar(_ x: f64) -> Int { return math.log_gamma(x).sign }

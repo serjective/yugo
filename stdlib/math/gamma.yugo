@@ -363,8 +363,8 @@ const func log_gamma_binary64<L>(_ x: f64) -> GammaLogPair<f64> {
     let integer = core.round_even(magnitude)
     let fraction = magnitude - integer
     if fraction == 0.0 { return GammaLogPair<f64>(high: infinity, low: 0.0, sign: 0) }
-    // A noninteger finite input has an integer part exactly representable in Int.
-    let parity = Int(integer) % 2
+    // The integer part of a nonintegral binary64 value can exceed a 32-bit Int.
+    let parity = i64(integer) % 2
     let sign = if (fraction > 0.0) == (parity == 0) { -1 } else { 1 }
     if magnitude < 18.0 {
         let (matched, high, low) = gamma_root_log64<Lazy>(x)

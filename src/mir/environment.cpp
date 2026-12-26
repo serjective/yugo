@@ -667,7 +667,6 @@ std::optional<WasmProblem> wasm_problem(const Module& module, const EnvironmentR
                     continue;
                 }
                 if ((in.raw >= RawOp::AtomicNew && in.raw <= RawOp::SpinHint) ||
-                    in.raw == RawOp::FloatFma || in.raw == RawOp::FloatRound ||
                     cfg::raw_device_only(in.raw) || cfg::raw_arm64(in.raw) ||
                     cfg::raw_x86(in.raw)) {
                     return WasmProblem{in.span,

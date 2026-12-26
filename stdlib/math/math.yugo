@@ -714,7 +714,7 @@ const func reduce32<L>(_ x: f32) -> (f32, f32, f32) {
     return payne_hanek32<L>(x)
 }
 // Limb index - 1 stores floor(2/pi * 2^(11m + 9)) mod 2^11, m = index - 1.
-const func two_over_pi_limb32<L>(_ index: UInt) -> f32 {
+const func two_over_pi_limb32<L>(_ index: u64) -> f32 {
     switch index {
     case 1: return 325.0
     case 2: return 1944.0
@@ -1080,7 +1080,7 @@ const func reduce64<L>(_ x: f64) -> (f64, f64, f64) {
     return payne_hanek64<L>(x)
 }
 // Limb index - 2 stores floor(2/pi * 2^(25m + 23)) mod 2^25, m = index - 2.
-const func two_over_pi_limb64<L>(_ index: UInt) -> f64 {
+const func two_over_pi_limb64<L>(_ index: u64) -> f64 {
     switch index {
     case 2: return 5340353.0
     case 3: return 24006212.0

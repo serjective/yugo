@@ -112,7 +112,7 @@ const func erfc_binary32<L>(_ x: f32) -> f32 {
     // The mantissa is finite and the exponent is nonpositive. A normal power
     // of two scales exactly; hardware handles any subnormal result in one step.
     if complement.exponent >= -126 {
-        let scale = builtin.raw_float_from_bits<f32>(UInt(complement.exponent + 127) << 23)
+        let scale = builtin.raw_float_from_bits<f32>(u64(complement.exponent + 127) << 23)
         return rounded * scale
     }
     return core.ldexp(rounded, complement.exponent)
@@ -200,7 +200,7 @@ const func erfc_binary64<L>(_ x: f64) -> f64 {
     }
     let rounded = complement.high + complement.low
     if complement.exponent >= -1022 {
-        let scale = builtin.raw_float_from_bits<f64>(UInt(complement.exponent + 1023) << 52)
+        let scale = builtin.raw_float_from_bits<f64>(u64(complement.exponent + 1023) << 52)
         return rounded * scale
     }
     return core.ldexp(rounded, complement.exponent)

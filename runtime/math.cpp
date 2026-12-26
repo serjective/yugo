@@ -1,7 +1,8 @@
 // Baseline x86-64 has SSE2 but no fused multiply-add, rounding or half-conversion
 // instructions. LLVM's libcalls use these helpers in both hosted and libc-free builds.
+// Baseline Wasm uses the same fused multiply-add and nearest-away rounding.
 // Integer significands keep round-to-nearest-even independent of the host FP mode.
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__wasm32__)
 #include <stdint.h>
 namespace {
 using Wide = __uint128_t;
@@ -149,6 +150,7 @@ template <unsigned Fraction, unsigned Exponent> struct Format {
 };
 using Double = Format<52, 11>;
 using Single = Format<23, 8>;
+#if !defined(__wasm32__)
 using Half = Format<10, 5>;
 using Brain = Format<7, 8>;
 template <class To, class From> uint64_t convert(uint64_t bits) {
@@ -165,8 +167,16 @@ template <class To, class From> uint64_t convert(uint64_t bits) {
     auto value = From::decode(bits);
     return To::encode((bits & From::sign) != 0, value.significand, value.power);
 }
+#endif
 } // namespace
 extern "C" {
+#if defined(__wasm32__)
+// Leave the names fma and round available for the module's own imports and exports.
+double fma(double, double, double) __asm__("__yugo_wasm_fma");
+float fmaf(float, float, float) __asm__("__yugo_wasm_fmaf");
+double round(double) __asm__("__yugo_wasm_round");
+float roundf(float) __asm__("__yugo_wasm_roundf");
+#else
 uint16_t _yugo_rt_u64_to_bf16(uint64_t x) {
     return static_cast<uint16_t>(Brain::encode(false, x, 0));
 }
@@ -174,6 +184,7 @@ uint16_t _yugo_rt_i64_to_bf16(int64_t x) {
     auto magnitude = static_cast<uint64_t>(x);
     return static_cast<uint16_t>(Brain::encode(x < 0, x < 0 ? -magnitude : magnitude, 0));
 }
+#endif
 double fma(double x, double y, double z) {
     return __builtin_bit_cast(double, Double::fused(__builtin_bit_cast(uint64_t, x),
                                                     __builtin_bit_cast(uint64_t, y),
@@ -194,12 +205,12 @@ float fmaf(float x, float y, float z) {
         return __builtin_bit_cast(float, static_cast<uint32_t>(Single::integral(                   \
                                              __builtin_bit_cast(uint32_t, x), mode)));             \
     }
+YUGO_ROUND(round, 3)
+#if !defined(__wasm32__)
 YUGO_ROUND(trunc, 0)
 YUGO_ROUND(floor, 1)
 YUGO_ROUND(ceil, 2)
-YUGO_ROUND(round, 3)
 YUGO_ROUND(roundeven, 4)
-#undef YUGO_ROUND
 // Without SSE2 Clang has no native half types on i386. LLVM passes
 // these helper arguments in stack slots and returns their bits in AX.
 #if defined(__i386__) && !defined(__SSE2__)
@@ -239,5 +250,7 @@ float __extendbfsf2(BrainABI x) {
 double __extendbfdf2(BrainABI x) {
     return __builtin_bit_cast(double, convert<Double, Brain>(__builtin_bit_cast(uint16_t, x)));
 }
+#endif
+#undef YUGO_ROUND
 }
 #endif

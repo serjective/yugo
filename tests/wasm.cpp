@@ -1,6 +1,10 @@
 #include "project_support.h"
 #include "yugo/driver.h"
 #include "yugo/frontend.h"
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <random>
 #include <utility>
 
 using namespace yugo;
@@ -111,6 +115,11 @@ TEST_CASE("wasm32 compiler actions and embedding", "[wasm][driver]") {
         CHECK_FALSE(refused.ok());
         CHECK(refused.err.find("E0842") != refused.err.npos);
     }
+    // Exercise the math module even with a frontend-only compiler or no Node installation.
+    auto rodopi =
+        yugoc(root, {"--target=wasm32", "--check", YUGO_TEST_WASM_FIXTURE "/rodopi.yugo"});
+    INFO(rodopi.err);
+    REQUIRE(rodopi.ok());
     auto sofia = yugoc(root, {"--target=wasm32-unknown-unknown", "--emit-mir", "varna.yugo"});
     REQUIRE(sofia.ok());
     CHECK(sofia.out.find("wasm32-unknown-unknown") != sofia.out.npos);
@@ -238,11 +247,69 @@ func main() -> Int {
         CHECK(run.ok());
     }
 }
+
+namespace {
+// Node reads these native-endian rows on the same machine. Include boundary
+// products alongside uniformly sampled bits to cover underflow and cancellation.
+template <class Float, class Bits> std::string rodopi_reference() {
+    std::string rows;
+    auto add = [&](Float x, Float y, Float z) {
+        const Float row[]{x, y, z, std::fma(x, y, z), std::round(x)};
+        rows.append(reinterpret_cast<const char*>(row), sizeof(row));
+    };
+    using Limits = std::numeric_limits<Float>;
+    const Float edges[] = {
+        0, -Float(0), Limits::denorm_min(), Limits::min(),      Float(0.5),
+        1, -1,        Limits::max(),        Limits::infinity(), Limits::quiet_NaN()};
+    for (auto x : edges) {
+        for (auto y : edges) {
+            for (auto z : edges) {
+                add(x, y, z);
+                add(-x, y, -z);
+            }
+        }
+    }
+    std::mt19937_64 izmir(67);
+    auto sample = [&] { return std::bit_cast<Float>(static_cast<Bits>(izmir())); };
+    for (unsigned i = 0; i < 4096; ++i) {
+        auto x = sample(), y = sample(), z = sample();
+        add(x, y, z);
+    }
+    return rows;
+}
+} // namespace
+
+TEST_CASE("wasm32 scalar math matches native rounding without host imports", "[wasm][math]") {
+    TempDirectory plovdiv;
+    auto root = plovdiv.path();
+    write(root / "drina.bin", rodopi_reference<float, uint32_t>());
+    write(root / "tara.bin", rodopi_reference<double, uint64_t>());
+    for (auto profile : {"debug", "release"}) {
+        CAPTURE(profile);
+        auto level = std::string_view(profile) == "debug" ? "-O0" : "-O2";
+        auto built = yugoc(root, {"--target=wasm32", std::string("--profile=") + profile, level,
+                                  YUGO_TEST_WASM_FIXTURE "/rodopi.yugo"});
+        INFO(built.err);
+        REQUIRE(built.ok());
+        auto run = run_process({YUGO_TEST_NODE, YUGO_TEST_WASM_FIXTURE "/rodopi.mjs",
+                                (root / "a.wasm").string(), (root / "drina.bin").string(),
+                                (root / "tara.bin").string()},
+                               30);
+        INFO(run.err);
+        CHECK(run.ok());
+    }
+}
+
 TEST_CASE("optimized wasm32 imports retain host semantics", "[wasm][execution]") {
     TempDirectory izmir;
     auto root = izmir.path();
     write(root / "kars.yugo", R"(
+import core
 @extern("C", name: "abs") unsafe func kars(_ n: i32) -> i32
+@extern("C", name: "round") unsafe func burdur(_ n: f64) -> f64
+@export("C", name: "fma") unsafe func iznik(_ x: f64) -> f64 {
+    return core.fma(x, core.round(x), burdur(x))
+}
 @extern("C") unsafe func bozdag()
 @export("C") unsafe func nis() -> i32 { return kars(-67) }
 )");
@@ -252,9 +319,11 @@ TEST_CASE("optimized wasm32 imports retain host semantics", "[wasm][execution]")
     auto run = run_process({YUGO_TEST_NODE, "-e", R"(
 const assert = require("node:assert/strict");
 const kars = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]));
-assert.deepEqual(WebAssembly.Module.imports(kars), [{module:"env", name:"abs", kind:"function"}]);
-const nis = new WebAssembly.Instance(kars, {env: {abs: n => n * 2}});
+assert.deepEqual(WebAssembly.Module.imports(kars).map(f => f.module + "." + f.name).sort(),
+                 ["env.abs", "env.round"]);
+const nis = new WebAssembly.Instance(kars, {env: {abs: n => n * 2, round: () => 67}});
 assert.equal(nis.exports.nis(), -134);
+assert.equal(nis.exports.fma(-2.5), 74.5);
 )",
                             (root / "a.wasm").string()},
                            30);

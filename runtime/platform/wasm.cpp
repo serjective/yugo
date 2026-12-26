@@ -21,6 +21,31 @@ int bcmp(const void* a, const void* b, size_t size) {
 }
 
 using Wide = unsigned __int128;
+
+// The freestanding math helpers shift 128-bit significands by 0..127 bits.
+// Use only 64-bit variable shifts here to avoid recursive compiler calls.
+Wide __ashlti3(Wide value, unsigned shift) {
+    uint64_t low = value, high = value >> 64;
+    if (shift == 0) {
+        return value;
+    }
+    if (shift >= 64) {
+        return Wide(low << (shift - 64)) << 64;
+    }
+    return (Wide((high << shift) | (low >> (64 - shift))) << 64) | (low << shift);
+}
+
+Wide __lshrti3(Wide value, unsigned shift) {
+    uint64_t low = value, high = value >> 64;
+    if (shift == 0) {
+        return value;
+    }
+    if (shift >= 64) {
+        return high >> (shift - 64);
+    }
+    return (Wide(high >> shift) << 64) | (high << (64 - shift)) | (low >> shift);
+}
+
 Wide __multi3(Wide a, Wide b) {
     uint64_t x = a, y = b;
     uint64_t high = high_product(uint32_t(x), x >> 32, uint32_t(y), y >> 32);

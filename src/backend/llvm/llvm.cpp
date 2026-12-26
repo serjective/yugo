@@ -3244,6 +3244,19 @@ class Emitter {
             return builder_.CreateAtomicRMW(operation, cell, incoming, alignment, ordering);
         }));
     }
+    // Wasm lacks single-rounding FMA and ties-away rounding. Use private symbols
+    // so an explicit env.fma or env.round import remains a separate function.
+    llvm::Value* wasm_math(llvm::StringRef symbol, llvm::ArrayRef<llvm::Value*> arguments) {
+        auto scalar = arguments.front()->getType();
+        llvm::SmallVector<llvm::Type*, 3> parameters(arguments.size(), scalar);
+        auto signature = llvm::FunctionType::get(scalar, parameters, false);
+        auto callee = module_.getOrInsertFunction(symbol, signature);
+        auto call = builder_.CreateCall(callee, arguments);
+        call->setMemoryEffects(llvm::MemoryEffects::none());
+        call->addFnAttr(llvm::Attribute::NoUnwind);
+        call->addFnAttr(llvm::Attribute::WillReturn);
+        return call;
+    }
     // Raw operations deliberately do not touch lexical live flags for pointees.
     // Consumed value operands are handled by the shared ownership contract below.
     llvm::Value* raw_instruction(const mir::Instruction& in, mir::TypeId result_type) {
@@ -4047,6 +4060,11 @@ class Emitter {
         case FloatTrunc:
         case FloatRound:
         case FloatRoundEven: {
+            if (source_.target.is_wasm() && in.raw == FloatRound) {
+                return wasm_math(type(element)->isFloatTy() ? "__yugo_wasm_roundf"
+                                                            : "__yugo_wasm_round",
+                                 {operand(0)});
+            }
             // Use correctly rounded instructions without fast-math. Missing 16-bit instructions
             // promote exactly to binary32.
             auto id = in.raw == FloatSqrt        ? llvm::Intrinsic::sqrt
@@ -4065,6 +4083,11 @@ class Emitter {
             return brain ? round_to_brain(result) : result;
         }
         case FloatFma:
+            if (source_.target.is_wasm()) {
+                return wasm_math(type(element)->isFloatTy() ? "__yugo_wasm_fmaf"
+                                                            : "__yugo_wasm_fma",
+                                 {operand(0), operand(1), operand(2)});
+            }
             if (narrow_float(element) && !(fullfp16_ && type(element)->isHalfTy())) {
                 return fma16(operand(0), operand(1), operand(2), type(element));
             }
