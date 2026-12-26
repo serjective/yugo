@@ -9,15 +9,19 @@ struct Preview {
     Sources sources;
     Diagnostics diagnostics;
     std::vector<rewrite::Match> matches;
+    std::vector<FileId> inputs;
 
     Preview(std::string rules, std::vector<std::string> files) {
         auto rule_file = sources.add("bursa.yugorewrite", std::move(rules));
-        std::vector<FileId> inputs;
         for (auto& text : files) {
             inputs.push_back(
                 sources.add("tuna" + std::to_string(inputs.size()) + ".yugo", std::move(text)));
         }
         matches = rewrite::preview(sources, rule_file, inputs, diagnostics);
+    }
+
+    std::optional<std::string> generate(std::string_view module = {}) {
+        return rewrite::generate_patch(sources, module, inputs, matches, diagnostics);
     }
 };
 } // namespace
@@ -358,4 +362,212 @@ TEST_CASE("package constraints use the declared module across import aliases and
     CHECK(failed.out.empty());
     CHECK(failed.err.find("E0587") != std::string::npos);
     CHECK(json::parse(failed.err).value);
+}
+
+TEST_CASE("generation groups edits per original declaration across a module", "[rewrite][patch]") {
+    Preview ankara("rewrite { simit($n) } into { borek($n, 67) } expect matches 4",
+                   {"public func van(_ a: Int) -> Int {\r\n    // Bursa\r\n"
+                    "    return simit(a) /* izmir */ + simit((a + 1))\r\n}\r\n"
+                    "func usak() -> Int { return simit(1) }\nstruct Konya {}\n",
+                    "extension Konya { public func al() -> Int { return simit(2) } }\n"});
+    auto file_count = ankara.sources.size();
+    auto patch = ankara.generate("bursa.kent");
+    INFO(ankara.diagnostics.render_text(ankara.sources));
+    REQUIRE(patch);
+    INFO(*patch);
+    CHECK(patch->starts_with("module bursa.kent\n\nexpecting \"sha256:"));
+    CHECK(patch->find("replace body func van(_ a: Int) -> Int {\r\n    // Bursa\r\n"
+                      "    return borek(a, 67) /* izmir */ + borek((a + 1), 67)\r\n}") !=
+          std::string::npos);
+    CHECK(patch->find("replace body func usak() -> Int { return borek(1, 67) }") !=
+          std::string::npos);
+    CHECK(patch->find("replace body func Konya.al() -> Int { return borek(2, 67) }") !=
+          std::string::npos);
+    auto guard = patch->find("expecting");
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(guard != std::string::npos);
+        guard = patch->find("expecting", guard + 1);
+    }
+    CHECK(guard == std::string::npos);
+    CHECK(ankara.generate("bursa.kent") == patch);
+    CHECK(ankara.sources.size() == file_count);
+    CHECK(ankara.sources.text(ankara.matches.front().expression) == "simit(a)");
+}
+
+TEST_CASE("generation rejects unsupported targets without a partial patch", "[rewrite][patch]") {
+    const std::string rule = "rewrite { 66 } into { 67 }";
+    for (auto [source, code] : std::vector<std::pair<std::string, std::string>>{
+             {"func van() -> Int { return 65 }", "E0589"},
+             {"func van() -> Int { return 66 }\nlet bursa: Int = 66", "E0589"},
+             {"const if true { func van() -> Int { return 66 } }", "E0570"},
+             {"func van() -> Int { return 66 }\nfunc van(_ a: Int) -> Int { return a }",
+              "E0570"}}) {
+        Preview sofia(rule, {source});
+        INFO(source);
+        REQUIRE_FALSE(sofia.diagnostics.has_errors());
+        CHECK_FALSE(sofia.generate());
+        REQUIRE(sofia.diagnostics.has_errors());
+        CHECK(sofia.diagnostics.all().front().code == code);
+    }
+    Preview nis("rewrite { 67 } into { 67 }", {"func van() -> Int { return 67 }"});
+    CHECK_FALSE(nis.generate());
+    REQUIRE(nis.diagnostics.has_errors());
+    CHECK(nis.diagnostics.all().front().code == "E0589");
+
+    Preview izmir(rule, {"func usak() -> Int { return 66 }"});
+    REQUIRE(izmir.matches.size() == 1);
+    izmir.matches.front().replacement = "simit(";
+    CHECK_FALSE(izmir.generate());
+    CHECK(izmir.diagnostics.has_errors());
+
+    Preview konya(rule, {"func van() -> Int { return 66 }"});
+    REQUIRE(konya.matches.size() == 1);
+    konya.matches.push_back(konya.matches.front());
+    CHECK_FALSE(konya.generate());
+    REQUIRE(konya.diagnostics.has_errors());
+    CHECK(konya.diagnostics.all().front().code == "E0589");
+}
+
+TEST_CASE("patch output selects one module and never overwrites files",
+          "[rewrite][driver][patch]") {
+    using namespace yugo::project_test;
+    TempDirectory bursa;
+    auto root = bursa.path() / "van";
+    write(root / "yugo.toml", manifest("van", ""));
+    write(root / "src/simit.yugo", "func cay() -> Int { return 66 }\n");
+    write(root / "src/tuna/kent.yugo", "func izmir() -> Int { return 66 }\n");
+    write(root / "van.rules", "rewrite { 66 } into { 67 }");
+    ProcessOptions options;
+    options.directory = bursa.path();
+    options.input = std::string_view{};
+    auto emit = [&](std::string path, std::string module = ".") {
+        std::vector<std::string> args{YUGO_TEST_REWRITE, "--json", "--rules",  "van/van.rules",
+                                      "--package",       "van",    "--output", path};
+        if (!module.empty()) {
+            args.insert(args.end(), {"--module", module});
+        }
+        return run_process(args, options);
+    };
+    auto mixed = emit("karisik.yugopatch", "");
+    CHECK(mixed.exit_code == 1);
+    CHECK(mixed.err.find("E0589") != std::string::npos);
+    CHECK(mixed.out.empty());
+    CHECK_FALSE(std::filesystem::exists(root / "karisik.yugopatch"));
+    CHECK(emit("simit.yugopatch", "missing").err.find("E0585") != std::string::npos);
+    REQUIRE(emit("simit.yugopatch").ok());
+    CHECK(read(root / "simit.yugopatch").starts_with("expecting "));
+    write(root / "simit.yugopatch", "bursa");
+    CHECK_FALSE(emit("simit.yugopatch").ok());
+    CHECK(read(root / "simit.yugopatch") == "bursa");
+    std::filesystem::create_directory_symlink(bursa.path(), root / "konya");
+    for (auto path :
+         {"../edirne.yugopatch", "konya/edirne.yugopatch", "edirne.diff", ".git/edirne.yugopatch",
+          "vendor/edirne.yugopatch", "build/edirne.yugopatch"}) {
+        auto failed = emit(path);
+        INFO(path);
+        CHECK(failed.exit_code == 1);
+        CHECK(failed.err.find("E0566") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(root / path));
+    }
+    write(root / "van.rules", "rewrite { 66 } into { 67 } expect matches 1");
+    auto internal = emit("patches/tuna.yugopatch", "tuna");
+    INFO(internal.err);
+    REQUIRE(internal.ok());
+    CHECK(read(root / "patches/tuna.yugopatch").starts_with("module tuna\n\nexpecting "));
+    CHECK(read(root / "src/tuna/kent.yugo") == "func izmir() -> Int { return 66 }\n");
+    CHECK_FALSE(std::filesystem::exists(root / "yugo.lock"));
+    auto report = json::parse(internal.out).value;
+    REQUIRE(report);
+    auto digest = report->string_field("previewDigest");
+    REQUIRE(digest);
+    write(root / "src/tuna/kent.yugo", "// changed\nfunc izmir() -> Int { return 66 }\n");
+    auto stale =
+        run_process({YUGO_TEST_REWRITE, "--rules", "van/van.rules", "--package", "van", "--module",
+                     "tuna", "--output", "van.yugopatch", "--expect-preview", std::string(*digest)},
+                    options);
+    CHECK(stale.exit_code == 1);
+    CHECK(stale.err.find("E0590") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root / "van.yugopatch"));
+}
+
+TEST_CASE("reviewed typed rewrites generate guarded patches after earlier Git edits",
+          "[rewrite][driver][patch]") {
+    using namespace yugo::project_test;
+    REQUIRE_GIT();
+    TempDirectory van;
+    git_test::Repository tarih(van.path());
+    tarih.release("1.0.0", 65);
+    auto root = van.path() / "ankara";
+    auto manifest_text = [&](std::string patches) {
+        return manifest("ankara", "[dependencies.tarih]\ngit = \"" + tarih.url +
+                                      "\"\nversion = \"1\"\npatches = [" + patches + "]\n");
+    };
+    auto original = manifest_text("\"edirne.patch\"");
+    write(root / "yugo.toml", original);
+    write(root / "src/main.yugo", "import tarih\nfunc main() -> Int { return tarih.year() }\n");
+    auto diff = [&](int value) {
+        write(root / "edirne.patch", "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n@@ -1 +1,2 @@\n"
+                                     "-public func year() -> Int { return 65 }\n"
+                                     "+func bursa(_ n: Int) -> Int { return n }\n"
+                                     "+public func year() -> Int { return bursa(" +
+                                         std::to_string(value) + ") }\n");
+    };
+    diff(66);
+    EnvironmentOverrides environment{{"YUGO_CACHE", (van.path() / "cache").string()}};
+    REQUIRE(yugoc(root, {"fetch"}, 60, environment).ok());
+    auto lock = read(root / "yugo.lock");
+    auto output = root / "patches/izmir.yugopatch";
+    auto rules = "rewrite { bursa($n) } into { bursa($n + 1) } "
+                 "where $n: Int, callee tarih.bursa expect matches 1\n";
+    write(root / "van.rules", rules);
+    ProcessOptions options;
+    options.directory = root;
+    options.environment = environment;
+    options.input = std::string_view{};
+    std::vector<std::string> args{YUGO_TEST_REWRITE, "--json", "--rules",      "van.rules",
+                                  "--package",       ".",      "--dependency", "tarih"};
+    auto preview = run_process(args, options);
+    INFO(preview.err);
+    REQUIRE(preview.ok());
+    auto report = json::parse(preview.out).value;
+    REQUIRE(report);
+    auto digest = report->string_field("previewDigest");
+    REQUIRE(digest);
+    args.insert(args.end(),
+                {"--output", "patches/izmir.yugopatch", "--expect-preview", std::string(*digest)});
+    write(root / "van.rules", std::string(rules) + "// changed\n");
+    auto stale = run_process(args, options);
+    CHECK(stale.exit_code == 1);
+    CHECK(stale.err.find("E0590") != std::string::npos);
+    CHECK(stale.out.empty());
+    CHECK_FALSE(std::filesystem::exists(output));
+    write(root / "van.rules", rules);
+    auto generated = run_process(args, options);
+    INFO(generated.err);
+    REQUIRE(generated.ok());
+    CHECK(generated.out.find("patches/izmir.yugopatch") != std::string::npos);
+    CHECK(read(root / "yugo.toml") == original);
+    CHECK(read(root / "yugo.lock") == lock);
+    auto patch = read(output);
+    REQUIRE(patch.find("replace body func year() -> Int { return bursa(66 + 1) }") !=
+            std::string::npos);
+    REQUIRE(yugoc(root,
+                  {"patch", "init", "tarih", "--function", "year", "--output",
+                   "patches/sofia.yugopatch"},
+                  60, environment)
+                .ok());
+    auto initial = read(root / "patches/sofia.yugopatch");
+    REQUIRE(initial.find("bursa(66)") != std::string::npos);
+    initial.replace(initial.find("bursa(66)"), 9, "bursa(66 + 1)");
+    CHECK(initial == patch);
+    write(root / "yugo.toml", manifest_text("\"edirne.patch\", \"patches/izmir.yugopatch\""));
+    REQUIRE(yugoc(root, {"patch", "check"}, 60, environment).ok());
+    REQUIRE(yugoc(root, {"run", "--interpret"}, 60, environment).exit_code == 67);
+    auto applied = read(root / "yugo.lock");
+    diff(68);
+    auto failed = yugoc(root, {"check"}, 60, environment);
+    CHECK_FALSE(failed.ok());
+    CHECK(failed.err.find("E0571") != std::string::npos);
+    CHECK(read(output) == patch);
+    CHECK(read(root / "yugo.lock") == applied);
 }

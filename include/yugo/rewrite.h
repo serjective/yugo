@@ -33,5 +33,12 @@ using Configure = std::function<bool(CompileOptions&, std::vector<SourceInput>&)
 // and overlapping matches return no partial results. Only the matcher owns side tables.
 std::vector<Match> preview(const Sources& sources, FileId rules, std::span<const FileId> inputs,
                            Diagnostics& diagnostics, const Configure& configure = {});
+
+// Pass a complete ordinary module and its ordered, non-overlapping preview from
+// the same Sources snapshot. The result must reproduce every edit when applied
+// to a private copy. No project files are modified.
+std::optional<std::string> generate_patch(Sources& sources, std::string_view module,
+                                          std::span<const FileId> files,
+                                          std::span<const Match> matches, Diagnostics& diagnostics);
 } // namespace yugo::rewrite
 #endif

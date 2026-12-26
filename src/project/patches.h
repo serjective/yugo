@@ -12,6 +12,9 @@ std::optional<std::filesystem::path> prepare_patches(const std::filesystem::path
                                                      Diagnostics& diagnostics);
 void explain_patched_sources(const PackageGraph& graph, const Sources& inputs,
                              Compilation& compilation);
+// Publish a complete new project-relative patch without overwriting an existing file.
+bool publish_patch(const std::filesystem::path& root, const std::string& output,
+                   std::string_view text, Diagnostics& diagnostics);
 struct PatchOrigin {
     std::string path;
     uint32_t offset;

@@ -1,10 +1,13 @@
+#include "../project/patches.h"
 #include "../resources_internal.h"
 #include "yugo/executable.h"
 #include "yugo/json.h"
 #include "yugo/project.h"
 #include "yugo/rewrite.h"
+#include "yugo/sha256.h"
 
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <set>
 
@@ -12,9 +15,11 @@ namespace {
 using namespace yugo;
 namespace fs = std::filesystem;
 constexpr std::string_view usage =
-    "Usage: yugo-rewrite --rules FILE [--json] (SOURCE... | --package DIR [--dependency NAME])\n"
-    "Preview syntax and type-aware rewrites without modifying sources. Dependency lookup is "
-    "offline.\n";
+    "Usage: yugo-rewrite --rules FILE [--json] SOURCE...\n"
+    "       yugo-rewrite --rules FILE [--json] --package DIR [--dependency NAME]\n"
+    "                    [--module NAME] [--output FILE.yugopatch [--expect-preview DIGEST]]\n"
+    "Preview syntax and type-aware rewrites. Dependency lookup is offline.\n"
+    "Use --module . for the root. Output creates a new package-relative patch.\n";
 
 FileId load(const fs::path& path, size_t limit, Sources& sources, Diagnostics& diagnostics) {
     std::string error;
@@ -68,6 +73,7 @@ project::ModuleResolver::StandardLoader standard_loader(std::string_view invocat
 
 struct Package {
     fs::path root;
+    std::string module_filter;
     project::PackageSources listed;
     project::PackageGraph graph;
     uint32_t selected = 0;
@@ -164,6 +170,12 @@ struct Package {
         // user files. The resolver uses contiguous scopes starting at root_scope.
         options.root_scope.value += selected;
         options.module_name = package.name;
+        if (!module_filter.empty()) {
+            if (module_filter != ".") {
+                options.module_name = module_filter;
+            }
+            return true;
+        }
         std::string imports;
         std::unordered_map<std::string, ModuleLoadResult> modules;
         std::vector<SourceInput> root_files;
@@ -209,7 +221,79 @@ struct Package {
     }
 };
 
-void display(const Sources& sources, const std::vector<rewrite::Match>& matches, bool as_json) {
+// This optional review token is intentionally stricter than declaration
+// fingerprints. It covers the exact selected files, rules and resulting edits,
+// independently of local cache locations or compiler-assigned file IDs.
+std::string preview_digest(const Sources& sources, FileId rules, std::string_view dependency,
+                           const std::map<FileId, std::string>& modules,
+                           std::span<const rewrite::Match> matches) {
+    Sha256 hash;
+    hash.update("yugo-rewrite-preview-1\n");
+    auto field = [&](std::string_view value) {
+        hash.update(std::to_string(value.size()));
+        hash.update(":");
+        hash.update(value);
+    };
+    field(dependency);
+    field(sources.file(rules).text);
+    for (const auto& [file, module] : modules) {
+        const auto& input = sources.file(file);
+        field(module);
+        field(fs::path(input.name).filename().string());
+        field(input.text);
+        while (!matches.empty() && matches.front().expression.file == file) {
+            const auto& match = matches.front();
+            field("edit");
+            field(std::to_string(match.expression.begin));
+            field(std::to_string(match.expression.end));
+            field(match.replacement);
+            matches = matches.subspan(1);
+        }
+        field("end");
+    }
+    return "sha256:" + hex_digest(hash.finish());
+}
+
+bool write_patch(const Package& context, Sources& sources, FileId rules,
+                 const std::map<FileId, std::string>& modules,
+                 std::span<const rewrite::Match> matches, const std::string& output,
+                 Diagnostics& diagnostics) {
+    auto directory = output.substr(0, output.find('/'));
+    std::transform(directory.begin(), directory.end(), directory.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (directory == "vendor" || directory == "build") {
+        diagnostics.error("E0566", {}, "choose a patch path outside vendor/ and build/");
+        return false;
+    }
+    if (matches.empty()) {
+        diagnostics.error("E0589", {rules, 0, 0}, "cannot generate a patch without matches");
+        return false;
+    }
+    const auto& module = modules.at(matches.front().expression.file);
+    for (const auto& match : matches) {
+        if (modules.at(match.expression.file) != module) {
+            diagnostics.emit({Severity::Error,
+                              "E0589",
+                              "a patch can target only one module, select one with --module",
+                              match.expression,
+                              {{matches.front().expression, "first module matched here"}},
+                              {"use --module . for the package root"},
+                              {}});
+            return false;
+        }
+    }
+    std::vector<FileId> files;
+    for (const auto& [file, name] : modules) {
+        if (name == module) {
+            files.push_back(file);
+        }
+    }
+    auto patch = rewrite::generate_patch(sources, module, files, matches, diagnostics);
+    return patch && project::publish_patch(context.root, output, *patch, diagnostics);
+}
+
+void display(const Sources& sources, const std::vector<rewrite::Match>& matches, bool as_json,
+             const std::string& digest, const std::string& output) {
     auto records = json::Value::array();
     for (const auto& match : matches) {
         auto span = match.expression;
@@ -245,23 +329,44 @@ void display(const Sources& sources, const std::vector<rewrite::Match>& matches,
         auto report = json::Value::object();
         report.set("schemaVersion", 1);
         report.set("matches", std::move(records));
+        if (!digest.empty()) {
+            report.set("previewDigest", digest);
+        }
+        if (!output.empty()) {
+            report.set("output", output);
+        }
         std::cout << report.dump() << '\n';
     } else {
         std::cout << matches.size() << (matches.size() == 1 ? " match" : " matches")
-                  << " (preview only)\n";
+                  << (output.empty() ? " (preview only)\n" : "\n");
+        if (!digest.empty()) {
+            std::cout << "Preview digest " << digest << '\n';
+        }
+        if (!output.empty()) {
+            std::cout << "Created " << output << ". Review it before adding it to yugo.toml.\n";
+        }
     }
 }
 
 void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool as_json) {
-    std::string rules, package, dependency;
-    std::vector<fs::path> paths;
+    Package context;
+    std::string rules, package, dependency, output, expected;
+    const std::map<std::string_view, std::string*> options{
+        {"--rules", &rules},           {"--package", &package},
+        {"--dependency", &dependency}, {"--module", &context.module_filter},
+        {"--output", &output},         {"--expect-preview", &expected}};
+    struct Input {
+        fs::path path;
+        std::string module;
+    };
+    std::vector<Input> paths;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "--json") {
             continue;
         }
-        if (arg == "--rules" || arg == "--package" || arg == "--dependency") {
-            auto& value = arg == "--rules" ? rules : arg == "--package" ? package : dependency;
+        if (auto it = options.find(arg); it != options.end()) {
+            auto& value = *it->second;
             if (!value.empty() || ++i == argc || !*argv[i] ||
                 std::string_view(argv[i]).starts_with("-")) {
                 diagnostics.error("E0001", {}, "expected one value for " + std::string(arg));
@@ -272,12 +377,15 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
             diagnostics.error("E0001", {}, "unknown option " + std::string(arg));
             return;
         } else {
-            paths.emplace_back(arg);
+            paths.push_back({arg, {}});
         }
     }
     bool files = !paths.empty();
-    bool project = !package.empty();
-    if (rules.empty() || files == project || (!project && !dependency.empty())) {
+    bool project_mode = !package.empty();
+    if (rules.empty() || files == project_mode ||
+        (!project_mode &&
+         (!dependency.empty() || !context.module_filter.empty() || !output.empty())) ||
+        (!expected.empty() && output.empty())) {
         diagnostics.error("E0001", {}, std::string(usage));
         return;
     }
@@ -285,8 +393,7 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
     if (!rule_file) {
         return;
     }
-    Package context;
-    if (project) {
+    if (project_mode) {
         context.root = fs::canonical(package);
         std::string error;
         auto listed = project::list_sources(context.root, error, false);
@@ -298,15 +405,36 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
         if (!dependency.empty() && !context.resolve(dependency, sources, diagnostics)) {
             return;
         }
+        if (!output.empty() && context.selected &&
+            context.graph.packages[context.selected].identity.starts_with("path:")) {
+            diagnostics.error("E0566", {}, "only Git and archive dependencies accept patches");
+            return;
+        }
         for (const auto& module : context.inputs().modules) {
-            paths.insert(paths.end(), module.files.begin(), module.files.end());
+            if (!context.module_filter.empty() &&
+                context.module_filter != (module.name.empty() ? "." : module.name)) {
+                continue;
+            }
+            for (const auto& path : module.files) {
+                paths.push_back({path, module.name});
+            }
+        }
+        if (paths.empty()) {
+            diagnostics.error("E0585", {},
+                              "no ordinary source files in the selected module or package");
+            return;
         }
     }
     std::vector<FileId> inputs;
+    std::map<FileId, std::string> modules;
     std::set<fs::path> seen;
     size_t remaining = 64u << 20;
-    for (const auto& path : paths) {
+    for (const auto& [path, module] : paths) {
         if (!seen.insert(fs::weakly_canonical(path)).second) {
+            if (!output.empty()) {
+                diagnostics.error("E0589", {}, "duplicate source path in package");
+                return;
+            }
             continue;
         }
         if (inputs.size() == 10000) {
@@ -319,16 +447,33 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
         }
         remaining -= sources.file(file).text.size();
         inputs.push_back(file);
+        if (project_mode) {
+            modules.emplace(file, module);
+        }
     }
     auto configure = [&](CompileOptions& options, std::vector<SourceInput>& files) {
         options.load_module = standard_loader(argv[0]);
-        return !project || context.configure(options, files, sources, diagnostics);
+        return !project_mode || context.configure(options, files, sources, diagnostics);
     };
     auto result = rewrite::preview(sources, rule_file, inputs, diagnostics, configure);
     diagnostics.publish_warnings();
-    if (!diagnostics.has_errors()) {
-        display(sources, result, as_json);
+    if (diagnostics.has_errors()) {
+        return;
     }
+    std::string digest;
+    if (project_mode) {
+        digest = preview_digest(sources, rule_file, dependency, modules, result);
+    }
+    if (!expected.empty() && digest != expected) {
+        diagnostics.error("E0590", {rule_file, 0, 0},
+                          "preview changed, review the current matches before generating a patch");
+        return;
+    }
+    if (!output.empty() &&
+        !write_patch(context, sources, rule_file, modules, result, output, diagnostics)) {
+        return;
+    }
+    display(sources, result, as_json, digest, output);
 }
 } // namespace
 

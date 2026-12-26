@@ -27,40 +27,12 @@ bool write_initial(const Project& project, const Command& command, Sources& sour
                           "expected a direct Git or archive package named '" + alias + "'");
         return false;
     }
-    if (project::forbidden_patch_path(command.patch_output)) {
-        diagnostics.error("E0566", {}, "use a project-relative output path");
-        return false;
-    }
     auto text = project::initial_patch(node->root, command.patch_module, command.patch_function,
                                        command.patch_operation, sources, diagnostics);
     if (!text) {
         return false;
     }
-    auto path = project.manifest.root;
-    for (const auto& part : fs::path(command.patch_output)) {
-        path /= part;
-        if (fs::is_symlink(path)) {
-            diagnostics.error("E0566", {}, "patch output cannot follow a symbolic link");
-            return false;
-        }
-    }
-    fs::create_directories(path.parent_path());
-    // An exclusive link publishes a complete new file and cannot overwrite another author.
-    TempDirectory stage(path.parent_path(), ".init-");
-    auto file = stage.path() / "new";
-    std::string error;
-    if (!write_file(file, *text, error)) {
-        diagnostics.error("E0002", {}, error);
-        return false;
-    }
-    std::error_code ec;
-    fs::create_hard_link(file, path, ec);
-    if (ec) {
-        diagnostics.error("E0002", {},
-                          "cannot create " + command.patch_output + ": " + ec.message());
-        return false;
-    }
-    return true;
+    return project::publish_patch(project.manifest.root, command.patch_output, *text, diagnostics);
 }
 
 bool show_diff(const fs::path& upstream, const fs::path& effective, Diagnostics& diagnostics,

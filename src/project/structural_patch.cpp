@@ -1,76 +1,10 @@
+#include "patch_index.h"
 #include "patches.h"
 #include "yugo/sha256.h"
-#include "yugo/syntax.h"
-
-#include <algorithm>
-#include <unordered_set>
 
 namespace yugo::project {
-namespace {
 namespace fs = std::filesystem;
-
-// Keep original tokens for spelling and the raw AST for roles and statement boundaries.
-// No import resolution or target selection occurs while preparing a dependency.
-struct ParsedFile {
-    FileId id;
-    Atoms atoms;
-    Ast ast;
-    std::vector<Token> tokens;
-    std::unordered_map<uint32_t, SourceSpan> regions;
-    std::unordered_set<uint32_t> separators;
-
-    bool read(FileId input, Sources& sources, Diagnostics& diagnostics) {
-        id = input;
-        tokens = lex(id, sources, atoms, diagnostics);
-        if (diagnostics.has_errors()) {
-            return false;
-        }
-        ParseLayout layout;
-        parse(tokens, sources, atoms, ast, diagnostics, &layout);
-        for (auto region : layout.regions) {
-            if (region.boundary) {
-                regions.emplace(region.node.value, region.span);
-            }
-        }
-        for (auto separator : layout.separators) {
-            separators.insert(separator.begin);
-        }
-        return !diagnostics.has_errors();
-    }
-
-    SourceSpan region(NodeId node) const {
-        auto found = regions.find(node.value);
-        return found == regions.end() ? ast[node].span : found->second;
-    }
-
-    template <class Visit> void significant(SourceSpan span, Visit visit) const {
-        auto start = std::lower_bound(
-            tokens.begin(), tokens.end(), span.begin,
-            [](const Token& token, uint32_t offset) { return token.span.begin < offset; });
-        for (auto it = start; it != tokens.end() && it->span.begin < span.end; ++it) {
-            if (it->kind != TokenKind::Newline && !separators.contains(it->span.begin) &&
-                !visit(*it)) {
-                break;
-            }
-        }
-    }
-};
-
-struct Candidate {
-    const ParsedFile* file;
-    NodeId id, owner;
-    bool conditional;
-
-    SourceSpan name_span() const {
-        auto& node = file->ast[id];
-        return {file->id, node.name_offset,
-                node.name_offset + uint32_t(file->atoms.get(node.name).size())};
-    }
-    SourceSpan body() const {
-        return file->ast[file->ast[id].body()].span;
-    }
-};
-
+namespace patch {
 std::string fingerprint(const Candidate& target, const Sources& sources) {
     const auto& file = *target.file;
     Sha256 hash;
@@ -120,127 +54,138 @@ std::string fingerprint(const Candidate& target, const Sources& sources) {
     return "sha256:" + hex_digest(hash.finish());
 }
 
-struct ModuleIndex {
-    std::vector<std::unique_ptr<ParsedFile>> files;
-    std::map<std::string, std::vector<Candidate>, std::less<>> index;
+std::string body_header(const Candidate& target, std::string_view selector,
+                        const Sources& sources) {
+    auto name = target.name_span();
+    std::string header = "expecting \"" + fingerprint(target, sources) + "\"\nreplace body func ";
+    header += selector;
+    header += sources.text({name.file, name.end, target.body().begin});
+    return header;
+}
 
-    // Names unavailable for new functions, including other kinds of declarations
-    // and additions already planned against this snapshot.
-    std::map<std::string, SourceSpan> occupied;
-
-    void add(const ParsedFile& file, NodeId id, NodeId owner, bool conditional,
-             const std::string& prefix) {
-        const auto& node = file.ast[id];
-        if (node.kind == NodeKind::ConditionalDeclaration ||
-            node.kind == NodeKind::DeclarationBlock) {
-            if (node.kind == NodeKind::ConditionalDeclaration) {
-                add(file, node.body(), {}, true, prefix);
-                if (node.else_body()) {
-                    add(file, node.else_body(), {}, true, prefix);
-                }
-            } else {
-                for (auto child : file.ast.children(id)) {
-                    add(file, child, {}, true, prefix);
-                }
+void ModuleIndex::add(const ParsedFile& file, NodeId id, NodeId owner, bool conditional,
+                      const std::string& prefix) {
+    const auto& node = file.ast[id];
+    if (node.kind == NodeKind::ConditionalDeclaration || node.kind == NodeKind::DeclarationBlock) {
+        if (node.kind == NodeKind::ConditionalDeclaration) {
+            add(file, node.body(), {}, true, prefix);
+            if (node.else_body()) {
+                add(file, node.else_body(), {}, true, prefix);
             }
-            return;
-        }
-        bool type = node.kind == NodeKind::Struct || node.kind == NodeKind::Enum ||
-                    node.kind == NodeKind::Protocol;
-        if (!type && node.kind != NodeKind::Function && node.kind != NodeKind::Extension) {
-            if (node.name && node.kind != NodeKind::Import) {
-                occupied.emplace(prefix + std::string(file.atoms.get(node.name)), node.span);
-            }
-            return;
-        }
-        auto name = prefix + std::string(file.atoms.get(node.name));
-        if (node.kind != NodeKind::Extension) {
-            index[name].push_back({&file, id, owner, conditional});
-        }
-        if (type || node.kind == NodeKind::Extension) {
+        } else {
             for (auto child : file.ast.children(id)) {
-                add(file, child, id, conditional, name + ".");
+                add(file, child, {}, true, prefix);
             }
+        }
+        return;
+    }
+    bool type = node.kind == NodeKind::Struct || node.kind == NodeKind::Enum ||
+                node.kind == NodeKind::Protocol;
+    if (!type && node.kind != NodeKind::Function && node.kind != NodeKind::Extension) {
+        if (node.name && node.kind != NodeKind::Import) {
+            occupied.emplace(prefix + std::string(file.atoms.get(node.name)), node.span);
+        }
+        return;
+    }
+    auto name = prefix + std::string(file.atoms.get(node.name));
+    if (node.kind != NodeKind::Extension) {
+        index[name].push_back({&file, id, owner, conditional});
+    }
+    if (type || node.kind == NodeKind::Extension) {
+        for (auto child : file.ast.children(id)) {
+            add(file, child, id, conditional, name + ".");
         }
     }
+}
 
-    bool read(const fs::path& root, std::string_view module, SourceSpan where, Sources& sources,
-              Diagnostics& diagnostics) {
-        std::string error;
-        auto listed = list_sources(root, error, false);
-        if (!listed) {
-            diagnostics.error("E0568", where, error);
-            return false;
-        }
-        for (const auto& entry : listed->modules) {
-            if (module != entry.name || entry.files.empty()) {
-                continue;
-            }
-            for (const auto& path : entry.files) {
-                auto text = read_file(path, error, 16 << 20);
-                if (!text) {
-                    diagnostics.error("E0568", where, error);
-                    return false;
-                }
-                auto& file = *files.emplace_back(std::make_unique<ParsedFile>());
-                if (!file.read(sources.add(path.string(), std::move(*text)), sources,
-                               diagnostics)) {
-                    diagnostics.error("E0568", where,
-                                      "the target module must parse before structural edits");
-                    return false;
-                }
-                for (auto id : file.ast.declarations) {
-                    add(file, id, {}, false, "");
-                }
-            }
-            return true;
-        }
-        diagnostics.error("E0569", where,
-                          "no source module '" +
-                              (module.empty() ? std::string("<root>") : std::string(module)) + "'");
+bool ModuleIndex::add_file(FileId input, Sources& sources, Diagnostics& diagnostics) {
+    auto& file = *files.emplace_back(std::make_unique<ParsedFile>());
+    if (!file.read(input, sources, diagnostics)) {
         return false;
     }
-
-    const Candidate* find(std::string_view name, NodeKind kind, SourceSpan where,
-                          Diagnostics& diagnostics) const {
-        auto found = index.find(name);
-        if (found == index.end()) {
-            diagnostics.error("E0569", where, "no declaration named '" + std::string(name) + "'");
-            return nullptr;
-        }
-        const auto& candidates = found->second;
-        auto& target = candidates.front();
-        if (candidates.size() != 1 || target.conditional) {
-            std::vector<Label> labels;
-            for (const auto& item : candidates) {
-                if (labels.size() == 8) {
-                    break;
-                }
-                labels.push_back({item.name_span(), "candidate declaration"});
-            }
-            diagnostics.emit({Severity::Error,
-                              "E0570",
-                              "ambiguous or conditional declaration '" + std::string(name) + "'",
-                              where,
-                              std::move(labels),
-                              {},
-                              {}});
-            return nullptr;
-        }
-        auto& node = target.file->ast[target.id];
-        if (node.kind != kind || (kind == NodeKind::Function && !node.body())) {
-            diagnostics.emit({Severity::Error,
-                              "E0569",
-                              "expected a matching declaration with an implementation",
-                              where,
-                              {{target.name_span(), "found here"}},
-                              {},
-                              {}});
-            return nullptr;
-        }
-        return &target;
+    for (auto id : file.ast.declarations) {
+        add(file, id, {}, false, "");
     }
-};
+    return true;
+}
+
+bool ModuleIndex::read(const fs::path& root, std::string_view module, SourceSpan where,
+                       Sources& sources, Diagnostics& diagnostics) {
+    std::string error;
+    auto listed = list_sources(root, error, false);
+    if (!listed) {
+        diagnostics.error("E0568", where, error);
+        return false;
+    }
+    for (const auto& entry : listed->modules) {
+        if (module != entry.name || entry.files.empty()) {
+            continue;
+        }
+        for (const auto& path : entry.files) {
+            auto text = read_file(path, error, 16 << 20);
+            if (!text) {
+                diagnostics.error("E0568", where, error);
+                return false;
+            }
+            if (!add_file(sources.add(path.string(), std::move(*text)), sources, diagnostics)) {
+                diagnostics.error("E0568", where,
+                                  "the target module must parse before structural edits");
+                return false;
+            }
+        }
+        return true;
+    }
+    diagnostics.error("E0569", where,
+                      "no source module '" +
+                          (module.empty() ? std::string("<root>") : std::string(module)) + "'");
+    return false;
+}
+
+const Candidate* ModuleIndex::find(std::string_view name, NodeKind kind, SourceSpan where,
+                                   Diagnostics& diagnostics) const {
+    auto found = index.find(name);
+    if (found == index.end()) {
+        diagnostics.error("E0569", where, "no declaration named '" + std::string(name) + "'");
+        return nullptr;
+    }
+    const auto& candidates = found->second;
+    auto& target = candidates.front();
+    if (candidates.size() != 1 || target.conditional) {
+        std::vector<Label> labels;
+        for (const auto& item : candidates) {
+            if (labels.size() == 8) {
+                break;
+            }
+            labels.push_back({item.name_span(), "candidate declaration"});
+        }
+        diagnostics.emit({Severity::Error,
+                          "E0570",
+                          "ambiguous or conditional declaration '" + std::string(name) + "'",
+                          where,
+                          std::move(labels),
+                          {},
+                          {}});
+        return nullptr;
+    }
+    auto& node = target.file->ast[target.id];
+    if (node.kind != kind || (kind == NodeKind::Function && !node.body())) {
+        diagnostics.emit({Severity::Error,
+                          "E0569",
+                          "expected a matching declaration with an implementation",
+                          where,
+                          {{target.name_span(), "found here"}},
+                          {},
+                          {}});
+        return nullptr;
+    }
+    return &target;
+}
+} // namespace patch
+
+namespace {
+using patch::Candidate;
+using patch::ModuleIndex;
+using patch::ParsedFile;
 
 enum class Operation { Require, Body, Replace, Remove, Insert, Extend };
 
@@ -681,8 +626,8 @@ std::optional<std::string> initial_patch(const fs::path& root, std::string_view 
     if (!module.empty()) {
         result = "module " + std::string(module) + "\n\n";
     }
-    result += "expecting \"" + fingerprint(*target, sources) + "\"\n";
     if (operation == "remove" || operation == "replace") {
+        result += "expecting \"" + fingerprint(*target, sources) + "\"\n";
         result += operation;
         result += " func ";
         result += selector;
@@ -698,9 +643,8 @@ std::optional<std::string> initial_patch(const fs::path& root, std::string_view 
             result += "\n}";
         }
     } else {
-        result += "replace body func ";
-        result += selector;
-        result += sources.text({name.file, name.end, body.end});
+        result += patch::body_header(*target, selector, sources);
+        result += sources.text(body);
     }
     return result + "\n";
 }

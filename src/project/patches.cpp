@@ -17,8 +17,41 @@ bool forbidden_patch_path(std::string path) {
     return path == "yugo.toml" || ("/" + path + "/").find("/.git/") != std::string::npos;
 }
 
-namespace {
 namespace fs = std::filesystem;
+
+bool publish_patch(const std::filesystem::path& root, const std::string& output,
+                   std::string_view text, Diagnostics& diagnostics) {
+    if (forbidden_patch_path(output) || !output.ends_with(".yugopatch")) {
+        diagnostics.error("E0566", {}, "use a new project-relative .yugopatch output path");
+        return false;
+    }
+    auto path = root;
+    for (const auto& part : fs::path(output)) {
+        path /= part;
+        if (fs::is_symlink(path)) {
+            diagnostics.error("E0566", {}, "patch output cannot follow a symbolic link");
+            return false;
+        }
+    }
+    fs::create_directories(path.parent_path());
+    // An exclusive link publishes a complete new file and cannot overwrite another author.
+    TempDirectory stage(path.parent_path(), ".init-");
+    auto file = stage.path() / "new";
+    std::string error;
+    if (!write_file(file, text, error)) {
+        diagnostics.error("E0002", {}, error);
+        return false;
+    }
+    std::error_code ec;
+    fs::create_hard_link(file, path, ec);
+    if (ec) {
+        diagnostics.error("E0002", {}, "cannot create " + output + ": " + ec.message());
+        return false;
+    }
+    return true;
+}
+
+namespace {
 
 // Never follow a link in a project-supplied patch path.
 std::optional<std::string> patch_bytes(const fs::path& root, const std::string& path,
