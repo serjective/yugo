@@ -604,6 +604,11 @@ class Resolver {
                 if (alias != dependency.alias) {
                     continue;
                 }
+                if (target == 0) {
+                    error("E0566", dependency.patches.front().span,
+                          "a dependency patch cannot target the root project");
+                    return std::nullopt;
+                }
                 auto [it, inserted] = patched.emplace(target, &dependency);
                 if (!inserted && !std::equal(dependency.patches.begin(), dependency.patches.end(),
                                              it->second->patches.begin(), it->second->patches.end(),
@@ -690,8 +695,10 @@ class Resolver {
                 if (existing_ && existing_->patches.contains(ids[i])) {
                     resolution.lock.patches.emplace(ids[i], existing_->patches.at(ids[i]));
                 }
+                auto base =
+                    visit.kind == SourceKind::Path ? std::nullopt : std::optional(visit.tree);
                 auto effective =
-                    prepare_patches(root_.root, visit.root, visit.tree, ids[i], it->second->patches,
+                    prepare_patches(root_.root, visit.root, base, ids[i], it->second->patches,
                                     options_.locked, resolution.lock, sources_, diagnostics_);
                 if (!effective) {
                     return std::nullopt;

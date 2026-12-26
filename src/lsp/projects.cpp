@@ -1,3 +1,4 @@
+#include "../project/patches.h"
 #include "yugo/json.h"
 #include "yugo/lsp.h"
 #include "yugo/project.h"
@@ -15,6 +16,7 @@ struct ProjectState {
     std::unique_ptr<project::ModuleResolver> resolver;
     std::vector<std::filesystem::path> inputs;
     std::string input_stamp;
+    std::map<std::filesystem::path, std::string> patched_checkouts;
     std::map<std::string, std::map<uint32_t, ForeignSourceLocation>> origins;
 };
 std::string input_stamp(const std::vector<std::filesystem::path>& dependencies) {
@@ -27,6 +29,20 @@ std::string input_stamp(const std::vector<std::filesystem::path>& dependencies) 
     }
     return result;
 }
+// The resolver exposes a derived tree. Invalidate it on edits, additions or
+// removals in the original checkout, even if the manifest is unchanged.
+bool checkouts_current(const ProjectState& state) {
+    for (const auto& [root, base] : state.patched_checkouts) {
+        std::string error;
+        project::TreeFiles files;
+        if (!project::inspect_checkout(root, false, {}, &files, error) ||
+            project::hash_tree_files(files, error) != base) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string stamp_of(const std::filesystem::path& root, const std::optional<std::string>& text) {
     std::string stamp = text ? yugo::sha256_hex(*text) : "";
     auto add = [&](const std::filesystem::path& path) {
@@ -180,6 +196,20 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
         }
     }
     setup.dependencies = state->inputs;
+    for (const auto& package : state->graph.packages) {
+        if (package.upstream.empty() || !package.identity.starts_with("path:")) {
+            continue;
+        }
+        project::TreeFiles files;
+        if (!project::inspect_checkout(package.upstream, false, {}, &files, error)) {
+            return problem("L0103", error);
+        }
+        state->patched_checkouts.emplace(package.upstream,
+                                         resolution->lock.patches.at(package.lock_id).base);
+        for (const auto& file : files) {
+            setup.dependencies.push_back(file.second);
+        }
+    }
     setup.disabled_warnings = manifest->build.disabled_warnings;
     setup.enabled_warnings = manifest->build.enabled_warnings;
     setup.source_origin = [state](std::string_view file,
@@ -272,7 +302,8 @@ ProjectLocator project_locator(StandardLoader standard, std::string compiler) {
         auto found = memo->setups.find(key);
         if (found != memo->setups.end() && found->second.first == stamp) {
             auto state = std::static_pointer_cast<ProjectState>(found->second.second.state);
-            if (state && state->input_stamp == input_stamp(state->inputs)) {
+            if (state && state->input_stamp == input_stamp(state->inputs) &&
+                checkouts_current(*state)) {
                 return found->second.second;
             }
         }

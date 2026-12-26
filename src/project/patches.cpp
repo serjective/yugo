@@ -17,6 +17,22 @@ bool forbidden_patch_path(std::string path) {
     return path == "yugo.toml" || ("/" + path + "/").find("/.git/") != std::string::npos;
 }
 
+bool patchable_dependency(const Manifest& manifest, std::string_view alias,
+                          const PackageNode& node) {
+    // A [replace] entry can resolve a Git alias to a path. Only explicitly
+    // declared paths can opt into patches on a local checkout.
+    if (node.lock_id.empty()) {
+        return false;
+    }
+    if (!node.identity.starts_with("path:")) {
+        return true;
+    }
+    return std::any_of(manifest.dependencies.begin(), manifest.dependencies.end(),
+                       [&](const auto& dependency) {
+                           return dependency.alias == alias && dependency.kind == SourceKind::Path;
+                       });
+}
+
 namespace fs = std::filesystem;
 
 bool publish_patch(const std::filesystem::path& root, const std::string& output,
@@ -76,7 +92,8 @@ std::optional<std::string> patch_bytes(const fs::path& root, const std::string& 
 }
 
 // Validate file kinds separately. tree_hash deliberately omits non-regular files.
-bool inspect_tree(const fs::path& root, bool native, const fs::path& copy, std::string& error) {
+bool inspect_tree(const fs::path& root, bool native, const fs::path& copy, std::string& error,
+                  bool checkout = false, TreeFiles* files = nullptr) {
     size_t count = 0;
     uint64_t total = 0;
     if (fs::is_symlink(root) || !fs::is_directory(root)) {
@@ -84,14 +101,20 @@ bool inspect_tree(const fs::path& root, bool native, const fs::path& copy, std::
         return false;
     }
     std::set<std::string> names;
-    for (const auto& entry : fs::recursive_directory_iterator(root)) {
+    for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
+        const auto& entry = *it;
         auto relative = entry.path().lexically_relative(root).generic_string();
         auto key = relative;
         std::transform(key.begin(), key.end(), key.begin(),
                        [](unsigned char c) { return char(std::tolower(c)); });
+        bool git = key == ".git" || key.ends_with("/.git");
+        if (checkout && (git || (!native && (key == "build" || key == "yugo.local.toml" ||
+                                             key == "yugo.lock")))) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (entry.is_symlink() || (!entry.is_regular_file() && !entry.is_directory()) ||
-            !unsafe_package_path(relative).empty() || key == ".git" || key.ends_with("/.git") ||
-            !names.insert(key).second) {
+            !unsafe_package_path(relative).empty() || git || !names.insert(key).second) {
             error = "unsafe or colliding source path: " + relative;
             return false;
         }
@@ -103,6 +126,9 @@ bool inspect_tree(const fs::path& root, bool native, const fs::path& copy, std::
             (total += size) > (native ? 512ull : 64ull) * 1024 * 1024) {
             error = "patched source exceeds package size limits";
             return false;
+        }
+        if (files) {
+            files->emplace_back(relative, entry.path());
         }
         if (!copy.empty()) {
             auto dest = copy / relative;
@@ -170,8 +196,19 @@ bool apply_git(const fs::path& stage, std::string_view bytes, std::string& error
 }
 } // namespace
 
+bool inspect_checkout(const fs::path& root, bool native, const fs::path& copy, TreeFiles* files,
+                      std::string& error) {
+    try {
+        return inspect_tree(root, native, copy, error, true, files);
+    } catch (const fs::filesystem_error& e) {
+        error = e.what();
+        return false;
+    }
+}
+
 std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& upstream,
-                                        const std::string& base, const std::string& id,
+                                        std::optional<std::string> verified_base,
+                                        const std::string& id,
                                         const std::vector<PatchFile>& patches, bool locked,
                                         Lock& lock, Sources& sources, Diagnostics& diagnostics) {
     auto span = patches.front().span;
@@ -181,6 +218,29 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
     };
     try {
         std::string error;
+        bool native = id.starts_with("source:");
+        bool checkout = !verified_base;
+        if (checkout) {
+            // Never let a source walk include the project or our own patch cache.
+            auto directory = fs::canonical(upstream);
+            auto contains = [&](const fs::path& path) {
+                auto relative = fs::weakly_canonical(path).lexically_relative(directory);
+                return !relative.empty() && *relative.begin() != "..";
+            };
+            if (contains(root) || contains(root / "build/.yugo/patched")) {
+                return fail("E0566",
+                            "a patched path cannot contain the root project or patch cache");
+            }
+            TreeFiles files;
+            if (!inspect_checkout(upstream, native, {}, &files, error)) {
+                return fail("E0566", "cannot snapshot local dependency: " + error);
+            }
+            verified_base = hash_tree_files(files, error);
+            if (!verified_base) {
+                return fail("E0567", error);
+            }
+        }
+        const auto& base = *verified_base;
         LockedPatches record{base, {}, {}};
         // Only structural edits can be the origin of later compiler diagnostics.
         // Keep potentially large text diffs out of the project's persistent Sources.
@@ -206,6 +266,12 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
         auto& old = lock.patches[id];
         bool same = old.base == base && old.digests == record.digests;
         if (locked && !same) {
+            if (checkout && !old.base.empty() && old.base != base) {
+                span = patches.front().span;
+                return fail("E0531",
+                            "local source files changed and --locked forbids updating "
+                            "yugo.lock, review the checkout and run yugoc check without --locked");
+            }
             auto changed = std::mismatch(record.digests.begin(), record.digests.end(),
                                          old.digests.begin(), old.digests.end())
                                .first;
@@ -214,7 +280,6 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
             }
             return fail("E0531", "patch inputs changed and --locked forbids updating yugo.lock");
         }
-        bool native = id.starts_with("source:");
         std::string key = "yugo-patches-1\n" + base + "\n";
         for (const auto& digest : record.digests) {
             key += digest + "\n";
@@ -234,10 +299,10 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
             return fail("E0557", "invalid patch cache directory");
         }
         if (same && fs::exists(target)) {
-            // Native preparation already re-hashed the upstream archive. A cold miss
-            // below always verifies the exact bytes copied into staging.
-            if (!inspect_tree(upstream, native, {}, error) ||
-                (!native && tree_hash(upstream, error) != base)) {
+            // Local inputs were inspected and hashed above. Native archive
+            // preparation already checked the original bytes.
+            if (!checkout && (!inspect_tree(upstream, native, {}, error) ||
+                              (!native && tree_hash(upstream, error) != base))) {
                 return fail("E0557", "upstream files differ from the verified tree");
             }
             if (!verified(old.tree)) {
@@ -248,8 +313,10 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
         TempDirectory temp(parent, ".stage-");
         auto stage = temp.path() / "tree";
         fs::create_directory(stage);
-        if (!inspect_tree(upstream, native, stage, error) || tree_hash(stage, error) != base) {
-            return fail("E0557", "cannot copy verified source: " + error);
+        if (!inspect_tree(upstream, native, stage, error, checkout) ||
+            tree_hash(stage, error) != base) {
+            return fail("E0557", error.empty() ? "source changed during patch preparation"
+                                               : "cannot copy verified source: " + error);
         }
         std::vector<PatchOrigin> origins;
         for (size_t i = 0; i < patches.size(); ++i) {

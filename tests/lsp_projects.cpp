@@ -307,3 +307,37 @@ TEST_CASE("project setup tracks the local checkout selection offline",
     CHECK(locator.prepare(edirne.root, false, {}).error.find("E0544") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(edirne.root / "yugo.lock"));
 }
+
+TEST_CASE("project setup invalidates patched paths on checkout edits",
+          "[lsp][projects][patches][path-patches]") {
+    REQUIRE_GIT();
+    TempDirectory sofia;
+    auto root = std::filesystem::canonical(sofia.path());
+    auto izmir = root / "izmir";
+    auto bursa = root / "bursa";
+    write(izmir / "yugo.toml", manifest("izmir"));
+    auto source = izmir / "src/izmir.yugo";
+    write(source, "public func year() -> Int { return 66 }\n");
+    write(bursa / "yugo.toml",
+          manifest("bursa", "[dependencies]\n"
+                            "izmir = { path = \"../izmir\", patches = [\"tuna.diff\"] }\n"));
+    write(bursa / "src/main.yugo", "import izmir\nfunc main() -> Int { return izmir.year() }\n");
+    write(bursa / "tuna.diff",
+          "--- a/src/izmir.yugo\n+++ b/src/izmir.yugo\n@@ -1 +1 @@\n"
+          "-public func year() -> Int { return 66 }\n+public func year() -> Int { return 67 }\n");
+    auto locator = project_options().projects;
+    auto first = locator.prepare(bursa, false, {});
+    INFO(first.error);
+    REQUIRE(first.state);
+    CHECK(std::find(first.dependencies.begin(), first.dependencies.end(), source) !=
+          first.dependencies.end());
+    write(izmir / "build/result", "ignored");
+    CHECK(locator.prepare(bursa, false, {}).state == first.state);
+    write(izmir / "src/van.yugo", "func van() {}\n");
+    auto next = locator.prepare(bursa, false, {});
+    REQUIRE(next.state);
+    CHECK(next.state != first.state);
+    write(source, "public func year() -> Int { return 68 }\n");
+    CHECK(locator.prepare(bursa, false, {}).error.find("E0567") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(bursa / "yugo.lock"));
+}

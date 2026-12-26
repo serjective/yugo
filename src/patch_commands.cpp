@@ -22,9 +22,10 @@ bool write_initial(const Project& project, const Command& command, Sources& sour
                    Diagnostics& diagnostics) {
     const auto& alias = command.positional[1];
     auto* node = direct_package(project, alias);
-    if (!node || node->identity.starts_with("path:")) {
+    if (!node || !project::patchable_dependency(project.manifest, alias, *node)) {
         diagnostics.error("E0566", {},
-                          "expected a direct Git or archive package named '" + alias + "'");
+                          "expected '" + alias +
+                              "' to name a direct Yugo package without a replacement");
         return false;
     }
     auto text = project::initial_patch(node->root, command.patch_module, command.patch_function,
@@ -35,8 +36,8 @@ bool write_initial(const Project& project, const Command& command, Sources& sour
     return project::publish_patch(project.manifest.root, command.patch_output, *text, diagnostics);
 }
 
-bool show_diff(const fs::path& upstream, const fs::path& effective, Diagnostics& diagnostics,
-               std::ostream& out) {
+bool show_diff(const fs::path& upstream, const fs::path& effective, bool local, bool native,
+               Diagnostics& diagnostics, std::ostream& out) {
     ProcessOptions options;
     options.input = std::string_view{};
     options.inherit_only = std::vector<std::string>{"PATH", "TMPDIR", "SystemRoot"};
@@ -47,6 +48,17 @@ bool show_diff(const fs::path& upstream, const fs::path& effective, Diagnostics&
     options.environment.emplace_back("GIT_CEILING_DIRECTORIES",
                                      options.directory.parent_path().string());
     auto before = fs::absolute(upstream).string(), after = fs::absolute(effective).string();
+    if (local) {
+        // Diff against the same files as the snapshot. Never send .git,
+        // build artifacts or local settings to git diff --no-index.
+        before = (options.directory / "before").string();
+        fs::create_directory(before);
+        std::string error;
+        if (!project::inspect_checkout(upstream, native, before, nullptr, error)) {
+            diagnostics.error("E0567", {}, "cannot show patch diff: " + error);
+            return false;
+        }
+    }
     auto diff = run_process({process_environment("YUGO_GIT").value_or("git"), "diff", "--no-index",
                              "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--",
                              before, after},
@@ -93,14 +105,15 @@ int patch_command(Project& project, const Command& command, Sources& sources,
             std::set<fs::path> shown;
             auto display = [&](const std::string& name, const std::string& revision,
                                const std::vector<project::PatchFile>& patches,
-                               const fs::path& upstream, const fs::path& effective) {
+                               const fs::path& upstream, const fs::path& effective, bool local,
+                               bool native) {
                 if (operation == "list") {
                     out << name << " " << revision << "\n";
                     for (const auto& patch : patches) {
                         out << "  " << patch.path << "\n";
                     }
                 } else if (shown.insert(effective).second && !diagnostics.has_errors()) {
-                    show_diff(upstream, effective, diagnostics, out);
+                    show_diff(upstream, effective, local, native, diagnostics, out);
                 }
             };
             for (const auto& dependency : project.manifest.dependencies) {
@@ -110,21 +123,24 @@ int patch_command(Project& project, const Command& command, Sources& sources,
                         auto revision = node->version.text();
                         for (const auto& package : project.lock->packages) {
                             if (package.id == node->lock_id) {
-                                revision += " " + (package.commit.empty() ? package.sha256
-                                                                          : package.commit);
+                                revision +=
+                                    " " + (package.source.starts_with("path+") ? package.source
+                                           : package.commit.empty()            ? package.sha256
+                                                                               : package.commit);
                                 break;
                             }
                         }
                         display(dependency.alias, revision, dependency.patches, node->upstream,
-                                node->root);
+                                node->root, dependency.kind == project::SourceKind::Path, false);
                     }
                 }
             }
             for (const auto& source : project.manifest.source_dependencies) {
                 if (!source.patches.empty()) {
-                    display(source.name, source.sha256, source.patches,
-                            project.source_upstreams.at(source.name),
-                            project.source_paths.at(source.name));
+                    display(source.name,
+                            source.path.empty() ? source.sha256 : "path+" + source.path,
+                            source.patches, project.source_upstreams.at(source.name),
+                            project.source_paths.at(source.name), !source.path.empty(), true);
                 }
             }
         }

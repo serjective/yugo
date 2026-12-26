@@ -82,6 +82,7 @@ struct Package {
     project::PackageSources listed;
     project::PackageGraph graph;
     uint32_t selected = 0;
+    bool patchable = true;
     std::unique_ptr<project::ModuleResolver> resolver;
 
     const project::PackageSources& inputs() const {
@@ -152,6 +153,8 @@ struct Package {
             for (const auto& [name, index] : *edges) {
                 if (name == dependency) {
                     selected = index;
+                    patchable =
+                        project::patchable_dependency(*manifest, dependency, graph.packages[index]);
                     return true;
                 }
             }
@@ -427,9 +430,8 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
         if (!dependency.empty() && !context.resolve(dependency, sources, diagnostics)) {
             return;
         }
-        if (!output.empty() && context.selected &&
-            context.graph.packages[context.selected].identity.starts_with("path:")) {
-            diagnostics.error("E0566", {}, "only Git and archive dependencies accept patches");
+        if (!output.empty() && !context.patchable) {
+            diagnostics.error("E0566", {}, "cannot generate a patch for the root or a replacement");
             return;
         }
         for (const auto& module : context.inputs().modules) {

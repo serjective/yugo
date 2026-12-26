@@ -1,4 +1,4 @@
-#include "yugo/project.h"
+#include "tree.h"
 #include "yugo/sha256.h"
 
 #include <algorithm>
@@ -7,7 +7,7 @@
 
 namespace yugo::project {
 std::optional<std::string> tree_hash(const std::filesystem::path& root, std::string& error) {
-    std::vector<std::pair<std::string, std::filesystem::path>> files;
+    TreeFiles files;
     std::error_code ec;
     for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
          it.increment(ec)) {
@@ -25,6 +25,10 @@ std::optional<std::string> tree_hash(const std::filesystem::path& root, std::str
         error = "cannot list " + root.string() + ": " + ec.message();
         return std::nullopt;
     }
+    return hash_tree_files(files, error);
+}
+
+std::optional<std::string> hash_tree_files(TreeFiles& files, std::string& error) {
     std::sort(files.begin(), files.end());
     Sha256 tree;
     tree.update("yugo-tree-1\n");
@@ -39,6 +43,10 @@ std::optional<std::string> tree_hash(const std::filesystem::path& root, std::str
         while (in) {
             in.read(buffer.data(), std::streamsize(buffer.size()));
             file.update(std::string_view(buffer.data(), size_t(in.gcount())));
+        }
+        if (in.bad()) {
+            error = "failed reading " + path.string();
+            return std::nullopt;
         }
         tree.update(hex_digest(file.finish()) + "  " + name + "\n");
     }

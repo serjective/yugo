@@ -304,7 +304,7 @@ class Reader {
     bool ok_ = true;
 };
 
-std::vector<PatchFile> read_patches(Reader& reader, toml::ValueId table, bool local, bool native) {
+std::vector<PatchFile> read_patches(Reader& reader, toml::ValueId table, bool native) {
     std::vector<PatchFile> result;
     auto list = reader.typed(table, "patches", toml::Kind::Array, "patches");
     if (!list) {
@@ -314,10 +314,8 @@ std::vector<PatchFile> read_patches(Reader& reader, toml::ValueId table, bool lo
         reader.warning("W0502", list->span, "ignoring patches outside the root project");
         return result;
     }
-    if (local || list->items.size() > 128) {
-        reader.error("E0566", list->span,
-                     local ? "patches need a Git or archive dependency"
-                           : "a dependency may have at most 128 patches");
+    if (list->items.size() > 128) {
+        reader.error("E0566", list->span, "a dependency may have at most 128 patches");
         return result;
     }
     for (auto item : list->items) {
@@ -421,7 +419,7 @@ void read_dependencies(Reader& reader, toml::ValueId root, std::string_view sect
         auto sha256 = reader.string(entry.value, "sha256", path + ".sha256");
         bool has_version =
             reader.typed(entry.value, "version", toml::Kind::String, path + ".version") != nullptr;
-        dependency.patches = read_patches(reader, entry.value, bool(local), false);
+        dependency.patches = read_patches(reader, entry.value, false);
         int sources = int(bool(git)) + int(bool(local)) + int(bool(url));
         if (sources != 1) {
             reader.error("E0513", value.span,
@@ -1069,7 +1067,7 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
                     reader.error("E0514", source.span,
                                  "source archives need an HTTPS URL and SHA-256 checksum");
                 }
-                source.patches = read_patches(reader, table, !source.path.empty(), true);
+                source.patches = read_patches(reader, table, true);
                 manifest.source_dependencies.push_back(std::move(source));
             }
         }

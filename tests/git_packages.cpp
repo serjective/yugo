@@ -635,3 +635,119 @@ TEST_CASE("checkout overrides leave the shared Git lock unchanged", "[packages][
     CHECK(izmir.run({"run", "--interpret", "--no-local-replacements", "--frozen"}).exit_code == 60);
     CHECK(read(izmir.app / "yugo.lock") == locked);
 }
+
+TEST_CASE("path patches isolate working copies and lock the selected files",
+          "[packages][patches][path-patches]") {
+    REQUIRE_GIT();
+    Project bursa;
+    Repository tarih(bursa.directory.path());
+    tarih.release("1.0.0", 64);
+    auto source = tarih.path / "src/tarih.yugo";
+    // Patches use working files, including uncommitted edits.
+    std::string original = "public func year() -> Int { return 65 }\n";
+    write(source, original);
+    write(tarih.path / "build/result", "private build output");
+    write(tarih.path / "yugo.local.toml", "private settings");
+    write(tarih.path / "yugo.lock", "unrelated lock");
+    auto manifest_text = [](std::string patches) {
+        return "tarih = { path = \"../tarih\", patches = [" + patches + "] }\n";
+    };
+    bursa.write_app(manifest_text("\"edirne.patch\""));
+    write(bursa.app / "edirne.patch", edirne_diff(65, 66));
+    auto init =
+        bursa.run({"patch", "init", "tarih", "--function", "year", "--output", "izmir.yugopatch"});
+    INFO(init.err);
+    REQUIRE(init.ok());
+    auto patch = read(bursa.app / "izmir.yugopatch");
+    auto at = patch.find("return 66");
+    REQUIRE(at != std::string::npos);
+    patch.replace(at, 9, "return 67");
+    write(bursa.app / "izmir.yugopatch", patch);
+    bursa.write_app(manifest_text("\"edirne.patch\", \"izmir.yugopatch\""));
+    auto first = bursa.run({"run", "--interpret", "--offline"});
+    INFO(first.err);
+    REQUIRE(first.exit_code == 67);
+    CHECK(read(source) == original);
+    auto lock = read(bursa.app / "yugo.lock");
+    CHECK(lock.find("version = 2") != std::string::npos);
+    CHECK(lock.find("path+../tarih") != std::string::npos);
+    CHECK(lock.find("git1:") < lock.find("yugo1:"));
+    CHECK(lock.find("yugo1:") != std::string::npos);
+    CHECK(lock.find(bursa.directory.path().string()) == std::string::npos);
+    auto list = bursa.run({"patch", "list"});
+    CHECK(list.out.find("tarih 1.0.0 path+../tarih") != std::string::npos);
+    auto diff = bursa.run({"patch", "diff"});
+    INFO(diff.err);
+    REQUIRE(diff.ok());
+    CHECK(diff.out.find("-public func year() -> Int { return 65 }") != std::string::npos);
+    CHECK(diff.out.find("+public func year() -> Int { return 67 }") != std::string::npos);
+    CHECK(diff.out.find("private") == std::string::npos);
+    CHECK(diff.out.find(".git") == std::string::npos);
+    CHECK(diff.out.find("yugo.lock") == std::string::npos);
+
+    write(tarih.path / "build/result", "new local build");
+    write(tarih.path / ".git/description", "new Git metadata");
+    write(tarih.path / "yugo.local.toml", "more private settings");
+    bursa.environment.emplace_back("YUGO_GIT", "/missing/git");
+    CHECK(bursa.run({"run", "--interpret", "--frozen"}).exit_code == 67);
+    bursa.environment.pop_back();
+    CHECK(read(bursa.app / "yugo.lock") == lock);
+
+    auto extra = tarih.path / "src/varna.yugo";
+    write(extra, "public func varna() -> Int { return 1 }\n");
+    auto stale = bursa.run({"check", "--locked", "--diagnostics=json"});
+    CHECK(stale.err.find("E0531") != std::string::npos);
+    CHECK(stale.err.find("local source files changed") != std::string::npos);
+    CHECK(read(bursa.app / "yugo.lock") == lock);
+    write(bursa.app / "src/main.yugo",
+          "import tarih\nfunc main() -> Int { return tarih.year() + tarih.varna() }\n");
+    CHECK(bursa.run({"run", "--interpret"}).exit_code == 68);
+    auto refreshed = read(bursa.app / "yugo.lock");
+    CHECK(refreshed != lock);
+    write(source, "public func year() -> Int { return 70 }\n");
+    CHECK(bursa.run({"check"}).err.find("E0567") != std::string::npos);
+    CHECK(read(bursa.app / "yugo.lock") == refreshed);
+    CHECK(read(source) == "public func year() -> Int { return 70 }\n");
+    write(source, original);
+    REQUIRE(bursa.run({"vendor", "--offline"}).ok());
+    CHECK_FALSE(std::filesystem::exists(bursa.app / "vendor/tarih@1.0.0"));
+    CHECK(bursa.run({"vendor", "--verify", "--offline"}).ok());
+    CHECK(bursa.run({"run", "--interpret", "--frozen"}).exit_code == 68);
+}
+
+TEST_CASE("path patches follow canonical packages across aliases and transitive imports",
+          "[packages][patches][path-patches]") {
+    REQUIRE_GIT();
+    Project ohrid;
+    auto tarih = ohrid.directory.path() / "tarih";
+    auto tuna = ohrid.directory.path() / "tuna";
+    auto van = ohrid.directory.path() / "van";
+    write(van / "yugo.toml", manifest("van"));
+    write(van / "src/van.yugo", "public func year() -> Int { return 66 }\n");
+    write(tarih / "yugo.toml", manifest("tarih", "[dependencies]\nvan = {path = \"../van\"}\n"));
+    write(tarih / "src/tarih.yugo",
+          "import van\npublic func year() -> Int { return van.year() }\n");
+    write(tuna / "yugo.toml", manifest("tuna", "[dependencies]\ntarih = {path = \"../tarih\"}\n"));
+    write(tuna / "src/tuna.yugo",
+          "import tarih\npublic func year() -> Int { return tarih.year() }\n");
+    std::string dependencies = "tarih = { path = \"../tarih\", patches = [\"sofia.diff\"] }\n"
+                               "tuna = { path = \"../tuna\" }\n";
+    ohrid.write_app(dependencies + "izmir = {path = \".././tarih\"}\n");
+    write(
+        ohrid.app / "src/main.yugo",
+        "import tuna\nimport izmir\nfunc main() -> Int {return tuna.year() + izmir.year() - 67}\n");
+    write(ohrid.app / "sofia.diff",
+          "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n"
+          "@@ -1,2 +1,2 @@\n import van\n-public func year() -> Int { return van.year() }\n"
+          "+public func year() -> Int { return van.year() + 1 }\n");
+    auto run = ohrid.run({"run", "--interpret"});
+    INFO(run.err);
+    REQUIRE(run.exit_code == 67);
+    ohrid.write_app(dependencies + "izmir = {path = \".././tarih\", patches = [\"van.patch\"]}\n");
+    CHECK(ohrid.run({"check"}).err.find("conflicting patch lists") != std::string::npos);
+    ohrid.write_app(dependencies);
+    std::filesystem::create_symlink(van / "src/van.yugo", tarih / "van.link");
+    CHECK(ohrid.run({"check"}).err.find("E0566") != std::string::npos);
+    ohrid.write_app("tarih = {path = \".\", patches = [\"sofia.diff\"]}\n");
+    CHECK(ohrid.run({"check"}).err.find("E0566") != std::string::npos);
+}

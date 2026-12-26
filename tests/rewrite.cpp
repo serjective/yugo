@@ -810,3 +810,35 @@ TEST_CASE("editor commands review, cancel and apply without saving", "[rewrite][
     CHECK(read(sofia.van) == sofia.other);
 }
 #endif
+
+TEST_CASE("reviewed rewrites can author structural patches against a path dependency",
+          "[rewrite][patch][path-patches]") {
+    using namespace yugo::project_test;
+    TempDirectory edirne;
+    auto app = edirne.path() / "izmir";
+    auto van = edirne.path() / "van";
+    std::string original = "public func year() -> Int { return 66 }\n";
+    write(van / "src/van.yugo", original);
+    write(van / "yugo.toml", manifest("van"));
+    auto input = manifest("izmir", "[dependencies.van]\npath = \"../van\"\n");
+    write(app / "yugo.toml", input);
+    write(app / "src/main.yugo", "import van\nfunc main() -> Int { return van.year() }\n");
+    write(app / "bursa.rules", "rewrite { 66 } into { 67 } expect matches 1");
+    REQUIRE(yugoc(app, {"fetch", "--offline"}).ok());
+    auto lock = read(app / "yugo.lock");
+    ProcessOptions options;
+    options.directory = app;
+    options.input = std::string_view{};
+    auto report = run_process({YUGO_TEST_REWRITE, "--package", ".", "--dependency", "van",
+                               "--rules", "bursa.rules", "--output", "sofia.yugopatch"},
+                              options);
+    INFO(report.err);
+    REQUIRE(report.ok());
+    CHECK(read(app / "sofia.yugopatch").starts_with("expecting \"sha256:"));
+    CHECK(read(app / "yugo.lock") == lock);
+    write(app / "yugo.toml", input + "patches = [\"sofia.yugopatch\"]\n");
+    CHECK(yugoc(app, {"run", "--interpret", "--offline"}).exit_code == 67);
+    CHECK(read(van / "src/van.yugo") == original);
+    write(van / "src/van.yugo", "public func year() -> Int { return 68 }\n");
+    CHECK(yugoc(app, {"check", "--offline"}).err.find("E0571") != std::string::npos);
+}

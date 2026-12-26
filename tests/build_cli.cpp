@@ -1,4 +1,4 @@
-#include "project_support.h"
+#include "git_support.h"
 #include "yugo/json.h"
 #include "yugo/sha256.h"
 #include <cstdlib>
@@ -1828,4 +1828,72 @@ func plan(_ b: inout build.Builder) {
     INFO(again.out << again.err);
     CHECK(again.exit_code == 67);
     CHECK_FALSE(std::filesystem::exists(ohrid / "yugo.lock"));
+}
+
+TEST_CASE("native path patches use the working files and preserve the original checkout",
+          "[build-cli][patches][path-patches]") {
+    REQUIRE_GIT();
+    TempDirectory belgrade;
+    auto root = belgrade.path() / "bursa";
+    auto van = belgrade.path() / "van sources";
+    std::string source = "int main(void) { return 66; }\n";
+    write(van / "ankara.c", source);
+    write(van / ".git", "gitdir: /private/metadata");
+    write(root / "edirne.patch",
+          "--- a/ankara.c\n+++ b/ankara.c\n@@ -1 +1 @@\n"
+          "-int main(void) { return 66; }\n+int main(void) { return 67; }\n");
+    SECTION("a local tree in the vendor directory is still a path") {
+        auto ankara = root / "vendor/sources/ankara";
+        write(ankara / "ankara.c", source);
+        write(root / "src/main.yugo", "func main() -> Int { return 0 }\n");
+        write(root / "yugo.toml",
+              manifest("bursa",
+                       "[source-dependencies.ankara]\n"
+                       "path = \"vendor/sources/ankara\"\npatches = [\"edirne.patch\"]\n"));
+        REQUIRE(yugoc(root, {"fetch", "--offline"}).ok());
+        CHECK(yugoc(root, {"check", "--frozen"}).ok());
+        CHECK(read(ankara / "ankara.c") == source);
+    }
+    SECTION("a sibling checkout can be patched and locked") {
+        auto input = manifest("bursa", "[source-dependencies.ankara]\npath = \"../van sources\"\n");
+        write(root / "src/main.yugo", "func main() -> Int {return 0}\n");
+        write(root / "yugo.toml", input + "patches = [\"edirne.patch\"]\n");
+        auto fetched = yugoc(root, {"fetch", "--offline"});
+        INFO(fetched.err);
+        REQUIRE(fetched.ok());
+        auto lock = read(root / "yugo.lock");
+        CHECK(lock.find("path:../van sources yt1-sha256:") != std::string::npos);
+        CHECK(lock.find("source:ankara") != std::string::npos);
+        auto metadata = yugoc(root, {"metadata", "--format=json", "--frozen"});
+        INFO(metadata.err);
+        REQUIRE(metadata.ok());
+        CHECK(metadata.out.find("/patched/") != std::string::npos);
+        auto diff = yugoc(root, {"patch", "diff"});
+        INFO(diff.err);
+        REQUIRE(diff.ok());
+        CHECK(diff.out.find("+int main(void) { return 67; }") != std::string::npos);
+        CHECK(diff.out.find("gitdir:") == std::string::npos);
+        CHECK(yugoc(root, {"patch", "list"}).out.find("path+../van sources") != std::string::npos);
+        write(van / ".git", "other metadata");
+        REQUIRE(yugoc(root, {"check", "--frozen"}).ok());
+        write(van / "simit.h", "// new input\n");
+        CHECK(yugoc(root, {"check", "--locked"}).err.find("E0531") != std::string::npos);
+        CHECK(read(root / "yugo.lock") == lock);
+        write(root / "yugo.toml", input + "patches = [\"edirne.yugopatch\"]\n");
+        CHECK(yugoc(root, {"check"}).err.find("E0566") != std::string::npos);
+        if (native_builds) {
+            write(root / "yugo.toml", input + "patches = [\"edirne.patch\"]\n"
+                                              "[build]\nscript = \"build.yugo\"\n");
+            write(root / "build.yugo", R"(import build
+func plan(_ b: inout build.Builder) {
+    let _ = b.add(build.native_program("ankara").source("{source:ankara}/ankara.c"))
+}
+)");
+            auto run = yugoc(root, {"run", "ankara", "--offline"});
+            INFO(run.err);
+            REQUIRE(run.exit_code == 67);
+            CHECK(yugoc(root, {"run", "ankara", "--frozen"}).exit_code == 67);
+        }
+        CHECK(read(van / "ankara.c") == source);
+    }
 }

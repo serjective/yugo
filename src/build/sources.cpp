@@ -102,6 +102,7 @@ bool prepare_build_sources(Project& project, const Command& command, Sources& so
     for (const auto& source : project.manifest.source_dependencies) {
         std::filesystem::path path;
         std::string identity, error;
+        std::optional<std::string> verified_base;
         if (!source.path.empty()) {
             path =
                 std::filesystem::absolute(project.manifest.root / source.path).lexically_normal();
@@ -111,12 +112,16 @@ bool prepare_build_sources(Project& project, const Command& command, Sources& so
                                   "source directory is missing: " + path.string());
                 return false;
             }
-            auto tree = project::tree_hash(path, error);
-            if (!tree) {
-                diagnostics.error("E0565", source.span, error);
-                return false;
+            // Patched checkouts are hashed over the exact filtered source
+            // selection by prepare_patches below.
+            if (source.patches.empty()) {
+                auto tree = project::tree_hash(path, error);
+                if (!tree) {
+                    diagnostics.error("E0565", source.span, error);
+                    return false;
+                }
+                identity = "path:" + source.path + " " + *tree;
             }
-            identity = "path:" + source.path + " " + *tree;
         } else {
             auto vendored = project.manifest.root / "vendor/sources" / source.name;
             std::error_code ec;
@@ -128,7 +133,7 @@ bool prepare_build_sources(Project& project, const Command& command, Sources& so
                     diagnostics.error("E0565", source.span, error);
                     return false;
                 }
-                identity = "archive:" + source.sha256 + " " + *tree;
+                verified_base = std::move(tree);
             } else {
                 if (command.name == "vendor" && command.verify) {
                     diagnostics.error("E0532", source.span,
@@ -163,13 +168,16 @@ bool prepare_build_sources(Project& project, const Command& command, Sources& so
                                       "cached native source files differ from their verified tree");
                     return false;
                 }
-                identity = "archive:" + source.sha256 + " " + *tree;
+                verified_base = std::move(tree);
             }
+            identity = "archive:" + source.sha256 + " " + *verified_base;
         }
         auto old = std::find_if(project.lock->source_dependencies.begin(),
                                 project.lock->source_dependencies.end(),
                                 [&](const auto& entry) { return entry.first == source.name; });
-        if (path == project.manifest.root / "vendor/sources" / source.name &&
+        // Only archive inputs use the vendor lock identity. A declared local
+        // path may happen to use this directory layout, even on its first build.
+        if (!source.url.empty() && path == project.manifest.root / "vendor/sources" / source.name &&
             (old == project.lock->source_dependencies.end() || old->second != identity)) {
             diagnostics.error("E0557", source.span,
                               "vendored native source has no matching verified lock identity");
@@ -180,18 +188,21 @@ bool prepare_build_sources(Project& project, const Command& command, Sources& so
             diagnostics.error("E0557", source.span, "native source tree differs from yugo.lock");
             return false;
         }
-        identities.emplace_back(source.name, identity);
         if (!source.patches.empty()) {
-            auto effective = project::prepare_patches(
-                project.manifest.root, path, identity.substr(identity.find(' ') + 1),
-                "source:" + source.name, source.patches, command.locked, *project.lock, sources,
-                diagnostics);
+            auto id = "source:" + source.name;
+            auto effective = project::prepare_patches(project.manifest.root, path, verified_base,
+                                                      id, source.patches, command.locked,
+                                                      *project.lock, sources, diagnostics);
             if (!effective) {
                 return false;
+            }
+            if (!source.path.empty()) {
+                identity = "path:" + source.path + " " + project.lock->patches.at(id).base;
             }
             project.source_upstreams.emplace(source.name, path);
             path = *effective;
         }
+        identities.emplace_back(source.name, identity);
         project.source_paths.emplace(source.name, path);
     }
     std::sort(identities.begin(), identities.end());
