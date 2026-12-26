@@ -3975,6 +3975,12 @@ class Parser {
                 memory.op = TokenKind::Bang;
                 memory.span = joined(memory.span, take().span);
             }
+            if (at(TokenKind::Dot) && adjacent()) {
+                take();
+                auto width = expect(TokenKind::Identifier);
+                memory.label = width.atom;
+                memory.span = joined(memory.span, width.span);
+            }
             memory.children = ast_.list(parts);
             return ast_.add(memory);
         }

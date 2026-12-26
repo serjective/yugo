@@ -3,6 +3,7 @@
 #include "yugo/cfg/scalar_evaluation.h"
 #include "yugo/cfg/x86_semantics.h"
 #include <bit>
+#include <bitset>
 
 namespace yugo::mir::interpreter_detail {
 namespace {
@@ -20,11 +21,28 @@ class Machine {
     ConcreteDomain& domain() {
         return domain_;
     }
+    size_t location(const cfg::AsmRegisterUse& use) const {
+        return use.operand == cfg::asm_no_operand ? cfg::asm_operand_limit + use.pin.number
+                                                  : use.operand;
+    }
+    void undefined_scan(const cfg::AsmRegisterUse& use, bool zero) {
+        undefined_.set(location(use), zero);
+    }
+    bool parity() const {
+        return parity_;
+    }
+    void set_parity(bool value) {
+        parity_ = value;
+    }
     ConcreteBits general(const cfg::AsmRegisterUse& use) {
+        if (undefined_.test(location(use))) {
+            host_.trap(span, "bsf/bsr left this register undefined on a zero source");
+        }
         return use.operand != cfg::asm_no_operand ? general_[use.operand]
                                                   : pinned_general_[use.pin.number & 31];
     }
     void set_general(const cfg::AsmRegisterUse& use, ConcreteBits value) {
+        undefined_.reset(location(use));
         (use.operand != cfg::asm_no_operand ? general_[use.operand]
                                             : pinned_general_[use.pin.number & 31]) = value;
     }
@@ -178,6 +196,8 @@ class Machine {
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0}, {0, 128, 0, 0},
         {0, 128, 0, 0}, {0, 128, 0, 0}};
+    std::bitset<cfg::asm_operand_limit + 32> undefined_;
+    bool parity_ = false;
     bool n_ = false, z_ = false, c_ = false, v_ = false;
     std::optional<uint32_t> target_;
 };
@@ -251,7 +271,7 @@ Value leave(const Module& module, Machine& machine, uint32_t operand, TypeId typ
                     : asm_operand_class(types, type, module.target.architecture,
                                         module.target.cpu_features);
     if (kind == AsmRegisterClass::General) {
-        auto word = machine.general_registers()[operand];
+        auto word = machine.general({operand, {}});
         if (types[type].kind == TypeKind::Pointer) {
             result.address = machine.address_of(word, types.pointer(type).element);
             return result;

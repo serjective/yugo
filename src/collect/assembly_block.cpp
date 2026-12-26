@@ -929,7 +929,7 @@ struct Collector::AsmExpansion {
     cfg::AsmStepOperand memory(NodeId id, bool post_index, bool storing) {
         const auto syntax = c.node(id);
         auto parts = c.c_.ast.children(id);
-        if (syntax.op == TokenKind::Plus) {
+        if (syntax.op == TokenKind::Plus || syntax.label) {
             error(syntax.span, "E0860", "use comma-separated address operands on arm64");
             return {};
         }
@@ -994,6 +994,15 @@ struct Collector::AsmExpansion {
             error(syntax.span, "E0860",
                   "use [base + index*scale + displacement] for an x86 address");
             return typed;
+        }
+        if (syntax.label) {
+            auto width = c.name(syntax.label);
+            if (width != "b" && width != "w" && width != "d") {
+                error(syntax.span, "E0862", "use .b, .w or .d on an extending load");
+                return typed;
+            }
+            typed.word = static_cast<uint8_t>(cfg::x86_width(width.front()));
+            text(width == "b" ? "byte ptr " : width == "w" ? "word ptr " : "dword ptr ");
         }
         text("[");
         for (size_t i = 0; i < parts.size(); ++i) {
@@ -1134,7 +1143,7 @@ struct Collector::AsmExpansion {
             case AsmEffect::Unsupported:
                 break;
             }
-            if (zeroing) {
+            if (zeroing || (i == 0 && mnemonic == "imul" && operands.size() == 3)) {
                 how.reads = false;
             }
             bool label = (known->effect == AsmEffect::Branch && i + 1 == operands.size()) ||
@@ -1468,7 +1477,7 @@ sem::TypeId Collector::asm_block_expression(NodeId id) {
     if (is_x86(dialect->architecture())) {
         if (auto bad = cfg::x86_bad_flags(block)) {
             expansion.error(block.line_spans[block.steps[*bad].line], "E0863",
-                            "a branch reads flags that are not defined on every path",
+                            "an instruction reads flags that are not defined on every path",
                             {"compare the operands before branching"});
             return info(id).type = result_type;
         }

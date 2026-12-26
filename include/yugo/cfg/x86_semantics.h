@@ -105,56 +105,224 @@ template <class Machine> class X86Step {
             m.set_general(dst, resize(value, word));
         }
     }
-    void jump() {
-        auto z = m.z(), c = m.c();
+    T condition() {
+        auto cc = x86_condition(name);
+        if (name == "jmp") {
+            return d.truth(true);
+        }
+        if (cc == "e" || cc == "z") {
+            return m.z();
+        }
+        if (cc == "ne" || cc == "nz") {
+            return d.lnot(m.z());
+        }
+        if (cc == "b") {
+            return m.c();
+        }
+        if (cc == "ae") {
+            return d.lnot(m.c());
+        }
+        if (cc == "be") {
+            return d.lor(m.c(), m.z());
+        }
+        if (cc == "a") {
+            return d.lnot(d.lor(m.c(), m.z()));
+        }
+        if (cc == "s") {
+            return m.n();
+        }
+        if (cc == "ns") {
+            return d.lnot(m.n());
+        }
+        if (cc == "o") {
+            return m.v();
+        }
+        if (cc == "no") {
+            return d.lnot(m.v());
+        }
+        if (cc == "p") {
+            return m.parity();
+        }
+        if (cc == "np") {
+            return d.lnot(m.parity());
+        }
         auto less = different(m.n(), m.v());
-        auto taken = name == "jmp"                    ? d.truth(true)
-                     : name == "je" || name == "jz"   ? z
-                     : name == "jne" || name == "jnz" ? d.lnot(z)
-                     : name == "jb"                   ? c
-                     : name == "jae"                  ? d.lnot(c)
-                     : name == "ja"                   ? d.lnot(d.lor(c, z))
-                     : name == "jbe"                  ? d.lor(c, z)
-                     : name == "jl"                   ? less
-                     : name == "jge"                  ? d.lnot(less)
-                     : name == "jg"                   ? d.lnot(d.lor(less, z))
-                                                      : d.lor(less, z);
-        m.branch(taken, static_cast<uint32_t>(a[0].value));
+        if (cc == "l") {
+            return less;
+        }
+        if (cc == "ge") {
+            return d.lnot(less);
+        }
+        auto le = d.lor(less, m.z());
+        return cc == "g" ? d.lnot(le) : le;
+    }
+    B boolean(T flag, unsigned w) {
+        return d.select(flag, con(w, 1), con(w));
+    }
+    T parity(const B& result) {
+        auto low = resize(result, 8);
+        for (unsigned shift : {4, 2, 1}) {
+            low = d.bxor(low, d.lshr(low, con(8, shift)));
+        }
+        return d.equal(bit(low, 0), con(1));
+    }
+    void scan(unsigned w) {
+        auto src = read(1, w);
+        auto zero = d.equal(src, con(w));
+        bool reverse = name == "bsr" || name == "lzcnt";
+        auto result = con(w, w);
+        if (name == "popcnt") {
+            result = con(w);
+            for (unsigned i = 0; i < w; ++i) {
+                result = d.add(result, resize(bit(src, i), w));
+            }
+        } else {
+            for (unsigned i = 0; i < w; ++i) {
+                unsigned pos = reverse ? i : w - 1 - i;
+                result = d.select(negative(bit(src, pos)),
+                                  con(w, name == "lzcnt" ? w - 1 - pos : pos), result);
+            }
+        }
+        write(result);
+        bool undef = name == "bsr" || name == "bsf";
+        if (undef) {
+            m.undefined_scan(a[0].reg, zero);
+        }
+        bool count = name == "lzcnt" || name == "tzcnt";
+        auto off = d.truth(false);
+        m.set_parity(off);
+        m.set_flags(off, count ? d.equal(result, con(w)) : zero, count ? zero : off, off);
+    }
+    void shift(unsigned w) {
+        bool bmi = op.form == F::BmiShift;
+        auto x = read(bmi ? 1 : 0, w);
+        auto n = d.band(read(a.size() - 1, w), con(w, w == 64 ? 63 : 31));
+        auto zero = d.equal(n, con(w));
+        if (op.form == F::Rotate) {
+            auto k = d.band(n, con(w, w - 1));
+            auto other = d.sub(con(w, w), k);
+            bool left = name == "rol";
+            auto result = d.bor(d.shl(x, left ? k : other), d.lshr(x, left ? other : k));
+            auto carry = negative(bit(result, left ? 0 : w - 1));
+            auto overflow =
+                different(negative(result), left ? carry : negative(bit(result, w - 2)));
+            m.set_flags(m.n(), m.z(), d.choose(zero, m.c(), carry),
+                        d.choose(zero, m.v(), overflow));
+            write(result);
+            return;
+        }
+        bool left = name.starts_with("shl");
+        bool sign = name.starts_with("sar");
+        auto result = left ? d.shl(x, n) : sign ? d.ashr(x, n) : d.lshr(x, n);
+        if (bmi) {
+            write(result);
+            return;
+        }
+        if (op.form == F::DoubleShift) {
+            result = d.bor(result, d.lshr(read(1, w), d.sub(con(w, w), n)));
+        }
+        auto prev = d.sub(n, con(w, 1));
+        auto carry = left ? negative(d.shl(x, prev))
+                          : negative(bit(sign ? d.ashr(x, prev) : d.lshr(x, prev), 0));
+        auto overflow = different(negative(x), negative(result));
+        m.set_parity(d.choose(zero, m.parity(), parity(result)));
+        m.set_flags(d.choose(zero, m.n(), negative(result)),
+                    d.choose(zero, m.z(), d.equal(result, con(w))), d.choose(zero, m.c(), carry),
+                    d.choose(zero, m.v(), overflow));
+        write(result);
     }
     void integer() {
+        if (op.form == F::Prefetch) {
+            return; // Hint only, no architectural load.
+        }
         unsigned w = x86_width(a[a[0].kind == AsmArgument::Memory ? 1 : 0].reg.view);
-        if (op.form == F::Address) {
+        switch (op.form) {
+        case F::Address:
             write(resize(address(a[1]), w));
             return;
-        }
-        auto y = read(1, w);
-        if (op.form == F::Move) {
-            write(y);
+        case F::Set:
+            write(boolean(condition(), 8));
+            return;
+        case F::Cmov:
+            write(d.select(condition(), read(1, w), read(0, w)));
+            return;
+        case F::Move:
+            write(read(1, w));
+            return;
+        case F::Extend: {
+            unsigned width = name == "movsxd"                   ? 32
+                             : a[1].kind == AsmArgument::Memory ? a[1].word
+                                                                : x86_width(a[1].reg.view);
+            write(resize(read(1, width), w, name != "movzx"));
             return;
         }
+        case F::Scan:
+            scan(w);
+            return;
+        case F::BmiShift:
+        case F::Shift:
+        case F::Rotate:
+        case F::DoubleShift:
+            shift(w);
+            return;
+        case F::Multiply: {
+            auto product = d.mul(resize(read(a.size() - 2, w), 2 * w, true),
+                                 resize(read(a.size() - 1, w), 2 * w, true));
+            auto result = resize(product, w);
+            auto overflow = d.lnot(d.equal(product, resize(result, 2 * w, true)));
+            m.set_flags(m.n(), m.z(), overflow, overflow);
+            write(result);
+            return;
+        }
+        default:
+            break;
+        }
         auto x = read(0, w);
+        if (name == "not") {
+            write(d.bnot(x));
+            return;
+        }
+        if (name == "bswap") {
+            auto result = lane(x, 0, 8);
+            for (unsigned i = 1; i < w / 8; ++i) {
+                result = d.concat(result, lane(x, i, 8));
+            }
+            write(result);
+            return;
+        }
+        auto y = op.form == F::Modify ? con(w, 1) : read(1, w);
+        if (name == "bt") {
+            auto count = d.band(y, con(w, w - 1));
+            m.set_flags(m.n(), m.z(), negative(bit(d.lshr(x, count), 0)), m.v());
+            return;
+        }
+        if (name == "neg") {
+            y = x;
+            x = con(w);
+        }
         auto result = x;
         auto carry = d.truth(false), overflow = d.truth(false);
-        if (name == "add" || name == "sub" || name == "cmp") {
-            bool add = name == "add";
+        if (name == "and" || name == "test" || name == "or" || name == "xor") {
+            result = name == "or" ? d.bor(x, y) : name == "xor" ? d.bxor(x, y) : d.band(x, y);
+        } else {
+            bool add = name == "add" || name == "adc" || name == "inc";
+            bool uses_carry = name == "adc" || name == "sbb";
+            auto extra = uses_carry ? m.c() : d.truth(false);
             result = add ? d.add(x, y) : d.sub(x, y);
-            carry = add ? d.ult(result, x) : d.ult(x, y);
+            if (uses_carry) {
+                result = add ? d.add(result, boolean(extra, w)) : d.sub(result, boolean(extra, w));
+            }
+            carry = add ? d.lor(d.ult(result, x), d.land(extra, d.equal(result, x)))
+                        : d.lor(d.ult(x, y), d.land(extra, d.equal(x, y)));
+            if (name == "inc" || name == "dec") {
+                carry = m.c();
+            }
             auto unlike = different(negative(x), negative(y));
             overflow =
                 d.land(add ? d.lnot(unlike) : unlike, different(negative(x), negative(result)));
-        } else if (op.form == F::Shift) {
-            unsigned n = static_cast<unsigned>(a[1].value);
-            result = name == "shl" ? d.shl(x, y) : name == "shr" ? d.lshr(x, y) : d.ashr(x, y);
-            carry = negative(bit(x, name == "shl" ? w - n : n - 1));
-            // Multi-bit shifts leave OF undefined. Collect excludes signed
-            // branches that can consume an undefined overflow flag.
-            overflow = name == "shl"   ? different(negative(result), carry)
-                       : name == "shr" ? negative(x)
-                                       : d.truth(false);
-        } else {
-            result = name == "or" ? d.bor(x, y) : name == "xor" ? d.bxor(x, y) : d.band(x, y);
         }
         m.set_flags(negative(result), d.equal(result, con(w)), carry, overflow);
+        m.set_parity(parity(result));
         if (op.writes_destination()) {
             write(result);
         }
@@ -373,8 +541,8 @@ template <class Machine> class X86Step {
           name(op.operation()) {}
     void run() {
         if (op.form == F::Jump) {
-            jump();
-        } else if (op.form == F::Move || op.form == F::Address || op.flags()) {
+            m.branch(condition(), static_cast<uint32_t>(a[0].value));
+        } else if (op.form <= F::Prefetch) {
             integer();
         } else {
             simd();

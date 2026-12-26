@@ -381,3 +381,63 @@ func main() {
     }
 }
 #endif
+
+namespace {
+Codes codec_errors(std::string body, Build target = {"x86_64-linux", ""}) {
+    return errors("unsafe func edirne(_ skadar: *mut u8) { asm { "
+                  "var nis, bolu: r; mov nis, #67; mov bolu, #1; " +
+                      body + " } }\nfunc main() {}",
+                  target);
+}
+} // namespace
+
+TEST_CASE("x86 flag readers require the particular flags on every path", "[asm-x86]") {
+    for (auto arm : {"cmovb nis, bolu", "setnz nis.b", "sbb nis, bolu", "adc nis, bolu",
+                     "inc nis; jb kraj", "dec nis; setb nis.b", "js kraj", "jns kraj",
+                     "bsf nis, bolu; setc nis.b", "imul nis, bolu; je kraj",
+                     "var broj: r(\"rcx\"); mov broj, bolu; shr nis, broj.b; js kraj",
+                     "cmp nis, bolu; je izlaz; bt nis, bolu; izlaz: js kraj"}) {
+        CAPTURE(arm);
+        CHECK(has_error(codec_errors(std::string(arm) + "; kraj:"), "E0863"));
+    }
+    CHECK(has_error(codec_errors("shl nis, bolu.b"), "E0862"));
+    CHECK(has_error(codec_errors("movzx nis, [skadar]"), "E0862"));
+    CHECK(has_error(codec_errors("movsxd nis, bolu.d", {"x86-linux", ""}), "E0862"));
+    for (auto instr :
+         {"lzcnt nis, bolu", "tzcnt nis, bolu", "popcnt nis, bolu", "shrx nis, nis, bolu"}) {
+        CHECK(has_error(codec_errors(instr), "E0831"));
+    }
+    check_balkan(R"(
+unsafe func main() -> Int {
+    return asm -> (sava: Int) {
+        var broj: r("rcx")
+        var nis: r
+        mov broj, #0
+        mov sava, #66
+        mov nis, #1
+        cmp broj, nis
+        not nis
+        bswap nis
+        inc nis
+        dec nis
+        shr nis, broj.b
+        shlx nis, nis, broj
+        adc sava, #0
+    }
+})",
+                 {"x86_64-linux", "+bmi2"});
+}
+
+TEST_CASE("zero bit scans leave an undefined destination but define ZF", "[asm-x86]") {
+    for (auto scan : {"bsr", "bsf"}) {
+        std::string source = "unsafe func main() -> Int { return asm -> (sava: Int) { "
+                             "var nis: r; mov nis, #0; " +
+                             std::string(scan) + " sava, nis";
+        auto c = compile(source + " } }", {"x86_64-linux", ""});
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK_FALSE(result.ok());
+        CHECK(result.error.find("undefined") != std::string::npos);
+        check_balkan(source + "; jne kraj; mov sava, #67; kraj: } }", {"x86_64-linux", ""});
+    }
+}

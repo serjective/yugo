@@ -1,0 +1,144 @@
+"""Compare structured assembly on an x64 Mac (including Rosetta) to the interpreter."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+COMPILER = Path(sys.argv[1]).resolve()
+TARGET = "--target=x86_64-macos"
+FEATURES = "--cpu-features=+avx2,+bmi1,+bmi2,+lzcnt,+popcnt"
+ENV = dict(os.environ, ROSETTA_ADVERTISE_AVX="1")
+
+
+def run(*args):
+    proc = subprocess.run(args, env=ENV, capture_output=True, timeout=240)
+    if proc.returncode:
+        raise RuntimeError(f"{args} exited {proc.returncode}\n{proc.stderr.decode()[:3000]}")
+    return proc.stdout.splitlines()
+
+
+def compare(folder, source, names, expected=None):
+    path = folder / "edirne.yugo"
+    path.write_text(source)
+    args = [COMPILER, TARGET, FEATURES, path, "-g0"]
+    reference = run(*args, "--interpret", "--steps", "500000000")
+    assert reference and (expected is None or reference == expected), reference[:3]
+    for opt in ("-O0", "-O2"):
+        exe = folder / "ankara"
+        run(*args, opt, "-o", exe)
+        actual = run(exe)
+        assert len(reference) == len(actual)
+        for i, (lhs, rhs) in enumerate(zip(reference, actual)):
+            if lhs != rhs:
+                raise AssertionError((opt, names[i % len(names)], i // len(names), lhs, rhs))
+    print(f"{len(names)} cases, {len(reference)} lines matched at O0 and O2", flush=True)
+
+
+def scalar():
+    for cc in "e ne z nz b a be ae l g le ge s ns o no p np pe po c nc nae nb na nbe nl nge ng nle".split():
+        for width in "wdq":
+            yield f"cmp nis, bolu; cmov{cc} sava.{width}, bolu.{width}"
+        yield f"cmp nis, bolu; set{cc} sava.b"
+    for cc in ("s", "ns", "o", "no", "p", "np"):
+        yield f"test nis, nis; j{cc} kraj; mov sava, #67; kraj:"
+    for view in "bwdq":
+        a, b = f"sava.{view}", f"bolu.{view}"
+        for op in "neg not inc dec".split():
+            yield f"cmp nis, bolu; {op} {a}"
+        for op in ("sbb", "adc"):
+            yield f"cmp nis, bolu; {op} {a}, {b}"
+        for op in "shl shr sar rol ror".split():
+            yield f"{op} {a}, broj.b"
+            yield f"{op} {a}, #1"
+        if view in "dq":
+            yield f"bswap {a}"
+            yield f"shld {a}, {b}, broj.b"
+            for op in "shlx shrx sarx".split():
+                yield f"{op} {a}, {b}, nis.{view}"
+        if view != "b":
+            for op in ("lzcnt", "tzcnt", "popcnt"):
+                yield f"{op} {a}, nis.{view}"
+            for op in ("bsr", "bsf"):
+                yield f"{op} {a}, nis.{view}; jne kraj; mov sava, #67; kraj:"
+            yield f"bt {a}, {b}; setc sava.b"
+            yield f"imul {a}, {b}"
+            yield f"imul {a}, {b}, #67"
+            yield f"shld {a}, {b}, #7"
+            for small in ("b", "w") if view != "w" else ("b",):
+                for op in ("movzx", "movsx"):
+                    yield f"{op} {a}, nis.{small}"
+                    yield f"{op} {a}, [skadar].{small}"
+    yield "movsxd sava, nis.d"
+    yield "movsxd sava, [skadar]"
+    yield "prefetcht0 [skadar]"
+
+
+def check_scalar(folder):
+    cases = list(scalar())
+    # Repeat the edge patterns across widths. Check all bits, including preserved high bits.
+    values = [0, (1 << 64) - 1, 1, 67]
+    for w in (8, 16, 32, 64):
+        values += [1 << (w - 1), (1 << (w - 1)) - 1, w, w + 1]
+    code = """unsafe module
+import core
+func belgrade(_ nis: u64, _ bolu: u64, _ skadar: *mut u64) {
+"""
+    for i, body in enumerate(cases):
+        code += f"""
+    let morava{i} = asm -> (sava: u64) {{
+        var broj: r("rcx")
+        mov broj, nis
+        mov sava, nis
+        {body}
+    }}
+    print(morava{i})
+"""
+    code += """}
+func main() {
+    var seed: u64 = 0
+"""
+    for i, value in enumerate(values):
+        code += f"    seed = {value}\n    belgrade({value},{values[(i + 3) % len(values)]},&seed)\n"
+    compare(folder, code + "}\n", cases)
+
+
+def check_dispatch(folder):
+    # Compile the outer function at the baseline. A globally enabled +avx2
+    # would make is_supported true even without Rosetta advertising AVX.
+    path = folder / "rumeli.yugo"
+    path.write_text("""import x86
+import simd
+@target_features(.avx2)
+@inline(.never)
+unsafe func edirne(_ nis: simd.Vector<i32,8>) -> Int {
+    let sava = asm -> (bolu: simd.Vector<i32,8>) {
+        vpermq bolu, nis, #27
+    }
+    return Int(sava.lanes[0])
+}
+func main() {
+    var ran = false
+    if x86.is_supported(.avx2) {
+        unsafe { ran = edirne([1,2,3,4,5,6,67,8]) == 67 }
+    }
+    assert(ran)
+    print(67)
+}
+""")
+    for opt in ("-O0", "-O2"):
+        exe = folder / "rumeli"
+        run(COMPILER, TARGET, path, opt, "-o", exe)
+        assert run(exe) == [b"67"], "AVX2 path did not run"
+    print("Native AVX2 dispatch executed", flush=True)
+
+
+def main(folder):
+    check_dispatch(folder)
+    check_scalar(folder)
+    compare(folder, Path(__file__).with_name("codec_cabac.yugo").read_text(), ["CABAC"], [b"4096"])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        main(Path(tmp))

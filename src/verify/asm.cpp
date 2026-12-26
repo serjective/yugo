@@ -389,7 +389,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     struct Registers {
         std::vector<SymbolicBits> general, vector;
         std::vector<std::optional<SymbolicBits>> pinned_general, pinned_vector;
-        TermId n, z, c, v;
+        TermId n, z, c, v, parity;
     };
     class Machine {
       public:
@@ -455,6 +455,16 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             } else {
                 now.pinned_vector.at(use.pin.number & 31) = value;
             }
+        }
+        void undefined_scan(const cfg::AsmRegisterUse& use, TermId zero) {
+            auto result = general(use);
+            set_general(use, d.select(zero, unknown(result.width), result));
+        }
+        TermId parity() {
+            return now.parity;
+        }
+        void set_parity(TermId value) {
+            now.parity = value;
         }
         TermId n() {
             return now.n;
@@ -735,6 +745,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
     now.z = unknown_flag();
     now.c = unknown_flag();
     now.v = unknown_flag();
+    now.parity = unknown_flag();
     size_t input = 0;
     for (size_t k = 0; k < block.operands.size(); ++k) {
         const auto& operand = block.operands[k];
@@ -806,6 +817,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             now.z = domain.choose(arrival.guard, arrival.registers.z, now.z);
             now.c = domain.choose(arrival.guard, arrival.registers.c, now.c);
             now.v = domain.choose(arrival.guard, arrival.registers.v, now.v);
+            now.parity = domain.choose(arrival.guard, arrival.registers.parity, now.parity);
             guard = logic_.either(guard, arrival.guard);
         }
         parked[pc].clear();
@@ -990,6 +1002,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             now.z = unknown_flag();
             now.c = unknown_flag();
             now.v = unknown_flag();
+            now.parity = unknown_flag();
         }
         for (auto index : written.spans) {
             if (index < 0) {

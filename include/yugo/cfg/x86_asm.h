@@ -12,6 +12,17 @@ enum class X86Form {
     Compare,
     Shift,
     Jump,
+    Cmov,
+    Set,
+    Extend,
+    Scan,
+    BitTest,
+    DoubleShift,
+    BmiShift,
+    Rotate,
+    Multiply,
+    Modify,
+    Prefetch,
     VectorMove,
     Transfer,
     Packed,
@@ -31,14 +42,22 @@ struct X86Instruction {
     std::optional<CpuFeature> feature;
     bool vex;
     constexpr bool flags() const {
-        return form == X86Form::Binary || form == X86Form::Compare || form == X86Form::Shift;
+        using F = X86Form;
+        return form == F::Binary || form == F::Compare || form == F::Shift || form == F::Rotate ||
+               form == F::DoubleShift || form == F::Scan || form == F::Multiply ||
+               form == F::BitTest || (form == F::Modify && name != "not" && name != "bswap");
     }
     constexpr bool reads_destination() const {
-        return flags() || (!vex && (form == X86Form::Packed || form == X86Form::PackedShift ||
-                                    form == X86Form::Align || form == X86Form::Insert));
+        using F = X86Form;
+        return form == F::Binary || form == F::Shift || form == F::Rotate ||
+               form == F::DoubleShift || form == F::Cmov || form == F::Modify ||
+               form == F::Multiply ||
+               (!vex && (form == X86Form::Packed || form == X86Form::PackedShift ||
+                         form == X86Form::Align || form == X86Form::Insert));
     }
     constexpr bool writes_destination() const {
-        return form != X86Form::Jump && form != X86Form::Compare;
+        return form != X86Form::Jump && form != X86Form::Compare && form != X86Form::BitTest &&
+               form != X86Form::Prefetch;
     }
     constexpr std::string_view operation() const {
         return vex ? name.substr(1) : name;
@@ -71,6 +90,68 @@ inline constexpr X86Instruction x86_instructions[] = {
     G(jg, Jump),
     G(jle, Jump),
     G(jge, Jump),
+    G(js, Jump),
+    G(jns, Jump),
+    G(jo, Jump),
+    G(jno, Jump),
+    G(jp, Jump),
+    G(jnp, Jump),
+#define CC(cc) G(cmov##cc, Cmov), G(set##cc, Set)
+    CC(e),
+    CC(ne),
+    CC(z),
+    CC(nz),
+    CC(b),
+    CC(a),
+    CC(be),
+    CC(ae),
+    CC(l),
+    CC(g),
+    CC(le),
+    CC(ge),
+    CC(s),
+    CC(ns),
+    CC(o),
+    CC(no),
+    CC(p),
+    CC(np),
+    CC(pe),
+    CC(po),
+    CC(c),
+    CC(nc),
+    CC(nae),
+    CC(nb),
+    CC(na),
+    CC(nbe),
+    CC(nl),
+    CC(nge),
+    CC(ng),
+    CC(nle),
+#undef CC
+    G(sbb, Binary),
+    G(adc, Binary),
+    G(shld, DoubleShift),
+    G(rol, Rotate),
+    G(ror, Rotate),
+    G(bsf, Scan),
+    G(bsr, Scan),
+    G(bt, BitTest),
+    G(movzx, Extend),
+    G(movsx, Extend),
+    G(movsxd, Extend),
+    G(neg, Modify),
+    G(not, Modify),
+    G(bswap, Modify),
+    G(inc, Modify),
+    G(dec, Modify),
+    G(imul, Multiply),
+    G(prefetcht0, Prefetch),
+    {"shlx", X86Form::BmiShift, 0, CpuFeature::Bmi2, false},
+    {"shrx", X86Form::BmiShift, 0, CpuFeature::Bmi2, false},
+    {"sarx", X86Form::BmiShift, 0, CpuFeature::Bmi2, false},
+    {"lzcnt", X86Form::Scan, 0, CpuFeature::Lzcnt, false},
+    {"tzcnt", X86Form::Scan, 0, CpuFeature::Bmi1, false},
+    {"popcnt", X86Form::Scan, 0, CpuFeature::Popcnt, false},
 #undef G
 #define V(name, form, bits, feature)                                                               \
     {#name, X86Form::form, bits, CpuFeature::feature, false}, {                                    \
@@ -241,7 +322,8 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
         } else if (arg.kind == A::Memory) {
             uint8_t base = arch == Architecture::X86 ? 'd' : 'q';
             if (arg.reg.view != base || arg.reg.lane >= 0 || arg.writeback != AsmWriteback::None ||
-                arg.value < INT32_MIN || arg.value > INT32_MAX || arg.word || arg.has_amount ||
+                arg.value < INT32_MIN || arg.value > INT32_MAX ||
+                (arg.word && op.form != F::Extend) || arg.has_amount ||
                 (arg.index.present()
                      ? (arg.index.view != base || arg.index.lane >= 0 ||
                         (arg.amount != 1 && arg.amount != 2 && arg.amount != 4 && arg.amount != 8))
@@ -271,8 +353,61 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
                          : (n >= -(int64_t{1} << (w - 1)) && n < (int64_t{1} << w));
         }
         break;
+    case F::Cmov:
+    case F::Scan:
+        ok = a.size() == 2 && gp(0) && w >= 16 && (view(1) == v || mem(1));
+        break;
+    case F::Set:
+        ok = a.size() == 1 && v == 'b';
+        break;
+    case F::Extend: {
+        auto src = mem(1) ? a[1].word : x86_width(view(1));
+        if (op.name == "movsxd") {
+            ok = a.size() == 2 && v == 'q' && (src == 32 || (mem(1) && !src));
+        } else {
+            if (mem(1) && !src) {
+                return "specify the source width with [base].b or [base].w";
+            }
+            ok = a.size() == 2 && gp(0) && (src == 8 || src == 16) && src < w;
+        }
+        break;
+    }
+    case F::BitTest:
+        ok = a.size() == 2 && gp(0) && w >= 16 && (view(1) == v || byte(1));
+        break;
+    case F::BmiShift:
+        ok = a.size() == 3 && gp(0) && w >= 32 && (view(1) == v || mem(1)) && view(2) == v;
+        break;
     case F::Shift:
-        ok = a.size() == 2 && gp(0) && byte(1) && a[1].value > 0 && a[1].value < w;
+    case F::DoubleShift:
+    case F::Rotate: {
+        bool two = op.form == F::DoubleShift;
+        size_t i = two ? 2 : 1;
+        bool cl = view(i) == 'b' && a[i].reg.pin.kind == AsmRegisterClass::General &&
+                  a[i].reg.pin.number == 1;
+        if (reg(i) && !cl) {
+            return "use the .b view of a register pinned to rcx (ecx on IA-32) for CL";
+        }
+        ok = a.size() == i + 1 && gp(0) && (byte(i) || cl) &&
+             (!two ||
+              (view(1) == v && (w >= 32 || (w == 16 && byte(i) && (a[i].value & 31) <= 16))));
+        break;
+    }
+    case F::Multiply: {
+        auto factor = [&](size_t i) {
+            return imm(i) && a[i].value >= INT32_MIN && a[i].value <= INT32_MAX &&
+                   (w != 16 || (a[i].value >= INT16_MIN && a[i].value <= UINT16_MAX));
+        };
+        ok = gp(0) && w >= 16 &&
+             ((a.size() == 2 && (view(1) == v || mem(1) || factor(1))) ||
+              (a.size() == 3 && (view(1) == v || mem(1)) && factor(2)));
+        break;
+    }
+    case F::Modify:
+        ok = a.size() == 1 && gp(0) && (op.name != "bswap" || w >= 32);
+        break;
+    case F::Prefetch:
+        ok = a.size() == 1 && mem(0);
         break;
     case F::VectorMove:
         ok = a.size() == 2 &&
@@ -326,47 +461,144 @@ inline std::optional<AsmRegisterDemand> asm_block_limit(Architecture arch, const
     }
     return asm_register_limit(arch);
 }
-// Flags are internal to a block. Propagate the possibility of undefined
-// flags along both edges. A shift by more than one leaves OF undefined.
-inline std::optional<uint32_t> x86_bad_flags(const AsmBlock& block) {
-    if (block.steps.empty()) {
-        return {};
+// Track flags independently. At a join a flag is usable only if every
+// incoming path defines it. A zero count preserves the previous flags.
+enum X86Flag : unsigned { Carry = 1, Zero = 2, Sign = 4, Overflow = 8, Parity = 16, AllFlags = 31 };
+inline std::string_view x86_condition(std::string_view name) {
+    auto cc = name.substr(name.starts_with("cmov") ? 4 : name.starts_with("set") ? 3 : 1);
+    if (cc == "c" || cc == "nae") {
+        return "b";
     }
-    constexpr unsigned missing = 1, overflow = 2, reachable = 4;
-    std::vector<unsigned> state(block.steps.size() + 1);
+    if (cc == "nc" || cc == "nb") {
+        return "ae";
+    }
+    if (cc == "na") {
+        return "be";
+    }
+    if (cc == "nbe") {
+        return "a";
+    }
+    if (cc == "nl") {
+        return "ge";
+    }
+    if (cc == "nge") {
+        return "l";
+    }
+    if (cc == "ng") {
+        return "le";
+    }
+    if (cc == "nle") {
+        return "g";
+    }
+    if (cc == "pe") {
+        return "p";
+    }
+    if (cc == "po") {
+        return "np";
+    }
+    return cc;
+}
+inline unsigned x86_flags_read(const X86Instruction& op) {
+    using F = X86Form;
+    if (op.name == "adc" || op.name == "sbb") {
+        return Carry;
+    }
+    if ((op.form != F::Jump && op.form != F::Cmov && op.form != F::Set) || op.name == "jmp") {
+        return 0;
+    }
+    auto cc = x86_condition(op.name);
+    if (cc == "z" || cc == "nz" || cc == "e" || cc == "ne") {
+        return Zero;
+    }
+    if (cc == "a" || cc == "be") {
+        return Carry | Zero;
+    }
+    if (cc == "ae" || cc == "b") {
+        return Carry;
+    }
+    if (cc == "s" || cc == "ns") {
+        return Sign;
+    }
+    if (cc == "o" || cc == "no") {
+        return Overflow;
+    }
+    if (cc == "p" || cc == "np") {
+        return Parity;
+    }
+    return Sign | Overflow | ((cc == "g" || cc == "le") ? Zero : 0u);
+}
+inline unsigned x86_undefined_after(const X86Instruction& op, std::span<const AsmStepOperand> args,
+                                    unsigned old) {
+    using F = X86Form;
+    if (!op.flags()) {
+        return old;
+    }
+    if (op.name == "inc" || op.name == "dec") {
+        return old & Carry;
+    }
+    if (op.form == F::Scan) {
+        if (op.name == "popcnt") {
+            return 0;
+        }
+        return AllFlags & ~(Zero | (op.name == "bsr" || op.name == "bsf" ? 0u : Carry));
+    }
+    if (op.form == F::Multiply) {
+        return AllFlags & ~(Carry | Overflow);
+    }
+    if (op.form == F::BitTest) {
+        return (old & Zero) | Sign | Overflow | Parity;
+    }
+    if (op.form == F::Shift || op.form == F::DoubleShift || op.form == F::Rotate) {
+        auto w = x86_width(args.front().reg.view);
+        bool variable = args.back().kind == AsmArgument::Register;
+        unsigned n = static_cast<unsigned>(args.back().value) & (w == 64 ? 63 : 31);
+        if (!variable && !n) {
+            return old;
+        }
+        unsigned missing = variable ? old : 0;
+        if (op.form == F::Rotate) {
+            missing |= old & ~(Overflow | Carry);
+        }
+        if (variable || n != 1) {
+            missing |= Overflow;
+        }
+        if (op.form == F::Shift && op.name != "sar" && (variable ? w < 32 : n >= w)) {
+            missing |= Carry;
+        }
+        return missing;
+    }
+    return 0;
+}
+inline std::optional<uint32_t> x86_bad_flags(const AsmBlock& block) {
+    using F = X86Form;
+    constexpr unsigned reached = 32;
+    std::vector<unsigned> state(block.steps.size());
     std::vector<uint32_t> work;
-    auto merge = [&](uint32_t pc, unsigned mask) {
-        if (pc < block.steps.size() && (state[pc] | mask) != state[pc]) {
+    auto merge = [&](uint32_t pc, unsigned missing) {
+        unsigned mask = reached | missing;
+        if (pc < state.size() && (state[pc] | mask) != state[pc]) {
             state[pc] |= mask;
             work.push_back(pc);
         }
     };
-    merge(0, reachable | missing | overflow);
+    merge(0, AllFlags);
     while (!work.empty()) {
         auto pc = work.back();
         work.pop_back();
-        auto step = block.steps[pc];
-        auto& op = x86_instructions[step.opcode];
-        auto mask = state[pc];
-        if (op.form == X86Form::Jump) {
-            auto name = op.name;
-            auto target = block.step_operands[step.first].value;
-            if (name != "jmp" &&
-                ((mask & missing) || ((mask & overflow) && (name == "jl" || name == "jle" ||
-                                                            name == "jg" || name == "jge")))) {
-                return pc;
-            }
-            merge(static_cast<uint32_t>(target), mask);
-            if (name == "jmp") {
+        const auto& step = block.steps[pc];
+        const auto& op = x86_instructions[step.opcode];
+        auto args = std::span(block.step_operands).subspan(step.first, step.count);
+        auto missing = state[pc] & AllFlags;
+        if (missing & x86_flags_read(op)) {
+            return pc;
+        }
+        if (op.form == F::Jump) {
+            merge(static_cast<uint32_t>(args[0].value), missing);
+            if (op.name == "jmp") {
                 continue;
             }
-        } else if (op.flags()) {
-            mask = reachable;
-            if (op.form == X86Form::Shift && block.step_operands[step.first + 1].value > 1) {
-                mask |= overflow;
-            }
         }
-        merge(pc + 1, mask);
+        merge(pc + 1, x86_undefined_after(op, args, missing));
     }
     return {};
 }
