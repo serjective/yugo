@@ -1104,19 +1104,21 @@ class Verifier {
                     reject(in.span, "x86 instruction requires a missing target feature");
                     return;
                 }
-                for (auto& arg : args) {
-                    if (arg.kind == cfg::AsmArgument::Register &&
+                for (size_t j = 0; j < args.size(); ++j) {
+                    const auto& arg = args[j];
+                    for (auto* use : {&arg.reg, &arg.index}) {
+                        if (use->operand != cfg::asm_no_operand &&
+                            (use->view == 'y') != wide_operands[use->operand]) {
+                            reject(in.span, "x86 step register width disagrees with operand");
+                            return;
+                        }
+                    }
+                    if (op.writes_operand(j) && arg.kind == cfg::AsmArgument::Register &&
                         arg.reg.operand != cfg::asm_no_operand &&
-                        (arg.reg.view == 'y') != wide_operands[arg.reg.operand]) {
-                        reject(in.span, "x86 step register width disagrees with operand");
+                        block.operands[arg.reg.operand].direction == cfg::AsmDirection::In) {
+                        reject(in.span, "x86 instruction writes an input");
                         return;
                     }
-                }
-                if (op.writes_destination() && args[0].kind == cfg::AsmArgument::Register &&
-                    args[0].reg.operand != cfg::asm_no_operand &&
-                    block.operands[args[0].reg.operand].direction == cfg::AsmDirection::In) {
-                    reject(in.span, "x86 instruction writes an input");
-                    return;
                 }
             }
         }

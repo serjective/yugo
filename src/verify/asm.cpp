@@ -518,7 +518,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
 
         // Checks one access and returns the index of its first element. Each access is its
         // own obligation at the instruction, under the condition that control reaches it.
-        TermId access(const SymbolicBits& address, unsigned bytes, bool writing) {
+        TermId access(const SymbolicBits& address, unsigned bytes, bool writing, TermId when) {
             if (address.span < 0) {
                 g.unsupported(at, "this asm access goes through an address that is not derived "
                                   "from a span register");
@@ -541,10 +541,10 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                                          g.number(0)));
             }
             auto outer = state->path;
-            state->path = g.logic_.both(outer, *guard);
+            state->path = g.logic_.both(outer, when);
             g.add_obligation(*state, goal, "bounds", at,
                              "an asm access must lie within its span, on an element boundary");
-            state->path = g.logic_.both(outer, g.logic_.implies(*guard, goal));
+            state->path = g.logic_.both(outer, g.logic_.implies(when, goal));
             return extent.bytes > 1 ? g.op("div", address.offset, g.number(extent.bytes))
                                     : address.offset;
         }
@@ -566,11 +566,12 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                              "this x86 memory operand requires " + std::to_string(bytes) +
                                  "-byte alignment");
         }
-        SymbolicBits load(const SymbolicBits& address, unsigned bytes) {
+        SymbolicBits load(const SymbolicBits& address, unsigned bytes, TermId enabled = {}) {
             if (dry) {
                 return unknown(bytes * 8);
             }
-            auto first = access(address, bytes, false);
+            auto when = enabled ? g.logic_.both(*guard, enabled) : *guard;
+            auto first = access(address, bytes, false, when);
             const auto& extent = extents.at(static_cast<size_t>(address.span));
             std::optional<SymbolicBits> loaded;
             for (unsigned k = 0; k < bytes / extent.bytes; ++k) {
@@ -585,7 +586,7 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
                 record->spans.insert(address.span);
                 return;
             }
-            auto first = access(address, bytes, true);
+            auto first = access(address, bytes, true, *guard);
             const auto& extent = extents.at(static_cast<size_t>(address.span));
             auto element_type = g.native(extent.element);
             // One frame obligation for the whole store, not one per element: a solver

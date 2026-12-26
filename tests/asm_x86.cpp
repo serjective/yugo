@@ -527,6 +527,209 @@ unsafe func main() -> Int {
                  {"x86_64-linux", "+avx"});
 }
 
+TEST_CASE("vpgatherdd merges signed indexed loads and clears both mask halves", "[asm-x86][avx]") {
+    for (auto profile : {Profile::Debug, Profile::Release}) {
+        check_balkan(R"(
+import core
+import simd
+unsafe func varna(_ rodopi: ReadSpan<i32>, _ edirne: simd.Vector<i32,8>,
+                  _ bursa: simd.Vector<i32,8>) -> simd.Vector<i32,8> {
+    return asm -> (sava: simd.Vector<i32,8>) {
+        var bolu: ymm = bursa
+        vmovdqu sava, edirne
+        vpgatherdd sava, [rodopi + edirne*4 + 4], bolu
+        vpor sava, sava, bolu
+    }
+}
+func main() -> Int {
+    let nis: [i32; 4] = [67,21,34,-8]
+    let ege: simd.Vector<i32,8> = [-1,67,1,2,0,2,-67,1]
+    let izmir: simd.Vector<i32,8> = [-2147483648,0,-1,1,-2,-1,7,-8]
+    unsafe {
+        let drina = varna(nis[0..<4], ege, izmir)
+        assert(drina.lanes[0] == 67 && drina.lanes[1] == 67)
+        assert(drina.lanes[2] == 34 && drina.lanes[3] == 2)
+        assert(drina.lanes[4] == 21 && drina.lanes[5] == -8)
+        assert(drina.lanes[6] == -67 && drina.lanes[7] == 34)
+        return Int(drina.lanes[0])
+    }
+})",
+                     {"x86_64-linux", "+avx2", RuntimeFlavor::Native, profile});
+    }
+}
+
+TEST_CASE("vpgatherdd XMM reads unaligned dwords and zeroes both upper halves", "[asm-x86][avx]") {
+    check_balkan(R"(
+import core
+import simd
+unsafe func edirne(_ rodopi: ReadSpan<u8>, _ bursa: simd.Vector<i32,8>) -> simd.Vector<i32,8> {
+    return asm -> (sava: simd.Vector<i32,8>) {
+        var drina: xmm("xmm4")
+        var more: ymm("ymm4")
+        var bolu: xmm("xmm5")
+        var saray: ymm("ymm5")
+        var ege: xmm
+        vmovdqu more, bursa
+        vmovdqu saray, bursa
+        pxor drina, drina
+        movdqu bolu, drina
+        pcmpeqd bolu, drina
+        vpxor ege, ege, ege
+        vpgatherdd drina, [rodopi + ege + 1], bolu
+        vpor sava, more, saray
+    }
+}
+func main() -> Int {
+    let nis: [u8; 5] = [7,67,0,0,0]
+    unsafe {
+        let skadar = edirne(nis[0..<5], [-1,1,0,-8,5,6,7,8])
+        for izmir in 0..<4 { assert(skadar.lanes[izmir] == 67) }
+        for izmir in 4..<8 { assert(skadar.lanes[izmir] == 0) }
+        return Int(skadar.lanes[0])
+    }
+})",
+                 {"x86_64-linux", "+avx2"});
+}
+
+TEST_CASE("vpgatherdd checks span bounds only under the mask sign bit", "[asm-x86][asm-proof]") {
+    for (bool safe : {true, false}) {
+        CAPTURE(safe);
+        auto source = std::string(R"(
+import core
+@verify
+unsafe func varna(_ rodopi: ReadSpan<i32>, _ bursa: i32) -> i32
+    requires )") + (safe ? "bursa >= 0 || rodopi.count == 1" : "rodopi.count <= 1") +
+                      R"(
+    ensures bursa >= 0 ==> result == 67
+    ensures bursa < 0 && rodopi.count == 1 ==> result == rodopi[0]
+{
+    return asm -> (sava: i32) {
+        var bolu, drina, ege: xmm
+        mov sava, #67
+        vmovd drina, sava
+        vmovd bolu, bursa
+        vpxor ege, ege, ege
+        vpcmpeqd ege, ege, ege
+        vpgatherdd drina, [rodopi + ege*4 + 4], bolu
+        vpor drina, drina, bolu
+        vmovd sava, drina
+    }
+}
+func main() {
+    let sofia = [i32(9);1]
+    unsafe {
+        assert(varna(sofia[0..<1], -1) == 9)
+        assert(varna(sofia[0..<0], )" +
+                      (safe ? "1" : "-1") + R"() == 67)
+    }
+})";
+        auto c = compile(source, {"x86_64-linux", "+avx2"});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK(result.ok() == safe);
+        if (!safe) {
+            CHECK(result.error.find("outside the span") != std::string::npos);
+        }
+#ifdef YUGO_TEST_Z3
+        VerificationOptions options;
+        options.solver = YUGO_TEST_Z3;
+        auto& report = verify(*c, options);
+        INFO(verification_json(report, c->sources));
+        REQUIRE(report.functions.size() == 1);
+        CHECK(report.functions[0].status ==
+              (safe ? VerificationStatus::Proved : VerificationStatus::Unproven));
+#endif
+    }
+}
+
+TEST_CASE("vpgatherdd needs AVX2 and distinct matching vector registers",
+          "[asm-x86][diagnostics]") {
+    Build avx2{"x86_64-linux", "+avx2"};
+    std::string varna = "var drina, ege, bolu: xmm; ";
+    auto valid = varna + "vpgatherdd drina, [skadar + ege*4], bolu";
+    CHECK(has_error(codec_errors(valid, {"x86_64-linux", "+avx"}), "E0831"));
+    CHECK(has_error(codec_errors(valid, {"x86-linux", "+avx2"}), "E0862"));
+    for (auto arm :
+         {"vpgatherdd drina, [skadar], bolu", "vpgatherdd drina, [skadar + nis], bolu",
+          "vpgatherdd drina, ege, bolu", "vpgatherdd drina, [skadar + drina], bolu",
+          "vpgatherdd drina, [skadar + ege], ege", "vpgatherdd drina, [skadar + ege], drina",
+          "var nisli: ymm; vpgatherdd drina, [skadar + nisli], bolu",
+          "var nisli: ymm; vpgatherdd drina, [skadar + ege], nisli",
+          "vmovdqu drina, [skadar + ege*4]"}) {
+        CAPTURE(arm);
+        CHECK(has_error(codec_errors(varna + arm, avx2), "E0862"));
+    }
+    CHECK(has_error(codec_errors(R"(
+        var izmir: xmm("xmm2")
+        var ankara: xmm("xmm2")
+        var bolu: xmm
+        vpgatherdd izmir, [skadar + ankara], bolu)",
+                                 avx2),
+                    "E0862"));
+    auto c = compile(R"(
+import simd
+unsafe func varna(_ nis: *i32, _ bolu: simd.Vector<i32,8>) {
+    asm {
+        var drina, ege: ymm
+        vpgatherdd drina, [nis + ege], bolu
+    }
+}
+func main() {})",
+                     avx2);
+    const auto& diagnostics = c->diagnostics.all();
+    auto error = std::find_if(diagnostics.begin(), diagnostics.end(),
+                              [](const auto& d) { return d.code == "E0863"; });
+    REQUIRE(error != diagnostics.end());
+    CHECK(c->sources.text(error->span) == "bolu");
+    REQUIRE_FALSE(error->notes.empty());
+    CHECK(error->notes.front().find("var bolu_copy: ymm = bolu") != std::string::npos);
+}
+
+TEST_CASE("vpgatherdd rejects forged mask and index operands in MIR", "[asm-x86][mir]") {
+    auto c = compile(R"(
+import simd
+unsafe func edirne(_ nis: *i32, _ izmir: simd.Vector<i32,8>, _ ege: simd.Vector<i32,8>) {
+    asm {
+        var bolu, drina: ymm
+        var saray: xmm
+        vmovdqu bolu, izmir
+        vpxor drina, drina, drina
+        vpgatherdd drina, [nis + ege*4], bolu
+        vextracti128 saray, drina, #1
+    }
+}
+func main() {})",
+                     {"x86_64-linux", "+avx2"});
+    INFO(c->diagnostics.render_text(c->sources));
+    REQUIRE(c->ok());
+    for (auto& fn : c->module.functions) {
+        if (fn.asm_blocks.empty()) {
+            continue;
+        }
+        auto& block = fn.asm_blocks.front();
+        REQUIRE(block.steps.size() == 4);
+        auto args = std::span(block.step_operands).subspan(block.steps[2].first, 3);
+        REQUIRE(block.has(cfg::AsmReadonly));
+        REQUIRE(block.has(cfg::AsmPreservesFlags));
+        SECTION("input as destructive mask") {
+            args[2].reg = block.step_operands[1].reg;
+        }
+        SECTION("index aliases destination") {
+            args[1].index = args[0].reg;
+        }
+        SECTION("YMM view over an XMM index slot") {
+            args[1].index.operand = block.step_operands[block.steps[3].first].reg.operand;
+        }
+        Diagnostics diagnostics;
+        CHECK_FALSE(mir::verify(c->module, diagnostics));
+        REQUIRE(!diagnostics.all().empty());
+        CHECK(diagnostics.all().front().code == "E0901");
+        return;
+    }
+    FAIL("no gather block");
+}
+
 TEST_CASE("packed memory operands access exactly the encoded source", "[asm-x86][asm-proof]") {
     struct Varna {
         const char* body;

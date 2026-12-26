@@ -69,14 +69,16 @@ template <class Machine> class X86Step {
         }
         return use;
     }
+    B indexed(const B& base, B index, unsigned scale) {
+        if (scale != 1) {
+            index = d.mul(index, con(word, scale));
+        }
+        return d.add(base, index);
+    }
     B address(const AsmStepOperand& arg, unsigned extra = 0) {
         auto base = resize(m.general(arg.reg), word);
         if (arg.index.present()) {
-            auto index = resize(m.general(arg.index), word);
-            if (arg.amount != 1) {
-                index = d.mul(index, con(word, arg.amount));
-            }
-            base = d.add(base, index);
+            base = indexed(base, resize(m.general(arg.index), word), arg.amount);
         }
         return arg.value || extra ? d.add(base, con(word, static_cast<uint64_t>(arg.value) + extra))
                                   : base;
@@ -369,8 +371,13 @@ template <class Machine> class X86Step {
         }
         return {m.vector(arg.reg), arg.reg.view == 'y' ? m.vector(high(arg.reg)) : con(128)};
     }
+    void save_register(AsmRegisterUse dst, const Pair& x, bool wide) {
+        m.set_vector(dst, x[0]);
+        if (upper && (wide || op.vex)) {
+            m.set_vector(high(dst), wide ? x[1] : con(128));
+        }
+    }
     void save(const Pair& x, bool wide) {
-        auto dst = a[0].reg;
         if (a[0].kind == AsmArgument::Memory) {
             m.store(address(a[0]), 16, x[0]);
             if (wide) {
@@ -378,10 +385,36 @@ template <class Machine> class X86Step {
             }
             return;
         }
-        m.set_vector(dst, x[0]);
-        if (upper && (wide || op.vex)) {
-            m.set_vector(high(dst), wide ? x[1] : con(128));
+        save_register(a[0].reg, x, wide);
+    }
+    void gather(bool wide) {
+        const auto& src = a[1];
+        auto base = resize(m.general(src.reg), word);
+        if (src.value) {
+            base = d.add(base, con(word, src.value));
         }
+        auto result = vector(0, wide);
+        auto mask = vector(2, wide);
+        for (unsigned h = 0; h < 1u + wide; ++h) {
+            auto indices = m.vector(h ? high(src.index) : src.index);
+            result[h] = lanes(32, [&](unsigned k) {
+                auto active = negative(lane(mask[h], k, 32));
+                auto old = lane(result[h], k, 32);
+                if (active == d.truth(false)) {
+                    return old;
+                }
+                auto index = resize(lane(indices, k, 32), word, true);
+                auto at = indexed(base, index, src.amount);
+                if constexpr (std::is_same_v<T, bool>) {
+                    return m.load(at, 4);
+                } else {
+                    // The symbolic bounds check is conditional on the same mask bit.
+                    return d.select(active, m.load(at, 4, active), old);
+                }
+            });
+        }
+        save(result, wide);
+        save_register(a[2].reg, {con(128), con(128)}, wide);
     }
     unsigned widened_lane() const {
         return name.back() == 'q' ? 64 : name.back() == 'd' ? 32 : 16;
@@ -570,6 +603,10 @@ template <class Machine> class X86Step {
         }
         bool wide = a[0].kind == AsmArgument::Memory ? a[1].reg.view == 'y' : a[0].reg.view == 'y';
         const unsigned imm = static_cast<unsigned>(a.back().value) & 255;
+        if (op.form == F::Gather) {
+            gather(wide);
+            return;
+        }
         if (op.form == F::Test) {
             auto lhs = vector(0, wide), rhs = vector(1, wide);
             auto carry = d.truth(true), zero = d.truth(true);

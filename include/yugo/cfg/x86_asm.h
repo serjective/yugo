@@ -41,6 +41,7 @@ enum class X86Form {
     LanePermute,
     HalfMove,
     Broadcast128,
+    Gather,
     FloatBinary,
     FloatConvert,
     FloatFma,
@@ -67,7 +68,7 @@ struct X86Instruction {
     }
     constexpr bool reads_destination() const {
         using F = X86Form;
-        return form == F::FloatFma ||
+        return form == F::Gather || form == F::FloatFma ||
                (!vex &&
                 (form == F::FloatBinary || form == F::FloatUnpack || form == F::FloatShuffle)) ||
                form == F::Binary || form == F::Shift || form == F::Rotate ||
@@ -79,6 +80,10 @@ struct X86Instruction {
     constexpr bool writes_destination() const {
         return form != X86Form::Jump && form != X86Form::Compare && form != X86Form::BitTest &&
                form != X86Form::Prefetch && form != X86Form::Test && form != X86Form::ClearUpper;
+    }
+    constexpr bool writes_operand(size_t i) const {
+        // AVX2 gathers also consume and clear their explicit mask.
+        return (i == 0 && writes_destination()) || (i == 2 && form == X86Form::Gather);
     }
     constexpr std::string_view operation() const {
         return vex ? name.substr(1) : name;
@@ -323,7 +328,8 @@ inline constexpr X86Instruction x86_instructions[] = {
     {"vpermilps", X86Form::FloatPermute, 32, CpuFeature::Avx, true},
     {"vfmadd132ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
     {"vfmadd213ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
-    {"vfmadd231ps", X86Form::FloatFma, 32, CpuFeature::Fma, true}};
+    {"vfmadd231ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
+    {"vpgatherdd", X86Form::Gather, 32, CpuFeature::Avx2, true}};
 inline std::string x86_mxcsr_problem(const X86Instruction& op) {
     return "no exact model for '" + std::string(op.name) +
            "': packed floating-point arithmetic and conversion require MXCSR state";
@@ -400,11 +406,15 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
             }
         } else if (arg.kind == A::Memory) {
             uint8_t base = arch == Architecture::X86 ? 'd' : 'q';
+            if (op.form == F::Gather && (!arg.index.present() || !x86_vector(arg.index.view))) {
+                return "vpgatherdd requires a vector index in [base + indices*scale + "
+                       "displacement]";
+            }
             if (arg.reg.view != base || arg.reg.lane >= 0 || arg.writeback != AsmWriteback::None ||
                 arg.value < INT32_MIN || arg.value > INT32_MAX ||
                 (arg.word && op.form != F::Extend) || arg.has_amount ||
                 (arg.index.present()
-                     ? (arg.index.view != base || arg.index.lane >= 0 ||
+                     ? ((op.form != F::Gather && arg.index.view != base) || arg.index.lane >= 0 ||
                         (arg.amount != 1 && arg.amount != 2 && arg.amount != 4 && arg.amount != 8))
                      : arg.amount != 0)) {
                 return "use a native-width base, optional index scaled by 1, 2, 4 or 8 and signed "
@@ -519,6 +529,20 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     case F::Broadcast128:
         ok = a.size() == 2 && v == 'y' && mem(1);
         break;
+    case F::Gather: {
+        if (a.size() != 3 || !mem(1) || !vec(2) || a[1].index.view != v) {
+            return "use vpgatherdd destination, [base + indices*scale], mask with three XMM or "
+                   "three YMM registers";
+        }
+        auto same = [](const AsmRegisterUse& lhs, const AsmRegisterUse& rhs) {
+            return lhs.operand == rhs.operand &&
+                   (lhs.operand != asm_no_operand || lhs.pin == rhs.pin);
+        };
+        if (same(a[0].reg, a[1].index) || same(a[0].reg, a[2].reg) || same(a[1].index, a[2].reg)) {
+            return "vpgatherdd needs distinct destination, index and mask registers";
+        }
+        return {};
+    }
     case F::FloatBinary:
     case F::FloatUnpack:
     case F::FloatFma:

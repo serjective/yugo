@@ -279,6 +279,43 @@ def memory_cases():
                   "vmovdqu a, [skadar]")
 
 
+def check_gathers(folder):
+    # Misaligned byte addresses, repeated indices and masked-off out-of-range lanes.
+    table = bytes((67 + i * 29) % 256 for i in range(64))
+    indices = [-2, 2147483647, 3, 1, 0, 3, -2147483648, -1]
+    mask = [-2147483648, 0, -1, 7, -2, -1, 1, -8]
+    for width, count in [("xmm", 4), ("ymm", 8)]:
+        vector = f"simd.Vector<i32,{count}>"
+        code = f"""import core
+import simd
+unsafe func varna(_ rodopi: ReadSpan<u8>, _ ege: {vector}, _ izmir: {vector}) {{
+"""
+        names, expected = [], []
+        for scale in (1, 2, 4, 8):
+            instruction = f"vpgatherdd sava, [rodopi + ege*{scale} + 17], bolu"
+            names.append((width, instruction))
+            code += f"""
+    let drina{scale} = asm -> (sava: {vector}) {{
+        var bolu: {width} = izmir
+        vmovdqu sava, ege
+        {instruction}
+        vpor sava, sava, bolu
+    }}
+    for nis in 0..<{count} {{ print(drina{scale}.lanes[nis]) }}
+"""
+            for index, sign in zip(indices[:count], mask):
+                at = 17 + index * scale
+                value = int.from_bytes(table[at:at+4], "little", signed=True) if sign < 0 else index
+                expected.append(str(value).encode())
+        code += f"""}}
+unsafe func main() {{
+    let bursa: [u8;64] = {list(table)}
+    varna(bursa[0..<64], {indices[:count]}, {mask[:count]})
+}}
+"""
+        compare(folder, code, names, expected, words=count)
+
+
 def check_vectors(folder, cases):
     code = """unsafe module
 import raw
@@ -336,6 +373,7 @@ func main() {
 
 def main(folder):
     check_dispatch(folder)
+    check_gathers(folder)
     check_native_math(folder)
     check_vectors(folder, float_permutations())
     check_scalar(folder)

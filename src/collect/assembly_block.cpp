@@ -672,10 +672,12 @@ struct Collector::AsmExpansion {
             }
         }
         if (how.writes && !reg.writable) {
+            auto kind = is_x86(dialect.architecture()) && reg.view == 'y'
+                            ? "ymm"
+                            : dialect.class_word(reg.kind);
             error(span, "E0863",
                   "'" + reg.name + "' is an input: assembly must leave its register unchanged",
-                  {"declare `var " + reg.name +
-                   "_copy: " + std::string(dialect.class_word(reg.kind)) + " = " + reg.name +
+                  {"declare `var " + reg.name + "_copy: " + std::string(kind) + " = " + reg.name +
                    "` at the top of the block for a register the code may modify"});
         }
         if (how.reads && !reg.written && !reg.warned) {
@@ -1133,7 +1135,7 @@ struct Collector::AsmExpansion {
                 how = i == 0 ? Access{false, true} : Access{true, false};
                 break;
             case AsmEffect::DefUse:
-                how = {true, i == 0};
+                how = {true, intel ? intel->writes_operand(i) : i == 0};
                 break;
             case AsmEffect::DefPair:
                 how = i < 2 ? Access{false, true} : Access{true, false};
