@@ -141,7 +141,7 @@ TEST_CASE("yugoc init and new create packages that build and run", "[project][na
     CHECK(read_file(directory / "yugo.toml", error) ==
           "[package]\nname = \"stari_grad_2\"\nversion = \"0.1.0\"\nkind = \"executable\"\n"
           "yugo = \"0.1\"\n\n[dependencies]\n");
-    CHECK(read_file(directory / ".gitignore", error) == "/build/\n");
+    CHECK(read_file(directory / ".gitignore", error) == "/build/\n/yugo.local.toml\n");
     auto run = native_builds ? yugoc(directory, {"run"}) : yugoc(directory, {"run", "--interpret"});
     CHECK(run.exit_code == 0);
     CHECK(run.out == "Hello from stari_grad_2\n");
@@ -494,4 +494,138 @@ func main() -> Int { return Int(lake(0)) }
     auto quiet = yugoc(root, {"verify", "--verify-solver", YUGO_TEST_Z3, "--verify-runs", "0"});
     CHECK(quiet.out.find("Runs:") == std::string::npos);
 #endif
+}
+
+TEST_CASE("local replacements select direct packages and native trees before fetching",
+          "[project][replacements]") {
+    TempDirectory edirne;
+    auto ohrid = edirne.path() / "ohrid";
+    auto bursa = edirne.path() / "bursa=67";
+    auto ankara = edirne.path() / "ankara";
+    auto skopje = edirne.path() / "skopje";
+    auto upstream = manifest("ohrid", R"(
+[dependencies]
+tarih = { git = "https://example.invalid/tarih", rev = "abcdef0" }
+[dev-dependencies]
+izmir = { url = "https://example.invalid/izmir.tar", sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+[source-dependencies.sofia]
+url = "https://example.invalid/sofia.tar"
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)");
+    write(ohrid / "yugo.toml", upstream);
+    write(ohrid / "src/main.yugo", "import tarih\nfunc main() -> Int { return tarih.year() }\n");
+    write(bursa / "yugo.toml", manifest("bursa"));
+    write(bursa / "src/bursa.yugo", "public func year() -> Int { return 67 }\n");
+    write(ankara / "yugo.toml", manifest("ankara"));
+    write(ankara / "src/ankara.yugo", "public func year() -> Int { return 60 }\n");
+    write(skopje / "sofia.c", "int sofia(void) { return 67; }\n");
+    write(ohrid / "yugo.local.toml", R"([replace]
+tarih = "../ankara"
+izmir = { path = "../ankara" }
+sofia = "../skopje"
+)");
+    EnvironmentOverrides morava{{"YUGO_CACHE", (edirne.path() / "cache").string()}};
+    auto from_file = yugoc(ohrid, {"run", "--interpret", "--offline"}, 30, morava);
+    INFO(from_file.err);
+    REQUIRE(from_file.exit_code == 60);
+    auto from_cli =
+        yugoc(ohrid / "src", {"run", "--interpret", "--offline", "--replace", "tarih=../bursa=67"},
+              30, morava);
+    INFO(from_cli.err);
+    CHECK(from_cli.exit_code == 67);
+    auto metadata =
+        yugoc(ohrid, {"metadata", "--offline", "--format=json", "--replace=tarih=../bursa=67"}, 30,
+              morava);
+    INFO(metadata.err);
+    REQUIRE(metadata.ok());
+    auto document = json::parse(metadata.out).value;
+    REQUIRE(document);
+    const auto& tarih = document->find("dependencies")->items().front();
+    CHECK(tarih.string_field("kind") == "path");
+    CHECK(tarih.string_field("source") == "../bursa=67");
+    CHECK_FALSE(tarih.find("rev"));
+    auto sofia = document->find("sourceDependencies")->string_field("sofia");
+    REQUIRE(sofia);
+    CHECK(std::filesystem::equivalent(*sofia, skopje));
+    CHECK(yugoc(ohrid, {"fetch", "--offline"}, 30, morava).ok());
+    CHECK_FALSE(yugoc(ohrid, {"check", "--no-local-replacements", "--offline"}, 30, morava).ok());
+    CHECK_FALSE(std::filesystem::exists(ohrid / "yugo.lock"));
+    CHECK(read(ohrid / "yugo.toml") == upstream);
+}
+
+TEST_CASE("replacement errors are diagnosed before source acquisition", "[project][replacements]") {
+    TempDirectory plovdiv;
+    auto varna = plovdiv.path();
+    auto upstream = manifest("varna", R"([dependencies]
+tarih = { git = "https://example.invalid/tarih", version = "1" }
+)");
+    write(varna / "yugo.toml", upstream);
+    write(varna / "src/main.yugo", "func main() -> Int { return 67 }\n");
+    for (auto name : {"tarih", "tarih=", "=../edirne", "tarih-ohrid=edirne"}) {
+        auto invalid = yugoc(varna, {"check", "--offline", "--replace", name});
+        CHECK(invalid.err.find("E0001") != std::string::npos);
+    }
+    auto duplicate =
+        yugoc(varna, {"check", "--offline", "--replace=tarih=edirne", "--replace=tarih=bursa"});
+    CHECK(duplicate.err.find("duplicate --replace") != std::string::npos);
+    for (auto command : {"vendor", "update", "clean"}) {
+        CHECK(yugoc(varna, {command, "--replace=tarih=edirne", "--offline"}).err.find("E0001") !=
+              std::string::npos);
+    }
+    write(varna / "yugo.local.toml", "[replace]\nbursa = \"../bursa\"\n");
+    auto typo = yugoc(varna, {"check", "--offline", "--diagnostics=json"});
+    REQUIRE(json::parse(typo.err).value);
+    CHECK(typo.err.find("E0544") != std::string::npos);
+    CHECK(typo.err.find("yugo.local.toml") != std::string::npos);
+    write(varna / "yugo.local.toml", "[replace]\ntarih = \"\"\n");
+    CHECK(yugoc(varna, {"check", "--offline"}).err.find("E0544") != std::string::npos);
+    auto ignored = yugoc(varna, {"check", "--offline", "--no-local-replacements",
+                                 "--replace=tarih=../missing_edirne"});
+    CHECK(ignored.err.find("E0540") != std::string::npos);
+    write(varna / "yugo.local.toml", "[replace]\ntarih = \"../edirne\"\n");
+    auto missing = yugoc(varna, {"check", "--offline"});
+    CHECK(missing.err.find("yugo.local.toml:2:1: error[E0540]") != std::string::npos);
+    write(varna / "yugo.toml", upstream + "[source-dependencies.tarih]\npath = \"edirne\"\n");
+    CHECK(yugoc(varna, {"check", "--offline"}).err.find("E0544") != std::string::npos);
+    write(varna / "yugo.toml", manifest("varna", R"([dependencies.tarih]
+git = "https://example.invalid/tarih"
+version = "1"
+patches = ["bursa.patch"]
+)"));
+    CHECK(yugoc(varna, {"check", "--offline"}).err.find("E0566") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(varna / "yugo.lock"));
+}
+
+TEST_CASE("local replacements preserve grants and authority warnings",
+          "[project][replacements][authority]") {
+    TempDirectory izmir;
+    auto edirne = izmir.path() / "edirne";
+    auto bursa = izmir.path() / "bursa";
+    auto ankara = izmir.path() / "ankara";
+    write(edirne / "yugo.toml", manifest("edirne", R"([dependencies]
+tarih = { path = "../bursa" }
+sofia = { path = "../ankara", effects = [] }
+)"));
+    write(
+        edirne / "src/main.yugo",
+        "import tarih\nimport sofia\nfunc main() -> Int { return tarih.year() + sofia.year() }\n");
+    write(bursa / "yugo.toml", manifest("bursa"));
+    write(ankara / "yugo.toml", manifest("ankara"));
+    for (auto root : {bursa, ankara}) {
+        write(root / "src/yil.yugo", "public func year() -> Int { return 67 }\n");
+    }
+    REQUIRE(yugoc(edirne, {"check"}).ok());
+    auto original = read(edirne / "yugo.lock");
+    write(bursa / "src/saat.yugo",
+          "import system\npublic func saat() -> Int uses system.Clock { return 67 }\n");
+    auto warning = yugoc(edirne, {"check", "--replace=sofia=../ankara"});
+    REQUIRE(warning.ok());
+    CHECK(warning.err.find("W0504") != std::string::npos);
+    CHECK(warning.err.find("leave yugo.lock unchanged") != std::string::npos);
+    CHECK(read(edirne / "yugo.lock") == original);
+    write(ankara / "src/saat.yugo", read(bursa / "src/saat.yugo"));
+    auto denied = yugoc(edirne, {"check", "--replace=sofia=../ankara"});
+    CHECK_FALSE(denied.ok());
+    CHECK(denied.err.find("E0710") != std::string::npos);
+    CHECK(read(edirne / "yugo.lock") == original);
 }

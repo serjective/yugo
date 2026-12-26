@@ -1172,7 +1172,8 @@ std::optional<Manifest> read_manifest(const std::filesystem::path& path, Manifes
 }
 
 std::optional<LocalSettings> read_local_settings(const std::filesystem::path& root,
-                                                 Sources& sources, Diagnostics& diagnostics) {
+                                                 Sources& sources, Diagnostics& diagnostics,
+                                                 bool read_replacements) {
     LocalSettings settings;
     auto path = root / "yugo.local.toml";
     std::error_code ec;
@@ -1194,7 +1195,35 @@ std::optional<LocalSettings> read_local_settings(const std::filesystem::path& ro
     settings.path = path;
     Reader reader(document, ManifestRole::Root, diagnostics);
     auto top = document.root();
-    reader.allow(top, "yugo.local.toml", {"options", "toolchain", "build"});
+    reader.allow(top, "yugo.local.toml", {"options", "toolchain", "build", "replace"});
+    if (auto replace =
+            read_replacements ? reader.table(top, "replace", "replace") : toml::ValueId{}) {
+        for (const auto& entry : reader[replace].entries) {
+            auto key = "replace." + toml::key_text(entry.key);
+            if (!valid_package_name(entry.key)) {
+                reader.error("E0544", entry.key_span,
+                             "use a dependency name from yugo.toml in local [replace]");
+                continue;
+            }
+            const auto& value = reader[entry.value];
+            std::optional<std::string> path;
+            if (value.kind == toml::Kind::Table) {
+                reader.allow(entry.value, key, {"path"});
+                path = reader.string(entry.value, "path", key + ".path");
+                if (!path && document.find(entry.value, "path")) {
+                    continue; // The type diagnostic already identifies the path value.
+                }
+            } else if (value.kind == toml::Kind::String) {
+                path = value.string;
+            }
+            if (!path || path->empty() || path->find('\0') != std::string::npos) {
+                reader.error("E0544", value.span, "'" + key + "' needs a nonempty local path");
+                continue;
+            }
+            settings.replacements.emplace(entry.key,
+                                          LocalReplacement{std::move(*path), entry.key_span});
+        }
+    }
     if (auto options = reader.table(top, "options", "options")) {
         read_option_values(reader, options, "options.", settings.options);
     }
@@ -1228,6 +1257,86 @@ std::optional<LocalSettings> read_local_settings(const std::filesystem::path& ro
         return std::nullopt;
     }
     return settings;
+}
+
+bool apply_local_replacements(Manifest& root, const LocalReplacements& replacements,
+                              Diagnostics& diagnostics) {
+    if (replacements.empty()) {
+        return true;
+    }
+    struct Selection {
+        Dependency* package = nullptr;
+        SourceDependency* native = nullptr;
+    };
+    std::map<std::string, Selection> declared;
+    for (auto& dependency : root.dependencies) {
+        declared[dependency.alias].package = &dependency;
+    }
+    for (auto& source : root.source_dependencies) {
+        declared[source.name].native = &source;
+    }
+    for (const auto& [name, replacement] : replacements) {
+        auto [package, native] = declared[name];
+        auto span = replacement.span;
+        if (replacement.path.empty() || replacement.path.find('\0') != std::string::npos) {
+            diagnostics.error("E0544", span, "replacement for '" + name + "' needs a local path");
+            return false;
+        }
+        if (!package && !native) {
+            diagnostics.error("E0544", span,
+                              "no direct dependency named '" + name + "' in " +
+                                  root.path.filename().string());
+            return false;
+        }
+        if (package && native) {
+            diagnostics.emit({Severity::Error,
+                              "E0544",
+                              "cannot replace '" + name +
+                                  "': it names both a package and a "
+                                  "native source tree",
+                              span.file ? span : package->alias_span,
+                              {{native->span, "native source declared here"}},
+                              {"give the two dependencies distinct names"},
+                              {}});
+            return false;
+        }
+        const auto& patches = package ? package->patches : native->patches;
+        if (!patches.empty()) {
+            diagnostics.emit({Severity::Error,
+                              "E0566",
+                              "cannot replace patched dependency '" + name + "' with a local path",
+                              patches.front().span,
+                              {},
+                              {"remove the override or the patch list before building"},
+                              {}});
+            return false;
+        }
+    }
+    // Keep the original alias, role and effect grants. A path has no remote pins.
+    for (const auto& [name, replacement] : replacements) {
+        auto [package, native] = declared.at(name);
+        if (package) {
+            package->kind = SourceKind::Path;
+            package->path = replacement.path;
+            package->git.clear();
+            package->rev.clear();
+            package->version.reset();
+            package->version_span = {};
+            package->url.clear();
+            package->sha256.clear();
+            if (replacement.span.file) {
+                package->span = replacement.span;
+            }
+        } else {
+            native->path = replacement.path;
+            native->url.clear();
+            native->sha256.clear();
+            if (replacement.span.file) {
+                native->span = replacement.span;
+            }
+        }
+    }
+    return true;
 }
 
 std::optional<std::filesystem::path> find_manifest(const std::filesystem::path& start,

@@ -36,7 +36,8 @@ std::string stamp_of(const std::filesystem::path& root, const std::optional<std:
                     : std::to_string(static_cast<long long>(time.time_since_epoch().count()));
         stamp += ';';
     };
-    for (auto name : {"yugo.toml", "yugo.lock", "vendor/yugo-vendor.toml", "src", "tests"}) {
+    for (auto name :
+         {"yugo.toml", "yugo.local.toml", "yugo.lock", "vendor/yugo-vendor.toml", "src", "tests"}) {
         add(root / name);
     }
     std::error_code ec;
@@ -74,6 +75,10 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
                                             project::ManifestRole::Root, diagnostics);
     if (!manifest) {
         return problem("L0103", "yugo.toml has errors; open it to see them");
+    }
+    auto local = project::read_local_settings(root, sources, diagnostics);
+    if (!local || !project::apply_local_replacements(*manifest, local->replacements, diagnostics)) {
+        return problem("L0103", diagnostics.render_text(sources));
     }
     auto listed = project::list_sources(root, error, !manifest->build.script);
     if (!listed) {
@@ -165,6 +170,7 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
             }
         }
     }
+    state->inputs.push_back(root / "yugo.local.toml");
     for (const auto& package : state->graph.packages) {
         state->inputs.push_back(package.root / "yugo.toml");
     }

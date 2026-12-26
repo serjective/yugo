@@ -175,9 +175,9 @@ struct Units {
             unit->unit.kind = "project";
             unit->unit.root = project->root.string();
             unit->keepalive = setup.state;
-            std::vector<std::filesystem::path> watched{project->root / "yugo.toml",
-                                                       project->root / "yugo.lock",
-                                                       project->root / (tests ? "tests" : "src")};
+            std::vector<std::filesystem::path> watched{
+                project->root / "yugo.toml", project->root / "yugo.local.toml",
+                project->root / "yugo.lock", project->root / (tests ? "tests" : "src")};
             watched.push_back(anchor);
             finish(*unit, compile(reread(std::move(setup.root)).files, std::move(compile_options)),
                    std::move(watched));

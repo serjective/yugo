@@ -279,6 +279,7 @@ std::shared_ptr<Analysis> build_project(const BuildInput& input, const ServerOpt
         analysis->snapshot = std::make_unique<ide::Snapshot>(std::move(compilation));
         analysis->roots = roots;
         analysis->loaded.insert((root / "yugo.toml").string());
+        analysis->loaded.insert((root / "yugo.local.toml").string());
         return analysis;
     }
     auto substitute = [&](ModuleLoadResult result, std::optional<std::filesystem::path> directory) {

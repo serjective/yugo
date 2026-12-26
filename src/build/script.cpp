@@ -205,6 +205,35 @@ std::filesystem::path api_path(const std::filesystem::path& compiler) {
                ? installed
                : std::filesystem::path(YUGO_BUILD_API);
 }
+void pass_overrides(const Project& project, std::vector<std::string>& arguments,
+                    std::string_view suite = {}) {
+    if (project.worker_overrides.empty() || arguments.size() < 3 ||
+        arguments[1] != "__build-compile") {
+        return;
+    }
+    // Unit-test workers name {root}/yugo.toml. Approved scripts have already
+    // expanded {root} to the dependency directory, but share the parent's lock.
+    if (arguments[2] == "{root}/yugo.toml") {
+        arguments[2] = project.manifest.path.string();
+    } else if (arguments[2] != project.manifest.path) {
+        auto slash = suite.find('/');
+        if (slash == suite.npos) {
+            return;
+        }
+        const auto& packages = project.graph.packages;
+        const auto& edges = packages.front().build_dependencies;
+        auto match = std::find_if(edges.begin(), edges.end(), [&](const auto& edge) {
+            return edge.first == suite.substr(0, slash) &&
+                   packages[edge.second].root / "yugo.toml" == arguments[2];
+        });
+        if (match == edges.end()) {
+            return;
+        }
+        arguments[2] = project.manifest.path.string();
+        arguments.insert(arguments.begin() + 3, {"--build-source-package", match->first});
+    }
+    arguments.insert(arguments.begin() + 3, {"--build-overrides", project.worker_overrides});
+}
 std::optional<json::Value>
 evaluate_script(const Project& project, const project::PackageNode* dependency,
                 const std::string& alias, const Command& command,
@@ -258,6 +287,7 @@ evaluate_script(const Project& project, const project::PackageNode* dependency,
     action.arguments = {
         compiler, "__build-compile", project.manifest.path.string(), "--build-script", "-O0", "-g0",
         "-I",     api.string()};
+    pass_overrides(project, action.arguments);
     const auto& script_modules =
         dependency ? dependency->build_script_modules : project.manifest.build.script_modules;
     for (const auto& entry : script_modules) {
@@ -474,13 +504,15 @@ bool apply_observed(Project& project, const Command& command, const build::Execu
     }
     std::string error, written;
     FileLock lock;
-    if (!lock.acquire(project.manifest.root / "build/.yugo/package.lock", 30000, error)) {
-        diagnostics.error("E0562", {}, error);
-        return false;
-    }
     Sources sources;
-    if (!read_lock(project, sources, diagnostics, project.lock, written)) {
-        return false;
+    if (project.local.replacements.empty()) {
+        if (!lock.acquire(project.manifest.root / "build/.yugo/package.lock", 30000, error)) {
+            diagnostics.error("E0562", {}, error);
+            return false;
+        }
+        if (!read_lock(project, sources, diagnostics, project.lock, written)) {
+            return false;
+        }
     }
     bool ok = record_authority(project, command.locked, observed);
     observed.diagnostics.publish_warnings();
@@ -511,11 +543,11 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         for (const auto& [name, path] : project.source_paths) {
             context.paths["source:" + name] = path.string();
         }
-        auto local = project::read_local_settings(context.root, sources, diagnostics);
-        if (!local) {
+        if (!save_build_overrides(project, diagnostics)) {
             return fail(diagnostics, sources, command.options.json, err);
         }
-        for (const auto& [name, snapshot] : local->toolchains) {
+        const auto& local = project.local;
+        for (const auto& [name, snapshot] : local.toolchains) {
             if (!project.manifest.toolchains.contains(name)) {
                 diagnostics.emit({Severity::Error,
                                   "E0565",
@@ -542,7 +574,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         PendingToolchains pending;
         for (const auto& [name, declared] : project.manifest.toolchains) {
             auto snapshot = declared;
-            if (auto moved = local->toolchains.find(name); moved != local->toolchains.end()) {
+            if (auto moved = local.toolchains.find(name); moved != local.toolchains.end()) {
                 snapshot.path = moved->second.path;
                 snapshot.sha256 = moved->second.sha256;
                 snapshot.span = moved->second.span;
@@ -608,7 +640,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
             layer(preset->second.options);
         }
-        layer(local->options);
+        layer(local.options);
         if (command.release) {
             context.profile = "release";
         }
@@ -713,7 +745,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         auto configuration =
             context.target + "/" + context.profile + "/" + sha256_hex(compiler).substr(0, 16);
         context.directory = context.root / "build/.yugo" / configuration;
-        if (auto publish = local->publish ? local->publish : project.manifest.build.publish) {
+        if (auto publish = local.publish ? local.publish : project.manifest.build.publish) {
             context.publish_template = *publish;
         }
         context.publish_directory = build::publish_directory_for(context, context.target);
@@ -887,6 +919,13 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
             auto path = build::expand(std::string(*compiler), context, {});
             auto help = run_process({path, "--help"}, 10);
+            if (!project.worker_overrides.empty() &&
+                (!help.ok() || help.out.find("--replace NAME=PATH") == std::string::npos)) {
+                diagnostics.error("E0565", project.manifest.build.script_span,
+                                  "pinned compiler " + path +
+                                      " needs support for local dependency replacements");
+                return fail(diagnostics, sources, command.options.json, err);
+            }
             if (project.lock && !project.lock->patches.empty() &&
                 (!help.ok() || help.out.find("patch init ") == std::string::npos)) {
                 diagnostics.error("E0565", project.manifest.build.script_span,
@@ -959,7 +998,18 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             })) {
             context.sysroot = apple_sdk();
         }
-        if (!build::lower(*graph, context, diagnostics) || !build::validate(*graph, diagnostics)) {
+        if (!build::lower(*graph, context, diagnostics)) {
+            return fail(diagnostics, sources, command.options.json, err);
+        }
+        if (!project.worker_overrides.empty()) {
+            for (auto& action : graph->actions) {
+                pass_overrides(project, action.arguments);
+            }
+            for (auto& suite : graph->tests) {
+                pass_overrides(project, suite.arguments, suite.name);
+            }
+        }
+        if (!build::validate(*graph, diagnostics)) {
             return fail(diagnostics, sources, command.options.json, err);
         }
         for (const auto& entry : graph->publish) {

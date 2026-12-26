@@ -21,6 +21,12 @@ constexpr std::string_view command_words[] = {
     "verify", "clean", "metadata", "fetch",   "update",  "add",
     "vendor", "proof", "patch",    "install", "package", "__build-compile"};
 
+bool accepts_replacements(std::string_view name) {
+    return name == "build" || name == "run" || name == "test" || name == "check" ||
+           name == "verify" || name == "proof" || name == "fetch" || name == "metadata" ||
+           name == "install" || name == "package";
+}
+
 bool parse_command(std::span<const std::string> arguments, Command& command,
                    Diagnostics& diagnostics) {
     command.name = arguments[0];
@@ -47,6 +53,19 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
         }
         if (auto v = value("--manifest-path")) {
             command.manifest_path = *v;
+        } else if (auto v = value("--replace")) {
+            auto equal = v->find('=');
+            auto name = v->substr(0, equal);
+            if (equal == v->npos || !project::valid_package_name(name) || equal + 1 == v->size() ||
+                v->find('\0') != v->npos) {
+                diagnostics.error("E0001", {}, "--replace needs NAME=PATH, e.g. tarih=../tarih");
+            } else if (!command.replacements
+                            .emplace(name, project::LocalReplacement{v->substr(equal + 1), {}})
+                            .second) {
+                diagnostics.error("E0001", {}, "duplicate --replace for '" + name + "'");
+            }
+        } else if (arg == "--no-local-replacements") {
+            command.no_local_replacements = true;
         } else if (auto v = value("--build-target")) {
             command.build_targets.push_back(*v);
         } else if (auto v = value("--suite")) {
@@ -166,6 +185,10 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
         }
     }
     const auto& options = command.options;
+    if ((!command.replacements.empty() || command.no_local_replacements) &&
+        !accepts_replacements(command.name)) {
+        diagnostics.error("E0001", {}, "local replacements do not apply to yugoc " + command.name);
+    }
     bool interpret = options.action == Action::Interpret;
     if (options.windows_gui && command.name != "build" && command.name != "run") {
         diagnostics.error("E0001", {}, "--windows-gui applies to yugoc build or run");
@@ -301,7 +324,7 @@ int create_package(Command& command, const std::filesystem::path& directory, std
         }
     }
     if (!std::filesystem::exists(directory / ".gitignore", ec)) {
-        files.push_back({directory / ".gitignore", "/build/\n"});
+        files.push_back({directory / ".gitignore", "/build/\n/yugo.local.toml\n"});
     }
     for (const auto& [path, text] : files) {
         std::string error;
@@ -867,7 +890,9 @@ bool resolve(Project& project, const Command& command, Sources& sources, Diagnos
     auto lock_path = project.manifest.root / "yugo.lock";
     std::optional<project::Lock> existing;
     std::string written;
-    if (!read_lock(project, sources, diagnostics, existing, written)) {
+    if (!project.worker_overrides.empty()) {
+        existing = std::move(project.lock);
+    } else if (!read_lock(project, sources, diagnostics, existing, written)) {
         return false;
     }
     auto errors = diagnostics.error_count();
@@ -929,7 +954,7 @@ bool resolve(Project& project, const Command& command, Sources& sources, Diagnos
                           {}});
         return false;
     }
-    if (command.dry_run || command.name == "patch") {
+    if (command.dry_run || command.name == "patch" || !project.local.replacements.empty()) {
         return true;
     }
     if (settings.new_manifest) {
@@ -953,6 +978,7 @@ bool record_authority(Project& project, bool locked, Compilation& c) {
     if (!project.lock) {
         return true;
     }
+    const bool local = !project.local.replacements.empty();
     auto describe = [](const std::vector<std::string>& effects, bool unsafe) {
         std::string text = "effects = [";
         for (size_t i = 0; i < effects.size(); ++i) {
@@ -996,8 +1022,9 @@ bool record_authority(Project& project, bool locked, Compilation& c) {
                  {},
                  {"recorded: " + describe(*recorded->effects, recorded->unsafe),
                   "observed: " + describe(effects, seen.unsafe),
-                  locked ? "run the command without --locked to record it"
-                         : "yugo.lock now records it; review the package before committing"},
+                  locked  ? "run the command without --locked to record it"
+                  : local ? "local replacements leave yugo.lock unchanged"
+                          : "yugo.lock now records it; review the package before committing"},
                  {}});
             if (locked) {
                 failed = true;
@@ -1010,7 +1037,7 @@ bool record_authority(Project& project, bool locked, Compilation& c) {
         recorded->unsafe = seen.unsafe;
         changed = true;
     }
-    if (changed) {
+    if (changed && !local) {
         std::string error;
         if (!write_file_atomic(project.manifest.root / "yugo.lock", project.lock->text(), error)) {
             c.diagnostics.error("E0002", {}, error);
@@ -1054,6 +1081,32 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
         return fail(diagnostics, sources, json, err);
     }
     Project project{std::move(*manifest), {}, {}};
+    if (accepts_replacements(command.name)) {
+        auto local = project::read_local_settings(project.manifest.root, sources, diagnostics,
+                                                  !command.no_local_replacements);
+        if (!local) {
+            return fail(diagnostics, sources, json, err);
+        }
+        for (const auto& [name, replacement] : command.replacements) {
+            local->replacements.insert_or_assign(name, replacement);
+        }
+        if (command.locked && !local->replacements.empty()) {
+            diagnostics.emit({Severity::Error,
+                              "E0531",
+                              "local dependency replacements conflict with --locked or --frozen",
+                              local->replacements.begin()->second.span,
+                              {},
+                              {"omit --replace and use --no-local-replacements to build from "
+                               "yugo.lock, or use --offline for local development"},
+                              {}});
+            return fail(diagnostics, sources, json, err);
+        }
+        if (!project::apply_local_replacements(project.manifest, local->replacements,
+                                               diagnostics)) {
+            return fail(diagnostics, sources, json, err);
+        }
+        project.local = std::move(*local);
+    }
     std::string error;
     auto listed =
         project::list_sources(project.manifest.root, error, !project.manifest.build.script);
@@ -1303,10 +1356,13 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
     Options options;
     apply_settings(*manifest, options);
     bool script = false;
+    std::optional<std::string_view> overrides;
     std::string authority_output, source_package, ffi_receipt;
     for (size_t i = 2; i < arguments.size(); ++i) {
         if (arguments[i] == "--build-script") {
             script = true;
+        } else if (arguments[i] == "--build-overrides" && i + 1 < arguments.size()) {
+            overrides = arguments[++i];
         } else if (arguments[i] == "--build-source-package" && i + 1 < arguments.size()) {
             source_package = arguments[++i];
         } else if (arguments[i] == "--build-ffi-receipt" && i + 1 < arguments.size()) {
@@ -1335,6 +1391,9 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
         return fail(diagnostics, sources, options.json, err);
     }
     Project project{std::move(*manifest), {}, {}};
+    if (overrides && !load_build_overrides(project, *overrides, sources, diagnostics)) {
+        return fail(diagnostics, sources, options.json, err);
+    }
     std::string error;
     // Targets name their entry files, so src/ may hold only module directories. A package
     // without src/ (build tooling only) has no modules; any other listing failure is an error,

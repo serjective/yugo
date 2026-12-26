@@ -158,12 +158,18 @@ struct ToolchainSnapshot {
     SourceSpan span;
     bool optional = false;
 };
+struct LocalReplacement {
+    std::string path;
+    SourceSpan span;
+};
+using LocalReplacements = std::map<std::string, LocalReplacement>;
 struct LocalSettings {
     std::filesystem::path path;
     std::vector<BuildOptionValue> options;
     std::map<std::string, ToolchainSnapshot> toolchains;
     std::optional<std::string> publish;
     SourceSpan publish_span;
+    LocalReplacements replacements;
 };
 struct Manifest {
     std::filesystem::path path, root;
@@ -199,7 +205,12 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
 std::optional<Manifest> read_manifest(const std::filesystem::path& path, ManifestRole role,
                                       Sources& sources, Diagnostics& diagnostics);
 std::optional<LocalSettings> read_local_settings(const std::filesystem::path& root,
-                                                 Sources& sources, Diagnostics& diagnostics);
+                                                 Sources& sources, Diagnostics& diagnostics,
+                                                 bool read_replacements = true);
+// Apply to a per-invocation root manifest before package and native source resolution.
+// Keys are direct aliases, independent of the manifest's URL-wide [replace] rules.
+bool apply_local_replacements(Manifest& root, const LocalReplacements& replacements,
+                              Diagnostics& diagnostics);
 std::optional<std::filesystem::path> find_manifest(const std::filesystem::path& start,
                                                    const std::filesystem::path& stop = {});
 bool valid_package_name(std::string_view name);

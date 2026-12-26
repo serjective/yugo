@@ -610,3 +610,28 @@ func plan(_ b: inout build.Builder) {
     INFO(result.err);
     CHECK(result.ok());
 }
+
+TEST_CASE("checkout overrides leave the shared Git lock unchanged", "[packages][replacements]") {
+    REQUIRE_GIT();
+    Project izmir;
+    Repository tarih(izmir.directory.path());
+    tarih.release("1.0.0", 60);
+    izmir.write_app(git_dependency(tarih, "1"));
+    REQUIRE(izmir.run({"run", "--interpret"}).exit_code == 60);
+    const auto locked = read(izmir.app / "yugo.lock");
+    REQUIRE(locked.find("git+") != std::string::npos);
+    write(tarih.path / "src/tarih.yugo", "public func year() -> Int { return 67 }\n");
+    CHECK(izmir.run({"run", "--interpret", "--replace", "tarih=../tarih", "--offline"}).exit_code ==
+          67);
+    CHECK(read(izmir.app / "yugo.lock") == locked);
+    write(izmir.app / "yugo.local.toml", "[replace]\ntarih = \"../tarih\"\n");
+    CHECK(izmir.run({"run", "--interpret", "--offline"}).exit_code == 67);
+    for (auto flag : {"--locked", "--frozen"}) {
+        auto failed = izmir.run({"check", flag});
+        CHECK_FALSE(failed.ok());
+        CHECK(failed.err.find("E0531") != std::string::npos);
+        CHECK(failed.err.find("--no-local-replacements") != std::string::npos);
+    }
+    CHECK(izmir.run({"run", "--interpret", "--no-local-replacements", "--frozen"}).exit_code == 60);
+    CHECK(read(izmir.app / "yugo.lock") == locked);
+}

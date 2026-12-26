@@ -1,8 +1,88 @@
 #include "../commands.h"
 #include "../project/patches.h"
+#include "yugo/json.h"
+#include "yugo/sha256.h"
 #include <algorithm>
 
 namespace yugo {
+namespace {
+constexpr size_t max_override_bytes = 32 << 20;
+
+std::filesystem::path override_file(const Project& project, std::string_view digest) {
+    return project.manifest.root / "build/.yugo/overrides" / (std::string(digest) + ".json");
+}
+} // namespace
+
+// Workers always resolve offline and locked. Give them the parent's exact selection
+// without writing machine-specific paths or observed authority to the shared lock.
+// The digest also distinguishes concurrent builds and participates in action keys.
+bool save_build_overrides(Project& project, Diagnostics& diagnostics) {
+    if (project.local.replacements.empty()) {
+        return true;
+    }
+    auto paths = json::Value::object();
+    for (const auto& [name, replacement] : project.local.replacements) {
+        paths.set(name, replacement.path);
+    }
+    auto snapshot = json::Value::object();
+    snapshot.set("replace", std::move(paths));
+    snapshot.set("lock", project.lock->text());
+    auto text = snapshot.dump();
+    if (text.size() > max_override_bytes) {
+        diagnostics.error("E0562", {}, "local build dependency snapshot exceeds 32 MiB");
+        return false;
+    }
+    project.worker_overrides = sha256_hex(text);
+    auto path = override_file(project, project.worker_overrides);
+    std::error_code ec;
+    std::string error;
+    if (std::filesystem::is_regular_file(path, ec) &&
+        read_file(path, error, max_override_bytes) == text) {
+        return true;
+    }
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec || !write_file_atomic(path, text, error)) {
+        diagnostics.error("E0562", {}, ec ? ec.message() : error);
+        return false;
+    }
+    return true;
+}
+
+bool load_build_overrides(Project& project, std::string_view digest, Sources& sources,
+                          Diagnostics& diagnostics) {
+    auto invalid = [&] {
+        diagnostics.error("E0562", {},
+                          "invalid local build dependency snapshot; rebuild the project");
+        return false;
+    };
+    if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos) {
+        return invalid();
+    }
+    auto path = override_file(project, digest);
+    std::string error;
+    auto text = read_file(path, error, max_override_bytes);
+    if (!text || sha256_hex(*text) != digest) {
+        return invalid();
+    }
+    auto snapshot = json::parse(*text, {max_override_bytes, 4}).value;
+    auto paths = snapshot ? snapshot->find("replace") : nullptr;
+    auto lock = snapshot ? snapshot->string_field("lock") : std::nullopt;
+    if (!paths || !paths->is_object() || !paths->size() || !lock) {
+        return invalid();
+    }
+    for (const auto& [name, value] : paths->members()) {
+        if (!value.is_string()) {
+            return invalid();
+        }
+        project.local.replacements.emplace(name, project::LocalReplacement{value.string(), {}});
+    }
+    project.worker_overrides = digest;
+    auto file = sources.add(path.string(), std::string(*lock));
+    project.lock = project::parse_lock(sources, file, diagnostics);
+    return project.lock && project::apply_local_replacements(
+                               project.manifest, project.local.replacements, diagnostics);
+}
+
 bool prepare_build_sources(Project& project, const Command& command, Sources& sources,
                            Diagnostics& diagnostics) {
     if (!project.lock || (project.manifest.source_dependencies.empty() &&

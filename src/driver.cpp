@@ -64,6 +64,8 @@ Project commands:
   patch init NAME [--module MODULE] --function [Type.]name --output FILE.yugopatch
                           [--operation body|replace|remove] Generate a guarded patch
   --manifest-path PATH    Use this yugo.toml instead of searching upward
+  --replace NAME=PATH     Use a local package or native source relative to the project (repeatable)
+  --no-local-replacements  Ignore [replace] in yugo.local.toml
   --locked, --offline, --frozen  Keep yugo.lock as it is, avoid the network, or both
   Compiler options below apply on top of yugo.toml; `yugoc -- FILE` compiles a file
   named like a command.

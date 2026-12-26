@@ -286,3 +286,24 @@ TEST_CASE("project setup watches project-owned patches in offline vendor mode",
     write(izmir, edit(67));
     CHECK(locator.prepare(ankara, false, {}).error.empty());
 }
+
+TEST_CASE("project setup tracks the local checkout selection offline",
+          "[lsp][projects][replacements]") {
+    Workspace edirne;
+    auto locator = project_options().projects;
+    auto first = locator.prepare(edirne.root, false, {});
+    REQUIRE(first.state);
+    auto bursa = edirne.root.parent_path() / "bursa";
+    write(bursa / "yugo.toml", manifest("bursa"));
+    write(bursa / "src/bursa.yugo", "public func value() -> Int { return 67 }\n");
+    write(edirne.root / "yugo.local.toml", "[replace]\nlokal = \"../bursa\"\n");
+    auto second = locator.prepare(edirne.root, false, {});
+    INFO(second.error);
+    REQUIRE(second.state);
+    CHECK(first.state != second.state);
+    CHECK(std::find(second.dependencies.begin(), second.dependencies.end(), bursa / "yugo.toml") !=
+          second.dependencies.end());
+    write(edirne.root / "yugo.local.toml", "[replace]\nmissing = \"../bursa\"\n");
+    CHECK(locator.prepare(edirne.root, false, {}).error.find("E0544") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(edirne.root / "yugo.lock"));
+}

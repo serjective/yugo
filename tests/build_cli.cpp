@@ -1753,3 +1753,79 @@ func plan(_ b: inout build.Builder) {
     CHECK(actions["konya/0"].find("\"objective-c\"") == std::string::npos);
     CHECK(actions["konya/1"].find("\"objective-c\"") != std::string::npos);
 }
+
+TEST_CASE("script workers use the selected packages and native sources",
+          "[build-cli][replacements]") {
+    if (!native_builds) {
+        SKIP("native host compiler required");
+    }
+    TempDirectory edirne;
+    auto ohrid = edirne.path() / "ohrid";
+    auto bursa = edirne.path() / "bursa";
+    auto mostar = edirne.path() / "mostar";
+    auto varna = edirne.path() / "varna";
+    auto belgrade = edirne.path() / "belgrade";
+    write(ohrid / "yugo.toml", manifest("ohrid", R"(
+[build]
+script = "build.yugo"
+approved-scripts = ["sofia"]
+[dependencies]
+tarih = { git = "https://example.invalid/tarih", version = "1" }
+[build-dependencies]
+sofia = { git = "https://example.invalid/sofia", version = "1" }
+[source-dependencies.ankara]
+url = "https://example.invalid/ankara.tar"
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)"));
+    write(ohrid / "build.yugo", R"(import build
+import sofia
+func plan(_ b: inout build.Builder) {
+    let izmir = b.add(build.program(sofia.name(), "src/main.yugo"))
+    let ankara = b.add(build.native_program("ankara").source("{source:ankara}/ankara.c"))
+    b.add_test(build.test("izmir_test", izmir).expect_exit(67))
+    b.add_test(build.test("ankara_test", ankara).expect_exit(67))
+    b.add_test(build.unit_tests("bursa_test", "bursa.test.yugo").interpret())
+}
+)");
+    write(ohrid / "src/main.yugo", "import tarih\nfunc main() -> Int { return tarih.year() }\n");
+    write(ohrid / "bursa.test.yugo",
+          "import tarih\n@test func izmir_year() { assert(tarih.year() == 67) }\n");
+    write(varna / "yugo.toml", manifest("varna", "[build]\nscript = \"build.yugo\"\n"));
+    write(varna / "build.yugo", R"(import build
+func plan(_ b: inout build.Builder) {
+    b.add_test(build.unit_tests("varna_test", "varna.test.yugo").interpret())
+}
+)");
+    write(varna / "varna.test.yugo", "@test func varna_year() { assert(67 == 67) }\n");
+    write(varna / "src/varna.yugo", "public func name() -> StaticString { return \"izmir\" }\n");
+    write(bursa / "yugo.toml", manifest("bursa"));
+    write(bursa / "src/bursa.yugo", "public func year() -> Int { return 67 }\n");
+    write(mostar / "yugo.toml", manifest("mostar"));
+    write(mostar / "src/mostar.yugo", "public func year() -> Int { return 60 }\n");
+    write(belgrade / "ankara.c", "int main(void) { return 67; }\n");
+    write(ohrid / "yugo.local.toml", "[replace]\nsofia = \"../varna\"\ntarih = \"../mostar\"\n");
+    EnvironmentOverrides morava{{"YUGO_CACHE", (edirne.path() / "cache").string()}};
+    auto suites = yugoc(
+        ohrid, {"test", "--offline", "--replace", "tarih=../bursa", "--replace=ankara=../belgrade"},
+        120, morava);
+    INFO(suites.out << suites.err);
+    REQUIRE(suites.ok());
+    CHECK(suites.out.find("sofia/varna_test: passed") != std::string::npos);
+    CHECK(suites.out.find("bursa_test: passed") != std::string::npos);
+    CHECK(suites.out.find("ankara_test: passed") != std::string::npos);
+    for (auto profile : {"debug", "release"}) {
+        auto run = yugoc(ohrid,
+                         {"run", "izmir", "--offline", "--replace=ankara=../belgrade",
+                          "--profile=" + std::string(profile)},
+                         120, morava);
+        INFO(run.out << run.err);
+        CHECK(run.exit_code == 60);
+    }
+    auto again = yugoc(
+        ohrid,
+        {"run", "izmir", "--offline", "--replace=ankara=../belgrade", "--replace=tarih=../bursa"},
+        120, morava);
+    INFO(again.out << again.err);
+    CHECK(again.exit_code == 67);
+    CHECK_FALSE(std::filesystem::exists(ohrid / "yugo.lock"));
+}
