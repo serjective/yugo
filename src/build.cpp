@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <sstream>
+#include <unistd.h>
 
 namespace yugo {
 namespace {
@@ -39,6 +40,26 @@ std::string default_coff_linker() {
     }
 #endif
     return "lld-link";
+}
+std::string wasm_linker(std::string_view requested) {
+    std::error_code ec;
+#ifdef YUGO_DEFAULT_WASM_LINKER
+    if (requested.empty() && std::filesystem::is_regular_file(YUGO_DEFAULT_WASM_LINKER, ec)) {
+        return YUGO_DEFAULT_WASM_LINKER;
+    }
+#endif
+    std::filesystem::path name(requested.empty() ? "wasm-ld" : requested);
+    if (!name.has_parent_path()) {
+        // Preserve the symlink name: LLD selects its driver from argv[0].
+        std::istringstream search(process_environment("PATH").value_or("/usr/bin:/bin"));
+        for (std::string directory; std::getline(search, directory, ':');) {
+            auto path = std::filesystem::path(directory) / name;
+            if (std::filesystem::is_regular_file(path, ec) && access(path.c_str(), X_OK) == 0) {
+                return std::filesystem::absolute(path).string();
+            }
+        }
+    }
+    return name.string();
 }
 bool uses_gpu(const mir::Module& module) {
     for (const auto& function : module.functions) {
@@ -125,7 +146,7 @@ std::vector<std::filesystem::path> runtime_archives(const Compilation& c,
                                                     const BuildOptions& options) {
     std::vector<std::filesystem::path> result;
     const auto& target = c.module.target;
-    if (target.has_runtime()) {
+    if (target.has_runtime() || target.is_wasm()) {
         result.push_back(options.runtime.empty() ? default_runtime(target, options.compiler)
                                                  : options.runtime);
     }
@@ -148,6 +169,17 @@ std::filesystem::path default_runtime(const TargetInfo& target, const std::strin
             std::filesystem::weakly_canonical(compiler, ec).parent_path().parent_path() / relative;
         return !ec && std::filesystem::is_regular_file(path) ? path : std::filesystem::path{};
     };
+    if (target.is_wasm()) {
+        if (auto path = installed(YUGO_INSTALL_LIBDIR "/yugo/wasm32/libyugo_wasm.a");
+            !path.empty()) {
+            return path;
+        }
+#ifdef YUGO_BUILD_WASM_ARCHIVE
+        return YUGO_BUILD_WASM_ARCHIVE;
+#else
+        return {};
+#endif
+    }
     bool instrumented = target.runtime == RuntimeFlavor::Instrumented;
     if (target.os == OperatingSystem::Windows) {
         std::string archive = instrumented ? "yugo_runtime_instrumented.lib" : "yugo_runtime.lib";
@@ -330,6 +362,28 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
 #ifdef YUGO_HAS_LLVM
     auto backend = options.backend;
     backend.kind = OutputKind::Object;
+    if (c.module.target.is_wasm()) {
+        if (!options.objects.empty() || !options.runtime.empty() ||
+            !options.linker_script.empty()) {
+            c.diagnostics.error("E0842", {},
+                                "wasm32 modules cannot use native link objects, "
+                                "a runtime override or a linker script");
+            return result;
+        }
+        if (!options.stack_usage.empty() || !options.gpu_runtime.empty()) {
+            c.diagnostics.error("E0842", {},
+                                "wasm32 does not support stack reports or a GPU runtime");
+            return result;
+        }
+        if (c.module.main ||
+            !std::ranges::any_of(c.module.functions, [](const auto& fn) { return fn.exported; })) {
+            c.diagnostics.error("E0853", {},
+                                "a wasm32 module needs at least one @export(\"C\") "
+                                "function and no main function");
+            return result;
+        }
+        backend.entry_wrapper = false;
+    }
     if (options.windows_gui &&
         (c.module.target.architecture == Architecture::X86 || options.emit_dll ||
          c.module.target.os != OperatingSystem::Windows)) {
@@ -485,13 +539,14 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         return result;
     }
     std::filesystem::path runtime;
-    if (target.has_runtime()) {
+    if (target.has_runtime() || target.is_wasm()) {
         runtime =
             options.runtime.empty() ? default_runtime(target, options.compiler) : options.runtime;
         if (!std::filesystem::is_regular_file(runtime)) {
             c.diagnostics.error(
                 "E0301", {},
-                target.os == OperatingSystem::Windows
+                target.is_wasm() ? "wasm32 compiler helpers missing; build yugo_wasm_support"
+                : target.os == OperatingSystem::Windows
                     ? "Windows runtime archive was not found; build yugo_windows_runtime with "
                       "llvm-dlltool available or supply --runtime PATH"
                     : "runtime archive was not found; supply --runtime PATH");
@@ -518,6 +573,21 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             build::windows_link(options.linker.empty() ? default_coff_linker() : options.linker,
                                 binary.string(), options.emit_dll ? import_library.string() : "",
                                 options.windows_gui, {}, target.architecture == Architecture::X86);
+        command.push_back(object.string());
+    } else if (target.is_wasm()) {
+        command = {wasm_linker(options.linker),
+                   "--no-entry",
+                   "--gc-sections",
+                   "--stack-first",
+                   "-z",
+                   "stack-size=1048576",
+                   "--export-memory",
+                   "--fatal-warnings"};
+        for (const auto& fn : c.module.functions) {
+            if (fn.exported) {
+                command.push_back("--export=" + fn.symbol);
+            }
+        }
         command.push_back(object.string());
     } else if (!target.has_runtime()) {
         command = {options.linker.empty() ? YUGO_DEFAULT_ELF_LINKER : options.linker,
@@ -607,6 +677,10 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             notes.emplace_back("Windows links use lld-link and matching COFF objects or import "
                                "libraries. Use --linker PATH to select lld-link.");
         }
+        if (target.is_wasm()) {
+            notes.emplace_back("Use --linker PATH to select wasm-ld. Declare host functions "
+                               "with @extern(\"C\").");
+        }
         std::string_view report = linked.err;
         while (!report.empty() && notes.size() < 12) {
             auto end = report.find('\n');
@@ -620,7 +694,13 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             notes.push_back("(the linker's report continues)");
         }
         c.diagnostics.emit(
-            {Severity::Error, "E0301", "native linking failed", {}, {}, std::move(notes), {}});
+            {Severity::Error,
+             "E0301",
+             target.is_wasm() ? "WebAssembly linking failed" : "native linking failed",
+             {},
+             {},
+             std::move(notes),
+             {}});
         return result;
     }
     if (packaged && !options.keep_object) {
@@ -659,7 +739,9 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
                                      std::filesystem::perms::owner_exec |
                                          std::filesystem::perms::group_exec |
                                          std::filesystem::perms::others_exec,
-                                     std::filesystem::perm_options::add, ec);
+                                     target.is_wasm() ? std::filesystem::perm_options::remove
+                                                      : std::filesystem::perm_options::add,
+                                     ec);
     }
     if (ec) {
         c.diagnostics.error("E0002", {}, "cannot write executable: " + ec.message());
@@ -673,7 +755,9 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     (void)project_name;
     c.diagnostics.error(
         "E0300", {},
-        "this compiler was built without LLVM; use --check, --emit-mir, or --interpret");
+        c.module.target.is_wasm()
+            ? "wasm32 code generation requires LLVM. Use --check or --emit-mir"
+            : "this compiler was built without LLVM; use --check, --emit-mir, or --interpret");
 #endif
     return result;
 }

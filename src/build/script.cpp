@@ -855,6 +855,10 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         }
         bool has_ffi = std::any_of(project.graph.packages.begin(), project.graph.packages.end(),
                                    [](const auto& node) { return !node.ffi.empty(); });
+        if (has_ffi && target.is_wasm()) {
+            diagnostics.error("E0842", {}, "wasm32 does not support [ffi] native libraries");
+            return fail(diagnostics, sources, command.options.json, err);
+        }
         if (has_ffi) {
             build::Action ffi;
             ffi.name = "yugo-internal-ffi";
@@ -976,7 +980,11 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                 auto runtime = context.runtime.empty() ? default_runtime(action_target, compiler)
                                                        : std::filesystem::path(context.runtime);
                 // A pinned compiler links its own runtime (inside its snapshot).
-                if (!runtime.empty() && !action.properties.find("runtime") && !pinned) {
+                if (action_target.is_wasm() && !pinned && action.kind == "yugo-executable") {
+                    action.inputs.push_back(wasm_linker(command.options.linker));
+                }
+                if (!runtime.empty() && !action.properties.find("runtime") && !pinned &&
+                    (!action_target.is_wasm() || action.kind == "yugo-executable")) {
                     action.inputs.push_back(runtime.string());
                 }
                 for (size_t i = 1; i < project.graph.packages.size(); ++i) {
@@ -1239,6 +1247,13 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                          ? action.default_target
                          : std::find(requested_targets.begin(), requested_targets.end(),
                                      action.name) != requested_targets.end())) {
+                    auto triple = action.properties.string_field("target").value_or(context.target);
+                    if (triple == "wasm32" || triple == "wasm32-unknown-unknown") {
+                        diagnostics.error("E0842", action.span,
+                                          "instantiate a wasm32 module in a "
+                                          "WebAssembly host instead of running it");
+                        return fail(diagnostics, sources, command.options.json, err);
+                    }
                     candidates.push_back(action.name);
                 }
             }

@@ -1,0 +1,29 @@
+unsafe module
+import raw
+
+static var kotor_bytes: [u8; 4096] = zeroed
+
+@extern("C", name: "report")
+unsafe func kotor_report(_ checksum: u32)
+
+@export("C")
+unsafe func kotor_buffer() -> *mut u8 {
+    return &kotor_bytes[0]
+}
+
+@export("C")
+func kotor_capacity() -> Int {
+    return 4096
+}
+
+@export("C")
+unsafe func kotor_checksum(_ count: Int) -> u32 {
+    assert(count >= 0 && count <= kotor_capacity())
+    let bytes = raw.read_span(raw.as_const(&kotor_bytes[0]), count: count)
+    var checksum: u32 = 0
+    for byte in bytes {
+        checksum = checksum &* 31 &+ u32(byte)
+    }
+    kotor_report(checksum)
+    return checksum
+}

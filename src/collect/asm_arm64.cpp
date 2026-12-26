@@ -222,6 +222,7 @@ const AsmDialect* asm_dialect(Architecture architecture) {
     case Architecture::X86:
     case Architecture::X86_64:
         return x86_dialect(architecture);
+    case Architecture::Wasm32:
     case Architecture::RiscV64:
         return nullptr;
     }

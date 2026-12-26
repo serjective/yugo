@@ -24,7 +24,7 @@ public struct Arc<T, A: Heap> {
     @no_alloc public safe func clone() -> Arc<T, A> {
         unsafe {
             let previous = self.inner_.pointee.count.fetch_add(1, ordering: .relaxed)
-            if previous > 9223372036854775807 {
+            if previous > UInt(Int.max_value) {
                 builtin.trap("bare.Arc owner count overflow")
             }
         }

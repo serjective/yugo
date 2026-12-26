@@ -24,7 +24,7 @@ public struct System: Heap {
 
 safe func array_size<T: ?Movable>(_ count: Int) -> Optional<UInt> {
     let stride = builtin.raw_stride<T>()
-    if count < 0 || (stride != 0 && count > 9223372036854775807 / stride) {
+    if count < 0 || (stride != 0 && count > Int.max_value / stride) {
         return .none
     }
     if count * stride == 0 {

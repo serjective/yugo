@@ -4,20 +4,21 @@
 
 namespace yugo {
 namespace {
-constexpr TargetDataLayout ia32_layout(bool windows) {
+constexpr TargetDataLayout ilp32_layout(bool align_wide) {
     TargetDataLayout model;
     model.integers = {32, 32};
     model.data_pointer = model.function_pointer = {32, 4, 32};
     model.max_object_size = INT32_MAX;
-    if (!windows) {
+    if (!align_wide) {
         model.integer_alignments[3] = model.float_alignments[3] = 4;
     }
     return model;
 }
-constexpr std::array<ArchitectureInfo, 4> architectures{{
+constexpr std::array<ArchitectureInfo, 5> architectures{{
     {Architecture::Arm64, "arm64", "aarch64", {}, "aarch64elf", true},
     {Architecture::X86_64, "x86_64", "x86_64", {}, "elf_x86_64", true},
-    {Architecture::X86, "x86", "i686", ia32_layout(false), "elf_i386", true},
+    {Architecture::X86, "x86", "i686", ilp32_layout(false), "elf_i386", true},
+    {Architecture::Wasm32, "wasm32", "wasm32", ilp32_layout(true), "", true},
     {Architecture::RiscV64, "riscv64", "riscv64", {}, "elf64lriscv", false},
 }};
 struct EnvironmentSpelling {
@@ -25,7 +26,7 @@ struct EnvironmentSpelling {
     OperatingSystem os;
     Environment environment;
 };
-constexpr std::array<EnvironmentSpelling, 14> environment_spellings{{
+constexpr std::array<EnvironmentSpelling, 15> environment_spellings{{
     {"windows", OperatingSystem::Windows, Environment::Process},
     {"pc-windows-msvc", OperatingSystem::Windows, Environment::Process},
     {"apple-macosx", OperatingSystem::MacOS, Environment::Process},
@@ -38,6 +39,7 @@ constexpr std::array<EnvironmentSpelling, 14> environment_spellings{{
     {"unknown-none", OperatingSystem::None, Environment::BareMetal},
     {"none-elf", OperatingSystem::None, Environment::BareMetal},
     {"none", OperatingSystem::None, Environment::BareMetal},
+    {"unknown-unknown", OperatingSystem::None, Environment::WebAssembly},
     {"unknown-linux-kernel", OperatingSystem::None, Environment::LinuxKernel},
     {"linux-kernel", OperatingSystem::None, Environment::LinuxKernel},
 }};
@@ -97,7 +99,7 @@ static_assert(std::size(cpu_features_table) <= 32, "CpuFeatures holds 32 feature
 } // namespace
 // Kernel code cannot assume saved FP/SIMD registers. Its frame limit uses the 64-bit
 // CONFIG_FRAME_WARN default; trap sites omit messages but retain source locations.
-constexpr std::array<EnvironmentInfo, 3> environments{{
+constexpr std::array<EnvironmentInfo, 4> environments{{
     {Environment::Process, "process", "", "", "", ""},
     {Environment::BareMetal, "bare-metal", "unknown-none-elf", "unknown-none-elf", "none",
      "is_bare_metal", true, 0, true,
@@ -107,6 +109,8 @@ constexpr std::array<EnvironmentInfo, 3> environments{{
      "linux-kernel", "is_linux_kernel", false, 2048, false,
      "use integer or fixed-point arithmetic: kernel code does not save FP/SIMD registers",
      "kernel code does not save them"},
+    {Environment::WebAssembly, "WebAssembly", "unknown-unknown", "unknown-unknown", "wasm32",
+     "is_webassembly", false, 0, false},
 }};
 std::span<const EnvironmentInfo> environment_table() {
     return environments;
@@ -120,7 +124,8 @@ std::string no_runtime_targets() {
         result += std::string(i == 1                         ? ""
                               : i + 1 == environments.size() ? " or "
                                                              : ", ") +
-                  "<arch>-" + std::string(environments[i].spelling);
+                  (environments[i].environment == Environment::WebAssembly ? "" : "<arch>-") +
+                  std::string(environments[i].spelling);
     }
     return result;
 }
@@ -358,6 +363,9 @@ std::optional<Architecture> architecture_named(std::string_view name) {
     if (name == "x86_64" || name == "amd64") {
         return Architecture::X86_64;
     }
+    if (name == "wasm32") {
+        return Architecture::Wasm32;
+    }
     if (name == "riscv64") {
         return Architecture::RiscV64;
     }
@@ -395,10 +403,13 @@ std::string host_target_triple() {
 #endif
 }
 TargetDataLayout runtime_data_layout(Architecture architecture, OperatingSystem os) {
-    return architecture == Architecture::X86 ? ia32_layout(os == OperatingSystem::Windows)
+    return architecture == Architecture::X86 ? ilp32_layout(os == OperatingSystem::Windows)
                                              : TargetDataLayout{};
 }
 std::string resolve_target(TargetInfo& target) {
+    if (target.triple == "wasm32") {
+        target.triple = "wasm32-unknown-unknown";
+    }
     auto separator = target.triple.find('-');
     auto architecture =
         separator == std::string::npos
@@ -409,18 +420,23 @@ std::string resolve_target(TargetInfo& target) {
             ? nullptr
             : environment_spelled(std::string_view(target.triple).substr(separator + 1));
     if (!architecture || !spelling ||
+        ((*architecture == Architecture::Wasm32) !=
+         (spelling->environment == Environment::WebAssembly)) ||
         (spelling->os == OperatingSystem::Windows && !is_x86(*architecture)) ||
         (*architecture == Architecture::X86 && spelling->environment != Environment::Process) ||
         (*architecture == Architecture::RiscV64 && spelling->os == OperatingSystem::MacOS)) {
         std::string environments;
         for (size_t i = 1; i < environment_table().size(); ++i) {
             const auto& row = environment_table()[i];
+            if (row.environment == Environment::WebAssembly) {
+                continue;
+            }
             environments += std::string(i == 1 ? "" : " or ") + "-" + std::string(row.spelling) +
                             " (" + std::string(row.name) + ")";
         }
         return "unsupported target '" + target.triple +
                "'; use arm64-macos, arm64-linux, x86_64-macos, x86_64-linux, x86_64-windows or "
-               "x86-linux, x86-windows, x86-macos, riscv64-linux, "
+               "x86-linux, x86-windows, x86-macos, riscv64-linux, wasm32, "
                "or an architecture with " +
                environments;
     }
@@ -429,7 +445,7 @@ std::string resolve_target(TargetInfo& target) {
     target.os = spelling->os;
     target.environment = spelling->environment;
     target.layout = *architecture == Architecture::X86
-                        ? ia32_layout(target.os == OperatingSystem::Windows)
+                        ? ilp32_layout(target.os == OperatingSystem::Windows)
                         : info.layout;
     if (!target.layout.valid() ||
         (target.has_runtime() && target.layout != runtime_data_layout(*architecture, target.os))) {
@@ -506,6 +522,7 @@ bool target_reserves_platform_register(const TargetInfo& target) {
     case Architecture::X86:
     case Architecture::X86_64:
     case Architecture::RiscV64:
+    case Architecture::Wasm32:
         return false;
     }
     return false;
@@ -561,10 +578,15 @@ CAbi target_c_abi(const TargetInfo& target) {
         return target.os == OperatingSystem::Windows ? CAbi::Win64 : CAbi::SysV64;
     case Architecture::RiscV64:
         return CAbi::RiscVLp64d;
+    case Architecture::Wasm32:
+        return CAbi::Wasm32;
     }
     return CAbi::Aapcs64;
 }
 uint32_t target_page_size(const TargetInfo& target) {
+    if (target.is_wasm()) {
+        return 65536;
+    }
     // Apple silicon uses 16 KiB pages. Other supported targets use 4 KiB.
     return target.os == OperatingSystem::MacOS && target.architecture == Architecture::Arm64 ? 16384
                                                                                              : 4096;

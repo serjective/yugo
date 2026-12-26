@@ -1,5 +1,6 @@
 #include "yugo/mir.h"
 #include "dynamic.h"
+#include "wasm.h"
 #include "yugo/cfg/access.h"
 #include "yugo/cfg/availability.h"
 #include "yugo/cfg/c_abi.h"
@@ -3283,6 +3284,11 @@ class Verifier {
             reject({}, "unsupported or inconsistent target identity");
             return false;
         }
+        if (target.is_wasm() && (target.uses_libc() || target.runtime != RuntimeFlavor::Native ||
+                                 !module_.devices.empty())) {
+            reject({}, "wasm32 cannot use libc, runtime instrumentation or a GPU");
+            return false;
+        }
         if (module_.devices.size() > 1) {
             reject({}, "a module supports one GPU target");
             return false;
@@ -3913,6 +3919,12 @@ class Verifier {
         }
         auto reach = environment_reach(module_);
         RuntimeFeatures features(module_);
+        if (module_.target.is_wasm()) {
+            if (auto problem = wasm_problem(module_, reach, features)) {
+                reject(problem->span, problem->message);
+                return;
+            }
+        }
         for (size_t f = 1; f < module_.functions.size(); ++f) {
             if (!reach.reached[f]) {
                 continue;

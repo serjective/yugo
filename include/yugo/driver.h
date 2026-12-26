@@ -22,8 +22,8 @@ std::filesystem::path standard_library(const std::string& executable);
 std::optional<std::string> module_of_file(const std::filesystem::path& file,
                                           const std::vector<std::filesystem::path>& roots,
                                           const std::string& executable);
-// Native executable construction shared by the CLI, debuggers and tests. The object
-// is emitted and linked in a private temporary directory, then copied to output.
+// Native executable and standalone Wasm module construction. Objects are emitted and
+// linked in a private temporary directory, then the result is copied to output.
 enum class GpuLibrary { Auto, Source, Metallib };
 bool device_artifacts(Compilation& compilation, GpuLibrary mode, DeviceArtifacts& artifacts);
 bool uses_gpu(const mir::Module& module);
@@ -34,7 +34,7 @@ struct BuildOptions {
     // Empty selects the installed runtime next to `compiler`, else the build tree's.
     std::filesystem::path runtime;
     std::string compiler;
-    // Empty selects the configured ELF or COFF linker.
+    // Empty selects the configured ELF, COFF or WebAssembly linker.
     std::string linker;
     std::filesystem::path linker_script;
     std::string cc = "/usr/bin/cc";

@@ -1,3 +1,4 @@
+#include "wasm.h"
 #include "yugo/cfg/raw.h"
 #include "yugo/mir.h"
 #include <algorithm>
@@ -553,7 +554,8 @@ bool RuntimeFeatures::fp_simd_type(TypeId type, unsigned depth) {
     auto within = [&](TypeId element) { found = found || fp_simd_type(element, depth + 1); };
     switch (types[type].kind) {
     case TypeKind::Float:
-        found = true;
+        // Scalar f32 and f64 are baseline Wasm values even with SIMD disabled.
+        found = !module_.target.is_wasm() || types.numeric(type).bits < 32;
         break;
     case TypeKind::Record:
     case TypeKind::Tuple:
@@ -599,6 +601,88 @@ bool RuntimeFeatures::fp_simd(const Function& function, const Instruction& in) {
            });
 }
 
+namespace {
+bool wasm_scalar(const Types& types, TypeId type) {
+    auto kind = types[type].kind;
+    return kind == TypeKind::Pointer || kind == TypeKind::Integer || kind == TypeKind::Bool ||
+           (kind == TypeKind::Float && types.numeric(type).bits >= 32);
+}
+
+bool reserved_wasm_symbol(std::string_view name) {
+    return name.empty() || name.find('\0') != std::string_view::npos || name == "memory" ||
+           name.starts_with("__") || name.starts_with("llvm.") || runtime_symbol(name) ||
+           name == "yugo_env_trap" || name == "memcpy" || name == "memmove" || name == "memset" ||
+           name == "memcmp" || name == "bcmp";
+}
+} // namespace
+
+std::optional<WasmProblem> wasm_problem(const Module& module, const EnvironmentReach& reach,
+                                        RuntimeFeatures& features) {
+    const auto& types = module.types;
+    for (const auto& global : module.globals) {
+        if (global.external || global.exported) {
+            return WasmProblem{global.span,
+                               "wasm32 does not import or export globals; expose "
+                               "a buffer through an exported pointer function",
+                               true};
+        }
+        if (global.type && features.fp_simd(global.type)) {
+            return WasmProblem{global.span,
+                               "wasm32 storage does not support SIMD or 16-bit floats"};
+        }
+    }
+    for (size_t i = 1; i < module.functions.size(); ++i) {
+        const auto& fn = module.functions[i];
+        if (!reach.reached[i]) {
+            continue;
+        }
+        if (fn.exported || (fn.external && !fn.dynamic_interface)) {
+            if (reserved_wasm_symbol(fn.symbol)) {
+                return WasmProblem{fn.span,
+                                   "invalid or reserved wasm32 symbol '" + fn.symbol +
+                                       "'; choose another linkage name",
+                                   true};
+            }
+            if (fn.variadic || fn.stdcall ||
+                (types[fn.result].kind != TypeKind::Void && !wasm_scalar(types, fn.result)) ||
+                std::any_of(fn.parameters.begin(), fn.parameters.end(), [&](const auto& param) {
+                    return param.convention != Convention::Owned || !wasm_scalar(types, param.type);
+                })) {
+                return WasmProblem{fn.span,
+                                   "wasm32 imports and exports require a fixed signature "
+                                   "of integers, Bool, f32, f64 or data pointers; pass "
+                                   "buffers by pointer and length",
+                                   true};
+            }
+        }
+        if (fn.naked || !fn.asm_blocks.empty()) {
+            return WasmProblem{fn.span, "wasm32 does not support inline assembly"};
+        }
+        if (features.fp_simd(fn.result)) {
+            return WasmProblem{fn.span, "wasm32 does not support SIMD or 16-bit floating results"};
+        }
+        for (const auto& block : fn.blocks) {
+            for (const auto& in : block.instructions) {
+                if (in.op != Op::Raw) {
+                    continue;
+                }
+                if ((in.raw >= RawOp::AtomicNew && in.raw <= RawOp::SpinHint) ||
+                    in.raw == RawOp::FloatFma || in.raw == RawOp::FloatRound ||
+                    cfg::raw_device_only(in.raw) || cfg::raw_arm64(in.raw) ||
+                    cfg::raw_x86(in.raw)) {
+                    return WasmProblem{in.span,
+                                       "wasm32 does not support '" +
+                                           std::string(cfg::raw_contract(in.raw).name) +
+                                           "'; select a scalar implementation with "
+                                           "const if target.is_wasm32",
+                                       false, static_cast<uint32_t>(i)};
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 void check_environment(const Module& module, Diagnostics& diagnostics,
                        const std::vector<bool>& standard_files) {
     if (module.target.has_runtime()) {
@@ -607,6 +691,30 @@ void check_environment(const Module& module, Diagnostics& diagnostics,
     const auto& functions = module.functions;
     auto reach = environment_reach(module);
     RuntimeFeatures features(module);
+    if (module.target.is_wasm()) {
+        if (auto problem = wasm_problem(module, reach, features)) {
+            Diagnostic error{Severity::Error,
+                             problem->linkage ? "E0853" : "E0854",
+                             problem->message,
+                             problem->span,
+                             {},
+                             {},
+                             {}};
+            auto at = problem->function;
+            for (unsigned n = 0; at && reach.parent[at] && n < 64; ++n) {
+                auto file = functions[at].span.file.value;
+                if (file >= standard_files.size() || !standard_files[file]) {
+                    break;
+                }
+                error.span = reach.call[at];
+                at = reach.parent[at];
+            }
+            if (at != problem->function) {
+                error.labels.push_back({problem->span, "unsupported operation here"});
+            }
+            diagnostics.emit(std::move(error));
+        }
+    }
     auto environment = std::string(environment_name(module.target.environment));
     Reporter runtime(module, reach, standard_files, std::size(feature_table));
     Reporter registers(module, reach, standard_files, 1);
@@ -671,7 +779,14 @@ void check_environment(const Module& module, Diagnostics& diagnostics,
             if (!also.empty()) {
                 notes.push_back("it also needs " + also);
             }
-            notes.push_back(std::string(runtime_feature_help(feature)));
+            if (module.target.is_wasm() && feature == RuntimeFeature::Threads) {
+                notes.emplace_back("run single-threaded or coordinate through the host");
+            } else if (module.target.is_wasm() && feature == RuntimeFeature::Owners) {
+                notes.emplace_back(
+                    "keep values inline or use bare.Box with a caller-supplied bare.Heap");
+            } else {
+                notes.push_back(std::string(runtime_feature_help(feature)));
+            }
             return std::pair{subject + " needs the Yugo runtime (" + explanation + "), which a " +
                                  environment + " build does not have",
                              std::move(notes)};
@@ -684,6 +799,11 @@ void check_environment(const Module& module, Diagnostics& diagnostics,
             std::vector<std::string> notes;
             if (path.size() > 1) {
                 notes.push_back("it uses them through " + joined_path(path));
+            }
+            if (module.target.is_wasm()) {
+                notes.emplace_back("use scalar integers, f32 or f64");
+                return std::pair{subject + " uses SIMD or 16-bit floats unsupported on wasm32",
+                                 std::move(notes)};
             }
             notes.push_back(std::string(environment_info(module.target.environment).fp_note));
             return std::pair{subject + " uses floating-point or SIMD registers, which this " +

@@ -10,6 +10,7 @@
 namespace yugo {
 class BuildProgress;
 std::string default_coff_linker();
+std::string wasm_linker(std::string_view requested);
 enum class Action {
     Executable,
     Check,

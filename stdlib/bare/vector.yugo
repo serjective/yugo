@@ -23,7 +23,7 @@ public struct Vector<T, A: Heap>: core.MutableContiguousCollection, core.Mutable
     @no_alloc public safe func is_empty() -> Bool { return self.count_ == 0 }
     public safe mutating func try_reserve(_ additional: Int, flags: A.Flags)
         -> Result<(), AllocError> {
-        if additional < 0 || self.count_ > 9223372036854775807 - additional {
+        if additional < 0 || self.count_ > Int.max_value - additional {
             return .err(AllocError())
         }
         if self.count_ + additional <= self.capacity_ {
@@ -35,7 +35,7 @@ public struct Vector<T, A: Heap>: core.MutableContiguousCollection, core.Mutable
         if self.count_ == self.capacity_ {
             var capacity = 4
             if self.capacity_ > 0 {
-                if self.capacity_ > 4611686018427387903 {
+                if self.capacity_ > Int.max_value / 2 {
                     return .err(AllocError())
                 }
                 capacity = self.capacity_ * 2

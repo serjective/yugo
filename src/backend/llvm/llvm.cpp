@@ -5285,7 +5285,7 @@ class Emitter {
             // A SIMD repeat is a scalar array followed by a vector constructor.
             // Keep short numeric repeats in registers before loop idiom recognition
             // can turn their initialization into a pattern-fill library call.
-            if (seed && array.count >= 2 && array.count <= 16 &&
+            if (source_.target.simd && seed && array.count >= 2 && array.count <= 16 &&
                 (source_.types.integer(array.element) || source_.types.floating(array.element) ||
                  array.element == mir::builtin(mir::Builtin::Bool))) {
                 auto layout = *layouts_.layout(result_type);
@@ -5933,6 +5933,15 @@ class Emitter {
             }
             return value;
         }
+        if (source_.target.is_wasm()) {
+            // The module boundary only admits scalars. Internal calls carrying C-layout
+            // records use the private Yugo convention, including indirect large returns.
+            if (value.machine->isIntegerTy() && value.machine->getIntegerBitWidth() < 32) {
+                value.extension = source_.types.numeric(source).is_signed ? llvm::Attribute::SExt
+                                                                          : llvm::Attribute::ZExt;
+            }
+            return value;
+        }
         if (source_.target.architecture == Architecture::X86) {
             auto passed = llvm_backend::c_abi_type(source_.types, source);
             if (source_.types[passed].kind != mir::TypeKind::Record) {
@@ -6123,10 +6132,15 @@ class Emitter {
     }
     ABISignature abi_signature(mir::TypeId result, const std::vector<mir::Parameter>& inputs,
                                bool variadic = false, bool stdcall = false) {
-        bool compatible = llvm_backend::c_value(source_.types, result);
+        auto compatible_value = [&](mir::TypeId id) {
+            return (!source_.target.is_wasm() || (source_.types[id].kind != mir::TypeKind::Record &&
+                                                  source_.types[id].kind != mir::TypeKind::Enum)) &&
+                   llvm_backend::c_value(source_.types, id);
+        };
+        bool compatible = compatible_value(result);
         for (auto input : inputs) {
-            compatible &= input.convention == mir::Convention::Owned &&
-                          llvm_backend::c_value(source_.types, input.type);
+            compatible &=
+                input.convention == mir::Convention::Owned && compatible_value(input.type);
         }
         ABISignature plan;
         plan.stdcall = stdcall;
@@ -7466,6 +7480,9 @@ class Emitter {
     void unwind_attributes() {
         // Without runtime unwinding, nounwind is required even on glue; otherwise LLVM
         // still emits .eh_frame.
+        if (source_.target.is_wasm()) {
+            return;
+        }
         bool tables = source_.target.has_runtime();
         for (auto& function : module_) {
             // A naked function has no frame and no unwind information to describe.
@@ -7509,7 +7526,12 @@ class Emitter {
     // Reject floating and vector types before LLVM can introduce soft-float calls or
     // scalarize operations forbidden by the target.
     bool no_vector_types() {
-        auto bad = [](llvm::Type* type) { return type->isVectorTy() || type->isFloatingPointTy(); };
+        auto bad = [&](llvm::Type* type) {
+            if (source_.target.is_wasm() && (type->isFloatTy() || type->isDoubleTy())) {
+                return false;
+            }
+            return type->isVectorTy() || type->isFloatingPointTy();
+        };
         for (auto& function : module_) {
             for (auto& block : function) {
                 for (auto& instruction : block) {
@@ -7639,6 +7661,10 @@ class Emitter {
         for (auto& function : module_) {
             if (!function.isIntrinsic()) {
                 function.setDSOLocal(true);
+                if (source_.target.is_wasm()) {
+                    // Host imports can share names with libc functions but have arbitrary behavior.
+                    function.addFnAttr("no-builtins");
+                }
             }
         }
         for (auto& global : module_.globals()) {
@@ -7994,7 +8020,29 @@ class Emitter {
             LLVMInitializeX86TargetMC();
             LLVMInitializeX86AsmPrinter();
             LLVMInitializeX86AsmParser();
+#ifdef YUGO_LLVM_WASM
+            LLVMInitializeWebAssemblyTargetInfo();
+            LLVMInitializeWebAssemblyTarget();
+            LLVMInitializeWebAssemblyTargetMC();
+            LLVMInitializeWebAssemblyAsmPrinter();
+#endif
         });
+        if (source_.target.is_wasm()) {
+#ifndef YUGO_LLVM_WASM
+            diagnostics_.error("E0300", {},
+                               "wasm32 code generation needs LLVM with the "
+                               "WebAssembly target; use --check or --emit-mir");
+            return {};
+#endif
+            if (options.strict_align || options.sign_return_address || options.branch_targets ||
+                options.instrument_functions || options.device || options.stack_report ||
+                options.max_frame) {
+                diagnostics_.error("E0842", {},
+                                   "wasm32 does not support native code protection, "
+                                   "instrumentation, GPU or stack reports");
+                return {};
+            }
+        }
         const auto& architecture = architecture_info(source_.target.architecture);
         if (!architecture.native_codegen ||
             (is_x86(source_.target.architecture) && !source_.target.has_runtime())) {
@@ -8005,7 +8053,7 @@ class Emitter {
             return {};
         }
         llvm::Triple triple(llvm::Triple::normalize(target_llvm_triple(source_.target)));
-        if ((!triple.isAArch64() && !triple.isX86()) ||
+        if ((!triple.isAArch64() && !triple.isX86() && !source_.target.is_wasm()) ||
             (source_.target.has_runtime() && !triple.isOSDarwin() && !triple.isOSLinux() &&
              !triple.isOSWindows())) {
             diagnostics_.error(
@@ -8035,7 +8083,7 @@ class Emitter {
         // Align hot loops to 32-byte fetch blocks so unrelated preceding code does not
         // change their instruction-fetch alignment.
         llvm::TargetOptions target_options;
-        if (options.optimization > 0) {
+        if (options.optimization > 0 && !source_.target.is_wasm()) {
             target_options.LoopAlignment = 32;
         }
         // ELF constructors go in .init_array, the only list ld.lld links into
@@ -8224,6 +8272,15 @@ class Emitter {
         std::vector<uint8_t> reached;
         if (!source_.target.has_runtime()) {
             reached = mir::environment_reach(source_).reached;
+            if (source_.target.is_wasm()) {
+                for (size_t i = 1; i < reached.size(); ++i) {
+                    const auto& fn = source_.functions[i];
+                    if (reached[i] && fn.external && !fn.dynamic_interface) {
+                        functions_[i]->addFnAttr("wasm-import-module", "env");
+                        functions_[i]->addFnAttr("wasm-import-name", fn.symbol);
+                    }
+                }
+            }
         }
         if (options.keep_unreferenced || !source_.target.has_runtime()) {
             for (size_t i = 1; i < functions_.size(); ++i) {

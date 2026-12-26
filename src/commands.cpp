@@ -783,6 +783,14 @@ int compile_package(project::PackageGraph graph, Options options,
                  (options.compile.test && options.tests.mode == TestMode::Native);
     ffi.optimization =
         options.optimization.value_or(options.compile.profile == Profile::Release ? 2 : 0);
+    if (ffi.target.is_wasm() && std::ranges::any_of(graph.packages, [](const auto& package) {
+            return !package.ffi.empty();
+        })) {
+        ffi_diagnostics.error("E0842", {},
+                              "wasm32 does not support [ffi] native libraries; "
+                              "declare host imports with @extern(\"C\")");
+        return fail(ffi_diagnostics, ffi_sources, options.json, err);
+    }
     auto artifacts = project::prepare_ffi(graph, ffi, ffi_sources, ffi_diagnostics);
     if (!artifacts) {
         return fail(ffi_diagnostics, ffi_sources, options.json, err);
@@ -1208,14 +1216,16 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
         command.name == "build" && project.manifest.kind == project::PackageKind::Library;
     if (!options.compile.target.has_runtime() && command.name != "check" &&
         command.name != "verify" && command.name != "proof" && !library_build &&
-        !(command.name == "build" && image) &&
+        !(command.name == "build" && (image || options.compile.target.is_wasm())) &&
         !(command.name == "run" && image && !options.runner.empty())) {
         diagnostics.error(
             "E0842", {},
-            no_runtime_problem(options.compile.target,
-                               "link, run or test a program; use yugoc check, or give a "
-                               "bare-metal image a [build] linker-script (and a [run] runner "
-                               "to run it)"));
+            options.compile.target.is_wasm()
+                ? "Use yugoc build and instantiate the .wasm module in a WebAssembly host"
+                : no_runtime_problem(options.compile.target,
+                                     "link, run or test a program; use yugoc check, or give a "
+                                     "bare-metal image a [build] linker-script (and a [run] runner "
+                                     "to run it)"));
         return fail(diagnostics, sources, json, err);
     }
     Prelude prelude{diagnostics, sources};
@@ -1227,6 +1237,8 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
     auto output = project.manifest.root / "build" / profile / project.manifest.name;
     if (options.compile.target.os == OperatingSystem::Windows && !library) {
         output += ".exe";
+    } else if (options.compile.target.is_wasm() && !library) {
+        output += ".wasm";
     }
     if (command.name == "proof") {
         options.action = Action::Proof;

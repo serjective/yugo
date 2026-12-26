@@ -18,6 +18,7 @@ enum class DependencyRole : uint8_t {
     LinkerScript,
     Runtime,
     Other,
+    Linker,
 };
 std::string_view dependency_role_name(DependencyRole role);
 inline constexpr uint32_t no_dependency_module = UINT32_MAX;
@@ -53,6 +54,7 @@ struct LinkInputs {
     std::vector<std::string> objects;
     std::string linker_script;
     std::vector<std::string> runtimes;
+    std::string linker = {};
 };
 // With `hash`, each file's DependencyFile::sha256: sources and assets from the bytes the
 // compilation read, link inputs read now. The Make rule never needs hashes.

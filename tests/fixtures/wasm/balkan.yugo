@@ -1,0 +1,38 @@
+unsafe module
+import bare
+import raw
+
+@align(16) struct BursaArena: ZeroValid { var bytes: [u8; 512] }
+static var bursa_arena: BursaArena = zeroed
+static var izmir_used: Bool = false
+struct BursaHeap: bare.Heap {
+    typealias Flags = ()
+    safe static func allocate(size: UInt, alignment: UInt, flags: ()) -> *mut u8 {
+        unsafe {
+            if izmir_used || size > 512 || alignment > 16 { return nil }
+            izmir_used = true
+            return &bursa_arena.bytes[0]
+        }
+    }
+    unsafe static func deallocate(_ pointer: *mut u8, size: UInt, alignment: UInt) {
+        izmir_used = false
+    }
+}
+safe func sarajevo(_ value: Int) -> Int { return value + 7 }
+static let nis_call: (Int) -> Int = sarajevo
+@export("C") func varna(_ value: Int) -> Int {
+    switch bare.Box<Int, BursaHeap>.try_new(nis_call(value), flags: ()) {
+        case .ok(let bursa): return (consume bursa).into_inner()
+        case .err(_): return -1
+    }
+}
+@export("C") func edirne(_ x: i64, _ y: i64) -> i64 { return x * y }
+@export("C") func sofia(_ x: f32, _ y: f64) -> f64 { return f64(x) + y }
+
+@export("C") func mostar(_ x: u64, _ y: u64) -> u64 { return x * y }
+@export("C") func ankara(_ index: Int) -> Int {
+    let numbers: [Int; 2] = [67; 2]
+    return numbers[index]
+}
+@export("C") func ohrid(_ value: Bool) -> Bool { return !value }
+@export("C") func izmit(_ x: i8, _ y: u16) -> Int { return Int(x) + Int(y) }

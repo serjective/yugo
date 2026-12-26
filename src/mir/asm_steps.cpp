@@ -207,6 +207,7 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
         }
         return x86_form_problem(architecture, op, args);
     }
+    case Architecture::Wasm32:
     case Architecture::RiscV64:
         return "typed asm steps are not defined for this architecture";
     }

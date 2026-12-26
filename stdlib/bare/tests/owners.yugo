@@ -107,7 +107,7 @@ func kapacitet() {
         test.expect_ok(brojevi.push_within_capacity(i))
     }
     test.expect_equal(test.expect_err(brojevi.push_within_capacity(67)), 67)
-    test.expect_true(brojevi.try_reserve(9223372036854775807, flags: ()) == .err(bare.AllocError()),
+    test.expect_true(brojevi.try_reserve(Int.max_value, flags: ()) == .err(bare.AllocError()),
         "a reservation that overflows")
     test.expect_true(brojevi.try_reserve(-1, flags: ()) == .err(bare.AllocError()),
         "a negative reservation")

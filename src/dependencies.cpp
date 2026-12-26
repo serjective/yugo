@@ -24,6 +24,8 @@ std::string_view dependency_role_name(DependencyRole role) {
         return "linker-script";
     case DependencyRole::Runtime:
         return "runtime";
+    case DependencyRole::Linker:
+        return "linker";
     case DependencyRole::Other:
         break;
     }
@@ -174,6 +176,7 @@ Dependencies collect_dependencies(const Compilation& c, const LinkInputs& link, 
         auto digest = hash ? file_digest(normal) : std::string();
         add_file(std::move(normal), role, no_dependency_module, std::move(digest));
     };
+    add_link(link.linker, DependencyRole::Linker);
     add_link(link.linker_script, DependencyRole::LinkerScript);
     for (const auto& object : link.objects) {
         add_link(object, DependencyRole::LinkObject);

@@ -754,14 +754,23 @@ public struct Builder {
         if has(p, "!install") {
             var entry = record()
             entry.set("source", quote(text_of(target))); entry.set("destination", quote(unquoted(scalar(p, "!install"))))
-            if same(kind, "yugo-executable") || same(kind, "native-executable") { entry.set("mode", number(493)) }
+            if (same(kind, "yugo-executable") && !self.wasm_target(p)) || same(kind, "native-executable") {
+                entry.set("mode", number(493))
+            }
             self.install_.append(entry.json())
         }
         self.actions_.append(object(p, string("")))
         return target
     }
+    func wasm_target(_ p: borrowing Properties) -> Bool {
+        let triple = if has(p, "target") { unquoted(scalar(p, "target")) } else { self.target_triple() }
+        return same(triple, "wasm32") || same(triple, "wasm32-unknown-unknown")
+    }
     func default_outputs(_ p: borrowing Properties, _ kind: borrowing text.String, _ name: borrowing text.String) -> Properties {
         let triple = if has(p, "target") { unquoted(scalar(p, "target")) } else { self.target_triple() }
+        if same(kind, "yugo-executable") && self.wasm_target(p) {
+            return with_text_item(p, "outputs", concat(name, string(".wasm")))
+        }
         if same(triple, "i686-pc-windows-msvc") || same(triple, "x86-windows") ||
            same(triple, "i386-pc-windows-msvc") || same(triple, "i386-windows") ||
            same(triple, "x86-pc-windows-msvc") || same(triple, "i686-windows") ||

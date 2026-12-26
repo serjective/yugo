@@ -140,7 +140,7 @@ Options:
   --leaks=warn|fail       With --test --interpret: unreleased owners warn or fail
   --profile=debug|release  Defaults: O0/checked or O2/wrapping arithmetic
   --target TARGET         arm64-macos, x86_64-macos, arm64-linux, x86_64-linux, x86_64-windows,
-                            x86-linux, x86-windows or x86-macos (objects only)
+                            x86-linux, x86-windows, x86-macos (objects only) or wasm32 (.wasm)
                           (default: host). riscv64-linux is checking-only
   --cpu-features LIST     Optional CPU features beyond the target's baseline, such as
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86. Use -sse2 for scalar IA-32
@@ -210,7 +210,7 @@ Options:
   --runtime PATH          Select the Yugo runtime archive
   --emit-dll              Link a Windows DLL and its sibling .lib import library
   --windows-gui           Link a Windows GUI application using the regular Yugo main
-  --linker PATH           Override ld.lld (ELF) or lld-link (Windows)
+  --linker PATH           Override ld.lld (ELF), lld-link (Windows) or wasm-ld (WebAssembly)
   --linker-script FILE    Link a bare-metal image (--target=<arch>-none) with this script
   --branch-protection=MODE  none, pac-ret, bti or pac-ret+bti (builds without the runtime)
   --strict-align          Check every access's alignment (builds without the runtime)
@@ -1203,6 +1203,9 @@ bool save_dependencies(const Compilation& c, const Options& options, const std::
                        const std::vector<std::filesystem::path>& runtimes,
                        Diagnostics& diagnostics) {
     LinkInputs link{options.objects, options.linker_script, {}};
+    if (c.module.target.is_wasm() && options.action == Action::Executable) {
+        link.linker = wasm_linker(options.linker);
+    }
     for (const auto& runtime : runtimes) {
         link.runtimes.push_back(runtime.string());
     }
@@ -1629,7 +1632,10 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     for (const auto& object : build.objects) {
         add_file(object.starts_with('@') ? object.substr(1) : object);
     }
-    if (target.has_runtime()) {
+    if (target.is_wasm()) {
+        add_file(wasm_linker(build.linker));
+    }
+    if (target.has_runtime() || target.is_wasm()) {
         add_file(build.runtime.empty() ? default_runtime(target, executable) : build.runtime);
     } else if (!build.linker_script.empty()) {
         add_file(build.linker_script);
@@ -1681,6 +1687,28 @@ int run_attached_program(Compilation& c, const Options& options,
     }
     return run.exit_code;
 }
+// Shared by direct invocations, package builds and build.yugo compiler workers.
+std::string_view wasm_options_problem(const Options& options) {
+    if (!options.compile.target.is_wasm()) {
+        return {};
+    }
+    if (options.test || options.action == Action::Run || options.action == Action::Interpret) {
+        return "wasm32 cannot run or test a program directly. Build a .wasm module and "
+               "instantiate it in a WebAssembly host";
+    }
+    if (!options.objects.empty() || !options.linker_script.empty() || !options.runtime.empty()) {
+        return "wasm32 does not support --link-object, --linker-script or --runtime. "
+               "Declare host functions with @extern(\"C\")";
+    }
+    if (options.sign_return_address || options.branch_targets || options.strict_align) {
+        return "remove --branch-protection and --strict-align for wasm32";
+    }
+    if (options.instrument_functions || !options.stack_usage.empty() ||
+        options.max_frame.value_or(0)) {
+        return "wasm32 does not support --instrument, --stack-usage or --max-frame";
+    }
+    return {};
+}
 } // namespace
 static int run_driver_impl(std::span<const std::string> arguments, std::ostream& out,
                            std::ostream& err, const std::string& executable, bool cli) {
@@ -1720,6 +1748,11 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         render(diagnostics, sources, options.json, err);
         return 1;
     }
+    if (auto problem = wasm_options_problem(options); !problem.empty()) {
+        diagnostics.error("E0842", {}, std::string(problem));
+        render(diagnostics, sources, options.json, err);
+        return 1;
+    }
     bool windows = options.compile.target.os == OperatingSystem::Windows;
     if (options.windows_gui &&
         (!windows || options.emit_dll || options.test ||
@@ -1739,6 +1772,10 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
             "other output mode");
         render(diagnostics, sources, options.json, err);
         return 1;
+    }
+    if (options.compile.target.is_wasm() && options.action == Action::Executable &&
+        options.output.empty() && !options.test) {
+        options.output = "a.wasm";
     }
     if (windows && options.output.empty() && !options.test) {
         if (options.action == Action::Object) {
@@ -1785,7 +1822,7 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
         render(diagnostics, sources, options.json, err);
         return 1;
     }
-    if (const auto& target = options.compile.target; !target.has_runtime()) {
+    if (const auto& target = options.compile.target; !target.has_runtime() && !target.is_wasm()) {
         std::string_view action;
         bool image = target.environment == Environment::BareMetal;
         if (options.test) {
@@ -2001,6 +2038,12 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                         bool& incomplete) {
     auto* progress = prelude ? prelude->progress : nullptr;
     // Project commands and the build worker reach here without run_driver's checks.
+    if (auto problem = wasm_options_problem(options); !problem.empty()) {
+        Diagnostics diagnostics;
+        diagnostics.error("E0842", {}, std::string(problem));
+        render(diagnostics, Sources{}, options.json, err);
+        return 1;
+    }
     if (auto problem = dependency_options_problem(options); !problem.empty()) {
         Diagnostics diagnostics;
         Sources sources;
@@ -2757,7 +2800,9 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
 #else
         c.diagnostics.error(
             "E0300", {},
-            "this compiler was built without LLVM; use --check, --emit-mir, or --interpret");
+            c.module.target.is_wasm()
+                ? "wasm32 code generation requires LLVM. Use --check or --emit-mir"
+                : "this compiler was built without LLVM; use --check, --emit-mir, or --interpret");
         return finish(1);
 #endif
     }

@@ -35,6 +35,7 @@ std::string target_module_source(const Compilation& c, TargetFlags& flags) {
     flag("is_x86", target.architecture == Architecture::X86);
     flag("is_x86_64", target.architecture == Architecture::X86_64);
     flag("is_riscv64", target.architecture == Architecture::RiscV64);
+    flag("is_wasm32", target.is_wasm());
     flag("link_libc", target.uses_libc());
     flag("has_runtime", target.has_runtime());
     for (const auto& environment : environment_table()) {

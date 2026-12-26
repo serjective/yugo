@@ -175,6 +175,7 @@ constexpr std::optional<AsmRegisterDemand> asm_register_limit(Architecture archi
     case Architecture::X86:
         return AsmRegisterDemand{5, 8};
     case Architecture::X86_64:
+    case Architecture::Wasm32:
     case Architecture::RiscV64:
         return std::nullopt;
     }

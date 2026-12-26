@@ -334,3 +334,22 @@ if(TARGET yugo_windows_runtime AND YUGO_COFF_LINKER)
         set_tests_properties(yugo_wine_tests PROPERTIES TIMEOUT 480 SKIP_REGULAR_EXPRESSION "SKIPPED|test cases: 1 . 1 skipped|Set YUGO_WINE_EXECUTABLE")
     endif()
 endif()
+
+add_executable(yugo_wasm_tests wasm.cpp)
+target_link_libraries(yugo_wasm_tests PRIVATE yugo_driver Catch2::Catch2WithMain yugo_options)
+target_compile_definitions(yugo_wasm_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>"
+    YUGO_TEST_WASM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wasm"
+    YUGO_TEST_WASM_EXAMPLE="${PROJECT_SOURCE_DIR}/examples/wasm")
+if(YUGO_HAS_WASM)
+    target_compile_definitions(yugo_wasm_tests PRIVATE YUGO_TEST_WASM=1)
+    if(YUGO_WASM_LINKER)
+        target_compile_definitions(yugo_wasm_tests PRIVATE YUGO_TEST_WASM_LD="${YUGO_WASM_LINKER}")
+        if(YUGO_TEST_NODE_EXECUTABLE)
+            target_compile_definitions(yugo_wasm_tests PRIVATE YUGO_TEST_NODE="${YUGO_TEST_NODE_EXECUTABLE}")
+        endif()
+    endif()
+endif()
+add_dependencies(yugo_wasm_tests yugoc)
+add_test(NAME yugo_wasm_tests COMMAND yugo_wasm_tests)
+set_tests_properties(yugo_wasm_tests PROPERTIES TIMEOUT 300)
