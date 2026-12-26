@@ -360,6 +360,12 @@ if(YUGO_ENABLE_LLVM)
 endif()
 add_executable(yugoc src/main.cpp)
 target_link_libraries(yugoc PRIVATE yugo_driver yugo_options)
+# Keep matching and rule parsing out of the compiler and language server link graphs.
+add_library(yugo_rewrite STATIC src/rewrite/pattern.cpp src/rewrite/match.cpp)
+target_link_libraries(yugo_rewrite PUBLIC yugo_frontend PRIVATE yugo_options)
+add_executable(yugo-rewrite src/rewrite/main.cpp)
+target_link_libraries(yugo-rewrite PRIVATE yugo_rewrite yugo_project yugo_options)
+install(TARGETS yugo-rewrite RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 add_library(yugo_debug src/debug/values.cpp src/debug/native_values.cpp src/debug/session.cpp
     src/debug/protocol.cpp src/debug/trace.cpp src/debug/dap.cpp)
 target_link_libraries(yugo_debug PUBLIC yugo_frontend PRIVATE yugo_options Threads::Threads)

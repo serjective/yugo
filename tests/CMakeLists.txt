@@ -2,6 +2,13 @@ include(FetchContent)
 FetchContent_Declare(Catch2 URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.8.1.tar.gz
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(Catch2)
+add_executable(yugo_rewrite_tests rewrite.cpp)
+target_link_libraries(yugo_rewrite_tests PRIVATE yugo_rewrite Catch2::Catch2WithMain yugo_options)
+target_compile_definitions(yugo_rewrite_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>" YUGO_TEST_REWRITE="$<TARGET_FILE:yugo-rewrite>")
+add_dependencies(yugo_rewrite_tests yugoc yugo-rewrite)
+add_test(NAME yugo_rewrite_tests COMMAND yugo_rewrite_tests)
+set_tests_properties(yugo_rewrite_tests PROPERTIES TIMEOUT 120)
 add_executable(yugo_executable_path_tests executable_paths.cpp)
 target_link_libraries(yugo_executable_path_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_executable_path_tests PRIVATE CATCH_CONFIG_NO_COUNTER
