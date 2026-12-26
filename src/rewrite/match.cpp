@@ -150,7 +150,7 @@ struct Matcher {
 } // namespace
 
 std::vector<Match> preview(const Sources& sources, FileId rules, std::span<const FileId> inputs,
-                           Diagnostics& diagnostics) {
+                           Diagnostics& diagnostics, const Configure& configure) {
     if (!rules || rules.value > sources.size() || inputs.empty()) {
         diagnostics.error("E0580", {}, "expected rewrite rules and input sources");
         return {};
@@ -186,6 +186,15 @@ std::vector<Match> preview(const Sources& sources, FileId rules, std::span<const
             diagnostics.error("E0584", {file, 0, 0}, "rewrite inputs exceed source limits");
             return {};
         }
+    }
+    Analysis analysis;
+    if (!analysis.check(sources, inputs, patterns, diagnostics, configure)) {
+        return {};
+    }
+    for (auto file : inputs) {
+        if (analysis.skipped.contains(file.value)) {
+            continue;
+        }
         Target target;
         if (!target.read(sources, file, atoms, diagnostics)) {
             return {};
@@ -200,7 +209,9 @@ std::vector<Match> preview(const Sources& sources, FileId rules, std::span<const
             }
             for (auto i : it->second) {
                 const auto& rule = patterns.rules[i];
-                if (matcher.matches(rule, target, NodeId{n})) {
+                if (matcher.matches(rule, target, NodeId{n}) &&
+                    (rule.constraints.empty() ||
+                     analysis.accepts(rule, target.ast, NodeId{n}, matcher.bindings))) {
                     if (!matcher.append(rule, target, target.inner_range(NodeId{n}, atoms),
                                         results)) {
                         return {};

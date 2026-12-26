@@ -60,6 +60,13 @@ class Reader {
             if (!expression(rule, true)) {
                 return false;
             }
+            if (take("where")) {
+                do {
+                    if (!constraint(rule)) {
+                        return false;
+                    }
+                } while (take(","));
+            }
             if (take("expect")) {
                 if (!take("matches")) {
                     return fail(current().span, "expected 'expect matches COUNT'");
@@ -112,6 +119,73 @@ class Reader {
     bool fail(SourceSpan span, std::string message) {
         diagnostics_.error("E0580", span, std::move(message));
         return false;
+    }
+
+    bool constraint(Rule& rule) {
+        auto invalid = [&](SourceSpan span, std::string message) {
+            diagnostics_.error("E0586", span, std::move(message));
+            return false;
+        };
+        Constraint condition;
+        auto start = current().span;
+        auto name = sources_.text(start);
+        if (take("callee")) {
+            if (patterns_.ast[rule.pattern].kind != NodeKind::Call) {
+                return invalid(start, "'callee' requires a call pattern");
+            }
+        } else {
+            if (!name.starts_with('$')) {
+                return invalid(start, "expected '$capture: Type' or 'callee function'");
+            }
+            for (size_t i = 0; i < rule.slots.size(); ++i) {
+                if (rule.slots[i].name == name.substr(1)) {
+                    condition.capture = CaptureId{uint32_t(i + 1)};
+                }
+            }
+            if (!condition.capture) {
+                return invalid(start, "constraint refers to an unknown capture");
+            }
+            ++at_;
+            lines();
+            if (!take(":")) {
+                return invalid(current().span, "expected ':' before the capture type");
+            }
+        }
+        for (const auto& other : rule.constraints) {
+            if (other.capture == condition.capture) {
+                return invalid(start, "duplicate rewrite constraint");
+            }
+        }
+        condition.span = current().span;
+        do {
+            auto part = sources_.text(current().span);
+            if (current().kind != TokenKind::Identifier || part.find('$') != part.npos) {
+                return invalid(current().span, "expected a declaration name");
+            }
+            if (!condition.name.empty()) {
+                condition.name += '.';
+            }
+            condition.name += part;
+            if (condition.name.size() > 512) {
+                return invalid(current().span, "constraint name exceeds 512 bytes");
+            }
+            condition.span.end = current().span.end;
+            ++at_;
+            lines();
+        } while (take("."));
+        auto next = sources_.text(current().span);
+        if ((condition.name == "expect" && next == "matches") ||
+            (condition.name == "rewrite" && next == "{")) {
+            return invalid(condition.span,
+                           "expected a declaration name before '" + condition.name + "'");
+        }
+        if (current().kind != TokenKind::End && next != "," && next != "expect" &&
+            next != "rewrite") {
+            return invalid(current().span, "expected ',' or the end of the constraint list");
+        }
+        rule.span.end = condition.span.end;
+        rule.constraints.push_back(std::move(condition));
+        return true;
     }
 
     bool expression(Rule& rule, bool replacement) {

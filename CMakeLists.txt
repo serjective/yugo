@@ -361,10 +361,12 @@ endif()
 add_executable(yugoc src/main.cpp)
 target_link_libraries(yugoc PRIVATE yugo_driver yugo_options)
 # Keep matching and rule parsing out of the compiler and language server link graphs.
-add_library(yugo_rewrite STATIC src/rewrite/pattern.cpp src/rewrite/match.cpp)
+add_library(yugo_rewrite STATIC src/rewrite/pattern.cpp src/rewrite/match.cpp src/rewrite/semantic.cpp)
 target_link_libraries(yugo_rewrite PUBLIC yugo_frontend PRIVATE yugo_options)
 add_executable(yugo-rewrite src/rewrite/main.cpp)
 target_link_libraries(yugo-rewrite PRIVATE yugo_rewrite yugo_project yugo_options)
+target_compile_definitions(yugo-rewrite PRIVATE YUGO_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
+    YUGO_SOURCE_STDLIB="${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
 install(TARGETS yugo-rewrite RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 add_library(yugo_debug src/debug/values.cpp src/debug/native_values.cpp src/debug/session.cpp
     src/debug/protocol.cpp src/debug/trace.cpp src/debug/dap.cpp)

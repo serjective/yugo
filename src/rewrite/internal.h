@@ -1,6 +1,8 @@
 #pragma once
 #include "yugo/rewrite.h"
-#include "yugo/syntax.h"
+#include "yugo/semantic.h"
+#include <map>
+#include <unordered_set>
 
 namespace yugo::rewrite::detail {
 using CaptureId = Id<struct CaptureTag>;
@@ -11,17 +13,42 @@ struct Slot {
     bool group = false;
 };
 
+struct Constraint {
+    SourceSpan span;
+    std::string name;
+    CaptureId capture; // Empty for the direct callee of the outer call.
+    sem::TypeId type;
+    sem::FunctionId callee;
+};
+
 struct Rule {
     SourceSpan span, replacement;
     NodeId pattern;
     std::vector<Slot> slots;
     std::optional<uint32_t> expected;
+    std::vector<Constraint> constraints;
 };
 
 struct Patterns {
     Ast ast;
     std::vector<Rule> rules;
     std::unordered_map<uint32_t, CaptureId> captures;
+};
+
+// Only the preview owns this index. The Collect and layout parses have distinct
+// file and node IDs. Use original byte ranges and syntax kinds to join them.
+struct Analysis {
+    struct Fact {
+        sem::TypeId type;
+        sem::FunctionId callee;
+        bool operator==(const Fact&) const = default;
+    };
+    std::map<std::pair<SourceSpan, NodeKind>, Fact> facts;
+    std::unordered_set<uint32_t> skipped;
+    bool check(const Sources& sources, std::span<const FileId> inputs, Patterns& patterns,
+               Diagnostics& diagnostics, const Configure& configure);
+    bool accepts(const Rule& rule, const Ast& ast, NodeId root,
+                 std::span<const NodeId> bindings) const;
 };
 
 constexpr size_t max_matches = 2048;

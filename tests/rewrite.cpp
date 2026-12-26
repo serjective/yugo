@@ -1,5 +1,6 @@
 #include "yugo/rewrite.h"
 #include "git_support.h"
+#include "yugo/frontend.h"
 #include "yugo/json.h"
 
 using namespace yugo;
@@ -134,8 +135,10 @@ TEST_CASE("rewrite tool previews the selected offline dependency without changin
                                  "\"\nversion = \"1\"\npatches = [\"edirne.diff\"]\n"));
     write(root / "src/main.yugo", "import tarih\nfunc main() -> Int { return tarih.year() }\n");
     write(root / "edirne.diff",
-          "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n@@ -1 +1 @@\n"
-          "-public func year() -> Int { return 65 }\n+public func year() -> Int { return 67 }\n");
+          "--- a/src/tarih.yugo\n+++ b/src/tarih.yugo\n@@ -1 +1,3 @@\n"
+          "-public func year() -> Int { return 65 }\n+public func year() -> Int { return 67 }\n"
+          "+func yil() -> Int { return year() }\n"
+          "+public func ankara() -> Int { return yil() }\n");
     write(root / "van.yugorewrite", "rewrite { 67 } into { 68 } expect matches 1");
     EnvironmentOverrides environment{{"YUGO_CACHE", (sofia.path() / "cache").string()}};
     REQUIRE(yugoc(root, {"vendor"}, 60, environment).ok());
@@ -169,7 +172,190 @@ TEST_CASE("rewrite tool previews the selected offline dependency without changin
     CHECK(failed.out.empty());
     CHECK(failed.err.find("E0582") != std::string::npos);
     CHECK(json::parse(failed.err).value);
+    // Both the callee and its caller exist only in the derived tree.
+    write(root / "van.yugorewrite",
+          "rewrite { yil() } into { year() } where callee tarih.yil expect matches 1");
+    auto typed = preview();
+    INFO(typed.err);
+    REQUIRE(typed.ok());
+    CHECK(typed.out.find("year()") != std::string::npos);
+    write(root / "van.yugorewrite",
+          "rewrite { tarih.year() } into { tarih.yil() } where callee tarih.year expect matches 1");
+    auto local = run_process(
+        {YUGO_TEST_REWRITE, "--json", "--rules", "van.yugorewrite", "--package", "."}, options);
+    INFO(local.err);
+    REQUIRE(local.ok());
+    CHECK(local.out.find("tarih.yil()") != std::string::npos);
     CHECK(read(root / "yugo.lock") == lock);
     CHECK(read(upstream) == original);
     CHECK(yugoc(root, {"run", "--frozen", "--interpret"}, 60, environment).exit_code == 67);
+}
+
+TEST_CASE("constraints check the receiver, argument and direct callee across files",
+          "[rewrite][collect]") {
+    const std::vector<std::string> edirne{
+        R"(struct Van { func al(_ n: Int) -> Int { return n } }
+struct Bursa { func al(_ n: Int) -> Int { return n } })",
+        R"(func izmir(_ a: Van, _ b: Bursa, _ n: Int) -> Int {
+    return a.al((n + 67)) + b.al(n)
+})"};
+    for (auto where : {"$sehir: Van", "callee Van.al", "callee Main.Van.al",
+                       "$sehir: Main.Van, $sayi: Int, callee Van.al"}) {
+        Preview ankara(
+            std::string("rewrite { $sehir.al($sayi) } into { $sehir.ver($sayi) } where ") + where +
+                " expect matches 1",
+            edirne);
+        INFO(where);
+        INFO(ankara.diagnostics.render_text(ankara.sources));
+        REQUIRE_FALSE(ankara.diagnostics.has_errors());
+        REQUIRE(ankara.matches.size() == 1);
+        CHECK(ankara.sources.text(ankara.matches[0].expression) == "a.al((n + 67))");
+        CHECK(ankara.matches[0].replacement == "a.ver((n + 67))");
+    }
+    Preview konya("rewrite { $sehir.al($n) } into { $sehir.ver($n) } "
+                  "where $sehir: Bursa, callee Van.al expect matches 0",
+                  edirne);
+    CHECK_FALSE(konya.diagnostics.has_errors());
+    CHECK(konya.matches.empty());
+    Preview sofia("rewrite { $sehir.al($n) } into { $sehir.ver($n) } where callee al", edirne);
+    REQUIRE(sofia.diagnostics.has_errors());
+    CHECK(sofia.diagnostics.all().front().code == "E0587");
+    const auto& ambiguous = sofia.diagnostics.all().front();
+    CHECK(sofia.sources.text(ambiguous.span) == "al");
+    REQUIRE(ambiguous.labels.size() == 2);
+    CHECK(ambiguous.labels[0].span.file == FileId{2});
+    CHECK(ambiguous.labels[0].message != ambiguous.labels[1].message);
+}
+
+TEST_CASE("constraints filter inactive code and indirect calls before checking counts",
+          "[rewrite][collect]") {
+    Preview izmir(R"(rewrite { simit($a) } into { burek($a) } where callee simit expect matches 1
+rewrite { 66 } into { 65 } expect matches 1)",
+                  {R"(func simit(_ n: Int) -> Int { return n }
+const if false {
+    func ankara() -> Int { return simit(66) }
+}
+func van(_ simit: (Int) -> Int) -> Int { return simit(65) }
+func konya() -> Int { return simit(67) })"});
+    INFO(izmir.diagnostics.render_text(izmir.sources));
+    REQUIRE_FALSE(izmir.diagnostics.has_errors());
+    REQUIRE(izmir.matches.size() == 2);
+    CHECK(izmir.matches[0].replacement == "65");
+    CHECK(izmir.matches[1].replacement == "burek(67)");
+}
+
+TEST_CASE("type checks are opt-in and a failed analysis suppresses the entire preview",
+          "[rewrite][collect][diagnostics]") {
+    Sources sources;
+    auto syntax = sources.add("saray.rules", "rewrite { simit($n) } into { burek($n) }");
+    auto typed =
+        sources.add("izmir.rules", "rewrite { 67 } into { 68 }\n"
+                                   "rewrite { simit($n) } into { burek($n) } where $n: Int");
+    auto input = sources.add("ankara.yugo", "func bursa() -> Int { return simit(67) }");
+    Diagnostics diagnostics;
+    unsigned calls = 0;
+    auto configure = [&](CompileOptions&, std::vector<SourceInput>&) {
+        ++calls;
+        return true;
+    };
+    auto files = std::span(&input, 1);
+    CHECK(rewrite::preview(sources, syntax, files, diagnostics, configure).size() == 1);
+    CHECK(calls == 0);
+    CHECK(rewrite::preview(sources, typed, files, diagnostics, configure).empty());
+    CHECK(calls == 1);
+    REQUIRE(diagnostics.has_errors());
+    const auto& error = diagnostics.all().front();
+    CHECK(error.code == "E0588");
+    CHECK(error.span.file == input);
+    REQUIRE_FALSE(error.labels.empty());
+    CHECK(sources.text(error.labels.front().span) == "Int");
+}
+
+TEST_CASE("typed previews require the checked files to match the original snapshot",
+          "[rewrite][collect][diagnostics]") {
+    for (bool missing : {true, false}) {
+        Sources sources;
+        Diagnostics diagnostics;
+        auto rule = sources.add("van.rules", "rewrite { al($a) } into { ver($a) } where $a: Int");
+        auto input = sources.add("bursa.yugo", "func bursa() -> Int { return al(67) }");
+        auto context = [&](CompileOptions&, std::vector<SourceInput>& files) {
+            files.front().text = "func ankara() -> Int { return 67 }";
+            if (missing) {
+                files.front().name = "ankara.yugo";
+            }
+            return true;
+        };
+        CHECK(rewrite::preview(sources, rule, std::span(&input, 1), diagnostics, context).empty());
+        REQUIRE(diagnostics.has_errors());
+        CHECK(diagnostics.all().front().code == "E0588");
+        CHECK(diagnostics.all().front().span.file == input);
+    }
+}
+
+TEST_CASE("invalid constraints fail at the rule, even for empty searches",
+          "[rewrite][collect][diagnostics]") {
+    for (auto [condition, code] :
+         std::vector<std::pair<std::string, std::string>>{{"$b: Int", "E0586"},
+                                                          {"$a: Int, $a: Int", "E0586"},
+                                                          {"$a Int", "E0586"},
+                                                          {"$a:", "E0586"},
+                                                          {"callee", "E0586"},
+                                                          {"callee\nexpect matches 1", "E0586"},
+                                                          {"$a: Int callee van", "E0586"},
+                                                          {"callee Main.", "E0586"},
+                                                          {"callee van, callee van", "E0586"},
+                                                          {"$a: Van", "E0587"},
+                                                          {"callee Ankara.izmir", "E0587"}}) {
+        Preview ankara("rewrite { van($a) } into { izmir($a) } where " + condition,
+                       {"func bursa() -> Int { return 67 }"});
+        INFO(condition);
+        INFO(ankara.diagnostics.render_text(ankara.sources));
+        CHECK(ankara.matches.empty());
+        REQUIRE(ankara.diagnostics.has_errors());
+        CHECK(ankara.diagnostics.all().front().code == code);
+        CHECK(ankara.diagnostics.all().front().span.file == FileId{1});
+    }
+    Preview belgrade("rewrite { $a + 67 } into { $a } where callee van",
+                     {"func van() -> Int { return 67 }"});
+    REQUIRE(belgrade.diagnostics.has_errors());
+    CHECK(belgrade.diagnostics.all().front().code == "E0586");
+}
+
+TEST_CASE("package constraints use the declared module across import aliases and private modules",
+          "[rewrite][driver][collect]") {
+    using namespace yugo::project_test;
+    TempDirectory edirne;
+    auto root = edirne.path();
+    write(root / "yugo.toml", manifest("ankara", ""));
+    write(root / "src/izmir/kent.freebsd.yugo", "func unsupported( {");
+    write(root / "src/van/kent.yugo", "public func al(_ n: Int) -> Int { return n }\n");
+    write(root / "src/bursa/kent.yugo", "public func al(_ n: Int) -> Int { return n }\n");
+    write(root / "src/main.yugo", "import van as kale\nimport bursa as cami\n"
+                                  "func main() -> Int { return kale.al(67) + cami.al(65) }\n");
+    write(root / "src/edirne/kent.yugo",
+          "import van as sehir\nfunc simit() -> Int { return sehir.al(68) }\n");
+    write(root / "van.yugorewrite", "rewrite { $yer.al($n) } into { $yer.ver($n) } "
+                                    "where callee van.al, $n: Int expect matches 2");
+    ProcessOptions options;
+    options.directory = root;
+    options.input = std::string_view{};
+    auto preview = [&] {
+        return run_process(
+            {YUGO_TEST_REWRITE, "--json", "--rules", "van.yugorewrite", "--package", "."}, options);
+    };
+    auto result = preview();
+    INFO(result.err);
+    INFO(result.out);
+    REQUIRE(result.ok());
+    CHECK(result.out.find("kale.ver(67)") != std::string::npos);
+    CHECK(result.out.find("sehir.ver(68)") != std::string::npos);
+    CHECK(result.out.find("cami.ver") == std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root / "yugo.lock"));
+    write(root / "van.yugorewrite",
+          "rewrite { $yer.al($n) } into { $yer.ver($n) } where callee al");
+    auto failed = preview();
+    CHECK(failed.exit_code == 1);
+    CHECK(failed.out.empty());
+    CHECK(failed.err.find("E0587") != std::string::npos);
+    CHECK(json::parse(failed.err).value);
 }
