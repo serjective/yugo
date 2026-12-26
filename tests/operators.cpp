@@ -679,3 +679,29 @@ struct M: core.MultiplyScalar { typealias Scalar = f64; var x: f64; func multipl
 func main() { let m = M(x: 1.0); m *= 2.0 }
 )") == Codes{{"E0206", "m"}});
 }
+
+TEST_CASE("compound updates see completed inout calls and evaluate each index once",
+          "[operators][mir]") {
+    collection_test::execute(R"(
+import core
+struct Drina { var tok: Int }
+func uzmi(_ tok: inout Int) -> Int { tok += 9; return 1 }
+func red(_ broj: inout Int) -> Int { broj += 1; return broj }
+func main() -> Int {
+    var tok = 0
+    tok += uzmi(&tok) * 8
+    assert(tok == 17)
+    var drina = Drina(tok: 0)
+    drina.tok += uzmi(&drina.tok) * 8
+    assert(drina.tok == 17)
+    var nis = [0,0,0]
+    var broj = 0
+    nis[red(&broj)] += uzmi(&nis[broj]) * 8
+    assert(broj == 1 && nis[0] == 0 && nis[1] == 17 && nis[2] == 0)
+    var bolu = [Drina(tok: 0)]
+    bolu[0].tok &+= uzmi(&bolu[0].tok) * 8
+    assert(bolu[0].tok == 17)
+    return 67
+}
+)");
+}

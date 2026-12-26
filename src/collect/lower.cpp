@@ -4804,15 +4804,12 @@ template <class Context> class Lowerer {
                     value = expression(syntax.rhs());
                 }
                 auto destination = place(vector);
-                mir::LocalId previous;
-                if (syntax.op != TokenKind::Equal) {
-                    previous = swizzled ? swizzle_read(destination, target)
-                                        : load(destination, syntax.span);
-                }
                 if (!late) {
                     value = expression(syntax.rhs());
                 }
-                if (previous) {
+                if (syntax.op != TokenKind::Equal) {
+                    auto previous = swizzled ? swizzle_read(destination, target)
+                                             : load(destination, syntax.span);
                     value = lanewise(syntax.op, previous, value, info(id).integer, type(target),
                                      syntax.span);
                 }
@@ -4823,27 +4820,21 @@ template <class Context> class Lowerer {
                 }
                 break;
             }
-            if (late_access(syntax.lhs())) {
-                // Index operands, then the right-hand side, then the collection access.
+            // Compute indices and raw addresses once. Collection borrows start
+            // after the RHS, and its inout calls finish before any target load.
+            bool late = late_access(syntax.lhs());
+            mir::Place destination;
+            if (late) {
                 prepare(syntax.lhs());
-                auto value = expression(syntax.rhs());
-                auto destination = place(syntax.lhs());
-                if (syntax.op != TokenKind::Equal) {
-                    value = binary(binary_operator(syntax.op), load(destination, syntax.span),
-                                   value, type(syntax.lhs()), syntax.span,
-                                   c_.module.overflow_checked && !wrapping_operator(syntax.op),
-                                   !wrapping_operator(syntax.op));
-                }
-                store(std::move(destination), value, syntax.span);
-                break;
-            }
-            auto destination = place(syntax.lhs());
-            mir::LocalId previous;
-            if (syntax.op != TokenKind::Equal) {
-                previous = load(destination, syntax.span);
+            } else {
+                destination = place(syntax.lhs());
             }
             auto value = expression(syntax.rhs());
-            if (previous) {
+            if (late) {
+                destination = place(syntax.lhs());
+            }
+            if (syntax.op != TokenKind::Equal) {
+                auto previous = load(destination, syntax.span);
                 value =
                     binary(binary_operator(syntax.op), previous, value, type(syntax.lhs()),
                            syntax.span, c_.module.overflow_checked && !wrapping_operator(syntax.op),
