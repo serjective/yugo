@@ -72,6 +72,12 @@ class Machine {
         c_ = c;
         v_ = v;
     }
+    void aligned(const ConcreteBits& address, unsigned bytes) {
+        if (address.value % bytes) {
+            host_.trap(span, "misaligned x86 assembly access requiring " + std::to_string(bytes) +
+                                 "-byte alignment");
+        }
+    }
     ConcreteBits load(const ConcreteBits& address, unsigned bytes) {
         unsigned __int128 value = 0;
         for (unsigned done = 0; done < bytes;) {

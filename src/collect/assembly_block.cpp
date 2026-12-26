@@ -1181,6 +1181,11 @@ struct Collector::AsmExpansion {
                 break;
             }
         }
+        if (intel && mnemonic == "pblendvb" && !(block.vector_clobbers & 1u)) {
+            error(name_span, "E0862", "pblendvb needs a mask pinned to xmm0",
+                  {"declare var mask: xmm(\"xmm0\") and initialize it before the blend"});
+            return;
+        }
         auto count = block.step_operands.size() - step.first;
         if (count > cfg::asm_step_operand_limit) {
             error(syntax.span, "E0860",

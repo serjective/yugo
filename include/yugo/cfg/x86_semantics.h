@@ -348,6 +348,9 @@ template <class Machine> class X86Step {
             m.set_vector(high(dst), wide ? x[1] : con(128));
         }
     }
+    unsigned widened_lane() const {
+        return name.back() == 'q' ? 64 : name.back() == 'd' ? 32 : 16;
+    }
     B packed(const B& x, const B& y, unsigned imm) {
         const unsigned w = op.lane;
         if (name == "pand") {
@@ -392,13 +395,26 @@ template <class Machine> class X86Step {
             });
         }
         if (name.starts_with("pmov")) {
-            return lanes(2 * w,
-                         [&](unsigned k) { return resize(lane(x, k, w), 2 * w, name[4] == 's'); });
+            return lanes(widened_lane(), [&](unsigned k) {
+                return resize(lane(x, k, w), widened_lane(), name[4] == 's');
+            });
         }
-        if (name == "pmuldq") {
+        if (name == "psadbw") {
             return lanes(64, [&](unsigned k) {
-                return d.mul(resize(lane(x, 2 * k, 32), 64, true),
-                             resize(lane(y, 2 * k, 32), 64, true));
+                auto sum = con(16);
+                for (unsigned i = 8 * k; i < 8 * k + 8; ++i) {
+                    auto a = lane(x, i, 8), b = lane(y, i, 8);
+                    auto diff = d.select(d.ult(a, b), d.sub(b, a), d.sub(a, b));
+                    sum = d.add(sum, resize(diff, 16));
+                }
+                return resize(sum, 64);
+            });
+        }
+        if (name == "pmuldq" || name == "pmuludq") {
+            bool sign = name == "pmuldq";
+            return lanes(64, [&](unsigned k) {
+                return d.mul(resize(lane(x, 2 * k, 32), 64, sign),
+                             resize(lane(y, 2 * k, 32), 64, sign));
             });
         }
         if (name.starts_with("pmadd")) {
@@ -419,6 +435,10 @@ template <class Machine> class X86Step {
             }
             if (op.form == F::PackedShift) {
                 auto n = con(w, imm * (w == 128 ? 8u : 1u));
+                if (a.back().kind != AsmArgument::Immediate) {
+                    auto count = resize(y, 64);
+                    n = resize(d.select(d.ult(count, con(64, w)), count, con(64, w)), w);
+                }
                 return name.starts_with("psll")   ? d.shl(l, n)
                        : name.starts_with("psra") ? d.ashr(l, n)
                                                   : d.lshr(l, n);
@@ -430,7 +450,25 @@ template <class Machine> class X86Step {
                 }
                 return lane(x, start + ((imm >> (2 * (k - start))) & 3), w);
             }
-            if (name == "pblendw") {
+            if (name == "pmulhrsw") {
+                auto product = d.mul(resize(l, 32, true), resize(r, 32, true));
+                // Rounded high word wraps for -32768 times -32768.
+                return resize(d.ashr(d.add(product, con(32, 16384)), con(32, 15)), 16);
+            }
+            if (name.starts_with("psign")) {
+                return d.select(negative(r), d.sub(con(w), l),
+                                d.select(d.equal(r, con(w)), con(w), l));
+            }
+            if (name == "psllvd") {
+                return d.shl(l, r);
+            }
+            if (name == "psrlvd") {
+                return d.lshr(l, r);
+            }
+            if (name == "psravd") {
+                return d.ashr(l, r);
+            }
+            if (name == "pblendw" || name == "pblendd") {
                 return (imm >> k) & 1 ? r : l;
             }
             if (name.starts_with("pabs")) {
@@ -440,6 +478,9 @@ template <class Machine> class X86Step {
                 auto& part = k < 64 / w ? x : y;
                 unsigned index = 2 * (k % (64 / w));
                 auto even = lane(part, index, w), odd = lane(part, index + 1, w);
+                if (name == "phaddsw") {
+                    return clamp(d.add(resize(even, 32, true), resize(odd, 32, true)), 16, true);
+                }
                 return name[2] == 'a' ? d.add(even, odd) : d.sub(even, odd);
             }
             if (name.starts_with("pavg")) {
@@ -471,9 +512,54 @@ template <class Machine> class X86Step {
         });
     }
     void simd() {
+        if (op.form == F::ClearUpper) {
+            if (upper) {
+                for (unsigned i = 0; i < slots; ++i) {
+                    m.set_vector({slots + i, {}}, con(128));
+                }
+                for (uint8_t i = 16; i < 32; ++i) {
+                    m.set_vector({asm_no_operand, {AsmRegisterClass::Vector, i}}, con(128));
+                }
+            }
+            return;
+        }
+        if (op.form == F::Mask) {
+            auto bytes = vector(1, a[1].reg.view == 'y');
+            auto mask = con(32);
+            for (unsigned i = 0; i < (a[1].reg.view == 'y' ? 32u : 16u); ++i) {
+                auto sign = bit(bytes[i / 16], (i % 16) * 8 + 7);
+                mask = d.bor(mask, d.shl(resize(sign, 32), con(32, i)));
+            }
+            write(mask);
+            return;
+        }
         bool wide = a[0].kind == AsmArgument::Memory ? a[1].reg.view == 'y' : a[0].reg.view == 'y';
         const unsigned imm = static_cast<unsigned>(a.back().value) & 255;
+        if (op.form == F::Test) {
+            auto lhs = vector(0, wide), rhs = vector(1, wide);
+            auto carry = d.truth(true), zero = d.truth(true);
+            for (unsigned i = 0; i < 1u + wide; ++i) {
+                carry = d.land(carry, d.equal(d.band(d.bnot(lhs[i]), rhs[i]), con(128)));
+                zero = d.land(zero, d.equal(d.band(lhs[i], rhs[i]), con(128)));
+            }
+            auto off = d.truth(false);
+            m.set_flags(off, zero, carry, off);
+            m.set_parity(off);
+            return;
+        }
+        if (op.form == F::Broadcast128) {
+            auto half = m.load(address(a[1]), 16);
+            save({half, half}, true);
+            return;
+        }
         if (op.form == F::VectorMove) {
+            if (name == "movdqa") {
+                for (auto& arg : a) {
+                    if (arg.kind == AsmArgument::Memory) {
+                        m.aligned(address(arg), wide ? 32 : 16);
+                    }
+                }
+            }
             save(vector(1, wide), wide);
             return;
         }
@@ -487,8 +573,8 @@ template <class Machine> class X86Step {
         }
         auto x = vector(op.reads_destination() ? 0 : 1, wide);
         if (op.form == F::Extract) {
-            if (op.lane == 32) {
-                write(lane(x[0], imm & 3, 32));
+            if (op.lane != 128) {
+                write(resize(lane(x[0], imm % (128 / op.lane), op.lane), op.lane == 64 ? 64 : 32));
             } else {
                 save({x[imm & 1], con(128)}, false);
             }
@@ -498,22 +584,44 @@ template <class Machine> class X86Step {
             if (op.lane == 128) {
                 x[imm & 1] = m.vector(a[2].reg);
             } else {
-                auto item = read(1 + op.vex, 32);
-                x[0] = lanes(32,
-                             [&](unsigned k) { return k == (imm & 3) ? item : lane(x[0], k, 32); });
+                auto item = read(1 + op.vex, op.lane);
+                x[0] = lanes(op.lane, [&](unsigned k) {
+                    return k == imm % (128 / op.lane) ? item : lane(x[0], k, op.lane);
+                });
             }
             save(x, wide);
             return;
         }
         Pair y{};
-        if (op.form == F::Packed || op.form == F::Align || op.form == F::Permute) {
+        if (op.form == F::Packed || op.form == F::Align || op.form == F::Permute ||
+            op.form == F::Blend || op.form == F::LanePermute || op.form == F::HalfMove) {
             y = vector(1 + op.vex, wide);
+        } else if (op.form == F::PackedShift && a.back().kind != AsmArgument::Immediate) {
+            y = vector(1 + op.vex, false);
+            y[1] = y[0];
         } else {
             y = x;
         }
         Pair result{};
         for (unsigned h = 0; h < 1u + wide; ++h) {
-            if (op.form == F::Permute) {
+            if (op.form == F::Blend) {
+                auto mask = op.vex ? vector(3, wide)[h]
+                                   : m.vector({asm_no_operand, {AsmRegisterClass::Vector, 0}});
+                result[h] = lanes(8, [&](unsigned i) {
+                    return d.select(negative(lane(mask, i, 8)), lane(y[h], i, 8), lane(x[h], i, 8));
+                });
+            } else if (op.form == F::LanePermute) {
+                result[h] = lanes(32, [&](unsigned k) {
+                    auto index = d.extract(x[h], k * 32, 3);
+                    auto item = lane(y[0], 0, 32);
+                    for (unsigned i = 1; i < 8; ++i) {
+                        item = d.select(d.equal(index, con(3, i)), lane(y[i / 4], i % 4, 32), item);
+                    }
+                    return item;
+                });
+            } else if (op.form == F::HalfMove) {
+                result[h] = d.concat(lane(x[h], 1, 64), lane(y[h], 1, 64));
+            } else if (op.form == F::Permute) {
                 unsigned sel = (imm >> (h * 4)) & 15;
                 result[h] = sel & 8 ? con(128) : (sel & 2 ? y : x)[sel & 1];
             } else if (name == "permq") {
@@ -524,9 +632,10 @@ template <class Machine> class X86Step {
             } else if (op.form == F::Broadcast) {
                 result[h] = lanes(op.lane, [&](unsigned) { return resize(x[0], op.lane); });
             } else if (name.starts_with("pmov") && h) {
-                result[h] = packed(d.lshr(x[0], con(128, 64)), y[h], imm);
+                result[h] =
+                    packed(d.lshr(x[0], con(128, 128 * op.lane / widened_lane())), y[h], imm);
             } else {
-                result[h] = packed(x[h], y[h], imm);
+                result[h] = packed(x[h], y[h], name == "pblendd" ? imm >> (4 * h) : imm);
             }
         }
         save(result, wide);

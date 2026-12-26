@@ -133,9 +133,98 @@ func main() {
     print("Native AVX2 dispatch executed", flush=True)
 
 
+def vector_cases():
+    for prefix, width in [("", "xmm"), ("v", "xmm"), ("v", "ymm")]:
+        dst = "a, a, " if prefix else "a, "
+        def emit(name, args):
+            return width, prefix + name + " " + args
+        for op in "pmulhrsw psadbw pmuludq psignb psignw psignd phaddsw".split():
+            yield emit(op, dst + "b")
+        for op in "psllw pslld psllq psrlw psrld psrlq psraw psrad".split():
+            yield emit(op, dst + "mask")
+        for op in "pmovzxbd pmovsxbd pmovzxbq".split():
+            yield emit(op, "a, mask")
+        yield emit("pblendvb", dst + ("b, b" if prefix else "b"))
+        yield emit("movdqa", "a, b")
+        yield emit("movdqa", "a, [bolu]")
+        yield emit("pmovmskb", "word.d, a; movd low, word.d; " +
+                   ("vpbroadcastd a, low" if width == "ymm" else "movdqu a, low"))
+        yield emit("ptest", "a, b; setc word.b; sete word2.b; shl word2, #1; or word, word2; " +
+                   ("vmovq low, word; vpbroadcastq a, low" if width == "ymm" else "movq a, word"))
+        if width == "xmm":
+            yield emit("movhlps", dst + "b")
+            for suffix in ("b", "w", "q"):
+                view = "q" if suffix == "q" else "d"
+                yield emit("pextr" + suffix, f"word.{view}, b, #67; movq a, word")
+                yield emit("pinsr" + suffix, dst + f"word.{view}, #67")
+        if prefix:
+            for op in "psllvd psrlvd psravd".split():
+                yield emit(op, dst + "b")
+            yield emit("pblendd", dst + "b, #165")
+    yield "ymm", "vpermd a, a, b"
+    yield "ymm", "vbroadcasti128 a, [bolu]"
+    yield "ymm", "vzeroupper"
+
+
+def check_vectors(folder, cases):
+    code = """unsafe module
+import raw
+import core
+func aligned(_ p: *mut u64) -> *mut u64 {
+    let addr = asm -> (sava: UInt) { mov sava, p }
+    return raw.offset(p, by: Int(((0 &- addr) & 31) >> 3))
+}
+func bursa(_ nis: *mut u64, _ bolu: *mut u64, _ skadar: *mut u64) {
+"""
+    names = []
+    for width, instruction in cases:
+        names.append((width, instruction))
+        move = "vmovdqu" if width == "ymm" else "movdqu"
+        code += f"""
+    asm {{
+        var a,b: {width}
+        var mask: xmm("xmm0")
+        var low: xmm
+        var word,word2: r
+        mov word, [nis]
+        mov word2, #0
+        movdqu mask, [bolu]
+        {move} a, [nis]
+        {move} b, [bolu]
+        {instruction}
+        {move} [skadar], a
+    }}
+    print(*skadar)
+    print(*raw.offset(skadar, by: 1))
+    print(*raw.offset(skadar, by: 2))
+    print(*raw.offset(skadar, by: 3))
+"""
+    code += """}
+func main() {
+    var izmir = [u64(0); 8]
+    var ankara = izmir
+    var sofia = izmir
+    let nis = aligned(&izmir[0])
+    let bolu = aligned(&ankara[0])
+    let skadar = aligned(&sofia[0])
+    let lanes: [u64; 14] = [0, 0xffffffffffffffff, 0x8000800080008000, 0x7fff7fff7fff7fff,
+        0x800000007fffffff, 0x807f01ff42310011, 1, 15, 16, 31, 32, 63, 64, 65]
+    for i in 0..<14 {
+        for j in 0..<4 {
+            *raw.offset(nis, by: j) = lanes[(i + j*3)%14]
+            *raw.offset(bolu, by: j) = lanes[(i + j*5)%14]
+        }
+        bursa(nis,bolu,skadar)
+    }
+}
+"""
+    compare(folder, code, [n for n in names for _ in range(4)])
+
+
 def main(folder):
     check_dispatch(folder)
     check_scalar(folder)
+    check_vectors(folder, vector_cases())
     compare(folder, Path(__file__).with_name("codec_cabac.yugo").read_text(), ["CABAC"], [b"4096"])
 
 

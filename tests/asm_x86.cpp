@@ -441,3 +441,52 @@ TEST_CASE("zero bit scans leave an undefined destination but define ZF", "[asm-x
         check_balkan(source + "; jne kraj; mov sava, #67; kraj: } }", {"x86_64-linux", ""});
     }
 }
+
+TEST_CASE("codec SIMD high products wrap and shifts use the full low qword", "[asm-x86]") {
+    const char* sofia = R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i16,8> = [-32768,-32768,67,3,4,5,6,7]
+    let bolu: simd.Vector<u64,2> = [65536,0]
+    let ege = asm -> (drina: simd.Vector<i16,8>) {
+        movdqu drina, nis
+        pmulhrsw drina, nis
+    }
+    assert(ege.lanes[0] == -32768)
+    let karst = asm -> (drina: simd.Vector<i16,8>) {
+        movdqa drina, nis
+        psllw drina, bolu
+    }
+    assert(karst.lanes[2] == 0)
+    return 67
+})";
+    for (auto arch : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(sofia, {arch, "+ssse3"});
+    }
+    CHECK(has_error(codec_errors("var drina: xmm; pmulhrsw drina, drina"), "E0831"));
+    CHECK(has_error(
+        codec_errors("var drina: xmm; pblendvb drina, drina", {"x86_64-linux", "+sse4_1"}),
+        "E0862"));
+    CHECK(has_error(codec_errors("var drina: xmm; pextrq nis, drina, #0", {"x86-linux", "+sse4_1"}),
+                    "E0862"));
+    CHECK(has_error(
+        codec_errors("var drina: ymm; vpsllw drina, drina, drina", {"x86_64-linux", "+avx2"}),
+        "E0862"));
+    CHECK(has_error(
+        codec_errors("var drina: ymm; vpmovmskb nis.d, drina", {"x86_64-linux", "+avx"}), "E0831"));
+}
+
+TEST_CASE("vzeroupper clears block registers while outside values survive", "[asm-x86][avx]") {
+    check_balkan(R"(
+import simd
+unsafe func main() -> Int {
+    let nis: simd.Vector<i32,8> = [67,2,3,4,5,6,7,8]
+    let bolu=asm -> (drina: simd.Vector<i32,8>) {
+        vzeroupper
+        vmovdqu drina, nis
+    }
+    assert(nis.lanes[7]==8 && bolu.lanes[7]==0)
+    return Int(bolu.lanes[0])
+})",
+                 {"x86_64-linux", "+avx"});
+}

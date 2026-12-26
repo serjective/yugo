@@ -33,7 +33,14 @@ enum class X86Form {
     Broadcast,
     Extract,
     Insert,
-    Permute
+    Permute,
+    Test,
+    Mask,
+    Blend,
+    ClearUpper,
+    LanePermute,
+    HalfMove,
+    Broadcast128
 };
 struct X86Instruction {
     std::string_view name;
@@ -43,21 +50,22 @@ struct X86Instruction {
     bool vex;
     constexpr bool flags() const {
         using F = X86Form;
-        return form == F::Binary || form == F::Compare || form == F::Shift || form == F::Rotate ||
-               form == F::DoubleShift || form == F::Scan || form == F::Multiply ||
-               form == F::BitTest || (form == F::Modify && name != "not" && name != "bswap");
+        return form == F::Test || form == F::Binary || form == F::Compare || form == F::Shift ||
+               form == F::Rotate || form == F::DoubleShift || form == F::Scan ||
+               form == F::Multiply || form == F::BitTest ||
+               (form == F::Modify && name != "not" && name != "bswap");
     }
     constexpr bool reads_destination() const {
         using F = X86Form;
         return form == F::Binary || form == F::Shift || form == F::Rotate ||
                form == F::DoubleShift || form == F::Cmov || form == F::Modify ||
-               form == F::Multiply ||
+               form == F::Multiply || (!vex && (form == F::Blend || form == F::HalfMove)) ||
                (!vex && (form == X86Form::Packed || form == X86Form::PackedShift ||
                          form == X86Form::Align || form == X86Form::Insert));
     }
     constexpr bool writes_destination() const {
         return form != X86Form::Jump && form != X86Form::Compare && form != X86Form::BitTest &&
-               form != X86Form::Prefetch;
+               form != X86Form::Prefetch && form != X86Form::Test && form != X86Form::ClearUpper;
     }
     constexpr std::string_view operation() const {
         return vex ? name.substr(1) : name;
@@ -249,9 +257,37 @@ inline constexpr X86Instruction x86_instructions[] = {
     V(pblendw, Align, 16, Sse41),
     V(pextrd, Extract, 32, Sse41),
     V(pinsrd, Insert, 32, Sse41),
+    V(pmulhrsw, Packed, 16, Ssse3),
+    P(psadbw, 8),
+    V(pmovmskb, Mask, 8, Sse2),
+    V(ptest, Test, 128, Sse41),
+    P(pmuludq, 32),
+    V(psignb, Packed, 8, Ssse3),
+    V(psignw, Packed, 16, Ssse3),
+    V(psignd, Packed, 32, Ssse3),
+    V(phaddsw, Packed, 16, Ssse3),
+    V(pblendvb, Blend, 8, Sse41),
+    V(pmovzxbd, Unary, 8, Sse41),
+    V(pmovsxbd, Unary, 8, Sse41),
+    V(pmovzxbq, Unary, 8, Sse41),
+    V(pextrb, Extract, 8, Sse41),
+    V(pextrw, Extract, 16, Sse2),
+    V(pextrq, Extract, 64, Sse41),
+    V(pinsrb, Insert, 8, Sse41),
+    V(pinsrw, Insert, 16, Sse2),
+    V(pinsrq, Insert, 64, Sse41),
+    V(movhlps, HalfMove, 64, Sse2),
+    V(movdqa, VectorMove, 0, Sse2),
+    {"vzeroupper", X86Form::ClearUpper, 0, CpuFeature::Avx, true},
 #undef P
 #undef V
 #define Y(name, form, bits) {"v" #name, X86Form::form, bits, CpuFeature::Avx2, true}
+    Y(pblendd, Align, 32),
+    Y(permd, LanePermute, 32),
+    Y(broadcasti128, Broadcast128, 128),
+    Y(psllvd, Packed, 32),
+    Y(psrlvd, Packed, 32),
+    Y(psravd, Packed, 32),
     Y(pbroadcastb, Broadcast, 8),
     Y(pbroadcastw, Broadcast, 16),
     Y(pbroadcastd, Broadcast, 32),
@@ -285,7 +321,9 @@ inline bool x86_vector(uint8_t view) {
 }
 inline std::optional<CpuFeature> x86_feature(const X86Instruction& op,
                                              std::span<const AsmStepOperand> args) {
-    if (op.vex && op.form != X86Form::VectorMove && !args.empty() && args[0].reg.view == 'y') {
+    if (op.vex && op.form != X86Form::VectorMove && op.form != X86Form::Test && !args.empty() &&
+        (args[0].reg.view == 'y' ||
+         (op.form == X86Form::Mask && args.size() > 1 && args[1].reg.view == 'y'))) {
         return CpuFeature::Avx2;
     }
     return op.feature;
@@ -418,6 +456,28 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
         ok = a.size() == 2 && ((v == 'x' && scalar(1)) || (scalar(0) && view(1) == 'x'));
         break;
     }
+    case F::Mask:
+        ok = a.size() == 2 && v == 'd' && x86_vector(view(1));
+        break;
+    case F::Test:
+        ok = a.size() == 2 && vec(1);
+        break;
+    case F::HalfMove:
+        ok = a.size() == 2u + op.vex && v == 'x' && vec(1) && (!op.vex || vec(2));
+        break;
+    case F::Blend:
+        ok = op.vex ? (a.size() == 4 && vec(1) && vec(2) && vec(3))
+                    : (a.size() == 2 && v == 'x' && vec(1));
+        break;
+    case F::ClearUpper:
+        ok = a.empty();
+        break;
+    case F::LanePermute:
+        ok = a.size() == 3 && v == 'y' && vec(1) && vec(2);
+        break;
+    case F::Broadcast128:
+        ok = a.size() == 2 && v == 'y' && mem(1);
+        break;
     case F::Packed:
         ok = a.size() == 2u + op.vex && vec(1) && (!op.vex || vec(2));
         break;
@@ -426,7 +486,8 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
              (op.operation().starts_with("pmov") ? view(1) == 'x' : vec(1));
         break;
     case F::PackedShift:
-        ok = a.size() == 2u + op.vex && x86_vector(v) && (!op.vex || vec(1)) && byte(1 + op.vex);
+        ok = a.size() == 2u + op.vex && x86_vector(v) && (!op.vex || vec(1)) &&
+             (byte(1 + op.vex) || (op.lane < 128 && view(1 + op.vex) == 'x'));
         break;
     case F::Shuffle:
         ok = a.size() == 3 && vec(1) && byte(2) && (op.lane != 64 || v == 'y');
@@ -441,12 +502,13 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
         break;
     case F::Extract:
         ok = a.size() == 3 && byte(2) &&
-             (op.lane == 128 ? (v == 'x' && view(1) == 'y') : (v == 'd' && view(1) == 'x'));
+             (op.lane == 128 ? (v == 'x' && view(1) == 'y')
+                             : (v == (op.lane == 64 ? 'q' : 'd') && view(1) == 'x'));
         break;
     case F::Insert:
         ok = a.size() == 3u + op.vex && byte(2 + op.vex) && (!op.vex || vec(1)) &&
              (op.lane == 128 ? (v == 'y' && view(1 + op.vex) == 'x')
-                             : (v == 'x' && view(1 + op.vex) == 'd'));
+                             : (v == 'x' && view(1 + op.vex) == (op.lane == 64 ? 'q' : 'd')));
         break;
     }
     return ok ? ""

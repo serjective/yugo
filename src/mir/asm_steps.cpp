@@ -192,6 +192,9 @@ std::string asm_step_problem(Architecture architecture, const AsmBlock& block, c
                 }
             }
         }
+        if (op.name == "pblendvb" && !(block.vector_clobbers & 1u)) {
+            return "implicit xmm0 mask missing from clobbers";
+        }
         if (op.flags() && block.has(AsmPreservesFlags)) {
             return "x86 flag effects disagree with the block";
         }

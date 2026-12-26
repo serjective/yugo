@@ -540,6 +540,16 @@ Value Generator::asm_block(const cfg::Instruction& in, State& state,
             }
             return targets;
         }
+        void aligned(const SymbolicBits& address, unsigned bytes) {
+            if (dry) {
+                return;
+            }
+            auto low = d.band(address, d.constant(address.width, bytes - 1));
+            auto goal = d.equal(low, d.constant(address.width, 0));
+            g.add_obligation(*state, g.logic_.implies(*guard, goal), "alignment", at,
+                             "this x86 memory operand requires " + std::to_string(bytes) +
+                                 "-byte alignment");
+        }
         SymbolicBits load(const SymbolicBits& address, unsigned bytes) {
             if (dry) {
                 return unknown(bytes * 8);

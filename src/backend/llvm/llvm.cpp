@@ -10,6 +10,7 @@
 #include "yugo/cfg/initialization.h"
 #include "yugo/cfg/raw.h"
 #include "yugo/cfg/scalar.h"
+#include "yugo/cfg/x86_asm.h"
 #include "yugo/environment.h"
 #include "yugo/gpu_runtime.h"
 #include "yugo/runtime.h"
@@ -4759,6 +4760,32 @@ class Emitter {
                         : llvm::FixedVectorType::get(builder_.getInt8Ty(),
                                                      block.operands[i].wide ? 32 : 16));
         }
+        // vzeroupper invalidates the upper lanes of *every* YMM register.
+        // Reserve all unused vector slots and tie inputs to discarded outputs
+        // so LLVM cannot keep a wide value live across the block in any slot.
+        bool clears_upper =
+            structured_x86 &&
+            std::any_of(block.steps.begin(), block.steps.end(), [](const auto& step) {
+                return cfg::x86_instructions[step.opcode].form == cfg::X86Form::ClearUpper;
+            });
+        auto vector_clobbers = block.vector_clobbers;
+        if (clears_upper) {
+            auto free = 16u - cfg::asm_register_demand(block, classes).vector;
+            for (unsigned n = 0; n < 16 && free; ++n) {
+                if (!(vector_clobbers & (1u << n))) {
+                    vector_clobbers |= 1u << n;
+                    --free;
+                }
+            }
+            for (size_t i = 0; i < block.operands.size(); ++i) {
+                if (classes[i] == AsmRegisterClass::Vector &&
+                    block.operands[i].direction == cfg::AsmDirection::In) {
+                    numbers[i] = static_cast<unsigned>(outputs.size());
+                    outputs.push_back("=&x");
+                    output_machine.push_back(machine(values[i], classes[i]));
+                }
+            }
+        }
         std::vector<std::string> clobbers;
         for (unsigned n = 0; n < 32; ++n) {
             auto bit = 1u << n;
@@ -4770,7 +4797,7 @@ class Emitter {
                     clobbers.push_back("~{" + register_name(AsmRegisterClass::General, n) + "}");
                 }
             }
-            if ((block.vector_clobbers & bit) && !(vector_uses & bit)) {
+            if ((vector_clobbers & bit) && !(vector_uses & bit)) {
                 if (vector_inputs & bit) {
                     outputs.push_back("={" + register_name(AsmRegisterClass::Vector, n) + "}");
                     output_machine.push_back(
@@ -4831,7 +4858,8 @@ class Emitter {
                 argument =
                     builder_.CreateBitCast(builder_.CreateZExt(low, builder_.getIntNTy(128)), reg);
             }
-            if (operand.direction == cfg::AsmDirection::InOut) {
+            if (operand.direction == cfg::AsmDirection::InOut ||
+                (clears_upper && classes[i] == AsmRegisterClass::Vector)) {
                 inputs.push_back(std::to_string(numbers[i]));
                 ++operand_number;
             } else {
