@@ -218,7 +218,7 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
         if (!inspect_tree(upstream, native, stage, error) || tree_hash(stage, error) != base) {
             return fail("E0557", "cannot copy verified source: " + error);
         }
-        std::vector<BodyOrigin> origins;
+        std::vector<PatchOrigin> origins;
         for (size_t i = 0; i < patches.size(); ++i) {
             const auto& patch = patches[i];
             span = patch.span;
@@ -274,9 +274,9 @@ std::optional<fs::path> prepare_patches(const fs::path& root, const fs::path& up
     }
 }
 
-void explain_patched_bodies(const PackageGraph& graph, const Sources& inputs, Compilation& c) {
+void explain_patched_sources(const PackageGraph& graph, const Sources& inputs, Compilation& c) {
     // Keep the compiler independent of the patch format. Relate only diagnostics
-    // whose entire primary range is contained in an unchanged replacement body.
+    // whose entire primary range is contained in unchanged patch text.
     std::map<std::string, FileId> patches;
     std::vector<Diagnostic> notes;
     for (const auto& package : graph.packages) {
@@ -318,19 +318,21 @@ void explain_patched_bodies(const PackageGraph& graph, const Sources& inputs, Co
             if (!file) {
                 continue;
             }
-            std::string_view body(input.text.data() + begin, end - begin);
+            std::string_view replacement(input.text.data() + begin, end - begin);
             const auto& source = c.sources.file(file).text;
-            if (offset > source.size() || source.compare(offset, body.size(), body) != 0) {
+            if (offset > source.size() ||
+                source.compare(offset, replacement.size(), replacement) != 0) {
                 // A later Git patch may have moved the block. Avoid guessing if ambiguous.
-                auto moved = source.find(body);
-                if (moved == source.npos || source.find(body, moved + 1) != source.npos) {
+                auto moved = source.find(replacement);
+                if (moved == source.npos || source.find(replacement, moved + 1) != source.npos) {
                     continue;
                 }
                 offset = uint32_t(moved);
             }
             for (const auto& diagnostic : c.diagnostics.all()) {
                 auto span = diagnostic.span;
-                if (span.file == file && span.begin >= offset && span.end <= offset + body.size()) {
+                if (span.file == file && span.begin >= offset &&
+                    span.end <= offset + replacement.size()) {
                     auto patch = c.sources.find(input.name);
                     if (!patch) {
                         patch = c.sources.add(input.name, input.text);
@@ -338,7 +340,8 @@ void explain_patched_bodies(const PackageGraph& graph, const Sources& inputs, Co
                     notes.push_back(
                         {Severity::Note,
                          "N0568",
-                         "replacement body supplied here",
+                         replacement.starts_with("{") ? "replacement body supplied here"
+                                                      : "declaration supplied here",
                          {patch, begin + span.begin - offset, begin + span.end - offset},
                          {{span, "in patched dependency"}},
                          {},

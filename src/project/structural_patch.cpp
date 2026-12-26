@@ -124,6 +124,10 @@ struct ModuleIndex {
     std::vector<std::unique_ptr<ParsedFile>> files;
     std::map<std::string, std::vector<Candidate>, std::less<>> index;
 
+    // Names unavailable for new functions, including other kinds of declarations
+    // and additions already planned against this snapshot.
+    std::map<std::string, SourceSpan> occupied;
+
     void add(const ParsedFile& file, NodeId id, NodeId owner, bool conditional,
              const std::string& prefix) {
         const auto& node = file.ast[id];
@@ -144,6 +148,9 @@ struct ModuleIndex {
         bool type = node.kind == NodeKind::Struct || node.kind == NodeKind::Enum ||
                     node.kind == NodeKind::Protocol;
         if (!type && node.kind != NodeKind::Function && node.kind != NodeKind::Extension) {
+            if (node.name && node.kind != NodeKind::Import) {
+                occupied.emplace(prefix + std::string(file.atoms.get(node.name)), node.span);
+            }
             return;
         }
         auto name = prefix + std::string(file.atoms.get(node.name));
@@ -235,8 +242,12 @@ struct ModuleIndex {
     }
 };
 
+enum class Operation { Require, Body, Replace, Remove, Insert, Extend };
+
 struct Edit {
+    Operation op;
     SourceSpan original, replacement;
+    uint32_t after = 0;
 };
 
 // The patch grammar only handles directives and selectors. The ordinary Yugo parser
@@ -245,23 +256,22 @@ class PatchParser {
   public:
     PatchParser(FileId file, Sources& sources, Diagnostics& diagnostics)
         : sources_(sources), diagnostics_(diagnostics) {
-        Atoms atoms;
-        tokens_ = lex(file, sources, atoms, diagnostics);
-        std::erase_if(tokens_, [](const Token& token) { return token.kind == TokenKind::Newline; });
+        tokens_ = lex(file, sources, atoms_, diagnostics);
+        skip_lines();
     }
-    bool apply(const fs::path& root, FileId input, std::vector<BodyOrigin>& origins) {
+    bool apply(const fs::path& root, FileId input, std::vector<PatchOrigin>& origins) {
         if (diagnostics_.has_errors()) {
             return false;
         }
-        auto start = current().span;
         std::string module;
-        if (take("module") && !name(module)) {
+        auto module_span = current().span;
+        if (take("module") && !name(module, module_span)) {
             return false;
         }
         if (end()) {
             return error("expected a patch operation");
         }
-        if (!index_.read(root, module, start, sources_, diagnostics_)) {
+        if (!index_.read(root, module, module_span, sources_, diagnostics_)) {
             return false;
         }
         size_t count = 0;
@@ -280,6 +290,7 @@ class PatchParser {
     Sources& sources_;
     Diagnostics& diagnostics_;
     ModuleIndex index_;
+    Atoms atoms_;
     std::vector<Token> tokens_;
     size_t cursor_ = 0;
     std::map<FileId, std::vector<Edit>> edits_;
@@ -294,14 +305,15 @@ class PatchParser {
         if (end() || sources_.text(current().span) != text) {
             return false;
         }
-        ++cursor_;
+        advance();
         return true;
     }
     bool error(std::string message) {
         diagnostics_.error("E0568", current().span, std::move(message));
         return false;
     }
-    bool name(std::string& result) {
+    bool name(std::string& result, SourceSpan& span) {
+        span = current().span;
         do {
             if (current().kind != TokenKind::Identifier) {
                 return error("expected a name");
@@ -310,16 +322,145 @@ class PatchParser {
                 result += '.';
             }
             result += sources_.text(current().span);
-            ++cursor_;
+            span.end = current().span.end;
+            advance();
         } while (take("."));
         return true;
     }
 
+    // Keep newlines in the token stream for parsing the contents of declaration blocks.
+    // The directive grammar ignores them.
+    void skip_lines() {
+        while (current().kind == TokenKind::Newline) {
+            ++cursor_;
+        }
+    }
+    void advance() {
+        ++cursor_;
+        skip_lines();
+    }
+
+    bool block(SourceSpan& span, Operation op, const std::string& key) {
+        const auto open = cursor_;
+        span = current().span;
+        if (!take("{")) {
+            return error(op == Operation::Body ? "expected a replacement body"
+                                               : "expected a declaration block");
+        }
+        unsigned depth = 1;
+        while (!end()) {
+            if (current().kind == TokenKind::LBrace) {
+                ++depth;
+            } else if (current().kind == TokenKind::RBrace && --depth == 0) {
+                break;
+            }
+            ++cursor_;
+        }
+        if (end()) {
+            return error("unclosed patch block");
+        }
+        const auto close = cursor_;
+        span.end = current().span.end;
+        advance();
+        if (op == Operation::Body) {
+            return true;
+        }
+        return declarations(open, close, span, op, key);
+    }
+
+    bool declarations(size_t open, size_t close, SourceSpan& span, Operation op,
+                      const std::string& key) {
+        // Give the normal parser exactly the interior of the block. Keep the original
+        // patch file and offsets for parser errors, including a missing token at EOF.
+        span.begin = tokens_[open].span.end;
+        span.end = tokens_[close].span.begin;
+        std::vector<Token> fragment(tokens_.begin() + open + 1, tokens_.begin() + close);
+        fragment.push_back({TokenKind::End, {span.file, span.end, span.end}, {}});
+        Ast ast;
+        parse(fragment, sources_, atoms_, ast, diagnostics_);
+        if (diagnostics_.has_errors()) {
+            return false;
+        }
+        bool replacing = op == Operation::Replace;
+        if (ast.declarations.empty() || (replacing && ast.declarations.size() != 1)) {
+            diagnostics_.error("E0568", span,
+                               !replacing ? "expected at least one function"
+                                          : "replace needs exactly one function");
+            return false;
+        }
+        auto dot = key.rfind('.');
+        auto owner = dot == key.npos ? 0 : dot + 1;
+        auto scope = op == Operation::Extend ? key + "." : key.substr(0, owner);
+        for (auto id : ast.declarations) {
+            const auto& node = ast[id];
+            if (node.kind != NodeKind::Function || !node.body()) {
+                diagnostics_.error("E0568", node.span,
+                                   "only function declarations with bodies are allowed here");
+                return false;
+            }
+            auto name = atoms_.get(node.name);
+            SourceSpan where{span.file, node.name_offset, node.name_offset + uint32_t(name.size())};
+            if (replacing) {
+                if (name != std::string_view(key).substr(owner)) {
+                    diagnostics_.error("E0568", where,
+                                       "the replacement must keep the function name");
+                    return false;
+                }
+            } else if (!reserve_name(scope + std::string(name), where)) {
+                return false;
+            }
+        }
+        // The generated wrapper has one newline on either side. Keep all other bytes.
+        auto text = sources_.text(span);
+        if (text.starts_with("\r\n")) {
+            span.begin += 2;
+        } else if (text.starts_with("\n")) {
+            ++span.begin;
+        }
+        // A trailing line comment must never consume the next upstream declaration.
+        auto last = ast[ast.declarations.back()].body();
+        auto suffix = sources_.text({span.file, ast[last].span.end, span.end});
+        if (suffix == "\r\n" || suffix == "\n") {
+            span.end -= uint32_t(suffix.size());
+        }
+        return true;
+    }
+
+    bool reserve_name(const std::string& key, SourceSpan where) {
+        SourceSpan existing;
+        if (auto found = index_.index.find(key); found != index_.index.end()) {
+            existing = found->second.front().name_span();
+        } else {
+            auto [it, inserted] = index_.occupied.emplace(key, where);
+            if (inserted) {
+                return true;
+            }
+            existing = it->second;
+        }
+        diagnostics_.emit({Severity::Error,
+                           "E0572",
+                           "a declaration named '" + key + "' already exists",
+                           where,
+                           {{existing, "name already declared here"}},
+                           {},
+                           {}});
+        return false;
+    }
+
     bool operation() {
-        bool require = take("require");
+        Operation op;
         std::string expected;
         auto guard = current().span;
-        if (!require) {
+        if (take("require")) {
+            op = Operation::Require;
+        } else if (take("extend")) {
+            op = Operation::Extend;
+        } else if (take("insert")) {
+            if (!take("after")) {
+                return error("expected 'insert after func' and an existing function signature");
+            }
+            op = Operation::Insert;
+        } else {
             if (!take("expecting") || current().kind != TokenKind::String) {
                 return error("use 'expecting' with a fingerprint generated by yugoc patch init");
             }
@@ -330,39 +471,62 @@ class PatchParser {
                 expected.find_first_not_of("0123456789abcdef", 7) != expected.npos) {
                 return error("expected a lowercase SHA-256 fingerprint");
             }
-            ++cursor_;
-            if (!take("replace") || !take("body")) {
-                return error("expected 'replace body func' after the fingerprint");
+            advance();
+            if (take("remove")) {
+                op = Operation::Remove;
+            } else if (take("replace")) {
+                op = take("body") ? Operation::Body : Operation::Replace;
+            } else {
+                return error("expected 'replace body func', 'replace func' or 'remove func'");
             }
         }
         NodeKind kind = NodeKind::Function;
-        if (!take("func")) {
-            if (require && take("struct")) {
+        if (op == Operation::Extend || !take("func")) {
+            bool type = op == Operation::Extend || op == Operation::Require;
+            if (type && take("struct")) {
                 kind = NodeKind::Struct;
-            } else if (require && take("enum")) {
+            } else if (type && take("enum")) {
                 kind = NodeKind::Enum;
-            } else if (require && take("protocol")) {
+            } else if (op == Operation::Require && take("protocol")) {
                 kind = NodeKind::Protocol;
             } else {
-                return error("expected a function or a type requirement");
+                return error(op == Operation::Extend ? "expected 'extend struct' or 'extend enum'"
+                                                     : "expected a function or a type requirement");
             }
         }
         auto selector = current().span;
         std::string key;
-        if (!name(key)) {
+        if (!name(key, selector)) {
             return false;
         }
-        selector.end = tokens_[cursor_ - 1].span.end;
         const auto* target = index_.find(key, kind, selector, diagnostics_);
         if (!target) {
             return false;
         }
-        if (kind != NodeKind::Function) {
+        if (kind == NodeKind::Function && !signature(*target, selector, key)) {
+            return false;
+        }
+        if (op == Operation::Require) {
             return true;
         }
-        auto at = target->name_span();
+        if (!expected.empty() && expected != fingerprint(*target, sources_)) {
+            diagnostics_.emit(
+                {Severity::Error,
+                 "E0571",
+                 "upstream declaration changed for '" + key + "'",
+                 guard,
+                 {{target->name_span(), "changed declaration"}},
+                 {"review the upstream change before generating a new patch with yugoc patch init"},
+                 {}});
+            return false;
+        }
+        return plan_edit(op, *target, selector, key);
+    }
+
+    bool signature(const Candidate& target, SourceSpan selector, const std::string& key) {
+        auto at = target.name_span();
         bool matches = true;
-        target->file->significant({at.file, at.end, target->body().begin}, [&](const Token& item) {
+        target.file->significant({at.file, at.end, target.body().begin}, [&](const Token& item) {
             matches = take(sources_.text(item.span));
             return matches;
         });
@@ -374,80 +538,81 @@ class PatchParser {
                                {{at, "upstream declaration"}},
                                {"copy the written signature with yugoc patch init"},
                                {}});
+        }
+        return matches;
+    }
+
+    bool plan_edit(Operation op, const Candidate& target, SourceSpan selector,
+                   const std::string& key) {
+        auto original = target.file->region(target.id);
+        auto replacement = selector;
+        if (op == Operation::Body) {
+            original = target.body();
+        } else if (op == Operation::Replace && !take("with")) {
+            return error("expected 'with' and a block containing the replacement function");
+        } else if (op == Operation::Insert) {
+            original.begin = original.end;
+        } else if (op == Operation::Extend) {
+            // Insert before the type's closing brace, never into another extension.
+            original.end = target.file->ast[target.id].span.end - 1;
+            original.begin = original.end;
+        }
+        if (op != Operation::Remove && !block(replacement, op, key)) {
             return false;
         }
-        if (require) {
-            return true;
-        }
-        if (expected != fingerprint(*target, sources_)) {
-            diagnostics_.emit(
-                {Severity::Error,
-                 "E0571",
-                 "upstream declaration changed for '" + key + "'",
-                 guard,
-                 {{at, "changed declaration"}},
-                 {"review the upstream change before generating a new patch with yugoc patch init"},
-                 {}});
-            return false;
-        }
-        auto replacement = current().span;
-        if (!take("{")) {
-            return error("expected a replacement body");
-        }
-        unsigned depth = 1;
-        while (depth && !end()) {
-            auto token = tokens_[cursor_++];
-            if (token.kind == TokenKind::LBrace) {
-                ++depth;
-            } else if (token.kind == TokenKind::RBrace) {
-                --depth;
-            }
-            replacement.end = token.span.end;
-        }
-        if (depth) {
-            return error("unclosed replacement body");
-        }
-        edits_[at.file].push_back({target->body(), replacement});
+        edits_[original.file].push_back({op, original, replacement});
         return true;
     }
 
-    bool write_edits(const fs::path& root, FileId input, std::vector<BodyOrigin>& origins) {
+    bool write_edits(const fs::path& root, FileId input, std::vector<PatchOrigin>& origins) {
         for (auto& [id, edits] : edits_) {
-            std::sort(edits.begin(), edits.end(),
-                      [](auto& a, auto& b) { return a.original.begin > b.original.begin; });
+            // Read the original once. Zero-width edits at a shared boundary keep patch order
+            // and precede any replacement starting at that byte.
+            std::stable_sort(edits.begin(), edits.end(),
+                             [](auto& a, auto& b) { return a.original < b.original; });
             auto path = sources_.file(id).name;
             auto relative = fs::path(path).lexically_relative(root).generic_string();
-            auto text = sources_.file(id).text;
-            auto upper = text.size();
-            for (const auto& edit : edits) {
-                if (edit.original.end > upper) {
-                    diagnostics_.error("E0568", edit.replacement, "overlapping body replacements");
+            const auto& original = sources_.file(id).text;
+            std::string text;
+            text.reserve(original.size());
+            std::vector<PatchOrigin> added;
+            uint32_t cursor = 0;
+            for (auto& edit : edits) {
+                if (edit.original.begin < cursor) {
+                    diagnostics_.error("E0568", edit.replacement, "overlapping structural edits");
                     return false;
                 }
-                upper = edit.original.begin;
-                // A later replacement supersedes an earlier one. Keep exact byte offsets
-                // for surviving ranges as each splice moves the suffix of this file.
-                std::erase_if(origins, [&](BodyOrigin& prev) {
-                    if (prev.path != relative || prev.offset < upper) {
-                        return false;
+                text.append(original, cursor, edit.original.begin - cursor);
+                cursor = edit.original.end;
+                if (edit.op != Operation::Remove) {
+                    bool insert = edit.op == Operation::Insert || edit.op == Operation::Extend;
+                    if (insert) {
+                        text += '\n';
                     }
-                    if (prev.offset < edit.original.end) {
-                        return true;
+                    added.push_back({relative,
+                                     uint32_t(text.size()),
+                                     {input, edit.replacement.begin, edit.replacement.end}});
+                    text += sources_.text(edit.replacement);
+                    if (insert) {
+                        text += '\n';
                     }
-                    prev.offset = prev.offset - (edit.original.end - edit.original.begin) +
-                                  (edit.replacement.end - edit.replacement.begin);
-                    return false;
-                });
-                origins.push_back({relative,
-                                   edit.original.begin,
-                                   {input, edit.replacement.begin, edit.replacement.end}});
-                text.replace(upper, edit.original.end - upper, sources_.text(edit.replacement));
+                }
+                edit.after = uint32_t(text.size());
+            }
+            text.append(original, cursor);
+            if (text.size() > (16u << 20)) {
+                diagnostics_.error("E0568", edits.back().replacement,
+                                   "patched file exceeds 16 MiB");
+                return false;
             }
             auto output = sources_.add(path, std::move(text));
             ParsedFile checked;
             auto previous = diagnostics_.context_labels.size();
             for (const auto& edit : edits) {
-                diagnostics_.context_labels.push_back({edit.replacement, "replacement body"});
+                if (diagnostics_.context_labels.size() - previous >= 8) {
+                    break;
+                }
+                diagnostics_.context_labels.push_back({edit.replacement, "structural edit"});
             }
             bool valid = checked.read(output, sources_, diagnostics_);
             diagnostics_.context_labels.resize(previous);
@@ -459,13 +624,32 @@ class PatchParser {
                 diagnostics_.error("E0568", edits.front().replacement, error);
                 return false;
             }
+            // Map surviving earlier edits through the prefix ending at the last splice.
+            std::erase_if(origins, [&](PatchOrigin& prev) {
+                if (prev.path != relative) {
+                    return false;
+                }
+                auto it = std::upper_bound(
+                    edits.begin(), edits.end(), prev.offset,
+                    [](auto offset, auto& edit) { return offset < edit.original.begin; });
+                if (it == edits.begin()) {
+                    return false;
+                }
+                --it;
+                if (prev.offset < it->original.end) {
+                    return true;
+                }
+                prev.offset = it->after + (prev.offset - it->original.end);
+                return false;
+            });
+            origins.insert(origins.end(), added.begin(), added.end());
         }
         return true;
     }
 };
 } // namespace
 
-bool apply_structural_patch(const fs::path& stage, FileId file, std::vector<BodyOrigin>& origins,
+bool apply_structural_patch(const fs::path& stage, FileId file, std::vector<PatchOrigin>& origins,
                             Sources& sources, Diagnostics& diagnostics) {
     // Keep the parsed module and edited copies local to one operation list. Only copy
     // diagnostic sources into the driver's project state on failure.
@@ -481,8 +665,8 @@ bool apply_structural_patch(const fs::path& stage, FileId file, std::vector<Body
 }
 
 std::optional<std::string> initial_patch(const fs::path& root, std::string_view module,
-                                         std::string_view selector, Sources& sources,
-                                         Diagnostics& diagnostics) {
+                                         std::string_view selector, std::string_view operation,
+                                         Sources& sources, Diagnostics& diagnostics) {
     ModuleIndex index;
     if (!index.read(root, module, {}, sources, diagnostics)) {
         return {};
@@ -497,9 +681,27 @@ std::optional<std::string> initial_patch(const fs::path& root, std::string_view 
     if (!module.empty()) {
         result = "module " + std::string(module) + "\n\n";
     }
-    result += "expecting \"" + fingerprint(*target, sources) + "\"\nreplace body func ";
-    result += selector;
-    result += sources.text({name.file, name.end, body.end});
+    result += "expecting \"" + fingerprint(*target, sources) + "\"\n";
+    if (operation == "remove" || operation == "replace") {
+        result += operation;
+        result += " func ";
+        result += selector;
+        auto signature = sources.text({name.file, name.end, body.begin});
+        while (!signature.empty() &&
+               std::string_view(" \t\r\n").find(signature.back()) != signature.npos) {
+            signature.remove_suffix(1);
+        }
+        result += signature;
+        if (operation == "replace") {
+            result += "\nwith {\n";
+            result += sources.text(target->file->region(target->id));
+            result += "\n}";
+        }
+    } else {
+        result += "replace body func ";
+        result += selector;
+        result += sources.text({name.file, name.end, body.end});
+    }
     return result + "\n";
 }
 } // namespace yugo::project

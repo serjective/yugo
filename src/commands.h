@@ -12,7 +12,7 @@ struct Command {
     std::vector<std::string> positional;
     std::string manifest_path, package_name, format = "toml";
     std::string proof_backend;
-    std::string patch_module, patch_function, patch_output;
+    std::string patch_module, patch_function, patch_output, patch_operation;
     std::vector<std::string> build_targets, build_suites, build_excludes;
     std::vector<std::pair<std::string, std::string>> build_options;
     std::string build_preset, install_prefix, package_output, build_host_compiler;

@@ -62,7 +62,7 @@ Project commands:
   vendor [--verify]       Copy dependencies into vendor/ (builds then use them)
   patch check|list|diff   Validate patches, list them or preview source changes
   patch init NAME [--module MODULE] --function [Type.]name --output FILE.yugopatch
-                          Generate a guarded replacement from the effective dependency
+                          [--operation body|replace|remove] Generate a guarded patch
   --manifest-path PATH    Use this yugo.toml instead of searching upward
   --locked, --offline, --frozen  Keep yugo.lock as it is, avoid the network, or both
   Compiler options below apply on top of yugo.toml; `yugoc -- FILE` compiles a file

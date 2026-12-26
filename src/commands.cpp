@@ -78,6 +78,11 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
             command.patch_module = *v;
         } else if (auto v = command.name == "patch" ? value("--function") : std::nullopt) {
             command.patch_function = *v;
+        } else if (auto v = command.name == "patch" ? value("--operation") : std::nullopt) {
+            command.patch_operation = *v;
+            if (*v != "body" && *v != "replace" && *v != "remove") {
+                diagnostics.error("E0001", {}, "use --operation body, replace or remove");
+            }
         } else if (auto v = command.name == "patch" ? value("--output") : std::nullopt) {
             command.patch_output = *v;
         } else if (auto v = command.name == "package" ? value("--output") : std::nullopt) {
@@ -188,11 +193,12 @@ bool parse_command(std::span<const std::string> arguments, Command& command,
         bool inspect = args.size() == 1 &&
                        (args[0] == "check" || args[0] == "diff" || args[0] == "list") &&
                        command.patch_module.empty() && command.patch_function.empty() &&
-                       command.patch_output.empty();
+                       command.patch_output.empty() && command.patch_operation.empty();
         if (!init && !inspect) {
             diagnostics.error("E0001", {},
                               "use yugoc patch check, list, diff or init NAME [--module MODULE] "
-                              "--function [Type.]name --output FILE.yugopatch");
+                              "--function [Type.]name [--operation body|replace|remove] "
+                              "--output FILE.yugopatch");
         }
     }
     bool takes_positional =
@@ -762,7 +768,7 @@ int compile_package(project::PackageGraph graph, Options options,
                            artifacts->objects.end());
     auto observed_prelude = prelude;
     observed_prelude.explain_diagnostics = [&](Compilation& c) {
-        project::explain_patched_bodies(graph, prelude.sources, c);
+        project::explain_patched_sources(graph, prelude.sources, c);
     };
     observed_prelude.observe = [&](Compilation& compilation) {
         for (size_t p = 1; p < graph.packages.size(); ++p) {

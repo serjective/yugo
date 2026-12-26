@@ -10,17 +10,17 @@ std::optional<std::filesystem::path> prepare_patches(const std::filesystem::path
                                                      const std::vector<PatchFile>& patches,
                                                      bool locked, Lock& lock, Sources& sources,
                                                      Diagnostics& diagnostics);
-void explain_patched_bodies(const PackageGraph& graph, const Sources& inputs,
-                            Compilation& compilation);
-struct BodyOrigin {
+void explain_patched_sources(const PackageGraph& graph, const Sources& inputs,
+                             Compilation& compilation);
+struct PatchOrigin {
     std::string path;
     uint32_t offset;
     SourceSpan patch;
 };
 bool apply_structural_patch(const std::filesystem::path& stage, FileId file,
-                            std::vector<BodyOrigin>& origins, Sources& sources,
+                            std::vector<PatchOrigin>& origins, Sources& sources,
                             Diagnostics& diagnostics);
 std::optional<std::string> initial_patch(const std::filesystem::path& root, std::string_view module,
-                                         std::string_view selector, Sources& sources,
-                                         Diagnostics& diagnostics);
+                                         std::string_view selector, std::string_view operation,
+                                         Sources& sources, Diagnostics& diagnostics);
 } // namespace yugo::project

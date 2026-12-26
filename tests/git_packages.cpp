@@ -349,6 +349,151 @@ TEST_CASE("structural selectors guard methods and survive source moves", "[packa
     CHECK(bursa.run({"update"}).err.find("E0570") != std::string::npos);
 }
 
+TEST_CASE("guarded declaration edits work with anchored functions and new methods",
+          "[packages][patches]") {
+    REQUIRE_GIT();
+    Project sofia;
+    Repository tarih(sofia.directory.path());
+    write(tarih.path / "src/bursa.yugo",
+          "public struct Bursa { public static func ankara() -> Int { return 65 } }\n"
+          "// Keep this comment\npublic func edirne() -> Int { return 66 }\n");
+    tarih.release("1.0.0", 65);
+    sofia.write_app(git_dependency(tarih, "1"));
+    auto generate = [&](std::string name, std::string operation, std::string path) {
+        auto result = sofia.run({"patch", "init", "tarih", "--function", name, "--operation",
+                                 operation, "--output", path});
+        INFO(result.err);
+        REQUIRE(result.ok());
+        return read(sofia.app / path);
+    };
+    auto change = generate("year", "replace", "izmir.yugopatch");
+    auto remove = generate("Bursa.ankara", "remove", "mostar.yugopatch");
+    REQUIRE(change.find("replace func year() -> Int") != std::string::npos);
+    REQUIRE(remove.find("remove func Bursa.ankara() -> Int") != std::string::npos);
+    CHECK(remove.find("return 65") == std::string::npos);
+    auto method = generate("Bursa.ankara", "replace", "tuna.yugopatch");
+    auto path = sofia.app / "saray.yugopatch";
+    sofia.write_app(patched_tarih(tarih, R"("saray.yugopatch")"));
+    write(path, change);
+    auto unchanged = sofia.run({"patch", "diff"});
+    INFO(unchanged.err);
+    REQUIRE(unchanged.ok());
+    CHECK(unchanged.out.empty());
+
+    // The type's closing brace is on the same line as the original method.
+    // A trailing comment in the replacement must end before that brace.
+    method.insert(method.rfind('\n', method.size() - 3), " // keep the next token");
+    write(path, method);
+    auto preserved = sofia.run({"patch", "check"});
+    INFO(preserved.err);
+    REQUIRE(preserved.ok());
+
+    const std::string before = "public func year() -> Int { return 65 }";
+    REQUIRE(change.find(before) != std::string::npos);
+    change.replace(change.find(before), before.size(),
+                   "public func year(_ simit: Int) -> Int { return simit + Bursa.van() }");
+    auto edits = change + remove + R"(extend struct Bursa {
+    public static func van() -> Int { return 1 }
+}
+insert after func year() -> Int {
+public func plovdiv() -> Int { return year(66) }
+}
+insert after func year() -> Int {
+public func varna() -> Int { return plovdiv() }
+}
+)";
+    write(path, edits);
+    write(sofia.app / "src/main.yugo",
+          "import tarih\nfunc main() -> Int { return tarih.varna() }\n");
+    auto result = sofia.run({"run", "--interpret"});
+    INFO(result.err);
+    REQUIRE(result.exit_code == 67);
+    auto preview = sofia.run({"patch", "diff", "--frozen"});
+    INFO(preview.err);
+    REQUIRE(preview.ok());
+    CHECK(preview.out.find("Keep this comment") != std::string::npos);
+    CHECK(preview.out.find("func plovdiv") < preview.out.find("func varna"));
+    CHECK(preview.out.find("public public") == std::string::npos);
+    if (native_builds) {
+        CHECK(sofia.run({"run", "--frozen", "-O0"}).exit_code == 67);
+        CHECK(sofia.run({"run", "--release", "--frozen", "-O2"}).exit_code == 67);
+    }
+
+    auto lock = read(sofia.app / "yugo.lock");
+    write(path, change + change);
+    CHECK(sofia.run({"patch", "check"}).err.find("overlapping") != std::string::npos);
+    write(path, remove.substr(remove.find("remove func")));
+    CHECK(sofia.run({"patch", "check"}).err.find("E0568") != std::string::npos);
+    write(path, change.substr(change.find("replace func")));
+    CHECK(sofia.run({"patch", "check"}).err.find("E0568") != std::string::npos);
+    auto mismatch = remove;
+    auto pos = mismatch.find("sha256:") + 7;
+    mismatch[pos] = mismatch[pos] == '0' ? '1' : '0';
+    write(path, mismatch);
+    CHECK(sofia.run({"check"}).err.find("E0571") != std::string::npos);
+    write(path, change.substr(0, change.find("with {")) + "with { func sofia() {} }\n");
+    CHECK(sofia.run({"check"}).err.find("keep the function name") != std::string::npos);
+    write(path,
+          change.substr(0, change.find("with {")) + "with { func year() {} \n func sofia() {} }\n");
+    CHECK(sofia.run({"check"}).err.find("exactly one") != std::string::npos);
+    CHECK(read(sofia.app / "yugo.lock") == lock);
+
+    // A later insertion before the broken function moves its diagnostic origin.
+    auto broken = edits;
+    broken.replace(broken.find("return plovdiv()"), 16, "return missing_bursa()");
+    write(path, broken);
+    sofia.write_app(patched_tarih(tarih, R"("saray.yugopatch", "ohrid.yugopatch")"));
+    write(sofia.app / "ohrid.yugopatch",
+          "insert after func year(_ simit: Int) -> Int { func ohrid() {} }\n");
+    write(sofia.app / "src/main.yugo",
+          "import tarih\nfunc main() -> Int { return tarih.varna() }\n");
+    auto error = sofia.run({"check", "--diagnostics=json"});
+    INFO(error.err);
+    CHECK(error.exit_code == 1);
+    CHECK(error.err.find("declaration supplied here") != std::string::npos);
+    CHECK(error.err.find("saray.yugopatch") != std::string::npos);
+}
+
+TEST_CASE("additive structural edits reject collisions in the entire module",
+          "[packages][patches]") {
+    REQUIRE_GIT();
+    Project izmir;
+    Repository tarih(izmir.directory.path());
+    write(tarih.path / "src/edirne.yugo",
+          "public struct Bursa {}\npublic enum Tuna { case izmir }\n"
+          "extension Bursa { public func mostar() -> Int { return 65 } }\n");
+    tarih.release("1.0.0", 65);
+    izmir.write_app(patched_tarih(tarih, R"("ankara.yugopatch")"));
+    auto path = izmir.app / "ankara.yugopatch";
+    for (auto edit :
+         {"insert after func year() -> Int { func year() {} }",
+          "extend struct Bursa { func mostar() {} }", "extend enum Tuna { func izmir() {} }",
+          "extend struct Bursa { func van() {} }\nextend struct Bursa { func van() {} }",
+          "insert after func Bursa.mostar() -> Int { func van() {} }\n"
+          "extend struct Bursa { func van() {} }"}) {
+        write(path, edit);
+        auto result = izmir.run({"patch", "check", "--diagnostics=json"});
+        INFO(result.err);
+        CHECK(result.exit_code == 1);
+        CHECK(result.err.find("E0572") != std::string::npos);
+        CHECK(result.err.find("ankara.yugopatch") != std::string::npos);
+    }
+    for (auto edit :
+         {"extend struct Bursa {}", "extend struct Bursa { let van: Int }",
+          "extend struct Bursa { func van() }", "insert after func year() -> Int { import bursa }",
+          "extend enum Tuna { func van() {}"}) {
+        write(path, edit);
+        CHECK_FALSE(izmir.run({"patch", "check"}).ok());
+    }
+    CHECK_FALSE(std::filesystem::exists(izmir.app / "yugo.lock"));
+    write(path,
+          "extend enum Tuna { public func edirne() -> Int { return 67 } }\n"
+          "insert after func Bursa.mostar() -> Int { public func van() -> Int { return 67 } }\n");
+    auto added = izmir.run({"patch", "check"});
+    INFO(added.err);
+    REQUIRE(added.ok());
+}
+
 TEST_CASE("shared dependency patches and invalid patch paths", "[packages][patches]") {
     REQUIRE_GIT();
     Project plovdiv;

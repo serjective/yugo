@@ -32,7 +32,7 @@ bool write_initial(const Project& project, const Command& command, Sources& sour
         return false;
     }
     auto text = project::initial_patch(node->root, command.patch_module, command.patch_function,
-                                       sources, diagnostics);
+                                       command.patch_operation, sources, diagnostics);
     if (!text) {
         return false;
     }
