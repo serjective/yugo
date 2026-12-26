@@ -171,6 +171,9 @@ Options:
                           (also partition-facts), loans, work, type-depth, origin-path-depth.
                           Pass budgets: access-work, summary-iterations, total-work,
                           total-storage-cells, work-per-point, storage-cells-per-point.
+  --meta-limit NAME=VALUE Set a positive compile-time budget per 65536 parsed nodes
+                          (at least one budget): bytes, instructions, iterations,
+                          total-steps. Repeatable, last value for each name wins.
   --validation-cache=on|off  Skip re-analyzing unreached code of imported modules that
                           checked clean before (default: on; YUGO_VALIDATION_CACHE=off)
   --emit-interface[=MODULE]  Check, then print a module's exported declarations without
@@ -273,6 +276,30 @@ void set_gpu_targets(CompileOptions& options, std::string_view list) {
 bool number(std::string_view text, size_t& result) {
     auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+}
+static void parse_meta_limit(std::string_view text, meta::Limits& limits,
+                             Diagnostics& diagnostics) {
+    auto split = text.find('=');
+    auto name = text.substr(0, split);
+    size_t count = 0;
+    if (split == text.npos || !number(text.substr(split + 1), count) || !count ||
+        count > UINT32_MAX) {
+        diagnostics.error("E0001", {},
+                          "--meta-limit expects NAME=VALUE with a count from 1 "
+                          "to 4294967295, e.g. bytes=67108864");
+    } else if (name == "bytes") {
+        limits.bytes = count;
+    } else if (name == "instructions") {
+        limits.instructions = count;
+    } else if (name == "iterations") {
+        limits.iterations = count;
+    } else if (name == "total-steps") {
+        limits.total_steps = count;
+    } else {
+        diagnostics.error("E0001", {},
+                          "unknown compile-time budget '" + std::string(name) +
+                              "' (use bytes, instructions, iterations or total-steps)");
+    }
 }
 static void parse_borrow_limit(std::string_view text, cfg::borrow::Budgets& limits,
                                Diagnostics& diagnostics) {
@@ -744,6 +771,10 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
                 options.compile.borrow_check = *v == "on";
             } else {
                 diagnostics.error("E0001", {}, "borrow-check must be on or off");
+            }
+        } else if (auto v = value("--meta-limit")) {
+            if (!v->empty() || !diagnostics.has_errors()) {
+                parse_meta_limit(*v, options.compile.metaprogramming_limits, diagnostics);
             }
         } else if (auto v = value("--borrow-limit")) {
             if (!v->empty() || !diagnostics.has_errors()) {

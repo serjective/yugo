@@ -7319,6 +7319,14 @@ class Emitter {
                 if (local.parameter) {
                     auto parameter = plan.parameters[i - 1];
                     llvm::Value* incoming = function->getArg(first_argument[i - 1]);
+                    // Darwin arm64 SelectionDAG can elide a store of an aggregate
+                    // argument and use its incoming stack slots as local storage.
+                    // Narrow fields occupy word slots there, unlike their packed
+                    // local offsets. Materialize the value before the O0 spill.
+                    if (!optimizing_ && incoming->getType()->isAggregateType() &&
+                        target_c_abi(source_.target) == CAbi::DarwinAapcs64) {
+                        incoming = builder_.CreateFreeze(incoming);
+                    }
                     if (parameter.split) {
                         auto span = builder_.CreateInsertValue(
                             llvm::UndefValue::get(parameter.machine), incoming, 0);

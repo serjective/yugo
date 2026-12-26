@@ -68,6 +68,9 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
     const bool optional = sem_.types[type].kind == sem::TypeKind::Enum &&
                           sem_.types.enumeration(type).family == mir::EnumFamily::Optional;
     const bool constant_capable = meta::constant_capable(sem_.types, type);
+    const bool byte_view = !field && sem_.types[type].kind == sem::TypeKind::Span &&
+                           !sem_.types.span(type).writable &&
+                           sem_.types.span(type).element == builtin(mir::Builtin::U8);
     const auto kind = node(value).kind;
     auto restricted = [&] {
         return "'" + type_name(type) + "' has no compile-time constants, so this " +
@@ -77,6 +80,16 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
         if (field && sem_.types[type].kind == sem::TypeKind::Pointer) {
             if (kind != NodeKind::Nil) {
                 return fail("a raw pointer field can only default to nil");
+            }
+        } else if (byte_view) {
+            auto arguments = c_.ast.children(value);
+            auto callee = kind == NodeKind::Call ? node(node(value).callee()) : Node{};
+            if (callee.kind != NodeKind::Member || !callee.base() ||
+                node(callee.base()).kind != NodeKind::Name || name(callee.name) != "string_bytes" ||
+                arguments.size() != 1 ||
+                node(node(arguments.front()).operand()).kind != NodeKind::String) {
+                return fail("a ReadSpan<u8> parameter can only default to "
+                            "core.string_bytes of a string literal");
             }
         } else if (!optional) {
             return fail(restricted() + " cannot have a default");
@@ -110,14 +123,19 @@ bool Collector::check_default_value(NodeId value, sem::TypeId type, sem::TypeId 
     expansion_substitutions_.clear();
     unsafe_depth_ = 0;
     field_default_context_ = field;
-    // Lower a null pointer or an empty Optional like an explicit argument at each
-    // omission. Neither needs to become shared constant data.
+    // Lower typed initializers at each omission, without making views or
+    // pointers part of the shared constant data.
     if (!constant_capable) {
         auto errors = c_.diagnostics.error_count();
         auto actual = expression(value, type);
         mismatch(value, type, actual);
         if (!actual || failed_since(errors)) {
             return fail({});
+        }
+        if (byte_view &&
+            (info(value).resolution != sem::Resolution::Function ||
+             sem_.functions[info(value).target].qualified_name != "core.string_bytes")) {
+            return fail("a ReadSpan<u8> default must call core.string_bytes");
         }
         // none is variant 0 of every Optional.
         if (optional &&

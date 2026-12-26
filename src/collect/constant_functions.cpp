@@ -214,10 +214,8 @@ meta::ConstantId Collector::constant_call(NodeId id) {
             }
             auto value = c_.metaprogramming.resolved.find(default_syntax(target, i + offset).value);
             if (value == c_.metaprogramming.resolved.end()) {
-                // An empty owning Optional default has no constant (and E0351 rejects
-                // const functions with such parameters).
-                throw meta::Failure(node(id).span, "an omitted owning Optional argument is "
-                                                   "built at run time, not compile time");
+                throw meta::Failure(node(id).span, "this omitted argument requires a runtime "
+                                                   "initializer");
             }
             arguments.push_back(value->second);
             continue;

@@ -5,6 +5,7 @@
 #include "yugo/frontend.h"
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <unordered_set>
@@ -66,6 +67,8 @@ class Collector {
     std::vector<sem::ParameterId> generic_context_;
     sem::Substitution expansion_substitutions_;
     std::unordered_map<std::string, sem::FunctionId> expanded_functions_;
+    // Clones of the same source in different specializations share one entry.
+    std::map<SourceSpan, size_t> expansion_bytes_;
     std::vector<sem::ParameterId> expansion_parameters_;
     std::vector<sem::ParameterId> declared_parameters_;
     sem::TypeId self_type_;

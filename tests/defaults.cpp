@@ -1,4 +1,5 @@
 #include "borrow_harness.h"
+#include "collection_support.h"
 
 using namespace yugo;
 namespace {
@@ -140,4 +141,30 @@ TEST_CASE("defaults must be compile-time constants", "[defaults][diagnostics]") 
           Codes{{"E0239", "1"}});
     CHECK(errors("attribute oznaka(ime: Int = 3)\nfunc main() -> Int { return 0 }") ==
           Codes{{"E0239", "3"}});
+}
+
+TEST_CASE("literal string views can supply omitted byte parameters", "[defaults][bulga]") {
+    collection_test::execute(R"(
+import core
+func nis(_ drina: ReadSpan<u8> = core.string_bytes("")) -> Int { return drina.count }
+func mostar(_ izmir: ReadSpan<u8> = core.string_bytes("C")) -> Int {
+    return Int(izmir[0]) + nis()
+}
+func main() -> Int {
+    assert(nis() == 0 && nis(core.string_bytes("Edirne")) == 6)
+    assert(mostar(core.string_bytes("A")) == 65)
+    return mostar()
+}
+)");
+    for (auto value : {"mostar()", "core.string_bytes(morava)", "nil"}) {
+        auto source = std::string(R"(import core
+const morava = "C"
+func mostar() -> Int { return 67 }
+func nis(_ drina: ReadSpan<u8> = )") +
+                      value + ") {}\nfunc main() {}";
+        auto c = collection_test::compile_source(source);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE_FALSE(c->ok());
+        CHECK(c->diagnostics.all().front().code == "E0239");
+    }
 }

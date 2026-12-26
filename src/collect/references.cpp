@@ -153,7 +153,7 @@ void Collector::check_references() {
         }
         auto& function = sem_.functions[function_id.value];
         function.reference = target;
-        function.unbuilt = selection.unbuilt;
+        function.unbuilt |= selection.unbuilt;
         function.reference_active = function.unbuilt || c_.options.asm_references;
     }
 }

@@ -136,7 +136,8 @@ TEST_CASE("target_features names known features where callers can be checked",
     REQUIRE(witness.size() == 1);
     CHECK(witness[0].first == "E0830");
     CHECK(errors("@target_features(.dotprod)\nfunc mostar() {}\nfunc main() {}\n",
-                 {"x86_64-linux", ""}) == Codes{{"E0830", ".dotprod"}});
+                 {"x86_64-linux", ""})
+              .empty());
 }
 
 TEST_CASE("CPU features are part of the MIR and LLVM identity", "[cpu-features][mir]") {
@@ -272,4 +273,45 @@ TEST_CASE("manifests request CPU features", "[cpu-features][project]") {
     INFO(diagnostics.render_text(sources));
     REQUIRE(manifest);
     CHECK(manifest->build.cpu_features == std::vector<std::string>{"i8mm", "bf16"});
+}
+
+TEST_CASE("foreign CPU implementations require architecture selection", "[cpu-features][bulga]") {
+    const std::string source = R"(
+import target
+@target_features(.avx2)
+func drina() -> Int {
+    unsafe { return asm -> (izmir: Int) { mov izmir, #67 } }
+}
+)";
+    auto dispatch = source + R"(
+func main() -> Int {
+    const if target.is_x86_64 { unsafe { return drina() } } else { return 67 }
+}
+)";
+    for (auto build : {Build{"arm64-macos", ""}, Build{"x86_64-linux", ""}}) {
+        auto c = compile(dispatch, build);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        CHECK(mir::interpret(c->module).result == 67);
+        CHECK(std::ranges::any_of(c->module.functions, [](const auto& f) {
+                  return f.name == "Main.drina";
+              }) == (build.triple == "x86_64-linux"));
+    }
+    for (auto use : {"drina()", "unsafe { drina() }", "unsafe { let kars = drina }"}) {
+        CHECK(has_error(errors(source + "func main() { " + use + " }"), "E0830"));
+    }
+    CHECK(has_error(errors("@target_features(.avx2, .dotprod) func nis() {}"), "E0830"));
+    CHECK(has_error(errors(source + "func main() { drina() }", {"x86_64-linux", ""}), "E0831"));
+
+    const std::string paired = R"(
+@target_features(.avx2) @reference(izmir) func varna() -> Int { return 0 }
+func main() -> Int { return varna() }
+)";
+    const std::string fallback = "func izmir() -> Int { return 67 }";
+    auto arm = compile(paired + fallback);
+    INFO(arm->diagnostics.render_text(arm->sources));
+    REQUIRE(arm->ok());
+    CHECK(mir::interpret(arm->module).result == 67);
+    CHECK(has_error(errors(paired + "@target_features(.i8mm) " + fallback), "E0831"));
+    CHECK(has_error(errors(paired + "@target_features(.avx2) " + fallback), "E0830"));
 }

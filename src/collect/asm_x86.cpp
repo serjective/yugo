@@ -73,10 +73,11 @@ class X86Dialect final : public AsmDialect {
         char view = use.view.empty() ? use.natural : use.view.front();
         bool vec = use.kind == AsmRegisterClass::Vector;
         if (use.listed || !use.lane.empty() || use.view.size() > 1 || !cfg::x86_width(view) ||
-            (vec ? view != use.natural : cfg::x86_vector(view)) ||
+            (vec ? view != use.natural && !(use.natural == 'y' && view == 'x')
+                 : cfg::x86_vector(view)) ||
             (arch_ == Architecture::X86 && view == 'q')) {
             return AsmProblem{"invalid x86 register view",
-                              vec ? "use the declared SIMD width"
+                              vec ? "use the declared SIMD width or .x for the low half of a YMM"
                                   : "use .b, .w, .d or, on x86-64, .q"};
         }
         out.view = view;

@@ -915,7 +915,19 @@ sem::TypeId Collector::call(NodeId id, sem::TypeId expected) {
         if (auto found = sem_.call_slots.find(id.value); found != sem_.call_slots.end()) {
             arguments = found->second;
             for (size_t i = 0; i < arguments.size(); ++i) {
-                silence(!arguments[i] && !default_argument(target, i + offset));
+                if (arguments[i]) {
+                    continue;
+                }
+                if (!default_argument(target, i + offset)) {
+                    silence(true);
+                    continue;
+                }
+                // A literal byte view is an ordinary call in each omitting caller.
+                auto value = default_syntax(target, i + offset);
+                if (info(value).resolution == sem::Resolution::Function &&
+                    sem_.types[info(value).type].kind == sem::TypeKind::Span) {
+                    sem_.functions[function_.value].calls.push_back(value);
+                }
             }
         }
     }

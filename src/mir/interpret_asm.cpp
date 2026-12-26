@@ -82,7 +82,15 @@ class Machine {
         unsigned __int128 value = 0;
         for (unsigned done = 0; done < bytes;) {
             auto piece = piece_size(bytes - done);
-            auto read = memory_.read(located(address, done, piece, false), piece_type(piece), true);
+            auto read = memory_.read_asm(located(address, done, piece, false), piece);
+            if (read.address.region) {
+                auto word = pointer(read);
+                if (piece == bytes) {
+                    word.width = static_cast<uint8_t>(bytes * 8);
+                    return word;
+                }
+                read.integer = static_cast<uint64_t>(word.value);
+            }
             value |= static_cast<unsigned __int128>(read.integer & cfg::scalar_mask(piece * 8))
                      << (done * 8);
             done += piece;

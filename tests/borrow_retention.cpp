@@ -315,3 +315,28 @@ func sarajevo(_ cetinje: inout Cetinje, _ mostar: ReadSpan<u8>) {
     // publish a truncated summary that accidentally proves its absence.
     expect_retention(source, "E0232");
 }
+
+TEST_CASE("staged calls use the selected body's retention summary",
+          "[borrowing][borrow-retention][bulga]") {
+    const std::string source = R"(import core
+scoped struct Edirne { var drina: ReadSpan<u8>; var nis: Int = 0 }
+func mostar<const N: Int>(_ han: inout Edirne, _ izmir: ReadSpan<u8>) {
+    const if N == 1 { han.drina = izmir } else { han.nis += Int(izmir[0]) }
+}
+func belgrade(_ han: inout Edirne) {
+    let skopje: [u8; 2] = [67, 3]
+    mostar<)";
+    auto call = [&](int n) {
+        return source + std::to_string(n) + R"(>(&han, core.read_span(skopje))
+}
+func main() -> Int {
+    let kars: [u8; 2] = [1,2]
+    var han = Edirne(drina: core.read_span(kars))
+    belgrade(&han)
+    return han.nis
+}
+)";
+    };
+    expect_retention(call(0));
+    expect_retention(call(1), "E0232");
+}

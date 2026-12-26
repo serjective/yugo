@@ -1217,3 +1217,30 @@ func main() -> Int { return nis.index + 67 }
         CHECK_THROWS_AS(state.validate(value, compilation->semantics.types, {}), meta::Failure);
     }
 }
+
+TEST_CASE("compile-time budgets are selectable per resource", "[metaprogramming][bulga]") {
+    TempDirectory nis;
+    auto path = nis.path() / "drina.yugo";
+    std::string error;
+    REQUIRE(write_file(path, "func main() { const for izmir in 0..<3 { print(izmir) } }", error));
+    auto check = [&](std::vector<std::string> options, bool success, std::string code = "") {
+        options.insert(options.end(), {"--check", "--diagnostics=json", path.string()});
+        std::ostringstream out, err;
+        auto exit = run_driver(options, out, err);
+        INFO(err.str());
+        CHECK(exit == (success ? 0 : 1));
+        CHECK(err.str().find(code) != std::string::npos);
+    };
+    check({"--meta-limit", "bytes=67"}, false, "E0350");
+    check({"--meta-limit=instructions=1"}, false, "E0350");
+    check({"--meta-limit=iterations=2"}, false, "E0350");
+    check({"--meta-limit=iterations=2", "--meta-limit", "iterations=3",
+           "--meta-limit=instructions=1000000", "--meta-limit=total-steps=1000000"},
+          true);
+    for (auto bad : {"bytes", "drina=67", "bytes=-1", "iterations=0", "bytes=4294967296"}) {
+        check({std::string("--meta-limit=") + bad}, false, "E0001");
+    }
+    REQUIRE(write_file(path, "func main() { const for izmir in 0..<67 { print(izmir) } }", error));
+    check({"--meta-limit=bytes=8192"}, false, "largest syntax expansion so far");
+    check({"--meta-limit=bytes=1048576"}, true);
+}

@@ -71,7 +71,10 @@ void State::step(SourceSpan span) {
 }
 void State::charge(size_t bytes, SourceSpan span) {
     if (bytes > limits.bytes || report.bytes > limits.bytes - bytes) {
-        throw Failure(span, "compile-time memory limit exceeded");
+        throw Failure(span, "compile-time memory limit exceeded (" + std::to_string(report.bytes) +
+                                " of " + std::to_string(limits.bytes) + " bytes used, " +
+                                std::to_string(bytes) +
+                                " requested). Reduce expansion or raise --meta-limit bytes=VALUE");
     }
     report.bytes += bytes;
 }

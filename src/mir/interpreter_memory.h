@@ -50,6 +50,7 @@ inline Value& Address::get() const {
 struct Provenance {
     Value value;
     uint32_t bytes = 0;
+    bool raw_pointer = false;
 };
 struct Byte {
     uint8_t value = 0;
@@ -325,11 +326,12 @@ class Memory {
         const auto& target = module_.target.layout;
         return (kind == TypeKind::Function ? target.function_pointer : target.data_pointer).bytes();
     }
-    void pointer(ByteImage& image, uint64_t offset, Value value, uint32_t bytes) {
+    void pointer(ByteImage& image, uint64_t offset, Value value, uint32_t bytes,
+                 bool raw_pointer = false) {
         if (value.address.root) {
             value.address = raw(value.address);
         }
-        auto token = std::make_shared<Provenance>(Provenance{std::move(value), bytes});
+        auto token = std::make_shared<Provenance>(Provenance{std::move(value), bytes, raw_pointer});
         for (size_t i = 0; i < bytes; ++i) {
             // These bytes are opaque. Only provenance-preserving copies can
             // reconstruct the original pointer, including a one-past pointer.
@@ -376,7 +378,7 @@ class Memory {
         } else if (kind == TypeKind::Pointer || kind == TypeKind::Reference ||
                    kind == TypeKind::Function || kind == TypeKind::Owner ||
                    kind == TypeKind::Guard || kind == TypeKind::Coroutine) {
-            pointer(image, offset, value, pointer_bytes(kind));
+            pointer(image, offset, value, pointer_bytes(kind), kind == TypeKind::Pointer);
             if (module_.types.dynamic_payload(type)) {
                 Value table;
                 table.witness = value.witness;
@@ -669,6 +671,21 @@ class Memory {
         observe(region, address, size.size, AccessWatch::Access::Read);
         return decode(region.image, address.offset, type);
     }
+    // An unaligned register-sized read. Only an intact raw pointer can carry
+    // allocation identity into a register. In particular, do not turn the first
+    // word of a span descriptor into an unrestricted pointer to its backing store.
+    Value read_asm(const Address& address, unsigned bytes) {
+        auto& region = check(address, bytes);
+        observe(region, address, bytes, AccessWatch::Access::Read);
+        const auto& first = region.image.bytes.at(address.offset);
+        if (bytes == pointer_bytes(TypeKind::Pointer) && first.provenance &&
+            first.provenance->raw_pointer && !first.position) {
+            return pointer(region.image, address.offset, bytes);
+        }
+        Value result;
+        result.integer = number(region.image, address.offset, bytes);
+        return result;
+    }
     template <class Next> Value update(Address address, TypeId type, Next next) {
         address = raw(std::move(address));
         auto size = layout(type);
@@ -856,7 +873,7 @@ class Memory {
             auto width = data.relocations.at(i).bytes(module_.target.layout);
             ByteImage slot;
             slot.bytes.resize(width);
-            pointer(slot, 0, value, width);
+            pointer(slot, 0, value, width, value.address.region != 0);
             std::copy(slot.bytes.begin(), slot.bytes.end(), image.begin() + offset);
         }
     }

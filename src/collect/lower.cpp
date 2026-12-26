@@ -346,6 +346,7 @@ template <class Context> class Lowerer {
                 }
                 if (is_x86(architecture) && kind == AsmRegisterClass::Vector &&
                     (segment.modifier == 'x' || segment.modifier == 'y') &&
+                    !(sources && segment.modifier == 'x') &&
                     segment.modifier != (wide_operands[segment.operand] ? 'y' : 'x')) {
                     error_at(cfg::asm_source_span(block, segment.offset, segment.offset + 1),
                              "E0821",
@@ -1708,9 +1709,8 @@ template <class Context> class Lowerer {
         auto declared = syntax[parameter - (function.parameters.size() - syntax.size())];
         auto initializer = node(declared).initializer();
         auto found = c_.metaprogramming.resolved.find(initializer.value);
-        auto value = found != c_.metaprogramming.resolved.end()
-                         ? materialize(found->second, span)
-                         : variant(type(initializer), 0, {}, span);
+        auto value = found != c_.metaprogramming.resolved.end() ? materialize(found->second, span)
+                                                                : expression(initializer);
         if (convention == mir::Convention::Owned) {
             return value;
         }
@@ -5314,8 +5314,58 @@ static bool tail_calls_valid(Compilation& compilation, const detail::AnalysisPro
     }
     return problems.empty();
 }
+// A staged template has no CFG from which to infer whether it stores a
+// view into an inout argument. For concrete calls that need this proof,
+// prepare the same cached expansion that instance lowering will use.
+static std::unordered_map<uint32_t, sem::FunctionId>
+staged_borrow_definitions(Compilation& c, const std::vector<bool>& analyzed) {
+    std::unordered_map<uint32_t, sem::FunctionId> definitions;
+    auto& sem = c.semantics;
+    // Only visit existing callers. Do not recursively instantiate a new
+    // call graph ahead of the instance depth check.
+    for (size_t i = 1; i < analyzed.size() && c.ok(); ++i) {
+        if (!analyzed[i] || sem.functions[i].staged) {
+            continue;
+        }
+        for (auto call : sem.functions[i].calls) {
+            const auto& info = sem.info[call.value];
+            const auto& target = sem.functions[info.target];
+            if (!target.staged || target.unsafe || target.reference_active ||
+                info.resolution != sem::Resolution::Function ||
+                !std::ranges::any_of(target.parameters,
+                                     [&](const auto& p) {
+                                         return cfg::exclusive(p.convention) &&
+                                                sem.types.scoped(p.type);
+                                     }) ||
+                std::ranges::any_of(info.arguments, [&](auto a) {
+                    return a.type ? sem.types.symbolic(a.type) : bool(a.size.parameter);
+                })) {
+                continue;
+            }
+            check_cancelled(c.options.cancel);
+            // Expansion grows the node info table. Do not borrow its arguments.
+            auto arguments = info.arguments;
+            for (auto& argument : arguments) {
+                argument = sem.types.erase_brands(sem.types.substitute(argument, {}));
+            }
+            auto definition =
+                c.collect_state->expand(sem::FunctionId{info.target}, arguments, c.ast[call].span);
+            if (!c.ok()) {
+                return {};
+            }
+            definitions.emplace(call.value, definition);
+        }
+    }
+    return definitions;
+}
+
 void analyze_bodies(Compilation& compilation) {
     auto& semantics = compilation.semantics;
+    compilation.analysis_scope = analyzed_functions(compilation);
+    auto staged = staged_borrow_definitions(compilation, compilation.analysis_scope);
+    if (compilation.analysis_scope.size() != semantics.functions.size()) {
+        compilation.analysis_scope = analyzed_functions(compilation);
+    }
     auto& bodies = semantics.bodies;
     bodies.clear();
     bodies.resize(semantics.functions.size());
@@ -5365,7 +5415,6 @@ void analyze_bodies(Compilation& compilation) {
         }
         return result;
     };
-    compilation.analysis_scope = analyzed_functions(compilation);
     const auto& analyzed = compilation.analysis_scope;
     compilation.scope_statistics.functions = semantics.functions.size() - 1;
     compilation.scope_statistics.analyzed = std::count(analyzed.begin() + 1, analyzed.end(), true);
@@ -5417,7 +5466,13 @@ void analyze_bodies(Compilation& compilation) {
                 compilation.proofs.call_arguments.emplace(static_cast<uint32_t>(bodies.size() - 1),
                                                           info.arguments);
             }
-            semantics.body_definitions.push_back(cfg::FunctionId{info.target});
+            auto definition = info.target;
+            if (callee.staged) {
+                if (auto found = staged.find(call.value); found != staged.end()) {
+                    definition = found->second.value;
+                }
+            }
+            semantics.body_definitions.push_back(cfg::FunctionId{definition});
         }
         for (auto call : semantics.functions[i].callable_calls) {
             const auto& info = semantics.info[call.value];

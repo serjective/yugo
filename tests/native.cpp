@@ -73,6 +73,27 @@ unsafe func main() -> Int {
     }
 }
 
+TEST_CASE("stack-passed narrow fields retain their local offsets", "[native][bulga]") {
+    for (unsigned optimization : {0u, 2u}) {
+        auto result = native(R"(
+struct Ohrid { let drim: i16; let vardar: i16 }
+@inline(.never)
+func bitola(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int, _ g: Int, _ h: Int,
+            _ pelister: Ohrid, _ prespa: [i8; 3]) -> Int {
+    assert(pelister.drim == -7 && pelister.vardar == 67)
+    assert(prespa[0] == 3 && prespa[1] == -5 && prespa[2] == 9)
+    return a + b + c + d + e + f + g + h + Int(pelister.vardar)
+}
+func main() -> Int {
+    return bitola(1,2,3,4,-1,-2,-3,-4,Ohrid(drim: -7, vardar: 67),[3,-5,9])
+}
+)",
+                             optimization);
+        INFO(result.err);
+        CHECK(result.exit_code == 67);
+    }
+}
+
 TEST_CASE("LLVM executes control flow and aggregates at O0 and O2", "[native]") {
     for (unsigned optimization : {0u, 2u}) {
         auto result = native(R"(

@@ -1734,7 +1734,7 @@ void Collector::check_body_impl(sem::FunctionId id) {
         signature.primitive != sem::Primitive::None) {
         return;
     }
-    // Inactive GPU implementations and paired assembly without a dialect have headers only.
+    // Inactive GPU, CPU and paired assembly implementations have headers only.
     if (function.unbuilt) {
         function.body_checked = true;
         return;

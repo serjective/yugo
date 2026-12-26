@@ -163,6 +163,38 @@ func main() -> Int {
     }
 }
 
+#ifdef __APPLE__
+TEST_CASE("Darwin workers reserve room for unoptimized callers by default", "[stack][bulga]") {
+    TempDirectory sarajevo;
+    auto source = written(sarajevo, "drina.yugo", R"(
+import core
+@extern("C", name: "pthread_self") unsafe func nis() -> *u8
+@extern("C", name: "pthread_get_stacksize_np") unsafe func izmir(_ id: *u8) -> UInt
+func edirne(_ seed: Int) -> Int {
+    unsafe { return Int(izmir(nis())) }
+}
+func main() -> Int {
+    guard case .ok(let mostar) = core.try_spawn(edirne, 67) else { return 1 }
+    assert(core.join(consume mostar) >= 8 * 1024 * 1024)
+    guard case .ok(let skopje) = core.try_spawn(edirne, 67, stack_size: 1024 * 1024)
+        else { return 2 }
+    let drina = core.join(consume skopje)
+    assert(drina >= 1024 * 1024 && drina < 2 * 1024 * 1024)
+    return 67
+}
+)");
+    for (auto optimization : {"-O0", "-O2"}) {
+        auto program = sarajevo.path() / "drina";
+        auto built = drive({optimization, source.string(), "-o", program.string()});
+        INFO(built.err);
+        REQUIRE(built.exit == 0);
+        auto run = run_process({program.string()}, 60);
+        INFO(run.err);
+        CHECK(run.exit_code == 67);
+    }
+}
+#endif
+
 TEST_CASE("frame limits warn at the function with its largest locals", "[stack]") {
     TempDirectory sarajevo;
     auto source = written(sarajevo, "stog.yugo", stog_source).string();

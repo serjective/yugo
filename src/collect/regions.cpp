@@ -9,8 +9,18 @@ NodeId Collector::clone_expansion(NodeId source) {
     auto remaining = static_cast<size_t>(state.limits.instructions - state.report.instructions);
     auto before = remaining;
     std::unordered_map<uint32_t, uint32_t> map;
-    auto result =
-        c_.ast.clone(source, remaining, 0, synthesized_literals_.empty() ? nullptr : &map);
+    NodeId result;
+    auto span = node(source).span;
+    try {
+        result = c_.ast.clone(source, remaining, 0, synthesized_literals_.empty() ? nullptr : &map);
+    } catch (const std::length_error&) {
+        if (remaining) {
+            throw;
+        }
+        throw meta::Failure(span,
+                            "static expansion exhausted the compile-time instruction "
+                            "budget. Reduce expansion or raise --meta-limit instructions=VALUE");
+    }
     for (auto [original, copy] : map) {
         if (auto found = synthesized_literals_.find(original);
             found != synthesized_literals_.end()) {
@@ -18,7 +28,20 @@ NodeId Collector::clone_expansion(NodeId source) {
         }
     }
     auto count = before - remaining;
-    state.charge(count * (sizeof(Node) + sizeof(sem::NodeInfo)), node(source).span);
+    auto bytes = count * (sizeof(Node) + sizeof(sem::NodeInfo));
+    try {
+        state.charge(bytes, span);
+    } catch (meta::Failure& failure) {
+        if (!expansion_bytes_.empty()) {
+            auto largest = std::max_element(expansion_bytes_.begin(), expansion_bytes_.end(),
+                                            [](auto& a, auto& b) { return a.second < b.second; });
+            failure.trace.push_back({largest->first, "largest syntax expansion so far (" +
+                                                         std::to_string(largest->second) +
+                                                         " bytes across all instances)"});
+        }
+        throw;
+    }
+    expansion_bytes_[span] += bytes;
     state.report.instructions += count;
     sem_.info.resize(c_.ast.size());
     return result;

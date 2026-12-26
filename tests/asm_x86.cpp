@@ -886,3 +886,97 @@ func main() { unsafe { sofia() } }
         }
     }
 }
+
+TEST_CASE("x86 fragments bind vector widths and low halves at expansion", "[asm-x86][bulga]") {
+    const std::string source = R"(
+unsafe module
+asm func duplo(drina: v) { vpaddb drina, drina, drina }
+func main() -> Int {
+    var izmir = [u8(3); 64]
+    let nis = &izmir[0]
+    asm {
+        var morava: ymm
+        var sava: xmm
+        vmovdqu morava, [nis]
+        duplo(morava)
+        vmovdqu sava, [nis]
+        duplo(sava)
+        paddb morava.x, sava
+        vmovdqu [nis], morava
+        vpaddb morava.x, morava.x, sava
+        vmovdqu [nis + 32], morava
+    }
+    assert(izmir[0] == 12 && izmir[15] == 12 && izmir[16] == 6 && izmir[31] == 6)
+    assert(izmir[32] == 18 && izmir[47] == 18 && izmir[48] == 0 && izmir[63] == 0)
+    return 67
+}
+)";
+    Build avx2{"x86_64-linux", "+avx2"};
+    check_balkan(source, avx2);
+    auto fixed = source;
+    fixed.replace(fixed.find("drina: v"), 8, "drina: ymm");
+    CHECK(has_error(errors(fixed, avx2), "E0866"));
+    auto mismatch = compile(fixed, avx2);
+    CHECK(mismatch->diagnostics.render_text(mismatch->sources).find("use `v`") !=
+          std::string::npos);
+    auto wide = source;
+    wide.replace(wide.find("duplo(sava)"), 11, "vmovdqu sava.y, [nis]");
+    CHECK(has_error(errors(wide, avx2), "E0862"));
+}
+
+TEST_CASE("asm loads preserve only intact data pointer provenance", "[asm-x86][bulga]") {
+    const std::string source = R"(
+unsafe module
+@repr("C") struct Edirne { var nis: *u8 }
+func main() -> Int {
+    let skopje: [u8; 3] = [3, 67, 7]
+    var mostar = Edirne(nis: &skopje[1])
+    let vardar = &mostar
+    let izmir = asm -> (sava: UInt) {
+        var drina: r
+        mov drina, [vardar]
+        movzx sava.d, [drina].b
+    }
+    return Int(izmir)
+}
+)";
+    for (auto triple : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(source, {triple, ""});
+    }
+    for (auto load :
+         {"mov drina.d, [vardar]", "mov drina, #67", "mov drina, [vardar]; add drina, #3"}) {
+        auto invalid = source;
+        invalid.replace(invalid.find("mov drina,"), std::string("mov drina, [vardar]").size(),
+                        load);
+        auto c = compile(invalid, {"x86_64-linux", ""});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto result = mir::interpret(c->module);
+        CHECK_FALSE(result.ok());
+        CHECK(result.error.find("allocation") != std::string::npos);
+    }
+}
+
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("ELF omits internal Intel block labels from symbols", "[asm-x86][bulga]") {
+    for (auto triple : {"x86-linux", "x86_64-linux"}) {
+        auto c = compile(R"(
+unsafe module
+func main() -> Int {
+    return asm -> (drina: Int) {
+        mov drina, #67
+    opet:
+        sub drina, #1
+        jne opet
+    }
+}
+)",
+                         {triple, ""});
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        auto object = emit_llvm(c->module, c->sources, c->diagnostics, {OutputKind::Object, 0});
+        REQUIRE(object.success);
+        CHECK(object.bytes.find("L_yugo_") == std::string::npos);
+    }
+}
+#endif

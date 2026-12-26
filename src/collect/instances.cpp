@@ -315,6 +315,16 @@ mir::FunctionId Instances::request(sem::FunctionId declaration,
     if (const auto& paired = c_.semantics.functions[declaration.value]; paired.reference_active) {
         declaration = paired.reference;
     }
+    if (const auto& selected = c_.semantics.functions[declaration.value]; selected.unbuilt) {
+        c_.diagnostics.emit({Severity::Error,
+                             "E0830",
+                             "'" + selected.qualified_name + "' is unavailable on this target",
+                             origin,
+                             {{selected.span, "declared here"}},
+                             {},
+                             {}});
+        return {};
+    }
     // Leaf functions cannot reach another variant. Kernel entries and selected
     // implementations already have a unique, device-only declaration.
     bool split = device && !target.gpu_entry && !target.gpu_target && !target.external &&
@@ -891,6 +901,7 @@ void Instances::prepare() {
         if ((lower_all || reached || (i < analyzed.size() && analyzed[i])) &&
             function.generics.empty() && !function.expansion_origin && !function.type_function &&
             !function.requirement && !function.group_expansion && !function.gpu_target &&
+            (!function.unbuilt || function.reference_active) &&
             function.primitive == sem::Primitive::None &&
             (!function.builtin_witness || lower_witnesses) && !deferred(i)) {
             auto id = request(sem::FunctionId{i}, {}, function.span);

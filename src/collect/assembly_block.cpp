@@ -405,6 +405,11 @@ struct Collector::AsmExpansion {
     }
 
     // ---- Labels ----
+    std::string intel_label(uint32_t id) const {
+        auto os = c.c_.module.target.os;
+        auto prefix = os == OperatingSystem::Linux || os == OperatingSystem::None ? ".L" : "L";
+        return std::string(prefix) + "_yugo_$" + std::to_string(id);
+    }
     uint32_t resolve(uint32_t label) const {
         while (labels[label].alias) {
             label = labels[label].alias;
@@ -458,7 +463,7 @@ struct Collector::AsmExpansion {
         }
         labels[id].line = lines - 1;
         labels[id].step = static_cast<uint32_t>(block.steps.size());
-        text((is_x86(dialect.architecture()) ? "L_yugo_$" : "") + std::to_string(id) + ":");
+        text((is_x86(dialect.architecture()) ? intel_label(id) : std::to_string(id)) + ":");
         uint32_t bound_value = 0, contract = 0;
         if (syntax.operand()) {
             auto bound = constant(syntax.operand());
@@ -538,7 +543,7 @@ struct Collector::AsmExpansion {
             }
             block.segments[use.segment].text =
                 is_x86(dialect.architecture())
-                    ? "L_yugo_$" + std::to_string(id)
+                    ? intel_label(id)
                     : std::to_string(id) + (labels[id].line <= int64_t{use.line} ? "b" : "f");
             if (use.step_operand != cfg::asm_no_operand) {
                 block.step_operands[use.step_operand].value = labels[id].step;
@@ -570,6 +575,7 @@ struct Collector::AsmExpansion {
     // ---- Operands ----
     struct Access {
         bool reads = false, writes = false;
+        bool preserves_upper = false;
     };
     // Physical allocation is left to LLVM. Only merge scratch placeholders whose
     // values cannot meet, even across a branch or a fragment's return to its caller.
@@ -819,6 +825,11 @@ struct Collector::AsmExpansion {
         if (is_x86(dialect.architecture()) && how.writes && reg.kind == AsmRegisterClass::General) {
             auto view = syntax.label ? c.name(syntax.label).front() : reg.view;
             how.reads |= view == 'b' || view == 'w';
+        }
+        // A legacy SSE write through .x leaves the upper half live. VEX
+        // instructions clear that half, even on a write-only destination.
+        if (how.preserves_upper && reg.view == 'y' && c.name(syntax.label) == "x") {
+            how.reads = true;
         }
         access(reg, how, syntax.span);
         operand.reg = print_register(reg, syntax, listed);
@@ -1148,6 +1159,7 @@ struct Collector::AsmExpansion {
             if (zeroing || (i == 0 && mnemonic == "imul" && operands.size() == 3)) {
                 how.reads = false;
             }
+            how.preserves_upper = how.writes && intel && !intel->vex;
             bool label = (known->effect == AsmEffect::Branch && i + 1 == operands.size()) ||
                          (known->effect == AsmEffect::Address && i == 1);
             switch (c.node(operands[i]).kind) {
@@ -1290,7 +1302,10 @@ struct Collector::AsmExpansion {
                     Kind::Label, entry ? entry->index : label_named(argument.name, argument.span)};
                 continue;
             }
-            auto wanted = dialect.register_class(kind);
+            // Fragment bindings alias the actual register, so instruction
+            // validation and memory widths use its concrete view at expansion.
+            bool any_vector = is_x86(dialect.architecture()) && kind == "v";
+            auto wanted = any_vector ? AsmRegisterClass::Vector : dialect.register_class(kind);
             if (wanted == AsmRegisterClass::None) {
                 error(parameter.span, "E0866",
                       "unknown fragment parameter kind '" + kind + "'; write " +
@@ -1301,15 +1316,27 @@ struct Collector::AsmExpansion {
             Register* reg = entry && entry->kind == Kind::Register ? &registers[entry->index]
                             : bare && !entry                       ? implicit_input(argument)
                                                                    : nullptr;
-            if (!reg || reg->kind != wanted ||
-                (is_x86(dialect.architecture()) && wanted == AsmRegisterClass::Vector &&
-                 ((kind == "ymm") != (reg->view == 'y')))) {
+            if (!reg || reg->kind != wanted) {
                 if (!failed || reg) {
                     error(argument.span, "E0866",
                           "parameter " + parameter_name + " takes a " +
                               (wanted == AsmRegisterClass::General ? "general" : "vector") +
                               " register, written without a view");
                 }
+                return;
+            }
+            if (!any_vector && is_x86(dialect.architecture()) &&
+                wanted == AsmRegisterClass::Vector && ((kind == "ymm") != (reg->view == 'y'))) {
+                failed = true;
+                c.c_.diagnostics.emit(
+                    {Severity::Error,
+                     "E0866",
+                     "parameter " + parameter_name + " requires `" + kind + "`, got " +
+                         (reg->view == 'y' ? "`ymm`" : "`xmm`"),
+                     argument.span,
+                     {{parameter.span, "fragment parameter declared here"}},
+                     {"use `v` for a fragment parameter that accepts either width"},
+                     {}});
                 return;
             }
             bound.names[parameter.name.value] = {Kind::Register,

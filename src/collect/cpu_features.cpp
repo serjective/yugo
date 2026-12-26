@@ -40,16 +40,19 @@ void Collector::target_features_attribute(NodeId attribute, sem::Function& funct
         bool member = !syntax.name && value.kind == NodeKind::Member && !value.base() && value.name;
         auto spelled = member ? name(value.name) : std::string{};
         auto feature = member ? cpu_feature_named(spelled) : std::nullopt;
-        if (feature && !cpu_feature_info(*feature).available_on(c_.module.target.architecture)) {
-            c_.diagnostics.error(
-                "E0830",
-                {value.span.file, value.span.begin,
-                 value.name_offset + static_cast<uint32_t>(spelled.size())},
-                "CPU feature '" + spelled + "' is not available on " +
-                    std::string(architecture_info(c_.module.target.architecture).name));
-            continue;
-        }
         if (feature) {
+            const auto& info = cpu_feature_info(*feature);
+            for (const auto& previous : cpu_feature_table()) {
+                if (function.cpu_features.contains(previous.feature) &&
+                    info.architecture != previous.architecture) {
+                    error(syntax.operand(), "E0830",
+                          "@target_features cannot combine features of different architectures");
+                    return;
+                }
+            }
+            // Keep the declaration visible for diagnostics, but its assembly
+            // and intrinsics belong to another target. Check uses even in unsafe.
+            function.unbuilt |= !info.available_on(c_.module.target.architecture);
             function.cpu_features.insert(*feature);
             continue;
         }
@@ -83,7 +86,27 @@ CpuFeatures Collector::effective_cpu_features() const {
     return features;
 }
 void Collector::require_cpu_features(sem::FunctionId callee, NodeId site, bool value) {
-    const auto& target = sem_.functions[callee.value];
+    const auto& declared = sem_.functions[callee.value];
+    // An inactive implementation can have a reference on this architecture.
+    // The reference's own feature requirements still apply.
+    const auto& target = declared.unbuilt && declared.reference_active
+                             ? sem_.functions[declared.reference.value]
+                             : declared;
+    if (target.unbuilt && !target.cpu_features.empty() && !target.gpu_target) {
+        if (cpu_feature_sites_.insert(site.value).second) {
+            c_.diagnostics.emit(
+                {Severity::Error,
+                 "E0830",
+                 "'" + target.qualified_name + "' requires CPU features (" +
+                     feature_arguments(target.cpu_features) + ") unavailable on " +
+                     std::string(architecture_info(c_.module.target.architecture).name),
+                 node(site).span,
+                 {{target.span, "declared with @target_features here"}},
+                 {"select this implementation with const if on the target architecture"},
+                 {}});
+        }
+        return;
+    }
     if (target.cpu_features.empty() || unsafe_depth_) {
         return;
     }

@@ -1045,7 +1045,8 @@ class Verifier {
                 (kind == AsmRegisterClass::Vector &&
                  std::string_view(x86 ? "xy" : "bhsdqv").find(modifier) != std::string_view::npos);
             if (x86 && kind == AsmRegisterClass::Vector && !modifier.empty()) {
-                valid = segment.modifier == (wide_operands[segment.operand] ? 'y' : 'x');
+                valid = segment.modifier == (wide_operands[segment.operand] ? 'y' : 'x') ||
+                        (!block.line_spans.empty() && segment.modifier == 'x');
             }
             if (!valid) {
                 reject(in.span, "asm placeholder modifier does not fit its register");
@@ -1108,8 +1109,8 @@ class Verifier {
                 for (size_t j = 0; j < args.size(); ++j) {
                     const auto& arg = args[j];
                     for (auto* use : {&arg.reg, &arg.index}) {
-                        if (use->operand != cfg::asm_no_operand &&
-                            (use->view == 'y') != wide_operands[use->operand]) {
+                        if (use->operand != cfg::asm_no_operand && use->view == 'y' &&
+                            !wide_operands[use->operand]) {
                             reject(in.span, "x86 step register width disagrees with operand");
                             return;
                         }

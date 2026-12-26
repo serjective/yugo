@@ -102,6 +102,13 @@ YugoThread* _yugo_rt_thread_spawn_with_stack(void* function, const void* input, 
         return nullptr;
     }
     std::memcpy(state->input, input, static_cast<size_t>(input_size));
+#if defined(__APPLE__)
+    // The Darwin pthread default (512 KiB) is smaller than some unoptimized
+    // chains of calls with inline arrays. Match the Linux and Windows reserve.
+    if (!stack_size) {
+        stack_size = 8 * 1024 * 1024;
+    }
+#endif
     int error;
     if (stack_size) {
         pthread_attr_t attributes;
