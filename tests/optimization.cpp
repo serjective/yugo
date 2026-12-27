@@ -487,6 +487,24 @@ func main() -> Int {
 )");
 }
 
+TEST_CASE("buffer loops retain the first failing span access",
+          "[native][optimization][buffer-loop]") {
+    concurrency_test::traps(R"(
+import core
+@inline(.never)
+func skopje(_ sarajevo: borrowing core.Buffer<f64>, _ izmir: inout core.Buffer<f64>, _ n: Int) {
+    for i in 0..<n { izmir[i] += sarajevo[i] * 2.0 }
+}
+func main() -> Int {
+    let sarajevo = core.buffer_zeroed<f64>(count: 68)
+    var izmir = core.buffer_zeroed<f64>(count: 67)
+    skopje(sarajevo, &izmir, 68)
+    return 0
+}
+)",
+                            "span index out of bounds");
+}
+
 #ifdef YUGO_HAS_LLVM
 namespace {
 std::string function_body(const std::string& ir, std::string_view name) {
@@ -506,6 +524,49 @@ std::string function_body(const std::string& ir, std::string_view name) {
     return body;
 }
 } // namespace
+TEST_CASE("flat buffer indices keep a checked vector loop", "[native][optimization][buffer-loop]") {
+    const std::string izmir_source = R"(
+import core
+@inline(.never)
+func izmir(_ n: Int, _ m: Int) -> Int {
+    var edirne = core.buffer<f64>(capacity: n * n)
+    var skopje = core.buffer<f64>(capacity: n * n)
+    var kotor = core.buffer_zeroed<f64>(count: n * n)
+    for i in 0..<(n * n) {
+        edirne.append(f64(i % n + 1))
+        skopje.append(f64(i % n))
+    }
+    for i in 0..<n {
+        for k in 0..<n {
+            let mostar = edirne[i * n + k]
+            for j in 0..<m {
+                kotor[i * n + j] += mostar * skopje[k * n + j]
+            }
+        }
+    }
+    var sarajevo = 0
+    for i in 0..<(n * n) { sarajevo += Int(kotor[i]) }
+    return sarajevo
+}
+func main() -> Int {
+    for n in [0, 1, 2, 3, 4, 5, 8, 13] {
+        assert(izmir(n, 0) == 0)
+        assert(izmir(n, n) == n * (n * (n + 1) / 2) * (n * (n - 1) / 2))
+    }
+    return 67
+}
+)";
+    auto izmir = concurrency_test::compile(izmir_source, true, Profile::Release);
+    INFO(izmir->diagnostics.render_text(izmir->sources));
+    REQUIRE(izmir->ok());
+    auto sarajevo_ir = concurrency_test::llvm_ir(*izmir, 2);
+    auto skopje_body = function_body(sarajevo_ir, "izmir");
+    CHECK(skopje_body.find("fmul <") != std::string::npos);
+    for (unsigned kotor_level : {0u, 2u}) {
+        CHECK(concurrency_test::native(*izmir, kotor_level).exit_code == 67);
+    }
+}
+
 TEST_CASE("inlined iterator chains keep no aggregate phi", "[native][codegen][optimization]") {
     auto c = concurrency_test::compile(R"(
 import core

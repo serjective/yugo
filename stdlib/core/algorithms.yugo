@@ -84,6 +84,9 @@ public func reverse<T>(_ values: WriteSpan<T>) {
 // Recurse into the smaller partition to bound stack depth; heapsort bounds comparisons
 // when partitioning stalls. Inconsistent comparators must still never cause unchecked access.
 public func sort<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
+    if values.count > 20 && sort_ordered<T, F>(inout values[0..<values.count], &before) {
+        return
+    }
     var depth = 0
     var remaining = values.count
     while remaining > 1 {
@@ -91,6 +94,25 @@ public func sort<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> 
         remaining /= 2
     }
     sort_range<T, F>(consume values, depth, &before)
+}
+// Stop at the first change of direction. A nonincreasing run can include ties.
+func sort_ordered<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ before: inout F) -> Bool uses E {
+    var i = 1
+    while i < values.count {
+        if before(values[i], values[i - 1]) {
+            // The prefix is nondecreasing. Only a constant prefix can
+            // also belong to a nonincreasing run.
+            if i > 1 && before(values[0], values[i - 1]) { return false }
+            for j in (i + 1)..<values.count {
+                if before(values[j - 1], values[j]) { return false }
+            }
+            reverse(consume values)
+            return true
+        }
+        i += 1
+    }
+    return true
 }
 func sort_range<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ depth: Int, _ before: inout F) uses E {
     var first = 0
@@ -103,6 +125,20 @@ func sort_range<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> B
         }
         budget -= 1
         let cut = first + sort_partition<T, F>(inout values[first..<last], &before)
+        if sort_integer_key<T>() {
+            // When the pivot is minimal, compact the equivalent keys in one scan.
+            if cut == first {
+                var end = first + 1
+                for i in end..<last {
+                    if !before(values[first], values[i]) {
+                        swap_at<T>(inout values[0..<last], end, i)
+                        end += 1
+                    }
+                }
+                first = end
+                continue
+            }
+        }
         if cut - first < last - cut {
             sort_range<T, F>(inout values[first..<cut], budget, &before)
             first = cut + 1
@@ -120,18 +156,57 @@ unsafe func sort_swap<T>(_ first: *mut T, _ second: *mut T) {
     builtin.raw_initialize<T>(first, consume moved)
     builtin.raw_initialize<T>(second, consume saved)
 }
-// Equal elements must stop both partition scans so duplicate-heavy inputs split evenly.
+@inline(.always)
+func sort_integer_key<T>() -> Bool {
+    const if #is_integer(T) { return true } else { return false }
+}
+// [1, cut) precedes the pivot. [cut, i) does not. Always exchange:
+// if the new key belongs on the right, both exchanged keys stay there.
+// When cut == i this is a harmless self-copy for integer keys.
+@inline(.always)
+func sort_exchange_key<T>(_ values: WriteSpan<T>, _ cut: Int, _ i: Int) {
+    const if #is_integer(T) {
+        let a = values[cut]
+        let b = values[i]
+        values[cut] = b
+        values[i] = a
+    }
+}
+// Order three samples so their median occupies the middle position.
+func sort_samples<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ a: Int, _ b: Int, _ c: Int, _ before: inout F) uses E {
+    unsafe {
+        if before(values[b], values[a]) { sort_swap<T>(&values[a], &values[b]) }
+        if before(values[c], values[b]) {
+            sort_swap<T>(&values[b], &values[c])
+            if before(values[b], values[a]) { sort_swap<T>(&values[a], &values[b]) }
+        }
+    }
+}
 func sort_partition<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) -> Int uses E {
     let last = values.count
     let middle = last / 2
-    unsafe {
-        if before(values[middle], values[0]) { sort_swap<T>(&values[0], &values[middle]) }
-        if before(values[last - 1], values[middle]) {
-            sort_swap<T>(&values[middle], &values[last - 1])
-            if before(values[middle], values[0]) { sort_swap<T>(&values[0], &values[middle]) }
-        }
-        sort_swap<T>(&values[0], &values[middle])
+    if last >= 128 {
+        let step = last / 8
+        sort_samples<T, F>(inout values[0..<last], 0, step, step * 2, &before)
+        sort_samples<T, F>(inout values[0..<last], middle - step, middle, middle + step, &before)
+        sort_samples<T, F>(inout values[0..<last], last - 1 - step * 2, last - 1 - step, last - 1, &before)
+        sort_samples<T, F>(inout values[0..<last], step, middle, last - 1 - step, &before)
+    } else {
+        sort_samples<T, F>(inout values[0..<last], 0, middle, last - 1, &before)
     }
+    unsafe { sort_swap<T>(&values[0], &values[middle]) }
+    if sort_integer_key<T>() {
+        var cut = 1
+        for i in 1..<last {
+            let less = before(values[i], values[0])
+            sort_exchange_key<T>(inout values[0..<last], cut, i)
+            cut += if less { 1 } else { 0 }
+        }
+        swap_at<T>(consume values, 0, cut - 1)
+        return cut - 1
+    }
+    // Equal elements stop both scans so duplicate-heavy inputs split evenly.
     var low = 1
     var high = last - 1
     while true {
@@ -199,6 +274,68 @@ func sort_sift<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bo
         builtin.raw_initialize<T>(&values[hole], consume held)
     }
 }
+// Ascending integer order. For large inputs use stable low-to-high byte
+// passes, skipping digits shared by every key. The ordinary comparison sort
+// needs no scratch allocation and remains the fallback if memory is tight.
+public func sort_integers<T: Integer & ZeroValid>(_ values: WriteSpan<T>) {
+    let count = values.count
+    var less = { [] (a: borrowing T, b: borrowing T) -> Bool in return a < b }
+    if count >= 512 {
+        if sort_ordered(inout values[0..<count], &less) { return }
+        let current = allocator()
+        if case .some(var scratch) = try_buffer_zeroed<T>(count: count, allocator: current) {
+            radix_sort<T>(consume values, &scratch)
+            return
+        }
+    }
+    sort(consume values, &less)
+}
+
+func radix_sort<T: Integer>(_ values: WriteSpan<T>, _ scratch: inout Buffer<T>) {
+    let count = values.count
+    let first = u64(truncating: values[0])
+    var varying: u64 = 0
+    for i in 1..<count { varying = varying | (first ^ u64(truncating: values[i])) }
+    // Only the sign bit of the most significant digit changes order.
+    let bias = u64(truncating: T.min_value)
+    var in_scratch = false
+    var shift: u64 = 0
+    while shift < u64(T.bit_width) {
+        if ((varying >> shift) & 255) != 0 {
+            if in_scratch {
+                radix_pass<T>(scratch.span(), inout values[0..<count], shift, bias)
+            } else {
+                radix_pass<T>(read_only<T>(inout values[0..<count]), scratch.mutable_span(), shift, bias)
+            }
+            in_scratch = !in_scratch
+        }
+        shift += 8
+    }
+    if in_scratch {
+        let _ = copy_elements<T>(consume values, from: scratch.span())
+    }
+}
+
+func radix_pass<T: Integer>(_ source: ReadSpan<T>, _ target: WriteSpan<T>, _ shift: u64, _ bias: u64) {
+    var offsets: [Int; 256] = [0; 256]
+    for i in 0..<source.count {
+        let digit = Int(((u64(truncating: source[i]) ^ bias) >> shift) & 255)
+        offsets[digit] += 1
+    }
+    var start = 0
+    for digit in 0..<256 {
+        let length = offsets[digit]
+        offsets[digit] = start
+        start += length
+    }
+    for i in 0..<source.count {
+        let value = source[i]
+        let digit = Int(((u64(truncating: value) ^ bias) >> shift) & 255)
+        target[offsets[digit]] = value
+        offsets[digit] += 1
+    }
+}
+
 public func binary_search<T, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool>>(_ values: ReadSpan<T>, _ key: borrowing T, _ before: inout F) -> Optional<Int> {
     var first = 0
     var end = values.count

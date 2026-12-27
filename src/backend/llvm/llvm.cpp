@@ -1,3 +1,4 @@
+#include "buffer_loops.h"
 #include "c_abi.h"
 #include "column_parameters.h"
 #include "constant_switches.h"
@@ -8447,6 +8448,12 @@ class Emitter {
             tuning.LoopVectorization = source_.target.simd;
             llvm::PassBuilder passes(target_.get(), tuning, std::nullopt,
                                      options.report_passes ? &callbacks : nullptr);
+            if (options.optimization >= 2 && source_.target.simd) {
+                passes.registerLateLoopOptimizationsEPCallback(
+                    [this](llvm::LoopPassManager& pipeline, llvm::OptimizationLevel) {
+                        pipeline.addPass(PeelBufferLoops(control_tbaa_));
+                    });
+            }
             passes.registerPeepholeEPCallback(
                 [](llvm::FunctionPassManager& pipeline, llvm::OptimizationLevel) {
                     pipeline.addPass(SplitAggregatePhis());

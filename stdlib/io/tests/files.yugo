@@ -1,4 +1,5 @@
 import core
+import sync
 import io
 import system
 import test
@@ -89,5 +90,69 @@ func tekst(_ value: StaticString) -> text.String {
         test.expect_equal(nema.kind, io.ErrorKind.os)
     }
     test.expect_equal(test.expect_some(disk.contents("/nisava.txt")).count(), 9)
+    return .ok(())
+}
+
+// The reported length may already be stale when the first read arrives.
+struct Bosfor: system.FileBackend {
+    let duzina: i64
+    var pozicija: Int
+    func info() -> Result<system.FileInfo, system.Error> {
+        if self.duzina < 0 { return .err(system.Error(kind: .unsupported, native_code: 0)) }
+        return .ok(system.FileInfo(size: self.duzina, modified_seconds: 0,
+            modified_nanoseconds: 0, kind: .regular))
+    }
+    mutating func read(_ bajtovi: WriteSpan<u8>) -> Result<Int, system.Error> {
+        if self.pozicija == 4 && self.duzina == 7 {
+            return .err(system.Error(kind: .interrupted, native_code: 67))
+        }
+        if self.pozicija == 4 && self.duzina == 8 { return .ok(bajtovi.count + 1) }
+        let n = core.min(2, core.min(bajtovi.count, 9 - self.pozicija))
+        for i in 0..<n { bajtovi[i] = u8(67 + self.pozicija + i) }
+        self.pozicija += n
+        return .ok(n)
+    }
+    mutating func write(_ bajtovi: ReadSpan<u8>) -> Result<Int, system.Error> { return .ok(0) }
+    mutating func seek(offset: i64, origin: system.SeekOrigin) -> Result<i64, system.Error> {
+        return .err(system.Error(kind: .unsupported, native_code: 0))
+    }
+    func sync() -> Result<(), system.Error> { return .ok(()) }
+    mutating func close() -> Result<(), system.Error> { return .ok(()) }
+}
+struct Marmara: system.Files {
+    let duzina: i64
+    func open(_ putanja: ReadSpan<u8>, mode: system.OpenMode, allocator: borrowing Allocator)
+        -> Result<system.File, system.Error> {
+        return .ok(system.file(Bosfor(duzina: self.duzina, pozicija: 0)))
+    }
+    func share() -> sync.Shared<any system.Files & Send & Sync> {
+        return sync.Shared<any system.Files & Send & Sync>(sync.shared(Marmara(duzina: self.duzina)))
+    }
+}
+func citaj_bosfor(_ duzina: i64, _ granica: Int) -> Result<core.Buffer<u8>, io.Error> {
+    provide system.Files = Marmara(duzina: duzina) {
+        return io.read_file(text.literal("istanbul"), max_bytes: granica, allocator: core.system_allocator())
+    }
+}
+@test func read_file_handles_short_reads_and_changing_sizes() -> Result<(), io.Error> {
+    for duzina in [-1, 0, 3, 9, 12, 67] {
+        let bajtovi = citaj_bosfor(i64(duzina), 16)?
+        test.expect_equal(bajtovi.count(), 9)
+        for i in 0..<9 { test.expect_equal(bajtovi[i], u8(67 + i)) }
+    }
+    let tacno = citaj_bosfor(9, 9)?
+    test.expect_equal(tacno.count(), 9)
+    for granica in [0, 3, 6] {
+        let greska = test.expect_err(citaj_bosfor(3, granica))
+        test.expect_equal(greska.kind, io.ErrorKind.limit)
+        test.expect_equal(greska.transferred, granica)
+    }
+    let prekid = test.expect_err(citaj_bosfor(7, 16))
+    test.expect_equal(prekid.kind, io.ErrorKind.os)
+    test.expect_equal(prekid.transferred, 4)
+    test.expect_equal(prekid.native_code, 67)
+    let greska = test.expect_err(citaj_bosfor(8, 16))
+    test.expect_equal(greska.kind, io.ErrorKind.invalid_count)
+    test.expect_equal(greska.transferred, 4)
     return .ok(())
 }

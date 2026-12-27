@@ -133,6 +133,12 @@ func prebrojano_sortiranje(_ vrijednosti: WriteSpan<Int>) -> Int uses Poredjenja
     }
     test.expect_equal(niz[0], 7)
     test.expect_equal(niz[0] + niz[1] + niz[2], 67)
+    var sava = core.buffer<Int>(capacity: 128)
+    for i in 0..<128 { sava.append((i * 67) % 128) }
+    provide Poredjenja = &brojac {
+        test.expect_true(prebrojano_sortiranje(sava.mutable_span()) > 128, "comparisons counted")
+    }
+    for i in 0..<128 { test.expect_equal(sava[i], i) }
 }
 @test func sort_handles_many_values() {
     var vrijednosti = core.buffer<Int>(capacity: 0)
@@ -255,4 +261,49 @@ struct Vardar: core.Iterable {
     test.expect_true(iz_bafera == iz_reke, "same mapped values")
     let neparni = test.expect_some(core.try_filter(red, allocator: allocator, &parni))
     test.expect_equal(neparni.count(), 1)
+}
+
+func podunavlje<T: core.Integer & ZeroValid & core.Format>(_ dunav: T) {
+    var tok = core.buffer<T>(capacity: 512)
+    for i in 0..<128 {
+        tok.append(T.max_value)
+        tok.append(dunav)
+        tok.append(T.min_value)
+        tok.append(T(truncating: i))
+    }
+    core.sort_integers(tok.mutable_span())
+    for i in 0..<128 {
+        test.expect_equal(tok[i], T.min_value)
+        test.expect_equal(tok[128 + i], T(truncating: i))
+        test.expect_equal(tok[256 + i], dunav)
+        test.expect_equal(tok[384 + i], T.max_value)
+    }
+}
+@test func sort_integers_handles_extremes_and_skips_constant_bytes() {
+    podunavlje<i8>(127)
+    podunavlje<u8>(253)
+    podunavlje<i16>(258)
+    podunavlje<u16>(65000)
+    podunavlje<i32>(65538)
+    podunavlje<u32>(4000000000)
+    podunavlje<i64>(4294967297)
+    podunavlje<u64>(10000000000000000000)
+    for n in [511, 512, 513] {
+        var drina = core.buffer<Int>(capacity: n)
+        for i in 0..<n { drina.append((i * 67) % 3) }
+        core.sort_integers(drina.mutable_span())
+        core.reverse(drina.mutable_span())
+        core.sort_integers(drina.mutable_span())
+        core.sort_integers(drina.mutable_span())
+        for i in 0..<n { test.expect_equal(drina[i], (3 * i) / n) }
+    }
+}
+@test func sort_integers_falls_back_without_scratch() {
+    var marica = core.buffer<Int>(capacity: 512)
+    for i in 0..<512 { marica.append((i * 67) % 512) }
+    let trakia = core.arena(capacity: 64)
+    provide core.Alloc = core.arena_allocator(trakia) {
+        core.sort_integers(marica.mutable_span())
+    }
+    for i in 0..<512 { test.expect_equal(marica[i], i) }
 }

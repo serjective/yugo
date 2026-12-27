@@ -192,9 +192,52 @@ public func buffered_writer<W: Writer>(_ writer: W, capacity: Int, allocator: bo
     }
 }
 public func read_file(_ path: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<core.Buffer<u8>, Error> uses system.Files {
-    let file = open(path, mode: .read, allocator: allocator)?
-    var reader = buffered_reader<File>(consume file, capacity: 4096, allocator: allocator)?
-    return reader.read_all(max_bytes: max_bytes, allocator: allocator)
+    var file = open(path, mode: .read, allocator: allocator)?
+    if max_bytes < 0 { return .err(error(.limit)) }
+    let hint = file.read_size_hint(max_bytes)
+    if hint > 0 {
+        if case .some(var data) = core.try_buffer_zeroed<u8>(count: hint, allocator: allocator) {
+            var count = 0
+            while count < hint {
+                let destination = data.mutable_span()
+                switch file.read(inout destination[count..<hint]) {
+                case .err(let failure): return .err(progress(failure, count))
+                case .ok(let n):
+                    if n < 0 || n > hint - count { return .err(progress(error(.invalid_count), count)) }
+                    if n == 0 {
+                        data.truncate(count: count)
+                        return .ok(consume data)
+                    }
+                    count += n
+                }
+            }
+            return read_remainder(&file, consume data, max_bytes)
+        }
+    }
+    switch core.try_buffer<u8>(capacity: 0, allocator: allocator) {
+    case .none: return .err(error(.allocation))
+    case .some(let data): return read_remainder(&file, consume data, max_bytes)
+    }
+}
+// Always check for EOF, even at the byte limit. A file can grow between
+// info() and read(), and streams may report zero size while returning data.
+func read_remainder(_ file: inout File, _ initial: core.Buffer<u8>, _ limit: Int) -> Result<core.Buffer<u8>, Error> {
+    var data = consume initial
+    var chunk = [u8(0); 4096]
+    while true {
+        let count = data.count()
+        switch file.read(core.write_span(&chunk)) {
+        case .err(let failure): return .err(progress(failure, count))
+        case .ok(let n):
+            if n < 0 || n > 4096 { return .err(progress(error(.invalid_count), count)) }
+            if n == 0 { return .ok(consume data) }
+            if n > limit - count { return .err(progress(error(.limit), limit)) }
+            let bytes = core.read_span(chunk)
+            if !core.try_append_bytes(&data, bytes[0..<n]) {
+                return .err(progress(error(.allocation), count))
+            }
+        }
+    }
 }
 public func read_text_file(_ path: text.View, max_bytes: Int, allocator: borrowing Allocator) -> Result<text.String, Error> uses system.Files {
     return decode_input(read_file(path, max_bytes: max_bytes, allocator: allocator)?)

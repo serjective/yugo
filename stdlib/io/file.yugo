@@ -23,6 +23,16 @@ func write_descriptor(_ fd: Int, _ source: ReadSpan<u8>) -> Result<Int, Error> {
 public struct File: Reader, Writer {
     private var file_: system.File
     private var closed_: Bool
+    // Query the open handle, so replacing the path cannot change the hint.
+    func read_size_hint(_ limit: Int) -> Int {
+        if case .ok(let info) = self.file_.info() {
+            if info.kind == .regular && info.size > 0 && info.size <= i64(limit) {
+                // Bound speculative zero-initialization for sparse or stale files.
+                return Int(core.min(info.size, i64(64 * 1024 * 1024)))
+            }
+        }
+        return 0
+    }
     public mutating func read(_ destination: WriteSpan<u8>) -> Result<Int, Error> {
         if self.closed_ { return .err(error(.closed)) }
         if destination.count == 0 { return .ok(0) }
