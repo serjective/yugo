@@ -41,12 +41,51 @@ func main() -> Int {
     switch mostar() { case .ok(let value): return value case .err(_): return 1 }
 }
 )";
+constexpr auto sarajevo_half = R"(import simd
+import gpu
+import core
+import math
+import target
+
+@kernel
+func sarajevo(_ t: gpu.ThreadInfo, _ pixels: ReadSpan<simd.Vector<f16, 4>>,
+              _ scale: f16, _ result: gpu.GridWrite<f16>) {
+    let pixel = pixels[Int(t.global_index.value)]
+    let weight: f16 = 0.5
+    let biased = core.fma(pixel[0], scale, weight)
+    let neg = core.copy_sign(core.abs(biased), -math.fast_exp(scale))
+    result.write(t.global_index, f16(f32(neg) + f32(pixel[1])))
+}
+
+func mostar() -> Result<Int, gpu.Error> {
+    assert(target.gpu_has_f16 && !target.gpu_has_bf16)
+    let device = gpu.Device.system()?
+    var pixels = device.buffer<simd.Vector<f16, 4>>(count: 1)?
+    var output = device.buffer<f16>(count: 1)?
+    pixels.write()[0] = [1.0, 2048.0, 2.0, 3.0]
+    device.run(sarajevo, grid: (1, 1, 1), group: (1, 1, 1),
+               (pixels.read(), f16(1.0), output.write()))?
+    // 2046.5 is halfway between adjacent binary16 values. Ties round to even.
+    assert(f32(output.read()[0]) == 2046.0)
+    return .ok(67)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let value): return value case .err(_): return 1 }
+}
+)";
 std::filesystem::path edirne_shader() {
     return std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/shaders/triangle.yugo";
 }
 std::filesystem::path edirne_textures() {
     return std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
            "tests/fixtures/shaders/edirne_textures.yugo";
+}
+void require_spirv_tools() {
+    for (auto tool : {"glslangValidator", "spirv-link", "spirv-opt", "spirv-val", "spirv-dis"}) {
+        if (!run_process({tool, "--version"}, 10).ok()) {
+            SKIP("missing " << tool);
+        }
+    }
 }
 struct Driven {
     int code = 0;
@@ -762,11 +801,7 @@ TEST_CASE("Vulkan export diagnoses the target and unsupported layouts before inv
 
 TEST_CASE("Vulkan exports one validated module for compute, vertex and fragment entries",
           "[gpu-export][vulkan]") {
-    for (auto tool : {"glslangValidator", "spirv-link", "spirv-val", "spirv-dis"}) {
-        if (!run_process({tool, "--version"}, 10).ok()) {
-            SKIP("missing " << tool);
-        }
-    }
+    require_spirv_tools();
     TempDirectory directory;
     auto shader = directory.path() / "varna.yugo";
     auto module = directory.path() / "varna.spv";
@@ -811,4 +846,83 @@ func varna_bins(_ t: gpu.ThreadInfo, _ a: ReadSpan<u8>, _ b: ReadSpan<u16>,
         INFO(op);
         CHECK(dis.out.find(op) != std::string::npos);
     }
+    CHECK(dis.out.find("OpCapability Float16") == std::string::npos);
+}
+
+TEST_CASE("Vulkan preserves half storage and rounds arithmetic to binary16",
+          "[gpu-export][vulkan][f16]") {
+    CompileOptions options;
+    options.target.triple = "x86_64-linux";
+    options.devices.emplace_back("vulkan1.3");
+    auto sarajevo = gpu_test::compile_source(sarajevo_half, options);
+    INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+    REQUIRE(sarajevo->ok());
+    auto result = gpu_test::interpret_both(sarajevo->module);
+    INFO(result.error);
+    REQUIRE(result.ok());
+    CHECK(result.result == 67);
+
+    TempDirectory directory;
+    auto shader = directory.path() / "sarajevo.yugo";
+    std::string error;
+    REQUIRE(write_file(shader, sarajevo_half, error));
+    auto reflection = drive({"--emit-gpu-reflection", shader.string()}, "vulkan1.3");
+    INFO(reflection.err);
+    REQUIRE(reflection.code == 0);
+    auto parsed = json::parse(reflection.out);
+    REQUIRE(parsed.value);
+    const auto& entry = parsed.value->find("entries")->items().at(0);
+    const auto& fields = entry.find("arguments")->find("fields")->items();
+    REQUIRE(fields.size() == 3);
+    CHECK(fields[0].string_field("elementType") == "simd.Vector<f16, 4>");
+    CHECK(fields[0].integer_field("elementSize") == 8);
+    CHECK(fields[1].string_field("type") == "f16");
+    CHECK(fields[1].integer_field("size") == 2);
+    CHECK(fields[2].integer_field("elementSize") == 2);
+}
+
+TEST_CASE("Vulkan links half kernels with graphics stages sharing array types",
+          "[gpu-export][vulkan][f16]") {
+    require_spirv_tools();
+    TempDirectory directory;
+    auto kernel = directory.path() / "sarajevo.yugo";
+    auto stages = directory.path() / "varna.yugo";
+    auto module = directory.path() / "varna.spv";
+    std::string error;
+    REQUIRE(write_file(kernel, sarajevo_half, error));
+    // A private vertex vec4 and a fragment buffer vec4 must use matching length
+    // constants after linking, even when a half4 was declared in a third stage.
+    REQUIRE(write_file(stages, R"(import simd
+import gpu
+
+struct Varna {
+    @position var clip: simd.Vector<f32, 4>
+}
+@vertex
+func varna_corner(_ t: gpu.VertexInfo) -> Varna {
+    return Varna(clip: [f32(t.vertex_index), 1.0, 0.0, 1.0])
+}
+@fragment
+func varna_color(_ t: gpu.FragmentInfo, _ vertex: Varna,
+                 _ colors: ReadSpan<simd.Vector<f32, 4>>) -> simd.Vector<f32, 4> {
+    var c = colors[Int(t.x)]
+    c[0] = f32(f16(c[0]))
+    return c
+}
+)",
+                       error));
+    auto result = drive({"--emit-spirv", "-o", module.string(), kernel.string(), stages.string()},
+                        "vulkan1.3");
+    INFO(result.err);
+    REQUIRE(result.code == 0);
+    auto dis = run_process({"spirv-dis", module.string()}, 60);
+    INFO(dis.err);
+    REQUIRE(dis.ok());
+    for (auto op : {"OpCapability Float16", "OpCapability StorageBuffer16BitAccess",
+                    "OpTypeFloat 16", "ArrayStride 2", "OpFConvert %float", "OpFConvert %half",
+                    " Exp ", "yugo_kernel_Main_sarajevo", "yugo_fragment_Main_varna_color"}) {
+        INFO(op);
+        CHECK(dis.out.find(op) != std::string::npos);
+    }
+    CHECK(dis.out.find("OpCapability Int16") == std::string::npos);
 }

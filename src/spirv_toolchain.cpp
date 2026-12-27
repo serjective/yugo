@@ -37,22 +37,26 @@ bool vulkan_artifacts(Compilation& c, bool binary, DeviceArtifacts& artifacts) {
         if (run.ok()) {
             return true;
         }
-        auto details = run.error + run.err + run.out;
-        c.diagnostics.emit(
-            {Severity::Error,
-             "E0307",
-             command.front() + (run.timed_out ? " timed out" : " failed") +
-                 " while building Vulkan SPIR-V",
-             span,
-             {},
-             {"install glslangValidator and SPIRV-Tools (spirv-link and spirv-val) on PATH",
-              details.substr(0, 4000)},
-             {}});
+        std::vector<std::string> notes;
+        if (!run.error.empty()) {
+            notes.emplace_back("install glslangValidator and SPIRV-Tools (spirv-link, spirv-opt "
+                               "and spirv-val) on PATH");
+        }
+        notes.push_back((run.error + run.err + run.out).substr(0, 4000));
+        c.diagnostics.emit({Severity::Error,
+                            "E0307",
+                            command.front() + (run.timed_out ? " timed out" : " failed") +
+                                " while building Vulkan SPIR-V",
+                            span,
+                            {},
+                            std::move(notes),
+                            {}});
         return false;
     };
     std::string error;
     auto output = tmp.path() / "module.spv";
-    std::vector<std::string> link{"spirv-link", "--target-env", "vulkan1.3", "-o", output.string()};
+    auto linked = tmp.path() / "linked.spv";
+    std::vector<std::string> link{"spirv-link", "--target-env", "vulkan1.3", "-o", linked.string()};
     for (size_t k = 0; k < artifacts.entries.size(); ++k) {
         check_cancelled(c.options.cancel);
         const auto& entry = artifacts.entries[k];
@@ -73,8 +77,18 @@ bool vulkan_artifacts(Compilation& c, bool binary, DeviceArtifacts& artifacts) {
         }
         link.push_back(object.string());
     }
-    if ((artifacts.entries.size() > 1 && !invoke(link, {})) ||
-        !invoke({"spirv-val", "--target-env", "vulkan1.3", output.string()}, {})) {
+    if (artifacts.entries.size() > 1) {
+        // spirv-link can merge a private array type across stages while retaining
+        // different length constant IDs for its storage copies. OpCopyLogical
+        // requires matching IDs. Unify constants before validating the final module.
+        if (!invoke(link, {}) ||
+            !invoke({"spirv-opt", "--target-env=vulkan1.3", "--skip-validation", "--unify-const",
+                     linked.string(), "-o", output.string()},
+                    {})) {
+            return false;
+        }
+    }
+    if (!invoke({"spirv-val", "--target-env", "vulkan1.3", output.string()}, {})) {
         return false;
     }
     auto bytes = read_file(output, error, 128 * 1024 * 1024);

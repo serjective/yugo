@@ -670,9 +670,9 @@ class Layer {
                        local.span, index,
                        {"use vectors of at most 4 lanes, or an array, in device code"});
             } else if (rejected == "f16" || rejected == "bf16") {
-                report("E0604", rejected + " is not available on " + target_name, local.span, index,
-                       {"this device has no 16-bit float arithmetic; use f32, or choose a device "
-                        "target with it (metal3.1)"});
+                report(
+                    "E0604", rejected + " is not available on " + target_name, local.span, index,
+                    {"use f32 or choose a GPU target with " + rejected + " arithmetic (metal3.1)"});
             } else if (!rejected.empty()) {
                 report("E0603", "values of type '" + rejected + "' cannot exist on the GPU",
                        local.span, index,

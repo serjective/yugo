@@ -36,6 +36,14 @@ std::string local(LocalId id) {
 std::string literal(float f) {
     return "uintBitsToFloat(" + to_string(std::bit_cast<uint32_t>(f)) + "u)";
 }
+// packFloat2x16 is a bitcast of two binary16 lanes, with x in the low half.
+// This preserves NaN payloads and signed zero without requiring shaderInt16.
+std::string half_bits(const std::string& value) {
+    return "(packFloat2x16(f16vec2(" + value + ")) & 0xffffu)";
+}
+std::string half_from_bits(const std::string& bits) {
+    return "unpackFloat2x16(" + bits + ").x";
+}
 std::string field(size_t i) {
     return ".f" + to_string(i);
 }
@@ -95,6 +103,7 @@ class Shader {
     std::vector<std::optional<uint64_t>> constants_;
     std::string failure_;
     unsigned temporary_ = 0;
+    bool uses_f16_ = false;
     static constexpr size_t source_limit = 16 * 1024 * 1024;
 
     [[noreturn]] void reject(const std::string& reason) const {
@@ -167,6 +176,10 @@ class Shader {
             return integer_type(n.bits, n.is_signed);
         }
         case TypeKind::Float:
+            if (id == mir::builtin(mir::Builtin::F16)) {
+                uses_f16_ = true;
+                return "float16_t";
+            }
             if (types_.numeric(id).bits == 32) {
                 return "float";
             }
@@ -422,6 +435,9 @@ class Shader {
         if (op == mir::Unary::Complement) {
             return type(id) + "(~" + x + ")";
         }
+        if (id == mir::builtin(mir::Builtin::F16)) {
+            return half_from_bits(half_bits(x) + " ^ 0x8000u");
+        }
         if (types_.floating(id)) {
             return "-" + x;
         }
@@ -530,7 +546,9 @@ class Shader {
             break;
         }
         case FloatAbs:
-            set("abs(" + x(0) + ")");
+            set(element == mir::builtin(mir::Builtin::F16)
+                    ? half_from_bits(half_bits(x(0)) + " & 0x7fffu")
+                    : "abs(" + x(0) + ")");
             break;
         case FloatSqrt:
             set("sqrt(" + x(0) + ")");
@@ -551,8 +569,23 @@ class Shader {
             set("fma(" + x(0) + ", " + x(1) + ", " + x(2) + ")");
             break;
         case FloatCopySign:
-            set("uintBitsToFloat((floatBitsToUint(" + x(0) +
-                ") & 0x7fffffffu) | (floatBitsToUint(" + x(1) + ") & 0x80000000u))");
+            if (element == mir::builtin(mir::Builtin::F16)) {
+                set(half_from_bits("(" + half_bits(x(0)) + " & 0x7fffu) | (" + half_bits(x(1)) +
+                                   " & 0x8000u)"));
+            } else {
+                set("uintBitsToFloat((floatBitsToUint(" + x(0) +
+                    ") & 0x7fffffffu) | (floatBitsToUint(" + x(1) + ") & 0x80000000u))");
+            }
+            break;
+        case FloatBits:
+            set("uint64_t(" +
+                (element == mir::builtin(mir::Builtin::F16) ? half_bits(x(0))
+                                                            : "floatBitsToUint(" + x(0) + ")") +
+                ")");
+            break;
+        case FloatFromBits:
+            set(element == mir::builtin(mir::Builtin::F16) ? half_from_bits("uint(" + x(0) + ")")
+                                                           : "uintBitsToFloat(uint(" + x(0) + "))");
             break;
         case Prefetch:
         case PrefetchWrite:
@@ -575,7 +608,12 @@ class Shader {
                 set(in.integer ? "true" : "false");
                 break;
             case TypeKind::Float:
-                set(literal(static_cast<float>(in.floating)));
+                if (id == mir::builtin(mir::Builtin::F16)) {
+                    auto bits = cfg::float_to_bits(in.floating, cfg::FloatFormat::Binary16);
+                    set(half_from_bits(to_string(bits) + "u"));
+                } else {
+                    set(literal(static_cast<float>(in.floating)));
+                }
                 break;
             case TypeKind::Integer:
             case TypeKind::Char:
@@ -997,6 +1035,9 @@ info.f10.f0 = gl_WorkGroupID.x + gl_NumWorkGroups.x * (gl_WorkGroupID.y + gl_Num
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_16bit_storage : require
 )";
+        if (uses_f16_) {
+            prefix += "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n";
+        }
         if (entry_.stage == Stage::Compute) {
             prefix += "#extension GL_KHR_shader_subgroup_basic : require\n";
         }
@@ -1011,7 +1052,8 @@ class VulkanBackend final : public DeviceBackend {
         return "glsl";
     }
     bool native_builtin(cfg::DeviceBuiltin builtin, cfg::FloatFormat format) const override {
-        return format == cfg::FloatFormat::Binary32 && !builtin_name(builtin).empty();
+        return (format == cfg::FloatFormat::Binary16 || format == cfg::FloatFormat::Binary32) &&
+               !builtin_name(builtin).empty();
     }
     DeviceCode emit(const mir::Module& module, const device::Program& program,
                     const Sources&) const override {

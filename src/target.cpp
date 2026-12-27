@@ -664,8 +664,9 @@ constexpr DeviceCapabilities nvidia_hopper{.f16 = true,
                                            .max_group_memory = 232448,
                                            .pointer_bits = 64,
                                            .matrix = nvidia_matrix};
-// Vulkan baseline subgroup widths vary; cooperative matrix shapes require runtime queries.
-constexpr DeviceCapabilities vulkan_baseline{.f16 = false,
+// Vulkan subgroup widths vary and cooperative matrix shapes require runtime queries.
+// Exported half shaders require shaderFloat16 and, for buffers, storageBuffer16BitAccess.
+constexpr DeviceCapabilities vulkan_baseline{.f16 = true,
                                              .bf16 = false,
                                              .f64 = false,
                                              .int64_atomics = false,

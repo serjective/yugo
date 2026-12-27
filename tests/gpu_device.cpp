@@ -434,20 +434,30 @@ TEST_CASE("16-bit floats need the device's support", "[gpu][device][diagnostics]
         CompileOptions vulkan;
         vulkan.target.triple = "arm64-linux";
         vulkan.devices.push_back(DeviceTarget("vulkan1.3"));
-        auto missing =
-            compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: "
-                           "ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {\n    let izmir = " +
-                               type +
-                               "(x[0])\n    y.write(t.global_index, f32(izmir))\n}\n"
-                               "func main() {}\n",
-                           vulkan);
-        INFO(missing->diagnostics.render_text(missing->sources));
-        auto unavailable = find(*missing, "E0604");
-        REQUIRE(unavailable);
-        CHECK(unavailable->message == type + " is not available on vulkan1.3");
-        CHECK(missing->sources.text(unavailable->span) == "let izmir = " + type + "(x[0])");
-        REQUIRE(unavailable->notes.size() == 1);
-        CHECK(unavailable->notes[0].find("no 16-bit float arithmetic") != std::string::npos);
+        auto izmir = compile_source("import gpu\n@kernel\nfunc kotor(_ t: gpu.ThreadInfo, _ x: "
+                                    "ReadSpan<f32>, _ y: gpu.GridWrite<f32>) {\n    let izmir = " +
+                                        type +
+                                        "(x[0])\n    y.write(t.global_index, f32(izmir))\n}\n"
+                                        "func main() {}\n",
+                                    vulkan);
+        INFO(izmir->diagnostics.render_text(izmir->sources));
+        if (type == "f16") {
+            REQUIRE(izmir->ok());
+            REQUIRE(izmir->device);
+            auto backend = device_backend(*izmir->module.device_target());
+            REQUIRE(backend);
+            auto code = backend->emit(izmir->module, *izmir->device, izmir->sources);
+            REQUIRE_FALSE(code.problem);
+            REQUIRE(code.units.size() == 1);
+            CHECK(code.units[0].find("float16_t(") != std::string::npos);
+        } else {
+            auto unavailable = find(*izmir, "E0604");
+            REQUIRE(unavailable);
+            CHECK(unavailable->message == "bf16 is not available on vulkan1.3");
+            CHECK(izmir->sources.text(unavailable->span) == "let izmir = bf16(x[0])");
+            REQUIRE(unavailable->notes.size() == 1);
+            CHECK(unavailable->notes[0].find("bf16 arithmetic") != std::string::npos);
+        }
         CompileOptions metal;
         metal.target.triple = "arm64-macos";
         auto subgroup =
