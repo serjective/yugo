@@ -11,6 +11,9 @@ struct DeviceCode {
     uint32_t format = 0;
     std::string bytes;
     std::vector<DeviceTrapSite> sites;
+    // Backends with one translation unit per entry use program order.
+    std::vector<std::string> units = {};
+    std::optional<Label> problem = {};
 };
 class DeviceBackend {
   public:

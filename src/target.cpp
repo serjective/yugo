@@ -686,7 +686,7 @@ constexpr std::array<KnownDevice, 7> devices{{
     {"sm_80", DeviceApi::Cuda, nvidia_ampere, false},
     {"sm_86", DeviceApi::Cuda, nvidia_ampere, false},
     {"sm_90", DeviceApi::Cuda, nvidia_hopper, false},
-    {"vulkan1.3", DeviceApi::Vulkan, vulkan_baseline, false},
+    {"vulkan1.3", DeviceApi::Vulkan, vulkan_baseline, true},
 }};
 } // namespace
 std::string resolve_device_target(DeviceTarget& device, const TargetInfo& host) {

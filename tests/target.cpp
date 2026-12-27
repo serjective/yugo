@@ -327,7 +327,7 @@ TEST_CASE("GPU targets carry matrix profiles and their backends", "[target][tile
                              Case{"metal4.0", 8, 2, true, true, true, true, true, true},
                              Case{"sm_80", 16, 8, false, true, true, true, false, false},
                              Case{"sm_90", 16, 8, false, true, true, true, false, false},
-                             Case{"vulkan1.3", 0, 0, false, false, false, false, false, false},
+                             Case{"vulkan1.3", 0, 0, false, false, false, false, false, true},
                              Case{"", 8, 2, true, true, true, true, true, false}}) {
         INFO(kars.device);
         CompileOptions ankara;

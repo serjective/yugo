@@ -1,3 +1,4 @@
+#include "../backend/vulkan/vulkan.h"
 #include "yugo/device.h"
 #include "yugo/gpu_runtime.h"
 #include "yugo/json.h"
@@ -228,6 +229,7 @@ class CTypes {
 std::string reflection_json(const mir::Module& module, const DeviceArtifacts& artifacts,
                             const Sources& sources) {
     mir::LayoutTable layouts(module.types, module.target);
+    bool spirv = artifacts.api == DeviceApi::Vulkan;
     auto document = json::Value::object();
     document.set("format", "yugo-gpu-reflection");
     document.set("version", 1);
@@ -240,7 +242,10 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         entry.set("name", source.name);
         entry.set("stage", std::string(cfg::entry_stage_name(source.stage)));
         auto symbols = json::Value::object();
-        symbols.set("metal", reflected.symbol);
+        symbols.set(spirv ? "vulkan" : "metal", reflected.symbol);
+        if (spirv) {
+            entry.set("argumentAddressOffset", int(vulkan::argument_offset(source.stage)));
+        }
         entry.set("symbols", std::move(symbols));
         auto fields = json::Value::array();
         for (const auto& argument : arguments(module, source, layouts)) {
@@ -252,6 +257,11 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
             field.set("type", module.types[argument.type].name);
             if (argument.parameter->kind == mir::EntryParameter::Kind::TextureRead) {
                 field.set("access", "read");
+                if (spirv) {
+                    field.set("set", int(vulkan::texture_set));
+                    field.set("binding", int(argument.parameter->argument));
+                    field.set("descriptorType", "combinedImageSampler");
+                }
                 field.set("format", std::string(cfg::texture_format_name(
                                         module.types.texture_format(argument.type))));
             } else if (argument.parameter->kind != mir::EntryParameter::Kind::Value) {
@@ -321,17 +331,30 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         traps.push(std::move(trap));
     }
     document.set("traps", std::move(traps));
-    auto metal = json::Value::object();
-    metal.set("arguments", int(YUGO_GPU_ARGUMENTS_BUFFER));
-    metal.set("traps", int(YUGO_GPU_TRAP_BUFFER));
-    metal.set("dispatch", int(YUGO_GPU_DISPATCH_BUFFER));
-    auto constant = json::Value::object();
-    constant.set("name", "yugo_traps");
-    constant.set("index", int(YUGO_GPU_TRAPS_CONSTANT));
-    metal.set("trapsConstant", std::move(constant));
-    metal.set("addresses", "gpuAddress");
     auto bindings = json::Value::object();
-    bindings.set("metal", std::move(metal));
+    if (spirv) {
+        auto vk = json::Value::object();
+        vk.set("arguments", "pushConstantDeviceAddress");
+        vk.set("addresses", "bufferDeviceAddress");
+        vk.set("trapDelivery", "terminateInvocation");
+        auto sizes = json::Value::array();
+        for (int i = 0; i < 3; ++i) {
+            sizes.push(i);
+        }
+        vk.set("localSizeSpecIds", std::move(sizes));
+        bindings.set("vulkan", std::move(vk));
+    } else {
+        auto metal = json::Value::object();
+        metal.set("arguments", int(YUGO_GPU_ARGUMENTS_BUFFER));
+        metal.set("traps", int(YUGO_GPU_TRAP_BUFFER));
+        metal.set("dispatch", int(YUGO_GPU_DISPATCH_BUFFER));
+        auto constant = json::Value::object();
+        constant.set("name", "yugo_traps");
+        constant.set("index", int(YUGO_GPU_TRAPS_CONSTANT));
+        metal.set("trapsConstant", std::move(constant));
+        metal.set("addresses", "gpuAddress");
+        bindings.set("metal", std::move(metal));
+    }
     document.set("bindings", std::move(bindings));
     return document.dump() + "\n";
 }
@@ -343,6 +366,7 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
     auto guard = p + "_YUGO_GPU_H";
     std::transform(guard.begin(), guard.end(), guard.begin(),
                    [](char c) { return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c; });
+    bool spirv = artifacts.api == DeviceApi::Vulkan;
     CTypes types(module, layouts, p);
     std::ostringstream entries;
     std::ostringstream table;
@@ -361,7 +385,18 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
                 << (source.stage == cfg::EntryStage::Compute
                         ? std::string("kernel")
                         : std::string(cfg::entry_stage_name(source.stage)) + " function")
-                << ", Metal function " << c_string(reflected.symbol) << ".\n";
+                << (spirv ? ", SPIR-V entry " : ", Metal function ") << c_string(reflected.symbol)
+                << ".\n";
+        if (spirv) {
+            entries << "#define " << base << "_ARGUMENT_ADDRESS_OFFSET "
+                    << vulkan::argument_offset(source.stage) << "\n";
+            for (const auto& field : fields) {
+                if (field.parameter->kind == mir::EntryParameter::Kind::TextureRead) {
+                    entries << "#define " << base << "_" << identifier(field.name) << "_BINDING "
+                            << field.parameter->argument << "\n";
+                }
+            }
+        }
         if (source.group_threads) {
             entries << "// A group program: dispatch groups of exactly " << source.group_threads
                     << " threads.\n#define " << base << "_GROUP_THREADS " << source.group_threads
@@ -465,15 +500,8 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
 #else
 #define YUGO_UNUSED
 #endif
-// Every entry takes its argument struct at buffer 0 (none when it has no arguments). When the
-// function constant `yugo_traps` (index 0) is true, buffer 1 holds a YugoTrapSlot with the GPU
-// address of a zeroed YugoTrapRecord; when false nothing is bound there and a trap only ends
-// its thread. Kernels read their grid from a YugoDispatch at buffer 2.
-enum { YUGO_ARGUMENTS_BUFFER = 0, YUGO_TRAP_BUFFER = 1, YUGO_DISPATCH_BUFFER = 2 };
-enum { YUGO_TRAPS_CONSTANT = 0 };
 enum { YUGO_STAGE_COMPUTE = 0, YUGO_STAGE_VERTEX = 1, YUGO_STAGE_FRAGMENT = 2 };
-// A buffer view: the GPU address of its first element (MTLBuffer.gpuAddress plus the offset)
-// and its element count. Views' buffers need useResource.
+// A buffer view holds the GPU address of its first element and its element count.
 typedef struct YugoView {
     uint64_t address;
     int64_t count;
@@ -483,8 +511,7 @@ typedef struct YugoMatrixView {
     YugoView view;
     int64_t columns;
 } YugoMatrixView;
-// MTLTexture.gpuResourceID followed by the level-zero dimensions. Declare the texture
-// for fragment read access with useResource when binding this argument block.
+// The texture handle is followed by the level-zero dimensions.
 typedef struct YugoTexture {
     uint64_t resource;
     uint32_t width;
@@ -507,7 +534,7 @@ typedef struct YugoDispatch {
     uint32_t grid[3];
     uint32_t group[3];
 } YugoDispatch;
-// An entry: its Metal function, stage, argument struct size and alignment, color outputs
+// An entry: its symbol, stage, argument struct size and alignment, color outputs
 // (fragment functions), and for kernels the largest group (0: the device's) and whether
 // groups must be whole 32-lane subgroups dividing the grid.
 typedef struct YugoEntryInfo {
@@ -531,6 +558,28 @@ YUGO_STATIC_ASSERT(sizeof(YugoTrapRecord) == 40 && sizeof(YugoDispatch) == 24, "
 #endif
 
 )header";
+    if (spirv) {
+        out << "// Push the argument block VkDeviceAddress at the entry's byte offset.\n"
+               "// Bind textures as combined image samplers. YugoTexture fields are reserved.\n"
+               "// A trap ends the invocation without writing a trap record.\n"
+            << "#define " << p << "_TEXTURE_SET " << vulkan::texture_set << "\n"
+            << "#define " << p << "_LOCAL_SIZE_X_ID 0\n"
+            << "#define " << p << "_LOCAL_SIZE_Y_ID 1\n"
+            << "#define " << p << "_LOCAL_SIZE_Z_ID 2\n";
+    } else {
+        out << R"header(#ifndef YUGO_METAL_BINDINGS_V1
+#define YUGO_METAL_BINDINGS_V1
+// Every entry takes its argument struct at buffer 0 (none when it has no arguments). When the
+// function constant `yugo_traps` (index 0) is true, buffer 1 holds a YugoTrapSlot with the GPU
+// address of a zeroed YugoTrapRecord; when false nothing is bound there and a trap only ends
+// its thread. Kernels read their grid from a YugoDispatch at buffer 2.
+enum { YUGO_ARGUMENTS_BUFFER = 0, YUGO_TRAP_BUFFER = 1, YUGO_DISPATCH_BUFFER = 2 };
+enum { YUGO_TRAPS_CONSTANT = 0 };
+#endif
+)header";
+        out << "// Use MTLBuffer.gpuAddress plus the offset and MTLTexture.gpuResourceID.\n"
+               "// Declare the views and textures with useResource.\n";
+    }
     out << types.declarations() << (types.declarations().empty() ? "" : "\n") << entries.str()
         << "\n// The entries, by index.\nenum {\n"
         << names.str() << "    " << p << "_entry_count = " << module.entries.size() << "\n};\n"

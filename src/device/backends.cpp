@@ -1,3 +1,4 @@
+#include "../backend/vulkan/vulkan.h"
 #include "yugo/device_backend.h"
 #include "yugo/msl.h"
 
@@ -9,8 +10,9 @@ const DeviceBackend* device_backend(const DeviceTarget& target) {
     switch (target.api) {
     case DeviceApi::Metal:
         return &msl::backend();
-    case DeviceApi::Cuda:
     case DeviceApi::Vulkan:
+        return &vulkan::backend();
+    case DeviceApi::Cuda:
         break;
     }
     return nullptr;

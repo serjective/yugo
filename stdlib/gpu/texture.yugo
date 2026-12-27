@@ -23,8 +23,9 @@ public struct Rgba32Float: TextureFormat {
 }
 public struct LinearClampToEdge {}
 
-// The fragment argument block carries a YugoTexture (u64 Metal resource ID, u32 width,
-// u32 height). Reflection spells the type gpu.TextureRead<gpu.Rgba16Float> for RGBA16F,
+// Metal uses the YugoTexture slot for a u64 resource ID, u32 width and u32 height.
+// Vulkan reserves that slot and uses a combined image sampler at the reflected binding.
+// Reflection spells the type gpu.TextureRead<gpu.Rgba16Float> for RGBA16F,
 // with kind "texture", access "read" and format "gpu.Rgba16Float".
 @repr(ordered)
 public struct TextureRead<F: TextureFormat> {

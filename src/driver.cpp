@@ -1,4 +1,5 @@
 #include "build_progress.h"
+#include "device_toolchain.h"
 #include "driver_internal.h"
 #include "resources_internal.h"
 #include "yugo/backend.h"
@@ -114,6 +115,7 @@ Options:
                           --verify-lean-theorems is the same option)
   --emit-mir[=debug]      Write typed MIR (-o file or stdout); debug adds scopes/statements
   --emit-msl              Write GPU entries as Metal Shading Language (-o file or stdout)
+  --emit-spirv            Write a Vulkan 1.3 SPIR-V module (-o file or stdout)
   --emit-gpu-reflection   Write the GPU entries' binding model as JSON (-o file or stdout)
   --emit-gpu-header       Write it as a C11/C++ header (-o file or stdout; names start with the
                           output's or the input's file name)
@@ -148,7 +150,7 @@ Options:
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86. Use -sse2 for scalar IA-32
   --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
                           (metal defaults to 3.1 on arm64 macOS), or none.
-                          sm_80, sm_86, sm_90 and vulkan1.3 support checks and simulation.
+                          vulkan1.3 exports SPIR-V. sm_80, sm_86 and sm_90 support checks and simulation.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
                           Windows x64 builds can opt into the dynamic UCRT with on.
@@ -533,6 +535,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
         } else if (arg == "--emit-mir" || arg == "--emit-mir=debug") {
             options.action = Action::MIR;
             options.mir_debug = arg == "--emit-mir=debug";
+        } else if (arg == "--emit-spirv") {
+            options.action = Action::Spirv;
         } else if (arg == "--emit-msl") {
             options.action = Action::MSL;
         } else if (arg == "--emit-gpu-reflection") {
@@ -1295,8 +1299,8 @@ std::string dependency_options_problem(const Options& options) {
     bool writes = options.action == Action::Executable || options.action == Action::Object ||
                   options.action == Action::Assembly || options.action == Action::LLVM ||
                   options.action == Action::MIR || options.action == Action::MSL ||
-                  options.action == Action::GpuReflection || options.action == Action::GpuHeader ||
-                  options.action == Action::Metallib ||
+                  options.action == Action::Spirv || options.action == Action::GpuReflection ||
+                  options.action == Action::GpuHeader || options.action == Action::Metallib ||
                   (options.action == Action::Run && options.attached);
     if (!writes || (options.test && options.action == Action::Executable)) {
         return flag + " lists what an output was built from: build an object, assembly, IR, MIR, "
@@ -2097,10 +2101,10 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     }
     if (options.compile.devices.size() > 1 &&
         (options.action == Action::MIR || options.action == Action::MSL ||
-         options.action == Action::GpuReflection || options.action == Action::GpuHeader ||
-         options.action == Action::Metallib || options.action == Action::Proof ||
-         options.action == Action::Verify || options.action == Action::Manifest ||
-         options.interface)) {
+         options.action == Action::Spirv || options.action == Action::GpuReflection ||
+         options.action == Action::GpuHeader || options.action == Action::Metallib ||
+         options.action == Action::Proof || options.action == Action::Verify ||
+         options.action == Action::Manifest || options.interface)) {
         Diagnostics diagnostics;
         Sources sources;
         diagnostics.error("E0608", {},
@@ -2755,9 +2759,11 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     std::string output;
     if (options.action == Action::MIR) {
         output = mir::dump(c.module, {options.mir_debug, &c.sources});
-    } else if (options.action == Action::MSL || options.action == Action::GpuReflection ||
-               options.action == Action::GpuHeader || options.action == Action::Metallib) {
-        auto flag = options.action == Action::MSL             ? "--emit-msl"
+    } else if (options.action == Action::MSL || options.action == Action::Spirv ||
+               options.action == Action::GpuReflection || options.action == Action::GpuHeader ||
+               options.action == Action::Metallib) {
+        auto flag = options.action == Action::Spirv           ? "--emit-spirv"
+                    : options.action == Action::MSL           ? "--emit-msl"
                     : options.action == Action::GpuReflection ? "--emit-gpu-reflection"
                     : options.action == Action::GpuHeader     ? "--emit-gpu-header"
                                                               : "--emit-metallib";
@@ -2768,7 +2774,21 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         }
         const auto* device = c.module.device_target();
         const auto* backend = device ? device_backend(*device) : nullptr;
-        if (!backend || backend->language() != "msl") {
+        bool spirv = options.action == Action::Spirv;
+        bool metadata =
+            options.action == Action::GpuReflection || options.action == Action::GpuHeader;
+        bool vulkan = device && device->api == DeviceApi::Vulkan;
+        if (spirv && !vulkan) {
+            c.diagnostics.error("E0608", {}, "--emit-spirv needs --gpu-target=vulkan1.3");
+            return finish(1);
+        }
+        if (metadata && !backend) {
+            c.diagnostics.error("E0608", {},
+                                std::string(flag) +
+                                    " needs a Metal or Vulkan GPU target (--gpu-target)");
+            return finish(1);
+        }
+        if (!backend || (!spirv && !metadata && backend->language() != "msl")) {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) + " needs a Metal GPU target (--gpu-target)");
             return finish(1);
@@ -2782,18 +2802,21 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         } else {
             bool library = options.action == Action::Metallib;
             DeviceArtifacts artifacts;
-            if (!device_artifacts(c, library ? GpuLibrary::Metallib : GpuLibrary::Source,
-                                  artifacts)) {
+            if (vulkan ? !timed("vulkan", [&] { return vulkan_artifacts(c, spirv, artifacts); })
+                       : !device_artifacts(c, library ? GpuLibrary::Metallib : GpuLibrary::Source,
+                                           artifacts)) {
                 return finish(1);
             }
-            auto json = device::reflection_json(c.module, artifacts, c.sources);
-            if (options.action == Action::GpuHeader) {
+            if (spirv) {
+                output = std::move(artifacts.bytes);
+            } else if (options.action == Action::GpuHeader) {
                 auto named = options.output.empty() ? options.inputs.front() : options.output;
                 output = device::reflection_header(c.module, artifacts, c.sources,
                                                    std::filesystem::path(named).stem().string());
             } else if (!library) {
-                output = std::move(json);
+                output = device::reflection_json(c.module, artifacts, c.sources);
             } else {
+                auto json = device::reflection_json(c.module, artifacts, c.sources);
                 std::filesystem::path path = options.output;
                 auto header =
                     device::reflection_header(c.module, artifacts, c.sources, path.stem().string());

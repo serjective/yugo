@@ -89,9 +89,13 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
     // build must contain every requested image.
     for (const auto& target : c.options.devices) {
         if (!device_backend(target) || !device_toolchain(target.api)) {
-            c.diagnostics.error("E0608", {},
-                                "code generation for the GPU target " + target.name +
-                                    " is unsupported; use a Metal target or --interpret");
+            auto message =
+                target.api == DeviceApi::Vulkan
+                    ? "native dispatch for " + target.name +
+                          " is unsupported; use --emit-spirv for a host application or --interpret"
+                    : "code generation for the GPU target " + target.name +
+                          " is unsupported; use a Metal target or --interpret";
+            c.diagnostics.error("E0608", {}, message);
             return false;
         }
     }

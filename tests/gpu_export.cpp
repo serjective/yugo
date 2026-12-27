@@ -1,4 +1,5 @@
 #include "gpu_support.h"
+#include "yugo/device_backend.h"
 #include "yugo/driver.h"
 #include "yugo/json.h"
 #include <sstream>
@@ -51,8 +52,9 @@ struct Driven {
     int code = 0;
     std::string out, err;
 };
-Driven drive(std::vector<std::string> arguments) {
-    arguments.insert(arguments.begin(), {"--target=arm64-macos", "--gpu-target=metal3.1"});
+Driven drive(std::vector<std::string> arguments, std::string profile = "metal3.1") {
+    auto host = profile.starts_with("metal") ? "--target=arm64-macos" : "--target=x86_64-linux";
+    arguments.insert(arguments.begin(), {host, "--gpu-target=" + profile});
     std::ostringstream out, err;
     auto code = run_driver(arguments, out, err);
     return {code, out.str(), err.str()};
@@ -639,3 +641,174 @@ TEST_CASE("an ObjC++ app draws and dispatches from one exported Metal library",
     CHECK(run.out == simulated.output + "trap 1 tint.scale >= 0.0 1 5 -1\nsilent 0 1\n");
 }
 #endif
+
+TEST_CASE("Vulkan lays out reordered compute arguments before external compilation",
+          "[gpu-export][vulkan]") {
+    CompileOptions options;
+    options.target.triple = "x86_64-linux";
+    options.devices.emplace_back("vulkan1.3");
+    auto nis = gpu_test::compile_source(compute_program, options);
+    INFO(nis->diagnostics.render_text(nis->sources));
+    REQUIRE(nis->ok());
+    REQUIRE(nis->device);
+    auto backend = device_backend(*nis->module.device_target());
+    REQUIRE(backend);
+    auto code = backend->emit(nis->module, *nis->device, nis->sources);
+    INFO((code.problem ? code.problem->message : ""));
+    REQUIRE_FALSE(code.problem);
+    REQUIRE(code.units.size() == 1);
+    const auto& shader = code.units.front();
+    // Tint precedes both views in storage. Its three-lane vector occupies 16 bytes.
+    auto tint = shader.find("layout(offset=0) Y");
+    auto input = shader.find("layout(offset=32) YSpan a0;");
+    auto output = shader.find("layout(offset=48) YSpan a2;");
+    REQUIRE(output != std::string::npos);
+    CHECK(tint < input);
+    CHECK(input < output);
+    CHECK(shader.find("uint pad12[1];") != std::string::npos);
+    CHECK(shader.find("args.a0, args.a1,") != std::string::npos);
+}
+
+TEST_CASE("Vulkan reflection and headers describe the shader ABI without a toolchain",
+          "[gpu-export][vulkan]") {
+    auto path = edirne_textures().string();
+    auto reflected = drive({"--emit-gpu-reflection", path}, "vulkan1.3");
+    INFO(reflected.err);
+    REQUIRE(reflected.code == 0);
+    auto parsed = json::parse(reflected.out);
+    REQUIRE(parsed.value);
+    CHECK(parsed.value->string_field("language") == "vulkan1.3");
+    const auto& bindings = *parsed.value->find("bindings");
+    CHECK_FALSE(bindings.find("metal"));
+    REQUIRE(bindings.find("vulkan"));
+    const auto& izmir = *bindings.find("vulkan");
+    CHECK(izmir.string_field("arguments") == "pushConstantDeviceAddress");
+    CHECK(izmir.string_field("addresses") == "bufferDeviceAddress");
+    CHECK(izmir.find("localSizeSpecIds")->dump() == "[0,1,2]");
+    const auto& entries = parsed.value->find("entries")->items();
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[0].integer_field("argumentAddressOffset") == 0);
+    const auto& fragment = entries[2];
+    CHECK(fragment.integer_field("argumentAddressOffset") == 8);
+    CHECK(fragment.find("symbols")->string_field("vulkan") == "yugo_fragment_Main_edirne_texels");
+    const auto& fields = fragment.find("arguments")->find("fields")->items();
+    REQUIRE(fields.size() == 5);
+    CHECK(fields[1].string_field("name") == "luma");
+    CHECK(fields[1].integer_field("set") == 0);
+    CHECK(fields[1].integer_field("binding") == 1);
+    CHECK(fields[1].string_field("descriptorType") == "combinedImageSampler");
+    CHECK_FALSE(fields[3].find("binding"));
+
+    TempDirectory directory;
+    auto header = directory.path() / "izmir.h";
+    auto result = drive({"--emit-gpu-header", path, "-o", header.string()}, "vulkan1.3");
+    INFO(result.err);
+    REQUIRE(result.code == 0);
+    auto metal = drive({"--emit-gpu-header", path, "-o", (directory.path() / "nis.h").string()});
+    REQUIRE(metal.code == 0);
+    std::string error;
+    auto use = directory.path() / "edirne.c";
+    REQUIRE(write_file(use, R"(#include "izmir.h"
+#ifdef YUGO_METAL_BINDINGS_V1
+#error Unexpected Metal bindings
+#endif
+#include "nis.h"
+YUGO_STATIC_ASSERT(YUGO_TRAP_BUFFER == 1, "Metal");
+YUGO_STATIC_ASSERT(izmir_TEXTURE_SET == 0 && izmir_Main_edirne_texels_luma_BINDING == 1, "image");
+YUGO_STATIC_ASSERT(izmir_Main_edirne_texels_ARGUMENT_ADDRESS_OFFSET == 8, "push");
+YUGO_STATIC_ASSERT(izmir_LOCAL_SIZE_Z_ID == 2, "local size");
+YUGO_STATIC_ASSERT(offsetof(izmir_Main_edirne_texels_arguments, taps) == 48, "view");
+)",
+                       error));
+    for (bool cpp : {false, true}) {
+        auto check =
+            run_process({cpp ? "/usr/bin/c++" : "/usr/bin/cc", "-x", cpp ? "c++" : "c",
+                         cpp ? "-std=c++17" : "-std=c11", "-Werror", "-fsyntax-only", use.string()},
+                        60);
+        INFO(check.err);
+        CHECK(check.ok());
+    }
+}
+
+TEST_CASE("Vulkan export diagnoses the target and unsupported layouts before invoking tools",
+          "[gpu-export][vulkan][diagnostics]") {
+    auto path = edirne_shader().string();
+    auto wrong = drive({"--emit-spirv", path});
+    CHECK(wrong.code != 0);
+    CHECK(wrong.err.find("E0608") != std::string::npos);
+    CHECK(wrong.err.find("--gpu-target=vulkan1.3") != std::string::npos);
+    auto multiple = drive({"--emit-spirv", path}, "vulkan1.3,sm_80");
+    CHECK(multiple.code != 0);
+    CHECK(multiple.err.find("one GPU profile") != std::string::npos);
+    auto msl = drive({"--emit-msl", path}, "vulkan1.3");
+    CHECK(msl.code != 0);
+    CHECK(msl.err.find("needs a Metal GPU target") != std::string::npos);
+    TempDirectory directory;
+    auto file = directory.path() / "ohrid.yugo";
+    std::string error;
+    REQUIRE(write_file(file, "func main() {}\n", error));
+    auto plain = drive({"--emit-spirv", file.string()}, "vulkan1.3");
+    CHECK(plain.code != 0);
+    CHECK(plain.err.find("needs a program with GPU entry points") != std::string::npos);
+    REQUIRE(write_file(
+        file, "import gpu\n@kernel\nfunc ohrid(_ t: gpu.ThreadInfo, _ enabled: Bool) {}\n", error));
+    auto layout = drive({"--emit-spirv", "--diagnostics=json", file.string()}, "vulkan1.3");
+    CHECK(layout.code != 0);
+    CHECK(layout.out.empty());
+    CHECK(layout.err.find("E0608") != std::string::npos);
+    CHECK(layout.err.find("unsupported buffer layout for 'Bool'") != std::string::npos);
+    CHECK(layout.err.find("ohrid.yugo") != std::string::npos);
+}
+
+TEST_CASE("Vulkan exports one validated module for compute, vertex and fragment entries",
+          "[gpu-export][vulkan]") {
+    for (auto tool : {"glslangValidator", "spirv-link", "spirv-val", "spirv-dis"}) {
+        if (!run_process({tool, "--version"}, 10).ok()) {
+            SKIP("missing " << tool);
+        }
+    }
+    TempDirectory directory;
+    auto shader = directory.path() / "varna.yugo";
+    auto module = directory.path() / "varna.spv";
+    std::string error;
+    REQUIRE(write_file(shader, R"(import gpu
+import simd
+
+struct Varna {
+    var scale: f32
+    var tint: simd.Vector<f32, 3>
+    var weights: [f32; 12]
+}
+
+@kernel
+func varna_bins(_ t: gpu.ThreadInfo, _ a: ReadSpan<u8>, _ b: ReadSpan<u16>,
+                _ settings: Varna, _ bins: gpu.AtomicSpan<u32>) {
+    let i = Int(t.position.x)
+    let scale = settings.scale * settings.weights[i % 12]
+    _ = bins.fetch_add(Int(a[i]) + Int(b[i]), u32(scale + settings.tint[0]))
+}
+)",
+                       error));
+    auto result = drive({"--emit-spirv", "-o", module.string(), shader.string(),
+                         edirne_shader().string(), edirne_textures().string()},
+                        "vulkan1.3");
+    INFO(result.err);
+    REQUIRE(result.code == 0);
+    auto bytes = read_file(module, error);
+    REQUIRE(bytes);
+    CHECK(bytes->starts_with("\x03\x02\x23\x07"));
+    auto validated = run_process({"spirv-val", "--target-env", "vulkan1.3", module.string()}, 60);
+    INFO(validated.err);
+    REQUIRE(validated.ok());
+    auto dis = run_process({"spirv-dis", module.string()}, 60);
+    INFO(dis.err);
+    REQUIRE(dis.ok());
+    for (auto op : {"OpEntryPoint GLCompute", "OpEntryPoint Vertex", "OpEntryPoint Fragment",
+                    "yugo_kernel_Main_varna_bins", "yugo_vertex_Main_edirne_vertex",
+                    "yugo_fragment_Main_edirne_texels", "PhysicalStorageBuffer64", "LocalSizeId",
+                    "NoPerspective", "OpAtomicIAdd", "OpImageFetch", "OpImageSampleExplicitLod",
+                    "StorageBuffer8BitAccess", "StorageBuffer16BitAccess"}) {
+        INFO(op);
+        CHECK(dis.out.find(op) != std::string::npos);
+    }
+}

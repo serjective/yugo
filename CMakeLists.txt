@@ -86,7 +86,7 @@ target_link_libraries(yugo_mir PUBLIC yugo_support PRIVATE yugo_options Threads:
 add_library(yugo_device src/device/device.cpp src/device/structure.cpp src/device/host.cpp
     src/device/offsets.cpp
     src/device/uniformity.cpp src/device/backends.cpp src/device/reflection.cpp src/device/export.cpp
-    src/backend/msl/msl.cpp)
+    src/backend/msl/msl.cpp src/backend/vulkan/vulkan.cpp)
 target_link_libraries(yugo_device PUBLIC yugo_mir PRIVATE yugo_options)
 add_library(yugo_frontend src/lexer/lexer.cpp src/lexer/string_map.cpp src/parser/parser.cpp
     src/conditional_declarations.cpp
@@ -243,7 +243,7 @@ endif()
 add_library(yugo_build src/build/graph.cpp src/build/native.cpp src/build/system.cpp src/build/inputs.cpp
     src/build/execute.cpp src/build/products.cpp)
 target_link_libraries(yugo_build PUBLIC yugo_support PRIVATE yugo_options Threads::Threads)
-add_library(yugo_driver src/driver.cpp src/validation_cache.cpp src/library_cache.cpp src/module_cache.cpp src/commands.cpp src/query_command.cpp src/package_commands.cpp src/patch_commands.cpp src/build/script.cpp src/build/sources.cpp src/build.cpp src/build_progress.cpp src/device_toolchain.cpp src/crash_report.cpp src/test_runner.cpp)
+add_library(yugo_driver src/driver.cpp src/validation_cache.cpp src/library_cache.cpp src/module_cache.cpp src/commands.cpp src/query_command.cpp src/package_commands.cpp src/patch_commands.cpp src/build/script.cpp src/build/sources.cpp src/build.cpp src/build_progress.cpp src/device_toolchain.cpp src/spirv_toolchain.cpp src/crash_report.cpp src/test_runner.cpp)
 set(YUGO_CODEGEN_IDENTITY_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/codegen_identity.h")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(YUGO_ENABLE_LLVM)

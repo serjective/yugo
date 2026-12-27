@@ -19,6 +19,7 @@ enum class Action {
     Manifest,
     MIR,
     MSL,
+    Spirv,
     GpuReflection,
     GpuHeader,
     Metallib,

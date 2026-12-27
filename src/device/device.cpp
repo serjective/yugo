@@ -1475,7 +1475,7 @@ class Layer {
         };
         if (!caps.max_varying_components) {
             fail(stage + " functions are not available on " + target_name,
-                 {"use metal3.1 to compile the shader, or vulkan1.3 for checking"});
+                 {"use metal3.1 for Metal or vulkan1.3 for SPIR-V export"});
             return;
         }
         const auto& types = module_.types;
