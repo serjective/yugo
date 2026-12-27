@@ -136,7 +136,7 @@ add_custom_command(OUTPUT "${YUGO_PROOF_LIBRARY}"
     COMMENT "Embedding the HOL4 library")
 add_library(yugo_verify src/verify/logic.cpp src/verify/solver.cpp src/verify/arithmetic.cpp
     src/verify/bits.cpp src/verify/encodings.cpp src/verify/views.cpp
-    src/verify/export/program.cpp src/verify/export/emit.cpp src/verify/export/projects.cpp
+    src/verify/export/program.cpp src/verify/export/machine.cpp src/verify/export/emit.cpp src/verify/export/projects.cpp
     src/verify/export/check.cpp src/verify/export/refinements.cpp
     src/verify/values.cpp src/verify/expressions.cpp src/verify/memory.cpp src/verify/columns.cpp
     src/verify/raw.cpp src/verify/raw_access.cpp src/verify/raw_operations.cpp src/verify/raw_storage.cpp
@@ -204,7 +204,7 @@ if(YUGO_ENABLE_LLVM)
         message(FATAL_ERROR "Yugo supports LLVM 22.x")
     endif()
     add_library(yugo_llvm src/backend/llvm/llvm.cpp src/backend/llvm/debug_info.cpp
-        src/backend/llvm/symbolize.cpp src/backend/stack_report.cpp)
+        src/backend/llvm/symbolize.cpp src/backend/llvm/machine_code.cpp src/backend/stack_report.cpp)
     target_include_directories(yugo_llvm SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
     separate_arguments(YUGO_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
     target_compile_options(yugo_llvm PRIVATE ${YUGO_LLVM_DEFINITIONS})
@@ -363,6 +363,8 @@ if(YUGO_ENABLE_LLVM)
         YUGO_BUILD_LINUX_RUNTIME_ROOT="${CMAKE_CURRENT_BINARY_DIR}/runtime")
 endif()
 if(YUGO_ENABLE_LLVM)
+    target_link_libraries(yugo_verify PRIVATE yugo_llvm)
+    target_compile_definitions(yugo_verify PRIVATE YUGO_MACHINE_EXPORT=1)
     target_link_libraries(yugo_driver PUBLIC yugo_llvm)
     target_compile_definitions(yugo_driver PUBLIC YUGO_HAS_LLVM=1)
 endif()

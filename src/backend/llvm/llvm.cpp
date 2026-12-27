@@ -374,6 +374,8 @@ class Emitter {
     std::vector<llvm::Function*> drop_functions_;
     std::vector<llvm::Function*> retain_functions_;
     const mir::Function* function_ = nullptr;
+    const mir::Function* machine_root_ = nullptr;
+    bool machine_annotations_ = false;
     PointerGuards pointer_guards_;
     std::vector<llvm::Value*> locals_;
     std::unordered_map<uint64_t, llvm::Value*> column_parameter_spans_;
@@ -5004,6 +5006,22 @@ class Emitter {
                                                 static_cast<uint32_t>(segment.text.size()) + 1);
         }
         finish_line(last);
+        if (machine_annotations_ && function_ == machine_root_) {
+            // LLVM substitutes the allocated registers into symbol names. The
+            // assembler resolves each difference after instruction encoding.
+            const auto prefix = ".set yugo_machine_" + std::to_string(in.integer) + "_";
+            const auto location =
+                ", . - " + std::string(source_.target.os == OperatingSystem::MacOS ? "_" : "") +
+                function_->symbol + "\n";
+            // A block can be duplicated during optimization. Leave one
+            // distinct marker per expansion so export can reject ambiguity.
+            auto before = prefix + "instance_${:uid}" + location + prefix + "begin" + location;
+            for (size_t i = 0; i < numbers.size(); ++i) {
+                before += prefix + std::to_string(i) + "_${" + std::to_string(numbers[i]) + ":x}" +
+                          location;
+            }
+            text = before + text + "\n" + prefix + "end" + location;
+        }
         llvm::Type* result_machine = output_machine.empty() ? builder_.getVoidTy()
                                      : output_machine.size() == 1
                                          ? output_machine[0]
@@ -7966,12 +7984,12 @@ class Emitter {
             }
             return declared_function(i, fn);
         }
-        functions_[i] =
-            llvm::Function::Create(signature(fn),
-                                   !fn.external && !fn.exported ? llvm::Function::InternalLinkage
-                                   : fn.placement.weak          ? llvm::Function::WeakAnyLinkage
-                                                                : llvm::Function::ExternalLinkage,
-                                   fn.symbol, module_);
+        functions_[i] = llvm::Function::Create(
+            signature(fn),
+            !fn.external && !fn.exported && &fn != machine_root_ ? llvm::Function::InternalLinkage
+            : fn.placement.weak                                  ? llvm::Function::WeakAnyLinkage
+                                                                 : llvm::Function::ExternalLinkage,
+            fn.symbol, module_);
         functions_[i]->addFnAttr(llvm::Attribute::NoUnwind);
         function_names_[i] = functions_[i]->getName().str();
         if (unit_ && !fn.external && emission(fn) != Emission::Shared) {
@@ -7990,7 +8008,9 @@ class Emitter {
         if (fn.placement.alignment) {
             functions_[i]->setAlignment(llvm::Align(fn.placement.alignment));
         }
-        if (fn.inline_policy == cfg::InlinePolicy::Always) {
+        if (&fn == machine_root_) {
+            functions_[i]->addFnAttr(llvm::Attribute::NoInline);
+        } else if (fn.inline_policy == cfg::InlinePolicy::Always) {
             functions_[i]->addFnAttr(llvm::Attribute::AlwaysInline);
         } else if (fn.inline_policy == cfg::InlinePolicy::Available) {
             functions_[i]->addFnAttr(llvm::Attribute::InlineHint);
@@ -8070,6 +8090,15 @@ class Emitter {
         // DWARF. Keep readable local names for --emit-llvm and embedding IR output.
         context_.setDiscardValueNames(options.kind != OutputKind::LLVM);
         unit_ = options.unit;
+        if (options.machine_root) {
+            if (options.machine_root.value >= source_.functions.size() ||
+                source_.target.architecture != Architecture::Arm64) {
+                diagnostics_.error("E0901", {}, "invalid ARM64 machine proof root");
+                return {};
+            }
+            machine_root_ = &source_.functions.at(options.machine_root.value);
+            machine_annotations_ = options.machine_annotations;
+        }
         if (!(options.unit && options.verified) && !mir::verify(source_, diagnostics_)) {
             return {};
         }

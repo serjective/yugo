@@ -88,9 +88,16 @@ struct Function {
     std::vector<uint32_t> loops;
     std::map<uint32_t, std::vector<uint32_t>> loop_parameters;
 };
+struct Kernel {
+    uint32_t declaration;
+    mir::FunctionId machine;
+    cfg::FunctionId reference;
+    bool blocks_only;
+};
 // References are statically resolved places, never prover values. Keep the
 // extracted graph immutable so all backends share the same checked operations.
 struct Program {
+    std::vector<Kernel> kernels;
     std::vector<Type> types{Type{}};
     std::deque<Function> functions{Function{}};
     std::vector<cfg::FunctionId> roots;
@@ -113,6 +120,9 @@ std::string identifier(std::string_view name);
 std::vector<uint32_t> successors(const cfg::Block& block);
 Program extract(Compilation& compilation, const ProofExportOptions& options);
 void emit(const Program& program, const ProofExportOptions& options, ProofExportReport& report);
+void emit_machine(const Compilation& c, const Program& program, const ProofExportOptions& options,
+                  ProofExportReport& report);
+inline constexpr const char* arm8_include = "$(HOLDIR)/examples/l3-machine-code/arm8/step";
 void check_project(const ProofProject& project, const ProofProjectOptions& options,
                    ProofProjectResult& result);
 }

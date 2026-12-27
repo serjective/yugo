@@ -66,6 +66,10 @@ struct BackendOptions {
     bool split_codegen = false;
     unsigned jobs = 0;
     size_t split_instructions = 20000;
+    // Proof-only emission retains this definition with an external ABI.
+    // Absolute assembler symbols in the second pass take no space in text.
+    mir::FunctionId machine_root = {};
+    bool machine_annotations = false;
 };
 struct BackendPhase {
     std::string name;

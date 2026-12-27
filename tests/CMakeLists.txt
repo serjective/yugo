@@ -102,7 +102,7 @@ target_sources(yugo_tests PRIVATE module_linkage.cpp module_initializers.cpp mod
     package_access.cpp interface_dump.cpp reexports.cpp module_cache.cpp)
 target_sources(yugo_tests PRIVATE lean_printer.cpp lean_checker.cpp lean_lemmas.cpp lean_translation.cpp)
 target_sources(yugo_tests PRIVATE proof_backends.cpp)
-target_sources(yugo_tests PRIVATE proof_export.cpp
+target_sources(yugo_tests PRIVATE proof_export.cpp proof_machine.cpp
     proof_projects.cpp)
 target_sources(yugo_tests PRIVATE atomics.cpp wait_runtime.cpp scoped_threads.cpp interpreter_threads.cpp
     sync_library.cpp async_frontend.cpp async_semantics.cpp task_library.cpp associated_constants.cpp)

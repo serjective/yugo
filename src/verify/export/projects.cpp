@@ -122,9 +122,12 @@ void project_files(const ProofProject& project, const std::filesystem::path& gen
                            "MODULE:DECLARATION claims in yugo.toml.\n");
         }
     } else {
-        write_generated(
-            generated,
-            {"Holmakefile", "# Generated executable model; use the pinned logging kernel.\n"});
+        const bool machine = std::ranges::any_of(
+            exported.artifacts, [](const auto& file) { return file.path == "YugoArm8Script.sml"; });
+        const auto includes =
+            machine ? std::string("INCLUDES = ") + proof::exec::arm8_include + "\n"
+                    : "# Generated executable model; use the pinned logging kernel.\n";
+        write_generated(generated, {"Holmakefile", includes});
         if (initialize) {
             create_missing(project.directory / "Holmakefile", "INCLUDES = " + relative + "\n");
             create_missing(

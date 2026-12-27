@@ -1,0 +1,14 @@
+[package]
+name = "varna"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[proof]
+roots = ["varna.rotated"]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+  { theorem = "Proofs:varna_rotation", goal = "YugoArm8:y_varna_2erotated_arm8_equiv", digest = "c20662b95a81d010456e66806e678fa92d1b102c878dd6e04ca2b2839fb8223a" },
+]

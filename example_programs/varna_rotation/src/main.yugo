@@ -1,0 +1,16 @@
+import core
+public func portable(_ model: u64, _ by: u64) -> u64 {
+    return core.rotate_right(model, by: Int(truncating: by))
+}
+@verify @reference(portable)
+public func rotated(_ model: u64, _ by: u64) -> u64
+    requires by < 64
+{
+    unsafe {
+        let out = asm -> (r: u64) {
+            ror r, model, by
+        }
+        return out
+    }
+}
+func main() -> Int { return Int(rotated(134,1)) }

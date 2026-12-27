@@ -1964,6 +1964,9 @@ ProofExportReport export_proof(Compilation& c, const ProofExportOptions& options
     try {
         const auto p = proof::exec::extract(c, options);
         proof::exec::emit(p, options, r);
+        if (!p.kernels.empty()) {
+            proof::exec::emit_machine(c, p, options, r);
+        }
         Sha256 hash;
         hash.update(r.semantics_version);
         hash.update(r.backend);

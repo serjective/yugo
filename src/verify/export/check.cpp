@@ -415,6 +415,12 @@ class Checker {
         Sha256 hash;
         hash.update(goal);
         hash.update(elaborated);
+        // A machine goal refers to the code image and executable reference by
+        // name. Pin both definitions as well as the reviewed proposition.
+        if (std::ranges::any_of(result_.exported.artifacts,
+                                [](const auto& a) { return a.path == "YugoArm8Script.sml"; })) {
+            hash.update(result_.exported.digest);
+        }
         for (const auto& [module, path] : specifications) {
             if (under(path, generated_)) {
                 continue;
@@ -840,8 +846,13 @@ class Checker {
                         return;
                     }
                     const auto& dep = nodes.at(n);
-                    for (auto child : dep.dependencies) {
-                        load(child);
+                    // Installed ML objects record their own load order. The
+                    // dependency graph is unordered, e.g. the L3 Map signature
+                    // must be loaded before MutableMapFunctor.
+                    if (!under(dep.path, installation) && !under(dep.path, generated_)) {
+                        for (auto child : dep.dependencies) {
+                            load(child);
+                        }
                     }
                     if (dep.path.extension() == ".uo") {
                         script += "val _ = load " + sml(dep.path.stem().string()) + ";\n";
@@ -924,9 +935,22 @@ class Checker {
         for (const auto& file : result_.exported.artifacts) {
             write(replay.path() / file.path, file.text);
         }
-        write(replay.path() / "Holmakefile", "# Compiler-owned replay library.\n");
-        invoke({holmake.string(), "--qof", "-j2", "YugoExportTheory.uo", "YugoExecLibTheory.uo"},
-               replay.path());
+        const bool machine = std::filesystem::is_regular_file(replay.path() / "YugoArm8Script.sml");
+        write(replay.path() / "Holmakefile", machine
+                                                 ? std::string("INCLUDES = ") + arm8_include + "\n"
+                                                 : "# Compiler-owned replay library.\n");
+        std::vector<std::string> targets{holmake.string(), "--qof", "-j2", "YugoExportTheory.uo",
+                                         "YugoExecLibTheory.uo"};
+        const bool steps = machine && std::ranges::any_of(proofs, [&](auto id) {
+                               return nodes.at(id).path == generated_ / "YugoArm8StepsTheory.uo";
+                           });
+        if (machine) {
+            targets.push_back("YugoArm8Theory.uo");
+        }
+        if (steps) {
+            targets.push_back("YugoArm8StepsTheory.uo");
+        }
+        invoke(targets, replay.path());
         for (const auto& file : portable::library_files(Backend::Hol4)) {
             if (file.path == "Yugo.sml" || file.path == "YugoArticle.sml" ||
                 file.path == "YugoReplay.sml") {
@@ -935,6 +959,17 @@ class Checker {
         }
         std::string script = "val _ = PolyML.print_depth 0;\nval _ = use \"Yugo.sml\";\nval _ = "
                              "load \"YugoExportTheory\";\nval _ = load \"YugoExecLibTheory\";\n";
+        if (machine) {
+            for (const auto& directory : directories) {
+                if (under(directory, installation)) {
+                    script += "val _ = loadPath := " + sml(directory.string()) + " :: !loadPath;\n";
+                }
+            }
+            script += "val _ = load \"YugoArm8Theory\";\n";
+            if (steps) {
+                script += "val _ = load \"YugoArm8StepsTheory\";\n";
+            }
+        }
         // Only installation-owned theory objects can supply the initial database.
         std::set<std::string> standard;
         for (auto id : proofs) {
@@ -984,7 +1019,7 @@ class Checker {
                       " handle _ => NONE);\n";
             script += "val _ = yugo_goal_digest_source \"Goal" + std::to_string(i) + ".ser\" " +
                       constant + " (map #2 (DB.theorems " + sml(goal.module) +
-                      ")) handle _ => ();\n";
+                      " @ DB.definitions " + sml(goal.module) + ")) handle _ => ();\n";
         }
         script += "val _ = OS.Process.exit OS.Process.success;\n";
         write(replay.path() / "Check.sml", script);

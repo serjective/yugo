@@ -179,7 +179,8 @@ class Extractor {
                 ++name_counts_[f.qualified_name];
             }
         }
-        for (const auto& name : options_.roots) {
+        for (const auto& root : options_.roots) {
+            const auto name = root.ends_with(":asm") ? root.substr(0, root.size() - 4) : root;
             uint32_t found = 0;
             for (uint32_t i = 1; i < c_.semantics.functions.size(); ++i) {
                 const auto& f = c_.semantics.functions[i];
@@ -196,12 +197,58 @@ class Extractor {
             if (!found) {
                 throw Failure({}, "unknown executable proof root '" + name + "'");
             }
-            roots.emplace_back(name, found);
+            roots.emplace_back(root, found);
         }
         std::sort(roots.begin(), roots.end());
         roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
         for (const auto& [name, id] : roots) {
-            p_.roots.push_back(function(id));
+            const auto& def = c_.semantics.functions.at(id);
+            const bool blocks = name.ends_with(":asm");
+            const auto& source = c_.semantics.bodies.at(id);
+            if (source.asm_blocks.empty() && !def.reference && !blocks) {
+                p_.roots.push_back(function(id));
+                continue;
+            }
+            const auto location =
+                source.asm_blocks.empty() ? def.span : source.asm_blocks.front().template_span;
+            if (options_.backend != Backend::Hol4 ||
+                c_.module.target.architecture != Architecture::Arm64 ||
+                !c_.module.target.layout.little_endian ||
+                (c_.module.target.os != OperatingSystem::MacOS &&
+                 c_.module.target.os != OperatingSystem::Linux)) {
+                throw Failure(
+                    location,
+                    name +
+                        ": asm proof export requires HOL4 and little-endian ARM64 macOS or Linux");
+            }
+            if (def.reference_active || def.unbuilt || !def.generics.empty() || !def.body_checked ||
+                def.body_errors || def.poisoned || def.naked || def.external || def.staged ||
+                source.asm_blocks.empty()) {
+                throw Failure(location, name + ": expected a checked, concrete, active asm body");
+            }
+            if (p_.kernels.size() >= std::min<size_t>(options_.functions, 32)) {
+                throw Failure(location, "machine export kernel budget exhausted", "E0900");
+            }
+            Kernel kernel{id, {}, {}, blocks};
+            for (uint32_t i = 1; i < c_.module.functions.size(); ++i) {
+                const auto& f = c_.module.functions[i];
+                if (f.symbol == def.symbol && f.name == def.qualified_name && !f.external) {
+                    if (kernel.machine) {
+                        throw Failure(location, name + ": ambiguous ARM64 symbol");
+                    }
+                    kernel.machine = mir::FunctionId{i};
+                }
+            }
+            if (!kernel.machine) {
+                throw Failure(location, name + ": missing lowered ARM64 function");
+            }
+            if (!blocks && def.reference) {
+                // A paired reference can carry the kernel's unsafe signature.
+                // Its entire executable body still passes the ordinary operation checks.
+                kernel.reference = function(def.reference.value, {}, {}, true);
+                p_.roots.push_back(kernel.reference);
+            }
+            p_.kernels.push_back(kernel);
         }
         prepare_components();
         return std::move(p_);
@@ -463,7 +510,7 @@ class Extractor {
         return result;
     }
     cfg::FunctionId function(uint32_t id, const std::vector<sem::Argument>& arguments = {},
-                             SourceSpan call_span = {}) {
+                             SourceSpan call_span = {}, bool paired_reference = false) {
         const auto& definition = c_.semantics.functions.at(id);
         if (definition.generics.size() != arguments.size()) {
             throw Failure(call_span.file ? call_span : definition.span,
@@ -495,6 +542,16 @@ class Extractor {
             key += argument.type ? ":t" + std::to_string(argument.type.value)
                                  : ":n" + std::to_string(argument.size.value);
         }
+        // A prior paired export must not authorize an unsafe helper in an
+        // ordinary root, regardless of root order or cache hits.
+        if (definition.staged || definition.dependent_metadata || definition.external ||
+            definition.requirement || (definition.unsafe && !paired_reference) ||
+            definition.gpu_entry || !definition.body_checked || definition.body_errors ||
+            definition.poisoned) {
+            throw Failure(
+                call_span.file ? call_span : definition.span,
+                "function is not a checked, safe executable definition with a direct body");
+        }
         if (auto it = functions_.find(key); it != functions_.end()) {
             return it->second;
         }
@@ -505,13 +562,6 @@ class Extractor {
         try {
             if (p_.functions.size() > options_.functions) {
                 throw Failure(definition.span, "proof export function budget exhausted", "E0900");
-            }
-            if (definition.staged || definition.dependent_metadata || definition.external ||
-                definition.requirement || definition.unsafe || definition.gpu_entry ||
-                !definition.body_checked || definition.body_errors || definition.poisoned) {
-                throw Failure(call_span.file ? call_span : definition.span,
-                              "function is not a checked, safe executable definition with a "
-                              "direct body");
             }
             const auto& source = c_.semantics.bodies.at(id);
             if (source.locals.size() > options_.instructions * 4 ||
