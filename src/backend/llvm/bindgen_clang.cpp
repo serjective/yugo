@@ -201,6 +201,60 @@ bool supported_attributes(const clang::Decl* declaration) {
     }
     return true;
 }
+// C tags occupy a separate namespace. A request for `struct stat` must
+// select the record without also pulling in the function named `stat`.
+class AllowList {
+    struct Pattern {
+        std::string_view spelling, tag, name;
+        bool glob;
+        bool matched = false;
+    };
+    std::vector<Pattern> patterns_;
+
+  public:
+    explicit AllowList(const Request& request) {
+        patterns_.reserve(request.allow.size());
+        for (std::string_view spelling : request.allow) {
+            auto split = spelling.find_first_of(" \t");
+            auto tag = spelling.substr(0, split);
+            auto name = spelling;
+            if (split != spelling.npos && (tag == "struct" || tag == "union" || tag == "enum")) {
+                auto start = spelling.find_first_not_of(" \t", split);
+                name = start == spelling.npos ? std::string_view{} : spelling.substr(start);
+            } else {
+                tag = {};
+            }
+            patterns_.push_back({spelling, tag, name, name.find('*') != name.npos});
+        }
+    }
+    bool matches(std::string_view name, std::string_view tag = {}) {
+        if (name.empty()) {
+            return false;
+        }
+        bool found = false;
+        for (auto& pattern : patterns_) {
+            if (!pattern.tag.empty() && tag != pattern.tag) {
+                continue;
+            }
+            if (pattern.glob ? (!found && glob_match(name, pattern.name)) : name == pattern.name) {
+                pattern.matched = true;
+                found = true;
+            }
+        }
+        return found;
+    }
+    void diagnose_unmatched(Module& module) const {
+        for (const auto& pattern : patterns_) {
+            if (!pattern.matched && !pattern.glob) {
+                add_issue(module, {"W0800",
+                                   "no C declaration matches allow entry '" +
+                                       std::string(pattern.spelling) + "'",
+                                   {},
+                                   false});
+            }
+        }
+    }
+};
 class Importer {
     Module& module_;
     const Request& request_;
@@ -444,6 +498,10 @@ class Importer {
         } else if (auto pointer = plain->getAs<clang::PointerType>()) {
             result.kind = Kind::Pointer;
             result.element = type(pointer->getPointeeType(), depth + 1);
+        } else if (auto vector = llvm::dyn_cast<clang::ExtVectorType>(plain)) {
+            result.kind = Kind::Vector;
+            result.element = type(vector->getElementType(), depth + 1);
+            result.count = vector->getNumElements();
         } else if (auto array = context_.getAsArrayType(qualified)) {
             result.kind = Kind::Array;
             result.element = type(array->getElementType(), depth + 1);
@@ -550,14 +608,14 @@ class Importer {
         }
         return id;
     }
-    void declaration(clang::NamedDecl* declaration) {
+    void declaration(clang::NamedDecl* declaration, AllowList& allow) {
         if (declaration->isImplicit() || declaration->getLocation().isInvalid()) {
             return;
         }
         auto name = declaration->getNameAsString();
         if (auto enumeration = llvm::dyn_cast<clang::EnumDecl>(declaration)) {
-            if (!name.empty() && selected(name, request_.allow) &&
-                enumeration->isCompleteDefinition()) {
+            bool whole_enum = allow.matches(name, "enum");
+            if (whole_enum && enumeration->isCompleteDefinition()) {
                 Declaration alias;
                 alias.kind = DeclarationKind::Alias;
                 alias.name = name;
@@ -566,8 +624,7 @@ class Importer {
                 module_.declarations.push_back(std::move(alias));
             }
             for (auto constant : enumeration->enumerators()) {
-                if (selected(name, request_.allow) ||
-                    selected(constant->getNameAsString(), request_.allow)) {
+                if (allow.matches(constant->getNameAsString()) || whole_enum) {
                     Declaration item;
                     item.kind = DeclarationKind::Constant;
                     item.name = constant->getNameAsString();
@@ -581,7 +638,8 @@ class Importer {
             }
             return;
         }
-        if (name.empty() || !selected(name, request_.allow)) {
+        auto record = llvm::dyn_cast<clang::RecordDecl>(declaration);
+        if (!allow.matches(name, record ? (record->isUnion() ? "union" : "struct") : "")) {
             return;
         }
         if (module_.declarations.size() >= request_.declaration_limit) {
@@ -705,7 +763,7 @@ class Importer {
         } else if (auto alias = llvm::dyn_cast<clang::TypedefNameDecl>(declaration)) {
             result.kind = DeclarationKind::Alias;
             result.type = type(alias->getUnderlyingType());
-        } else if (auto record = llvm::dyn_cast<clang::RecordDecl>(declaration)) {
+        } else if (record) {
             type(context_.getCanonicalTypeDeclType(record));
             return;
         } else {
@@ -839,11 +897,12 @@ Module import_clang(const Request& request) {
     if (!ast || !result.ok()) {
         return result;
     }
+    AllowList allow(request);
     std::vector<std::pair<std::string, Location>> macros;
     for (const auto& entry : ast->getPreprocessor().macros()) {
         auto name = entry.first->getName().str();
         auto macro = ast->getPreprocessor().getMacroInfo(entry.first);
-        if (!macro || !selected(name, request.allow)) {
+        if (!macro || !allow.matches(name)) {
             continue;
         }
         auto where = location(ast->getSourceManager(), macro->getDefinitionLoc());
@@ -974,13 +1033,15 @@ Module import_clang(const Request& request) {
     std::stable_sort(roots.begin(), roots.end(),
                      [](auto a, auto b) { return a->getNameAsString() < b->getNameAsString(); });
     for (auto declaration : roots) {
-        importer.declaration(declaration);
+        importer.declaration(declaration, allow);
     }
     importer.finish();
     if (request.source_unit.empty() && result.declarations.empty() && result.types.size() == 1 &&
         result.ok()) {
         add_issue(result,
                   {"E0802", "the C declaration allowlist matched no declarations", {}, true});
+    } else if (result.ok()) {
+        allow.diagnose_unmatched(result);
     }
     std::stable_sort(result.declarations.begin(), result.declarations.end(),
                      [](const auto& a, const auto& b) { return a.name < b.name; });

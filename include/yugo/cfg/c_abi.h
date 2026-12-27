@@ -82,6 +82,46 @@ template <class Types, class TypeId> class CCompatibility {
 template <class Types, class TypeId> bool c_compatible(Types& types, TypeId type) {
     return CCompatibility<Types, TypeId>(types).check(type);
 }
+// AAPCS64 passes a short vector directly in a SIMD register. This rule
+// concerns the signature itself, not vector-containing records or varargs.
+template <class Types, class TypeId>
+bool c_direct_value(Types& types, TypeId id, const TargetInfo& target) {
+    using Kind = decltype(types[id].kind);
+    if (!types.valid(id) || types[id].kind == Kind::Array) {
+        return false;
+    }
+    if (types[id].kind != Kind::Record || !types.record(id).simd) {
+        return c_compatible(types, id);
+    }
+    const auto& fields = types.record(id).fields;
+    if (target.architecture != Architecture::Arm64 || !target.simd ||
+        target.environment != Environment::Process || fields.size() != 1 ||
+        !types.valid(fields[0].type) || types[fields[0].type].kind != Kind::Array) {
+        return false;
+    }
+    auto lanes = types.array(fields[0].type);
+    if (!types.valid(lanes.element)) {
+        return false;
+    }
+    auto kind = types[lanes.element].kind;
+    if (kind != Kind::Integer && kind != Kind::Float) {
+        return false;
+    }
+    auto bits = types.numeric(lanes.element).bits;
+    if (kind == Kind::Float && bits < 32) {
+        return false;
+    }
+    uint64_t count;
+    if constexpr (requires { lanes.count.parameter; }) {
+        if (lanes.count.parameter) {
+            return false;
+        }
+        count = lanes.count.value;
+    } else {
+        count = lanes.count;
+    }
+    return count >= 2 && count <= 16 && (count * bits == 64 || count * bits == 128);
+}
 template <class Types, class TypeId> bool c_promoted_argument(Types& types, TypeId id) {
     using Kind = decltype(types[id].kind);
     if (!types.valid(id) || !c_compatible(types, id)) {

@@ -34,6 +34,18 @@ func update_code(_ ordering: UpdateOrdering) -> u32 {
     }
 }
 
+// The caller keeps the coherent mapping live and aligned to sizeof(T).
+// All concurrent users must access the same word atomically at the same
+// width. No initialization, ownership transfer or MMIO semantics are implied.
+@inline(.always)
+public unsafe func atomic_load<T: AtomicValue>(_ pointer: *T, ordering: LoadOrdering) -> T {
+    return builtin.raw_atomic_load_at<T>(pointer, load_code(ordering))
+}
+@inline(.always)
+public unsafe func atomic_store<T: AtomicValue>(_ pointer: *mut T, _ value: T, ordering: StoreOrdering) {
+    builtin.raw_atomic_store_at<T>(pointer, value, store_code(ordering))
+}
+
 public struct Atomic<T: AtomicValue>: ZeroValid {
     var storage: AtomicStorage<T>
     public func load(ordering: LoadOrdering) -> T {

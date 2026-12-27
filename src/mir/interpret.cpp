@@ -398,7 +398,8 @@ class Interpreter {
             halt(StaticStop::Value, in.span,
                  "uses an address as a number, which is fixed only when the program is loaded");
         } else if (in.op == Op::Raw &&
-                   (in.raw == cfg::RawOp::VolatileLoad || in.raw == cfg::RawOp::VolatileStore)) {
+                   (in.raw == cfg::RawOp::VolatileLoad || in.raw == cfg::RawOp::VolatileStore ||
+                    in.raw == cfg::RawOp::AtomicLoadAt || in.raw == cfg::RawOp::AtomicStoreAt)) {
             halt(StaticStop::SideEffect, in.span,
                  "accesses memory as volatile, an effect outside the program");
         } else if (auto feature = features_->of(fn, in)) {
@@ -2476,6 +2477,8 @@ class Interpreter {
         }
         case AtomicLoad:
         case AtomicStore:
+        case AtomicLoadAt:
+        case AtomicStoreAt:
         case AtomicExchange:
         case AtomicCompareExchange:
         case AtomicCompareExchangeWeak:
@@ -4076,10 +4079,23 @@ class Interpreter {
             return memory_.read(locals[in.operands[i].value], fn.locals[in.operands[i].value].type);
         };
         bool exchange = in.raw == AtomicCompareExchange || in.raw == AtomicCompareExchangeWeak;
-        size_t ordering = in.raw == AtomicLoad ? 1 : exchange ? 3 : 2;
+        size_t ordering = in.raw == AtomicLoad || in.raw == AtomicLoadAt ? 1 : exchange ? 3 : 2;
         if (!cfg::atomic_ordering_allowed(in.raw, false, operand(ordering).integer) ||
             (exchange && !cfg::atomic_ordering_allowed(in.raw, true, operand(4).integer))) {
             trap(in.span, "invalid atomic memory ordering");
+        }
+        if (in.raw == AtomicLoadAt || in.raw == AtomicStoreAt) {
+            auto word = TypeId{in.element_type.value};
+            auto target = memory_.raw(operand(0).address);
+            target.type = word;
+            if (!memory_.aligned(target, memory_.size_of(word))) {
+                trap(in.span, "atomic access requires a live pointer aligned to the word size");
+            }
+            if (in.raw == AtomicLoadAt) {
+                return memory_.read(target, word);
+            }
+            memory_.write(target, word, operand(1));
+            return {};
         }
         auto cell_type = module_.types.pointer(fn.locals[in.operands[0].value].type).element;
         auto element = module_.types.cell(cell_type).element;

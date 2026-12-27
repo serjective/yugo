@@ -517,6 +517,12 @@ void apply_verify(const project::Manifest& manifest, const std::vector<std::stri
     if (settings.timeout_ms && !given("--verify-timeout-ms")) {
         verification.limits.obligation_ms = *settings.timeout_ms;
     }
+    if (settings.function_timeout_ms && !given("--verify-function-timeout-ms")) {
+        verification.limits.function_ms = *settings.function_timeout_ms;
+    }
+    if (settings.invocation_timeout_ms && !given("--verify-invocation-timeout-ms")) {
+        verification.limits.invocation_ms = *settings.invocation_timeout_ms;
+    }
     if (settings.rlimit && !given("--verify-rlimit")) {
         verification.limits.solver_resources = *settings.rlimit;
     }

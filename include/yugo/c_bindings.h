@@ -18,7 +18,8 @@ enum class Kind {
     Array,
     Function,
     Record,
-    String
+    String,
+    Vector
 };
 enum Qualifier : unsigned { Const = 1, Volatile = 2, Restrict = 4, Atomic = 8 };
 struct Location {

@@ -15,6 +15,90 @@ TEST_CASE("C declaration selection is deterministic and bounded", "[ffi][bindgen
     CHECK_FALSE(selected("belgrade_packet", {}));
 }
 
+TEST_CASE("tagged allow entries select only their C namespace", "[ffi][bindgen][skopjemu]") {
+    TempDirectory ohrid;
+    auto header = ohrid.path() / "varna.h";
+    std::string error;
+    REQUIRE(write_file(header, R"(
+struct Vardar { int drina; };
+int Vardar(void);
+union Izmir { short nis; int ankara; };
+enum Kotor { MOSTAR = 67 };
+#define SOFIA 67
+)",
+                       error));
+    Request request;
+    request.headers = {header.string()};
+    request.target = "aarch64-apple-darwin";
+    request.arguments = {"-nostdinc"};
+    request.allow = {"struct Vardar", "union Iz*", "enum Kotor", "SOFIA", "MOSTAR"};
+    auto skopje = import_clang(request);
+    INFO(describe(skopje));
+    REQUIRE(skopje.ok());
+    CHECK(skopje.issues.empty());
+    CHECK(std::ranges::any_of(skopje.types, [](const auto& type) {
+        return type.name == "Vardar" && type.kind == Kind::Record && !type.union_layout;
+    }));
+    CHECK(std::ranges::any_of(
+        skopje.types, [](const auto& type) { return type.name == "Izmir" && type.union_layout; }));
+    CHECK(std::ranges::none_of(skopje.declarations, [](const auto& decl) {
+        return decl.kind == DeclarationKind::Function;
+    }));
+    CHECK(std::ranges::any_of(skopje.declarations, [](const auto& decl) {
+        return decl.name == "Kotor" && decl.kind == DeclarationKind::Alias;
+    }));
+    CHECK(generate(skopje, request).ok());
+    request.allow = {"SOFIA", "struct Izmir", "Vardarr", "missing_*"};
+    auto sofia = import_clang(request);
+    REQUIRE(sofia.ok());
+    REQUIRE(sofia.issues.size() == 2);
+    CHECK(sofia.issues.front().code == "W0800");
+    CHECK(sofia.issues.front().message.find("struct Izmir") != std::string::npos);
+    CHECK(sofia.issues.back().message.find("Vardarr") != std::string::npos);
+    request.allow = {"struct Izmir"};
+    CHECK_FALSE(import_clang(request).ok());
+}
+
+TEST_CASE("Clang imports ARM64 fixed vector aliases and calls", "[ffi][bindgen][skopjemu]") {
+    TempDirectory edirne;
+    auto header = edirne.path() / "kotor.h";
+    std::string error;
+    REQUIRE(write_file(header, R"(
+typedef unsigned char Vardar __attribute__((ext_vector_type(16)));
+typedef float Drina __attribute__((ext_vector_type(2)));
+typedef int Mostar __attribute__((ext_vector_type(3)));
+typedef int Izmir __attribute__((ext_vector_type(8)));
+struct Kars { Vardar ohrid; };
+typedef Vardar Plovdiv[2];
+extern Vardar Tirana;
+void Ankara(Drina (*nis)(Vardar));
+Drina saray(Vardar, Drina *);
+)",
+                       error));
+    Request request;
+    request.headers = {header.string()};
+    request.arguments = {"-nostdinc"};
+    for (auto target : {"aarch64-apple-darwin", "aarch64-unknown-linux-gnu"}) {
+        request.target = target;
+        request.allow = {"Vardar", "Drina", "saray"};
+        auto bindings = generate(import_clang(request), request);
+        REQUIRE(bindings.ok());
+        CHECK(bindings.source.find("import simd") != std::string::npos);
+        CHECK(bindings.source.find("typealias Vardar = simd.Vector<u8, 16>") != std::string::npos);
+        CHECK(bindings.source.find("UnsafeMutablePointer<simd.Vector<f32, 2>>") !=
+              std::string::npos);
+        for (auto unsupported : {"Mostar", "Izmir", "struct Kars", "Plovdiv", "Tirana", "Ankara"}) {
+            request.allow = {unsupported};
+            auto rejected = generate(import_clang(request), request);
+            REQUIRE_FALSE(rejected.ok());
+            CHECK(rejected.issues.front().code == "E0802");
+        }
+    }
+    request.target = "x86_64-unknown-linux-gnu";
+    request.allow = {"Vardar"};
+    CHECK_FALSE(generate(import_clang(request), request).ok());
+}
+
 TEST_CASE("Clang imports configured C type and layout facts", "[ffi][bindgen]") {
     TempDirectory belgrade_directory;
     std::string error;

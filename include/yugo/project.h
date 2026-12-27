@@ -129,7 +129,7 @@ struct VerifySettings {
     std::optional<bool> certify, trust_native;
     std::optional<std::string> manifest, emit_lean, cache;
     std::vector<std::string> only, translate, refine, agreements, lean_theorems;
-    std::optional<unsigned> timeout_ms, jobs;
+    std::optional<unsigned> timeout_ms, function_timeout_ms, invocation_timeout_ms, jobs;
     std::optional<uint64_t> rlimit;
     std::optional<unsigned> lean_timeout_ms;
     std::optional<std::string> proof_backend, emit_proof, proof_cache;

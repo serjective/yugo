@@ -2675,12 +2675,10 @@ class Verifier {
         if ((function.external || function.exported) && !function.dynamic_interface) {
             // A C function may not return (_Noreturn): Never is its result, never a value.
             bool compatible = function.result == builtin(Builtin::Never) ||
-                              (cfg::c_compatible(module_.types, function.result) &&
-                               module_.types[function.result].kind != TypeKind::Array);
+                              cfg::c_direct_value(module_.types, function.result, module_.target);
             for (auto parameter : function.parameters) {
                 compatible &= parameter.convention == Convention::Owned &&
-                              cfg::c_compatible(module_.types, parameter.type) &&
-                              module_.types[parameter.type].kind != TypeKind::Array;
+                              cfg::c_direct_value(module_.types, parameter.type, module_.target);
             }
             if (!compatible) {
                 reject(function.span, "C linkage requires C-compatible owned values");

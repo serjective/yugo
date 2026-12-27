@@ -217,6 +217,8 @@ bool ordering_raw(RawOp op) {
     switch (op) {
     case RawOp::AtomicLoad:
     case RawOp::AtomicStore:
+    case RawOp::AtomicLoadAt:
+    case RawOp::AtomicStoreAt:
     case RawOp::AtomicExchange:
     case RawOp::AtomicCompareExchange:
     case RawOp::AtomicCompareExchangeWeak:

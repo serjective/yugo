@@ -66,6 +66,63 @@ static void native_balkan(Compilation& compilation, const std::string& helper = 
 #endif
 }
 
+TEST_CASE("ARM64 exchanges short vectors with C in both directions", "[ffi][simd][skopjemu]") {
+    const std::string source = R"(
+unsafe module
+import simd
+typealias Vardar = simd.Vector<u8, 16>
+typealias Drina = simd.Vector<f32, 2>
+@extern("C", name: "bitola") func bitola(_ nis: Vardar, _ izmir: Drina) -> Vardar
+@export("C", name: "saray") func saray(_ nis: Vardar, _ izmir: Drina) -> Drina {
+    assert(nis.lanes[0] == 7 && nis.lanes[15] == 67)
+    return Drina(lanes: [izmir.lanes[1], izmir.lanes[0]])
+}
+func main() -> Int {
+    let kotor = bitola(Vardar(lanes: [u8(7); 16]), Drina(lanes: [60.0, 7.0]))
+    assert(kotor.lanes[0] == 60 && kotor.lanes[1] == 7 && kotor.lanes[15] == 67)
+    return 0
+}
+)";
+    CompileOptions options;
+    options.load_module = [](std::string_view name) { return discover_module(name, {}, ""); };
+    for (std::string triple : {"arm64-macos", "arm64-linux"}) {
+        options.target.triple = triple;
+        auto c = compile_for_host({{"skopje.yugo", source}}, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE(c->ok());
+        if (target_is_host(c->module.target)) {
+            native_balkan(*c, R"(
+typedef unsigned char Vardar __attribute__((vector_size(16)));
+typedef float Drina __attribute__((vector_size(8)));
+extern Drina saray(Vardar, Drina);
+Vardar bitola(Vardar nis, Drina izmir) {
+    nis[15] += (unsigned char)izmir[0];
+    Drina kotor = saray(nis, izmir);
+    nis[0] = (unsigned char)kotor[1];
+    nis[1] = (unsigned char)kotor[0];
+    return nis;
+}
+)");
+        }
+    }
+    for (const auto& [triple, lanes] :
+         {std::pair{"x86_64-linux", "u8, 16"}, std::pair{"arm64-macos", "u8, 3"},
+          std::pair{"arm64-linux", "i32, 8"}, std::pair{"arm64-macos", "Bool, 16"}}) {
+        options.target.triple = triple;
+        auto bad =
+            std::string("unsafe module\nimport simd\n@extern(\"C\") func kars(_ a: simd.Vector<") +
+            lanes + ">)\nfunc main() {}";
+        auto c = compile_for_host({{"kars.yugo", bad}}, options);
+        INFO(c->diagnostics.render_text(c->sources));
+        REQUIRE_FALSE(c->ok());
+        const auto& problem = c->diagnostics.all().front();
+        CHECK(problem.code == "E0212");
+        CHECK(c->sources.text(problem.span).find("simd.Vector") != std::string::npos);
+        REQUIRE_FALSE(problem.notes.empty());
+        CHECK(problem.notes.front().find("hosted ARM64") != std::string::npos);
+    }
+}
+
 TEST_CASE("imported C layout preserves packed fields bitfields and representation copies",
           "[ffi][c-layout]") {
     auto source = std::string(balkan_layouts) + R"(

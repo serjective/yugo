@@ -384,7 +384,7 @@ TEST_CASE("yugoc metadata describes the package", "[project]") {
 }
 
 TEST_CASE("yugoc verify reads the verify table; flags win; dependencies ignore it",
-          "[project][verification]") {
+          "[project][verification][skopjemu]") {
     TempDirectory ohrid;
     auto root = ohrid.path() / "ohrid";
     write(root / "src" / "main.yugo", R"yugo(@verify
@@ -411,6 +411,15 @@ func main() -> Int { return Int(lake(0)) }
     CHECK(yugoc(root, {"verify"}).err.find("E0511") != std::string::npos);
     write(root / "yugo.toml", manifest("ohrid", "\n[verify]\nrlimit = 0\n"));
     CHECK(yugoc(root, {"verify"}).err.find("E0511") != std::string::npos);
+    for (std::string key : {"function-timeout-ms", "invocation-timeout-ms"}) {
+        write(root / "yugo.toml", manifest("ohrid", "\n[verify]\n" + key + " = 0\n"));
+        CHECK(yugoc(root, {"verify"}).err.find("E0511") != std::string::npos);
+        for (auto invalid : {"0", "3600001", "later"}) {
+            auto rejected = yugoc(root, {"verify", "--verify-" + key, invalid});
+            CHECK(rejected.err.find("verify-" + key + " must be between 1 and 3600000") !=
+                  std::string::npos);
+        }
+    }
     write(root / "yugo.toml", manifest("ohrid", "\n[verify]\nlean-timeout-ms = 0\n"));
     CHECK(yugoc(root, {"verify"}).err.find("E0511") != std::string::npos);
     write(root / "yugo.toml", manifest("ohrid", "\n[verify]\nproof-backend = \"roc\"\n"));
@@ -481,6 +490,18 @@ func main() -> Int { return Int(lake(0)) }
     INFO(funded.err);
     CHECK(funded.exit_code == 0);
     CHECK(funded.out.find("ohrid.lake: proved") != std::string::npos);
+    for (std::string key : {"function-timeout-ms", "invocation-timeout-ms"}) {
+        write(root / "yugo.toml",
+              manifest("ohrid", "\n[verify]\nonly = [\"ohrid.lake\"]\n" + key + " = 1\n"));
+        auto short_run = yugoc(root, {"verify", "--verify-solver", YUGO_TEST_Z3});
+        CHECK(short_run.exit_code == 1);
+        CHECK(short_run.out.find("resource-limit") != std::string::npos);
+        auto extended =
+            yugoc(root, {"verify", "--verify-solver", YUGO_TEST_Z3, "--verify-" + key + "=120000"});
+        INFO(extended.err);
+        CHECK(extended.exit_code == 0);
+        CHECK(extended.out.find("ohrid.lake: proved") != std::string::npos);
+    }
     write(root / "yugo.toml", manifest("ohrid", "\n[verify]\nruns = 5\n"));
     auto ran = yugoc(root, {"verify", "--verify-solver", YUGO_TEST_Z3});
     INFO(ran.out);

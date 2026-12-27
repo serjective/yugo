@@ -3188,18 +3188,20 @@ class Emitter {
         auto narrow = [&](llvm::Value* stored) {
             return boolean ? builder_.CreateICmpNE(stored, builder_.getInt8(0)) : stored;
         };
-        if (in.raw == AtomicLoad) {
+        if (in.raw == AtomicLoad || in.raw == AtomicLoadAt) {
             return narrow(with_ordering(in, 1, false, [&](llvm::AtomicOrdering ordering) {
                 auto load = builder_.CreateAlignedLoad(storage, cell, alignment);
                 load->setAtomic(ordering);
+                load->setVolatile(in.raw == AtomicLoadAt);
                 return load;
             }));
         }
         auto incoming = widen(value(in.operands[1]));
-        if (in.raw == AtomicStore) {
+        if (in.raw == AtomicStore || in.raw == AtomicStoreAt) {
             with_ordering(in, 2, false, [&](llvm::AtomicOrdering ordering) -> llvm::Value* {
                 auto store = builder_.CreateAlignedStore(incoming, cell, alignment);
                 store->setAtomic(ordering);
+                store->setVolatile(in.raw == AtomicStoreAt);
                 return nullptr;
             });
             return nullptr;
@@ -3598,6 +3600,8 @@ class Emitter {
             return operand(0);
         case AtomicLoad:
         case AtomicStore:
+        case AtomicLoadAt:
+        case AtomicStoreAt:
         case AtomicExchange:
         case AtomicCompareExchange:
         case AtomicCompareExchangeWeak:
@@ -6166,7 +6170,7 @@ class Emitter {
         auto compatible_value = [&](mir::TypeId id) {
             return (!source_.target.is_wasm() || (source_.types[id].kind != mir::TypeKind::Record &&
                                                   source_.types[id].kind != mir::TypeKind::Enum)) &&
-                   llvm_backend::c_value(source_.types, id);
+                   cfg::c_direct_value(source_.types, id, source_.target);
         };
         bool compatible = compatible_value(result);
         for (auto input : inputs) {
@@ -7473,6 +7477,12 @@ class Emitter {
         // LLVM models CRC32 separately from SSE4.2; the CPUID SSE4.2 bit promises both.
         if (is_x86(source_.target.architecture)) {
             text += features.contains(CpuFeature::Sse42) ? ",+crc32" : ",-crc32";
+        }
+        if (source_.target.architecture == Architecture::Arm64 &&
+            source_.target.environment == Environment::BareMetal) {
+            // LLVM gates SMC on +el3 even for an EL1 guest calling firmware.
+            // Permit the mnemonic without enabling FP/SIMD or changing hosted targets.
+            text += ",+el3";
         }
         if (source_.target.architecture == Architecture::Arm64 &&
             source_.target.os != OperatingSystem::MacOS &&

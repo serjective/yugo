@@ -121,6 +121,22 @@ safe func kotor_bare() -> Int {
 )";
 } // namespace
 
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("bare arm64 assembles firmware calls from scalar guests", "[bare][asm][skopjemu]") {
+    auto skopje = built(R"(
+@naked @export("C", name: "_start")
+unsafe func vardar() -> Never { asm("smc #0\nhvc #67\nb .") }
+)",
+                        "arm64-none");
+    INFO(skopje->diagnostics.render_text(skopje->sources));
+    REQUIRE(skopje->ok());
+    for (unsigned optimization : {0u, 2u}) {
+        auto object = emitted(*skopje, OutputKind::Object, optimization);
+        CHECK(contains(object, std::string_view("\x03\x00\x00\xd4\x62\x08\x00\xd4", 8)));
+    }
+}
+#endif
+
 TEST_CASE("bare builds without the runtime and agrees with the interpreter", "[bare]") {
     auto hosted = built(kotor_heap + "func main() -> Int { return kotor_bare() }\n");
     INFO(hosted->diagnostics.render_text(hosted->sources));

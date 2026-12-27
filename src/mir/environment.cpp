@@ -18,7 +18,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::GpuTimingRange) == 206,
+static_assert(static_cast<unsigned>(RawOp::AtomicStoreAt) == 208,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (cfg::raw_gpu_host(op)) {
@@ -667,6 +667,7 @@ std::optional<WasmProblem> wasm_problem(const Module& module, const EnvironmentR
                     continue;
                 }
                 if ((in.raw >= RawOp::AtomicNew && in.raw <= RawOp::SpinHint) ||
+                    in.raw == RawOp::AtomicLoadAt || in.raw == RawOp::AtomicStoreAt ||
                     cfg::raw_device_only(in.raw) || cfg::raw_arm64(in.raw) ||
                     cfg::raw_x86(in.raw)) {
                     return WasmProblem{in.span,

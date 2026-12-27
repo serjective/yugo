@@ -108,17 +108,23 @@ TEST_CASE("standalone C generator check is nonmutating and fails on requested un
     auto out = root / "bindings";
     auto generator = std::filesystem::path(YUGO_TEST_COMPILER).parent_path() / "yugo-bindgen";
     put(header, "struct Nis { unsigned char tag; int value; };\n");
-    std::vector<std::string> arguments{generator.string(), "--header", header.string(),
-                                       "--allow",          "Nis",      "--out-dir",
-                                       out.string()};
+    std::vector<std::string> arguments{generator.string(), "--header", header.string(), "--allow",
+                                       "struct Nis",       "--allow",  "union Nis",     "--out-dir",
+                                       out.string(),       "--json"};
     auto generated = run_process(arguments);
     INFO(generated.err);
     REQUIRE(generated.ok());
+    auto warning = json::parse(generated.err).value;
+    REQUIRE(warning);
+    CHECK(warning->string_field("code") == "W0800");
+    CHECK(warning->string_field("severity") == "warning");
+    CHECK(generated.err.find("union Nis") != std::string::npos);
     auto publication_time = std::filesystem::last_write_time(out / "current.json");
     arguments.push_back("--check");
     auto checked = run_process(arguments);
     INFO(checked.err);
     REQUIRE(checked.ok());
+    CHECK(checked.err == generated.err);
     CHECK((std::filesystem::last_write_time(out / "current.json") == publication_time));
     put(header, "struct Nis { __int128 value; };\n");
     checked = run_process(arguments);

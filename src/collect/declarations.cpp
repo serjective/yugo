@@ -1,5 +1,6 @@
 #include "../async_policy.h"
 #include "collect.h"
+#include "yugo/cfg/c_abi.h"
 #include "yugo/cfg/device_builtins.h"
 #include "yugo/cfg/scoped.h"
 #include <algorithm>
@@ -447,44 +448,55 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
         if (function.symbol.empty() || function.symbol.find('\0') != std::string::npos) {
             error(id, "E0212", "a linkage symbol must be nonempty and cannot contain a zero byte");
         }
-        auto sixteen = [&](sem::TypeId type) {
-            return type && sem_.types.floating(type) && sem_.types.numeric(type).bits == 16;
+        bool diagnosed = false;
+        auto direct_value = [&](sem::TypeId type, NodeId annotation) {
+            if (cfg::c_direct_value(sem_.types, type, c_.module.target)) {
+                return true;
+            }
+            if (!type) {
+                return false;
+            }
+            auto span = node(annotation ? annotation : id).span;
+            if (sem_.types.floating(type) && sem_.types.numeric(type).bits == 16) {
+                auto spelling = type_name(type);
+                c_.diagnostics.emit({Severity::Error,
+                                     "E0212",
+                                     "C linkage cannot pass '" + spelling +
+                                         "': C has no portable 16-bit float type",
+                                     span,
+                                     {},
+                                     {"pass the bit pattern as u16: core.bit_pattern_" + spelling +
+                                      "(value) and core." + spelling + "_from_bits(bits)"},
+                                     {}});
+                diagnosed = true;
+            } else if (sem_.types[type].kind == sem::TypeKind::Record &&
+                       sem_.types.record(type).simd) {
+                c_.diagnostics.emit(
+                    {Severity::Error,
+                     "E0212",
+                     "C linkage cannot pass '" + type_name(type) + "' by value on this target",
+                     span,
+                     {},
+                     {"use an unpadded 64- or 128-bit vector of integer, f32 or f64 lanes "
+                      "on hosted ARM64 with SIMD, or pass a pointer through a C shim"},
+                     {}});
+                diagnosed = true;
+            }
+            return false;
         };
-        std::vector<std::pair<NodeId, sem::TypeId>> narrow;
         auto parameters = c_.ast.children(id);
         size_t first = function.parameters.size() - parameters.size();
-        for (size_t i = 0; i < parameters.size(); ++i) {
-            if (sixteen(function.parameters[first + i].type)) {
-                narrow.push_back(
-                    {node(parameters[i]).annotation(), function.parameters[first + i].type});
-            }
-        }
-        if (sixteen(function.result)) {
-            narrow.push_back({syntax.return_type(), function.result});
-        }
-        for (auto [annotation, type] : narrow) {
-            auto spelling = type_name(type);
-            c_.diagnostics.emit(
-                {Severity::Error,
-                 "E0212",
-                 "C linkage cannot pass '" + spelling + "': C has no portable 16-bit float type",
-                 node(annotation ? annotation : id).span,
-                 {},
-                 {"pass the bit pattern as u16: core.bit_pattern_" + spelling +
-                  "(value) and core." + spelling + "_from_bits(bits)"},
-                 {}});
+        bool compatible = true;
+        for (size_t i = 0; i < function.parameters.size(); ++i) {
+            const auto& parameter = function.parameters[i];
+            auto annotation = i < first ? NodeId{} : node(parameters[i - first]).annotation();
+            compatible &= direct_value(parameter.type, annotation);
+            compatible &= parameter.convention == mir::Convention::Owned;
         }
         // Never denotes a C function that does not return, not a value.
-        bool never = result == builtin(mir::Builtin::Never);
-        if (narrow.empty() &&
-            ((!never && !c_compatible(function.result)) ||
-             sem_.types[function.result].kind == sem::TypeKind::Array ||
-             std::any_of(function.parameters.begin(), function.parameters.end(),
-                         [&](const sem::Parameter& parameter) {
-                             return !c_compatible(parameter.type) ||
-                                    sem_.types[parameter.type].kind == sem::TypeKind::Array ||
-                                    parameter.convention != mir::Convention::Owned;
-                         }))) {
+        compatible &= result == builtin(mir::Builtin::Never) ||
+                      direct_value(function.result, syntax.return_type());
+        if (!compatible && !diagnosed) {
             error(
                 id, "E0212",
                 "C linkage requires owned C-compatible scalars, pointers, or @repr(\"C\") records");

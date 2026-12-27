@@ -86,6 +86,8 @@ Options:
   --verify-cache PATH     Reuse local proof results for identical solver queries
   --verify-export PATH    Export replayable SMT-LIB obligations
   --verify-timeout-ms N   Per-obligation solver timeout (default: 5000)
+  --verify-function-timeout-ms N    Per-function verification deadline (default: 30000)
+  --verify-invocation-timeout-ms N  Whole verification deadline (default: 300000)
   --verify-rlimit N       Per-obligation solver resource budget (default: 1000000)
   --verify-encoding auto|integer|cross  Machine integers as SMT integers and, for
                           bit-level obligations, bit-vectors (default: auto)
@@ -385,6 +387,15 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             }
             return {};
         };
+        auto verification_timeout = [&](std::string_view input, unsigned& limit) {
+            size_t count = 0;
+            if (!number(input, count) || !count || count > 3600000) {
+                auto flag = arg.substr(0, arg.find('='));
+                diagnostics.error("E0001", {}, flag.substr(2) + " must be between 1 and 3600000");
+            } else {
+                limit = static_cast<unsigned>(count);
+            }
+        };
         if (arg == "--check") {
             options.action = Action::Check;
         } else if (arg == "--emit-interface" || arg.starts_with("--emit-interface=")) {
@@ -420,12 +431,11 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
         } else if (auto v = value("--verify-export")) {
             options.verification.export_directory = *v;
         } else if (auto v = value("--verify-timeout-ms")) {
-            size_t count = 0;
-            if (!number(*v, count) || !count || count > 3600000) {
-                diagnostics.error("E0001", {}, "verify-timeout-ms must be between 1 and 3600000");
-            } else {
-                options.verification.limits.obligation_ms = static_cast<unsigned>(count);
-            }
+            verification_timeout(*v, options.verification.limits.obligation_ms);
+        } else if (auto v = value("--verify-function-timeout-ms")) {
+            verification_timeout(*v, options.verification.limits.function_ms);
+        } else if (auto v = value("--verify-invocation-timeout-ms")) {
+            verification_timeout(*v, options.verification.limits.invocation_ms);
         } else if (auto v = value("--verify-rlimit")) {
             size_t count = 0;
             if (!number(*v, count) || !count || count > 10000000000) {

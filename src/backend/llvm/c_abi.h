@@ -70,9 +70,6 @@ class HomogeneousFloatQuery {
 inline HomogeneousFloat homogeneous_float(const mir::Types& types, mir::TypeId id) {
     return HomogeneousFloatQuery(types).check(id);
 }
-inline bool c_value(const mir::Types& types, mir::TypeId id) {
-    return types[id].kind != mir::TypeKind::Array && cfg::c_compatible(types, id);
-}
 inline mir::TypeId c_abi_type(const mir::Types& types, mir::TypeId id) {
     for (unsigned depth = 0; depth < 64; ++depth) {
         auto kind = types[id].kind;
@@ -106,7 +103,7 @@ inline uint32_t c_natural_alignment(const mir::Module& module, mir::TypeId id) {
 }
 inline CValuePlan classify_c_value(const mir::Module& module, mir::TypeId id, bool result) {
     id = c_abi_type(module.types, id);
-    if (module.types[id].kind != mir::TypeKind::Record) {
+    if (module.types[id].kind != mir::TypeKind::Record || module.types.record(id).simd) {
         return {};
     }
     auto layout = module.types.layout(id, module.target).value();

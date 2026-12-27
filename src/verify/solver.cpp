@@ -93,6 +93,20 @@ class Z3Solver final : public VerificationSolver {
         };
         TempDirectory temporary;
         const auto path = temporary.path() / "obligations.smt2";
+        // Preparing a retry can consume the last millisecond. Measure once per
+        // launch and never pass zero (an unlimited process) to the watchdog.
+        auto launch = [&](unsigned budget_ms) {
+            auto elapsed = spent();
+            if (elapsed >= limits.function_ms || !budget_ms) {
+                ProcessResult timeout;
+                timeout.timed_out = true;
+                return timeout;
+            }
+            ProcessOptions process;
+            process.timeout_milliseconds = std::min(budget_ms, limits.function_ms - elapsed);
+            process.output_limit = limits.output_bytes;
+            return run_process({options_.solver, "-smt2", path.string()}, process);
+        };
         std::string options = "(set-option :timeout " + std::to_string(limits.obligation_ms) +
                               ")\n" + "(set-option :rlimit " +
                               std::to_string(limits.solver_resources) + ")\n";
@@ -122,9 +136,7 @@ class Z3Solver final : public VerificationSolver {
         if (!write_file(path, input, error)) {
             throw std::runtime_error(error);
         }
-        const auto deadline = limits.function_ms > spent() ? limits.function_ms - spent() : 1;
-        auto run = run_process({options_.solver, "-smt2", path.string()},
-                               std::max(1u, (deadline + 999) / 1000), limits.output_bytes);
+        auto run = launch(limits.function_ms);
         double elapsed = spent();
         // `get-value` or `get-model` after an unsatisfiable check is an error to Z3, which
         // answers it, continues and exits with status 1: such a batch is judged by its
@@ -210,12 +222,7 @@ class Z3Solver final : public VerificationSolver {
                 if (!write_file(path, isolated_input, error)) {
                     throw std::runtime_error(error);
                 }
-                auto isolated = run_process(
-                    {options_.solver, "-smt2", path.string()},
-                    std::max(1u,
-                             (std::min(limits.obligation_ms, limits.function_ms - spent()) + 999) /
-                                 1000),
-                    limits.output_bytes);
+                auto isolated = launch(limits.obligation_ms);
                 // A model request after an undecided check exits with status 1 too.
                 const bool isolated_answered =
                     isolated.ok() || (model && isolated.error.empty() && !isolated.timed_out &&
@@ -264,11 +271,7 @@ class Z3Solver final : public VerificationSolver {
                 spent() < limits.function_ms) {
                 auto witness_input = options + query.script + "(get-model)\n";
                 if (write_file(path, witness_input, error)) {
-                    auto witness = run_process(
-                        {options_.solver, "-smt2", path.string()},
-                        std::max(1u, std::min(limits.obligation_ms, limits.function_ms - spent()) /
-                                         1000),
-                        limits.output_bytes);
+                    auto witness = launch(limits.obligation_ms);
                     if (witness.ok() && witness.out.starts_with("sat\n")) {
                         answer.witness = witness.out.substr(4);
                     }

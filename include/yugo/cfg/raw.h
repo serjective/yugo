@@ -135,8 +135,8 @@ inline BorrowContract raw_borrow_contract(RawOp op) {
 // C11 ordering codes accepted by each atomic operand. Loads cannot release,
 // stores cannot acquire, and a failed compare-exchange is a load.
 inline bool atomic_ordering_allowed(RawOp op, bool failure, uint64_t code) {
-    bool load = op == RawOp::AtomicLoad || failure;
-    bool store = op == RawOp::AtomicStore;
+    bool load = op == RawOp::AtomicLoad || op == RawOp::AtomicLoadAt || failure;
+    bool store = op == RawOp::AtomicStore || op == RawOp::AtomicStoreAt;
     return code == 0 || code == 5 || (code == 2 && !store) || (code == 3 && !load) ||
            (code == 4 && !load && !store);
 }

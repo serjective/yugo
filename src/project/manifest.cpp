@@ -686,6 +686,8 @@ void read_settings(Reader& reader, toml::ValueId root, Manifest& manifest) {
                       "emit-lean",
                       "cache",
                       "timeout-ms",
+                      "function-timeout-ms",
+                      "invocation-timeout-ms",
                       "rlimit",
                       "lean-timeout-ms",
                       "jobs",
@@ -743,6 +745,14 @@ void read_settings(Reader& reader, toml::ValueId root, Manifest& manifest) {
         }
         if (auto timeout = reader.integer(verify, "timeout-ms", "verify.timeout-ms", 1, 3600000)) {
             settings.timeout_ms = static_cast<unsigned>(*timeout);
+        }
+        if (auto timeout = reader.integer(verify, "function-timeout-ms",
+                                          "verify.function-timeout-ms", 1, 3600000)) {
+            settings.function_timeout_ms = static_cast<unsigned>(*timeout);
+        }
+        if (auto timeout = reader.integer(verify, "invocation-timeout-ms",
+                                          "verify.invocation-timeout-ms", 1, 3600000)) {
+            settings.invocation_timeout_ms = static_cast<unsigned>(*timeout);
         }
         if (auto jobs = reader.integer(verify, "jobs", "verify.jobs", 1, 64)) {
             settings.jobs = static_cast<unsigned>(*jobs);

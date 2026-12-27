@@ -56,9 +56,32 @@ void report(const c_bindings::Issue& issue, bool json) {
         value.set("column", issue.location.column);
         std::cerr << value.dump() << '\n';
     } else {
-        std::cerr << issue.location.file << ':' << issue.location.line << ':'
-                  << issue.location.column << ": " << (issue.error ? "error[" : "warning[")
-                  << issue.code << "]: " << issue.message << '\n';
+        if (!issue.location.file.empty()) {
+            std::cerr << issue.location.file << ':' << issue.location.line << ':'
+                      << issue.location.column << ": ";
+        }
+        std::cerr << (issue.error ? "error[" : "warning[") << issue.code << "]: " << issue.message
+                  << '\n';
+    }
+}
+void report_cached_warnings(const json::Value& metadata, bool json) {
+    auto model = metadata.find("model");
+    auto issues = model ? model->find("issues") : nullptr;
+    if (!issues || !issues->is_array()) {
+        return;
+    }
+    for (const auto& issue : issues->items()) {
+        auto code = issue.string_field("code");
+        auto message = issue.string_field("message");
+        if (code && message && !issue.bool_field("error").value_or(true)) {
+            report({std::string(*code),
+                    std::string(*message),
+                    {std::string(issue.string_field("file").value_or("")),
+                     static_cast<unsigned>(issue.integer_field("line").value_or(0)),
+                     static_cast<unsigned>(issue.integer_field("column").value_or(0))},
+                    false},
+                   json);
+        }
     }
 }
 int run(int argc, char** argv) {
@@ -191,6 +214,7 @@ int run(int argc, char** argv) {
             auto hash = sha256_hex(digest(root / "bindings.yugo") + digest(root / "helpers.c") +
                                    digest(root / "metadata.json"));
             if (metadata && hash == *generation && dependencies_current(*metadata)) {
+                report_cached_warnings(*metadata, json_diagnostics);
                 std::cout << (root / "bindings.yugo").string() << '\n';
                 return 0;
             }

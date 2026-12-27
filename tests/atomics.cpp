@@ -3,6 +3,112 @@
 using namespace yugo;
 using namespace yugo::concurrency_test;
 
+TEST_CASE("atomic publication uses the existing word in guest memory",
+          "[skopjemu][concurrency][atomics]") {
+    const std::string source = R"(
+import raw
+import sync
+unsafe func skopje<T: AtomicValue>(_ vardar: *mut T, _ ohrid: T) -> T {
+    sync.atomic_store(vardar, ohrid, ordering: .releasing)
+    return sync.atomic_load(raw.as_const(vardar), ordering: .acquiring)
+}
+func main() -> Int {
+    var edirne: u8 = 0
+    var sarajevo: u16 = 0
+    var struga: u32 = 0
+    var izmir: u64 = 60
+    var sofia = false
+    unsafe {
+        assert(sync.atomic_load(raw.as_const(&izmir), ordering: .relaxed) == 60)
+        assert(skopje(&edirne, u8(67)) == 67)
+        assert(skopje(&sarajevo, u16(67)) == 67)
+        assert(skopje(&struga, u32(67)) == 67)
+        assert(skopje(&izmir, u64(67)) == 67)
+        assert(skopje(&sofia, true))
+    }
+    assert(edirne == 67 && sarajevo == 67 && struga == 67 && sofia)
+    return Int(izmir)
+}
+)";
+    execute(source);
+    auto c = compile(source, true, Profile::Release);
+    REQUIRE(c->ok());
+#ifdef YUGO_HAS_LLVM
+    auto ir = llvm_ir(*c, 2);
+    for (const auto* width : {"i8", "i16", "i32", "i64"}) {
+        CHECK(ir.find(std::string("load atomic volatile ") + width) != std::string::npos);
+        CHECK(ir.find(std::string("store atomic volatile ") + width) != std::string::npos);
+    }
+    CHECK(ir.find(" acquire, align ") != std::string::npos);
+    CHECK(ir.find(" release, align ") != std::string::npos);
+#endif
+    // AtomicStorage and a raw pointer are distinct MIR contracts.
+    for (auto& function : c->module.functions) {
+        for (auto& block : function.blocks) {
+            for (auto& in : block.instructions) {
+                if (in.op == mir::Op::Raw && in.raw == cfg::RawOp::AtomicLoadAt) {
+                    in.raw = cfg::RawOp::AtomicLoad;
+                    Diagnostics diagnostics;
+                    CHECK_FALSE(mir::verify(c->module, diagnostics));
+                    REQUIRE(diagnostics.has_errors());
+                    CHECK(diagnostics.all().front().code == "E0901");
+                    return;
+                }
+            }
+        }
+    }
+    FAIL("expected an atomic load through a pointer");
+}
+
+TEST_CASE("external atomic access requires unsafe, alignment and valid orderings",
+          "[skopjemu][concurrency][atomics][diagnostics]") {
+    CHECK(first_error(R"(
+import sync
+func bitola(_ vardar: *u64) -> u64 {
+    return sync.atomic_load(vardar, ordering: .acquiring)
+}
+)")
+              .code == "E0210");
+    CHECK(first_error(R"(
+import sync
+unsafe func bitola(_ vardar: *mut u64) {
+    sync.atomic_store(vardar, 67, ordering: .acquiring)
+}
+)")
+              .code == "E0201");
+    traps(R"(
+import builtin
+import raw
+func main() -> Int {
+    var bitola = 67
+    unsafe { return builtin.raw_atomic_load_at<Int>(raw.as_const(&bitola), 3) }
+}
+)",
+          "invalid atomic memory ordering");
+    traps(R"(
+import builtin
+func main() -> Int {
+    var bitola = 0
+    unsafe { builtin.raw_atomic_store_at<Int>(&bitola, 67, 2) }
+    return bitola
+}
+)",
+          "invalid atomic memory ordering");
+    traps(R"(
+import raw
+import sync
+func main() -> Int {
+    var bitola: u64 = 0
+    unsafe {
+        let ohrid = raw.offset<u8>(raw.cast<u64, u8>(&bitola), by: 1)
+        sync.atomic_store(raw.cast<u8, u32>(ohrid), u32(67), ordering: .relaxed)
+    }
+    return 0
+}
+)",
+          "aligned to the word size", false);
+}
+
 TEST_CASE("atomic integers, Bool and pointers follow sequential semantics",
           "[concurrency][atomics]") {
     execute(R"(
