@@ -72,6 +72,120 @@ TEST_CASE("Executable proof export needs neither contracts nor a solver", "[proo
     }
 }
 
+TEST_CASE("Bit operations and checked loads export their concrete semantics",
+          "[proof-export][endian]") {
+    auto kotor = yugo::collection_test::compile_source(R"(import core
+import bits
+func izmir(_ nis: ReadSpan<u8>, _ i: Int, _ x: u32) -> Int {
+    let sofia = core.rotate_left(core.load_be<u64>(nis, at: i), by: i)
+    let edirne = core.rotate_right(core.load_le<u64>(nis, at: i), by: i)
+    let varna = bits.from_big(core.reverse_bits(sofia ^ edirne))
+    return core.leading_zeros(x) &+ core.trailing_zeros(varna) &+ core.count_ones(sofia)
+}
+func main() -> Int {
+    let skopje = [u8(67); 9]
+    return izmir(core.read_span(skopje), 1, 0)
+}
+)");
+    INFO(kotor->diagnostics.render_text(kotor->sources));
+    REQUIRE(kotor->ok());
+    for (auto backend : {yugo::proof::Backend::Hol4, yugo::proof::Backend::Lean}) {
+        yugo::ProofExportOptions options;
+        options.backend = backend;
+        options.roots = {"Main.izmir"};
+        const auto report = yugo::export_proof(*kotor, options);
+        INFO(report.error);
+        REQUIRE(report.ok());
+        std::string code;
+        for (const auto& file : report.artifacts) {
+            if (file.path.stem().string().starts_with("YugoF")) {
+                code += file.text;
+            }
+        }
+        const bool hol = backend == yugo::proof::Backend::Hol4;
+        for (auto operation :
+             {hol ? "ygx_leading_zeros" : "YugoExec.leadingZeros",
+              hol ? "ygx_trailing_zeros" : "YugoExec.trailingZeros",
+              hol ? "bit_count" : "YugoExec.countOnes", hol ? "word_reverse" : "BitVec.reverse",
+              hol ? "word_rol" : "BitVec.rotateLeft", hol ? "word_ror" : "BitVec.rotateRight",
+              hol ? "ygx_load_bytes (T)" : "YugoExec.loadBytes (64) (true)",
+              hol ? "ygx_load_bytes (F)" : "YugoExec.loadBytes (64) (false)"}) {
+            CAPTURE(operation);
+            CHECK(code.find(operation) != std::string::npos);
+        }
+        if (kotor->module.target.layout.little_endian) {
+            CHECK(code.find(hol ? "ygx_byte_swap" : "YugoExec.byteSwap") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Unsupported primitives stay source-located export errors", "[proof-export][endian]") {
+    for (const auto& [source, operation] : std::vector<std::pair<std::string, std::string>>{
+             {"import builtin\nfunc izmir(_ x: u64) -> u64 { return builtin.raw_multiply_high(x, "
+              "x) }",
+              "raw_multiply_high"},
+             {"import raw\nfunc izmir(_ nis: ReadSpan<u8>) -> u64 { "
+              "return raw.read_value<u64>(nis, at: 0) }",
+              "raw.read_value"}}) {
+        auto kotor = yugo::collection_test::compile_source(source);
+        INFO(kotor->diagnostics.render_text(kotor->sources));
+        REQUIRE(kotor->ok());
+        yugo::TempDirectory nis;
+        yugo::ProofProjectOptions options;
+        options.root = nis.path();
+        options.output_directory = nis.path() / "build";
+        options.roots = {"Main.izmir"};
+        options.projects.push_back({yugo::proof::Backend::Hol4,
+                                    nis.path() / "proofs",
+                                    {{"Proofs:izmir", "Goals:izmir_goal", {}}}});
+        const auto project = yugo::check_proof_projects(*kotor, options);
+        REQUIRE_FALSE(project.ok());
+        REQUIRE(project.projects.size() == 1);
+        CHECK_FALSE(project.projects.front().checked);
+        CHECK(project.projects.front().claims.empty());
+        CHECK(yugo::proof_project_text(project, kotor->sources).find("hol4: failed") !=
+              std::string::npos);
+        const auto& report = project.projects.front().exported;
+        INFO(report.error);
+        CHECK(report.error_code == "E0408");
+        CHECK(report.error.find(operation) != std::string::npos);
+        CHECK(report.artifacts.empty());
+        REQUIRE_FALSE(kotor->diagnostics.all().empty());
+        const auto span = kotor->diagnostics.all().back().span;
+        REQUIRE(span.file);
+        CHECK(kotor->sources.text(span).find(operation) != std::string_view::npos);
+    }
+}
+
+TEST_CASE("Proof export validates specialized raw operands", "[proof-export][endian]") {
+    for (auto op : {yugo::cfg::RawOp::RotateLeft, yugo::cfg::RawOp::LoadBe}) {
+        auto kotor = yugo::collection_test::compile_source(R"(import builtin
+func izmir(_ nis: ReadSpan<u8>, _ x: u32) -> u32 {
+    return builtin.raw_rotate_left<u32>(x, 67) ^ builtin.raw_load_be<u32>(nis, 0)
+}
+)");
+        REQUIRE(kotor->ok());
+        bool changed = false;
+        for (auto& body : kotor->semantics.bodies) {
+            for (auto& block : body.blocks) {
+                for (auto& in : block.instructions) {
+                    if (in.raw == op) {
+                        std::swap(in.operands.at(0), in.operands.at(1));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        REQUIRE(changed);
+        yugo::ProofExportOptions options;
+        options.backend = yugo::proof::Backend::Hol4;
+        options.roots = {"Main.izmir"};
+        const auto report = yugo::export_proof(*kotor, options);
+        CHECK(report.error_code == "E0901");
+        CHECK(report.artifacts.empty());
+    }
+}
+
 TEST_CASE("Proof export budgets fail atomically with structured diagnostics", "[proof-export]") {
     for (auto balkan_budget : {0, 1, 2}) {
         auto izmir = yugo::compile_for_host({{"izmir.yugo", vardar_source}});

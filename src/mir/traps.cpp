@@ -445,6 +445,8 @@ std::vector<TrapSite> TrapPredicate::sites(uint32_t index) {
             case Op::Raw:
                 if (in.raw == RawOp::SliceRead) {
                     found(in.span, TrapKind::Bounds, "this slice");
+                } else if (in.raw == RawOp::LoadBe || in.raw == RawOp::LoadLe) {
+                    found(in.span, TrapKind::Bounds, "this integer load");
                 } else if (in.raw == RawOp::FindByte || in.raw == RawOp::FindNonAscii) {
                     found(in.span, TrapKind::Bounds, "this search's start");
                 } else if (in.raw == RawOp::ByteGroup || in.raw == RawOp::ByteGroupHigh) {

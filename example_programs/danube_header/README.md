@@ -38,8 +38,7 @@ four input bytes and every available count**, establishes successful completion,
 and relates the result to an independent natural-number specification. The span
 and window claims establish the corresponding result and consumed length for
 every valid input. The goal digests are pinned in the manifest. These are proofs about the exported model;
-the compiler, primitive models and native backend remain trusted as described in
-[handwritten proofs](../../docs/handwritten-proofs.md).
+the compiler, primitive models and native backend remain trusted.
 
 `src/decoder.yugo` is the reusable component; `src/main.yugo` is a tiny executable
 demonstration. Each native project separates its independent `Spec`, reviewed

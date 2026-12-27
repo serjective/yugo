@@ -268,3 +268,6 @@ YUGO_RAW(GpuTimingRange, "raw_gpu_timing_range", "public unsafe func raw_gpu_tim
 // The pointer is non-null and aligned to the full width of the word.
 YUGO_RAW(AtomicLoadAt, "raw_atomic_load_at", "public unsafe func raw_atomic_load_at<T: AtomicValue>(_ pointer: *T, _ ordering: u32) -> T", 1, Atomic, false, T, ConstPointerT, U32)
 YUGO_RAW(AtomicStoreAt, "raw_atomic_store_at", "public unsafe func raw_atomic_store_at<T: AtomicValue>(_ pointer: *mut T, _ value: T, _ ordering: u32)", 1, Atomic, false, Void, PointerT, T, U32)
+// Read exactly sizeof(T) bytes at a checked byte offset, without requiring alignment.
+YUGO_RAW(LoadBe, "raw_load_be", "public func raw_load_be<T: IntegerBits>(_ bytes: ReadSpan<u8>, _ offset: Int) -> T", 1, Integer, true, T, ByteSpan, Int)
+YUGO_RAW(LoadLe, "raw_load_le", "public func raw_load_le<T: IntegerBits>(_ bytes: ReadSpan<u8>, _ offset: Int) -> T", 1, Integer, true, T, ByteSpan, Int)

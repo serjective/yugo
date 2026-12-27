@@ -40,6 +40,24 @@ def set (xs : List α) (i : Int) (x : α) : Result (List α) :=
 
 def spanCount (xs : List α) : BitVec 64 := BitVec.ofNat 64 xs.length
 
+def leadingZeros (x : BitVec w) : Nat := x.clz.toNat
+def trailingZeros (x : BitVec w) : Nat := x.ctz.toNat
+def countOnes (x : BitVec w) : Nat := x.cpop.toNat
+
+def bytesWord (w : Nat) (bs : List (BitVec 8)) : BitVec w :=
+  BitVec.ofNat w (bs.foldl (fun n b => n * 256 + b.toNat) 0)
+
+def byteSwap (x : BitVec w) : BitVec w :=
+  bytesWord w ((List.range (w / 8)).map (fun i => BitVec.ofNat 8 (x.toNat >>> (8 * i))))
+
+def loadBytes (w : Nat) (big : Bool) (xs : List (BitVec 8)) (offset : Int) :
+    Result (BitVec w) :=
+  let n := w / 8
+  if 0 ≤ offset ∧ offset + (n : Int) ≤ xs.length then
+    let bs := (xs.drop offset.toNat).take n
+    .ok (bytesWord w (if big then bs else bs.reverse))
+  else .trap 5
+
 def sliceRead (xs : List α) (start count : Int) : Result (List α) :=
   if 0 ≤ start ∧ start ≤ xs.length ∧ 0 ≤ count ∧ count ≤ (xs.length : Int) - start then
     .ok ((xs.drop start.toNat).take count.toNat)

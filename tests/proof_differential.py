@@ -92,8 +92,16 @@ def scalar(op, a, b, width, signed):
     return value, 0
 
 
-def corpus():
-    cases, functions, sources = [], [], ["enum BalkanOp {\n" + "\n".join("case " + op for op in OPS) + "\n}"]
+def corpus(bitstream_only=False):
+    cases, functions, sources = [], [], ["import core"]
+    if not bitstream_only:
+        scalar_cases(cases, functions, sources)
+    bitstream_cases(cases, functions, sources)
+    return cases, functions, "\n\n".join(sources)
+
+
+def scalar_cases(cases, functions, sources):
+    sources.append("enum BalkanOp {\n" + "\n".join("case " + op for op in OPS) + "\n}")
     seed = 67
     for width in (8, 16, 32, 64):
         for signed in (False, True):
@@ -150,7 +158,42 @@ func skopje_array(_ index: i8, _ value: u8) -> u16 {
             expected = 323 - [0, 1, 67, 255][index] + value if 0 <= index < 4 else 0
             cases.append(Case(f"skopje_array_{len(cases)}", "skopje_array", 16, False,
                               [("i8", index), ("u8", value)], expected, 0 if 0 <= index < 4 else 5))
-    return cases, functions, "\n\n".join(sources)
+
+
+def bitstream_cases(cases, functions, sources):
+    # Include both endian orders, a nonzero byte offset and the count/rotation edge cases.
+    sources.append("""func nis_window(_ offset: Int, _ big: Bool) -> u64 {
+    let nis: [u8; 9] = [255, 0, 1, 2, 3, 4, 5, 6, 67]
+    if big { return core.load_be<u64>(core.read_span(nis), at: offset) }
+    return core.load_le<u64>(core.read_span(nis), at: offset)
+}
+func varna_bits(_ x: u32, _ n: Int) -> u32 {
+    let a = core.rotate_left(core.reverse_bits(x), by: n)
+    return a ^ core.rotate_right(core.byte_swap(x), by: n)
+}
+func izmit_counts(_ x: u32) -> Int {
+    return core.leading_zeros(x) * 65536 + core.trailing_zeros(x) * 256 + core.count_ones(x)
+}""")
+    functions.extend(["nis_window", "varna_bits", "izmit_counts"])
+    for big in (True, False):
+        for offset in (0, 1, -1, 2):
+            data = bytes([255, 0, 1, 2, 3, 4, 5, 6, 67])[offset:offset + 8]
+            cases.append(Case(f"nis_window_{len(cases)}", "nis_window", 64, False,
+                              [("i64", offset), ("bool", big)],
+                              int.from_bytes(data, "big" if big else "little"),
+                              0 if len(data) == 8 else 5))
+    for x in (0, 1, 0x80000000, 0x12340080, 0xffffffff):
+        trailing = (x & -x).bit_length() - 1 if x else 32
+        counts = (32 - x.bit_length()) * 65536 + trailing * 256 + x.bit_count()
+        cases.append(Case(f"izmit_counts_{x}", "izmit_counts", 64, True, [("u32", x)], counts))
+        reverse = int(f"{x:032b}"[::-1], 2)
+        swap = int.from_bytes(x.to_bytes(4, "big"), "little")
+        for n in (-3, 0, 32, 67):
+            k = n % 32
+            left = (reverse << k) | (reverse >> (32 - k))
+            right = (swap >> k) | (swap << (32 - k))
+            cases.append(Case(f"varna_bits_{len(cases)}", "varna_bits", 32, False,
+                              [("u32", x), ("i64", n)], (left ^ right) & 0xffffffff))
 
 
 class Checks:
@@ -181,7 +224,8 @@ class Checks:
         self.log.flush()
         if trap:
             reason_matches = TRAPS[trap].encode() in stderr or (
-                trap == 1 and b"integer division overflow" in stderr)
+                trap == 1 and b"integer division overflow" in stderr) or (
+                trap == 5 and b"integer load outside its byte span" in stderr)
             assert status == 101 and reason_matches, (argv, status, stderr[-2500:])
         else:
             assert status == 0, (argv, status, stdout[-2500:], stderr[-2500:])
@@ -223,9 +267,11 @@ def prover(checks, project, backend, tool, cases, report):
         source += 'let val (thy, _) = TypeBasePure.ty_name_of info in thy = "YugoTypes" orelse thy = "YugoExec" end) (TypeBase.elts ()));\n'
         primitives = ["bind", "bool_eq", "bool_xor", "bool_and", "bool_or", "bool_not",
                       "value", "fits", "checked", "add", "sub", "mul", "neg", "quot",
-                      "divrem", "cast", "shift", "get", "set"]
+                      "divrem", "cast", "shift", "get", "set", "leading_zeros", "trailing_zeros",
+                      "load_bytes", "bytes_word", "byte_swap"]
         rules = ["ygx_" + name + "_def" for name in primitives]
-        rules += ["y_balkan_2eSkopje_f0_def", "y_balkan_2eSkopje_f1_def"]
+        if any(case.function == "skopje_array" for case in cases):
+            rules += ["y_balkan_2eSkopje_f0_def", "y_balkan_2eSkopje_f1_def"]
         rules += [s["name"] + "_def" for s in symbols]
         rules += [s["interface"] + "_def" for s in symbols]
         source += "val _ = computeLib.add_thms [" + ", ".join(rules) + "] cs;\n"
@@ -246,9 +292,10 @@ def main():
     parser.add_argument("--lean", type=Path, required=True)
     parser.add_argument("--hol4", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--bitstream", action="store_true", help="run only bit and byte operations")
     args = parser.parse_args()
     compiler = args.compiler.resolve()
-    cases, functions, source = corpus()
+    cases, functions, source = corpus(args.bitstream)
     evidence = REPO / "build/proof-differential"
     evidence.mkdir(parents=True, exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="run-", dir=evidence))

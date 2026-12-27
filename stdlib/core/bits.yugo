@@ -1,5 +1,16 @@
 import builtin
 
+// Offsets are bytes. The whole integer must fit, but need not be aligned.
+@inline(.always) @no_alloc
+public func load_be<T: Integer>(_ bytes: ReadSpan<u8>, at offset: Int) -> T {
+    return builtin.raw_load_be<T>(bytes, offset)
+}
+
+@inline(.always) @no_alloc
+public func load_le<T: Integer>(_ bytes: ReadSpan<u8>, at offset: Int) -> T {
+    return builtin.raw_load_le<T>(bytes, offset)
+}
+
 public const func count_ones<T: Integer>(_ value: T) -> Int {
     return builtin.raw_count_ones<T>(value)
 }

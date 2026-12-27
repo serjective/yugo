@@ -3499,6 +3499,24 @@ class Emitter {
                                                  builder_.CreateZExt(operand(1), wide));
             return builder_.CreateTrunc(builder_.CreateLShr(product, 64), builder_.getInt64Ty());
         }
+        case LoadBe:
+        case LoadLe: {
+            auto view = operand(0), at = operand(1);
+            auto count = builder_.CreateExtractValue(view, 1);
+            // A span count is a nonnegative Int. Subtract from the count, never
+            // add to the offset, and match the guard callers use for a full window.
+            auto last = builder_.CreateSub(count, word_constant(layout->size));
+            guard(builder_.CreateOr(builder_.CreateICmpSLT(at, word_constant(0)),
+                                    builder_.CreateICmpSGT(at, last)),
+                  in.span, YUGO_TRAP_BOUNDS, "integer load outside its byte span");
+            auto base = builder_.CreateExtractValue(view, 0);
+            auto pointer = builder_.CreateGEP(builder_.getInt8Ty(), base, at);
+            auto loaded = builder_.CreateAlignedLoad(type(element), pointer, llvm::Align(1));
+            if (layout->size > 1 && (in.raw == LoadLe) != source_.target.layout.little_endian) {
+                return builder_.CreateIntrinsic(llvm::Intrinsic::bswap, {type(element)}, {loaded});
+            }
+            return loaded;
+        }
         case ByteGroup:
         case ByteGroupHigh: {
             auto view = operand(0), at = operand(1);

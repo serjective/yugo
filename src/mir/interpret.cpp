@@ -2376,6 +2376,20 @@ class Interpreter {
             result.integer = count;
             break;
         }
+        case LoadBe:
+        case LoadLe: {
+            const auto view = operand(0);
+            const auto at = operand(1).integer;
+            const auto width = module_.types.numeric(element).bits / 8;
+            if (at > view.integer || view.integer - at < width) {
+                trap(in.span, "integer load outside its byte span");
+            }
+            for (unsigned i = 0; i < width; ++i) {
+                const auto index = in.raw == LoadBe ? i : width - 1 - i;
+                result.integer = (result.integer << 8) | span_byte(view, at + index);
+            }
+            break;
+        }
         case BytesEqual:
         case CompareBytes: {
             auto a = operand(0), b = operand(1);

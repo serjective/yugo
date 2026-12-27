@@ -1,25 +1,21 @@
 import core
 import target
 
-@no_trap @no_alloc
-public func to_big<T: core.Integer>(_ value: T) -> T {
-    const if target.little_endian {
-        return core.byte_swap(value)
-    } else {
-        return value
-    }
+// Select the declarations once so the checked bodies are also available to proof export.
+const if target.little_endian {
+    @no_trap @no_alloc
+    public func to_big<T: core.Integer>(_ value: T) -> T { return core.byte_swap(value) }
+    @no_trap @no_alloc
+    public func to_little<T: core.Integer>(_ value: T) -> T { return value }
+} else {
+    @no_trap @no_alloc
+    public func to_big<T: core.Integer>(_ value: T) -> T { return value }
+    @no_trap @no_alloc
+    public func to_little<T: core.Integer>(_ value: T) -> T { return core.byte_swap(value) }
 }
 @no_trap @no_alloc
 public func from_big<T: core.Integer>(_ value: T) -> T {
     return to_big(value)
-}
-@no_trap @no_alloc
-public func to_little<T: core.Integer>(_ value: T) -> T {
-    const if target.little_endian {
-        return value
-    } else {
-        return core.byte_swap(value)
-    }
 }
 @no_trap @no_alloc
 public func from_little<T: core.Integer>(_ value: T) -> T {

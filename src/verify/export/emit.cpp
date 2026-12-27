@@ -1012,6 +1012,56 @@ class Emitter {
         }
         return tail;
     }
+    std::string raw_expression(const Function& f, const cfg::Instruction& in, TypeId dest) {
+        using enum cfg::RawOp;
+        auto first = local(in.operands.at(0).value);
+        auto index = [&](size_t i) {
+            const auto id = in.operands.at(i).value;
+            return integer_value(f.body.locals.at(id).type, local(id));
+        };
+        auto count = [&](const char* name) {
+            auto n = app(name, {first});
+            return ok(lean_ ? app("BitVec.ofNat", {std::to_string(p_.type(dest).bits), n})
+                            : "(" + app("n2w", {n}) + " : " + type(dest) + ")");
+        };
+        switch (in.raw) {
+        case SliceRead:
+            return app(lean_ ? "YugoExec.sliceRead" : "ygx_slice_read",
+                       {first, index(1), index(2)});
+        case LoadBe:
+        case LoadLe: {
+            auto big = flag(in.raw == LoadBe);
+            if (lean_) {
+                return app("YugoExec.loadBytes",
+                           {std::to_string(p_.type(dest).bits), big, first, index(1)});
+            }
+            return "(" + app("ygx_load_bytes", {big, first, index(1)}) + " : " +
+                   result(type(dest)) + ")";
+        }
+        case CountOnes:
+            return count(lean_ ? "YugoExec.countOnes" : "bit_count");
+        case LeadingZeros:
+            return count(lean_ ? "YugoExec.leadingZeros" : "ygx_leading_zeros");
+        case TrailingZeros:
+            return count(lean_ ? "YugoExec.trailingZeros" : "ygx_trailing_zeros");
+        case ReverseBits:
+            return ok(app(lean_ ? "BitVec.reverse" : "word_reverse", {first}));
+        case ByteSwap:
+            return ok(app(lean_ ? "YugoExec.byteSwap" : "ygx_byte_swap", {first}));
+        case RotateLeft:
+        case RotateRight: {
+            // Widths are powers of two, so the low bits of a negative Int give
+            // exactly the same rotation as reducing the signed count modulo width.
+            const bool left = in.raw == RotateLeft;
+            auto amount = app(lean_ ? "BitVec.toNat" : "w2n", {local(in.operands.at(1).value)});
+            return ok(app(lean_ ? (left ? "BitVec.rotateLeft" : "BitVec.rotateRight")
+                                : (left ? "word_rol" : "word_ror"),
+                          {first, amount}));
+        }
+        default:
+            throw Failure(in.span, "unsupported executable raw instruction");
+        }
+    }
     std::string instruction(const Function& f, const cfg::Instruction& in, std::string tail) {
         auto operand = [&](size_t i) { return local(in.operands.at(i).value); };
         auto operand_type = [&](size_t i) {
@@ -1079,9 +1129,7 @@ class Emitter {
                        {local(p_.span_backing(f, in.operands.front().value)), operand(0)}));
             break;
         case Raw:
-            expression = app(lean_ ? "YugoExec.sliceRead" : "ygx_slice_read",
-                             {operand(0), integer_value(operand_type(1), operand(1)),
-                              integer_value(operand_type(2), operand(2))});
+            expression = raw_expression(f, in, dest);
             break;
         case Address:
             if (p_.type(p_.place_type(f, in.place)).kind == TypeKind::Allocator) {

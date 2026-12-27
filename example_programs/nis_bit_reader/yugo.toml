@@ -1,0 +1,22 @@
+[package]
+name = "nis"
+version = "0.1.0"
+kind = "executable"
+yugo = "0.1"
+
+[test]
+timeout = 60
+jobs = 2
+
+[profile.release]
+overflow-checks = true
+
+[proof]
+roots = ["nis.prefix", "nis.peek"]
+
+[proof.hol4]
+project = "proofs/hol4"
+claims = [
+  { theorem = "Proofs:prefix_refines", goal = "Goals:prefix_goal", digest = "7b50ea135d54f7d0bdef7f204084decc54ca41e1601f5c8c3b9bad996d7fc821" },
+  { theorem = "Proofs:peek_refines", goal = "Goals:peek_goal", digest = "5df0f683bd7de50b1b5423f9006ab4f5c9c43ba874e5d146df899a5a034fa9cf" },
+]

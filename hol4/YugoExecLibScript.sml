@@ -85,4 +85,48 @@ val ygx_get_ok = store_thm ("ygx_get_ok",
 val ygx_set_ok = store_thm ("ygx_set_ok",
     ``!xs i x. i < LENGTH xs ==> ygx_set xs (&i) x = YgxOk (LUPDATE x i xs)``,
     rw [ygx_set_def]);
+Theorem ygx_leading_zeros_zero:
+  ygx_leading_zeros (0w:'a word) = dimindex(:'a)
+Proof
+  simp [ygx_leading_zeros_def]
+QED
+
+Theorem ygx_leading_zeros_bound:
+  !x:'a word. ygx_leading_zeros x <= dimindex(:'a) /\
+    (x <> 0w ==> ygx_leading_zeros x < dimindex(:'a))
+Proof
+  gen_tac >> mp_tac (INST_TYPE [alpha |-> ``:'a``] fcpTheory.DIMINDEX_GT_0) >>
+  rw [ygx_leading_zeros_def] >> decide_tac
+QED
+
+Theorem ygx_leading_zeros_msb:
+  !x:'a word. x <> 0w ==> word_msb (x << ygx_leading_zeros x)
+Proof
+  rpt strip_tac >> drule LOG2_w2n_lt >> strip_tac >>
+  `dimindex(:'a) - 1 - (dimindex(:'a) - 1 - bit$LOG2 (w2n x)) = bit$LOG2 (w2n x)`
+    by decide_tac >>
+  simp [ygx_leading_zeros_def, word_msb_def, word_lsl_def, fcpTheory.FCP_BETA,
+        fcpTheory.DIMINDEX_GT_0] >>
+  `w2n x <> 0` by simp [w2n_eq_0] >>
+  Cases_on `x` >> fs [word_index, bitTheory.BIT_LOG2]
+QED
+
+Theorem ygx_load_bytes_ok:
+  !big xs i. i + dimindex(:'a) DIV 8 <= LENGTH xs ==>
+    (ygx_load_bytes big xs (&i) : 'a word ygx_result) =
+      YgxOk (let bs = TAKE (dimindex(:'a) DIV 8) (DROP i xs) in
+             ygx_bytes_word (if big then bs else REVERSE bs))
+Proof
+  simp [ygx_load_bytes_def, INT_ADD, INT_LE]
+QED
+
+Theorem ygx_load_be64_concat:
+  !a b c d e f g h rest.
+    ygx_load_bytes T (a::b::c::d::e::f::g::h::rest) 0 =
+      YgxOk (word_concat
+        (word_concat (word_concat a b:word16) (word_concat c d:word16):word32)
+        (word_concat (word_concat e f:word16) (word_concat g h:word16):word32):word64)
+Proof
+  simp [ygx_load_bytes_def, dimindex_64, ygx_bytes_word_def] >> blastLib.BBLAST_TAC
+QED
 val _ = export_theory();

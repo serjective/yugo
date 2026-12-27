@@ -336,7 +336,9 @@ std::string proof_project_text(const ProofProjectReport& report, const Sources& 
     }
     for (const auto& p : report.projects) {
         text += (p.exported.backend.empty() ? "proof" : p.exported.backend) + ": ";
-        text += p.checked ? "checked\n" : p.error.empty() ? "exported\n" : "failed\n";
+        text += p.checked                            ? "checked\n"
+                : p.exported.ok() && p.error.empty() ? "exported\n"
+                                                     : "failed\n";
         for (size_t i = 0; i < p.claims.size(); ++i) {
             const auto& claim = p.claims[i];
             text += "  " + std::string(certificate_status_name(claim.certificate.status)) + " " +

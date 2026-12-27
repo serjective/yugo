@@ -18,7 +18,7 @@ constexpr FeatureInfo feature_table[] = {
 #include "yugo/runtime_features.def"
 #undef YUGO_RUNTIME_FEATURE
 };
-static_assert(static_cast<unsigned>(RawOp::AtomicStoreAt) == 208,
+static_assert(static_cast<unsigned>(RawOp::LoadLe) == 210,
               "classify new raw operations in raw_feature");
 std::optional<RuntimeFeature> raw_feature(RawOp op) {
     if (cfg::raw_gpu_host(op)) {
@@ -48,6 +48,8 @@ std::optional<RuntimeFeature> raw_feature(RawOp op) {
     case RawOp::CpuSupports:
         return RuntimeFeature::CpuQuery;
     case RawOp::IsUtf8:
+    case RawOp::LoadBe:
+    case RawOp::LoadLe:
     case RawOp::CountUtf8Leads:
         return std::nullopt; // Read-only byte processing uses no runtime service.
     default:

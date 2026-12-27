@@ -42,6 +42,22 @@ val ygx_shift_def = Define `ygx_shift right s count_signed (a:'a word) (b:'b wor
     if 0 <= k /\ k < &(dimindex(:'a)) then
       YgxOk (if right then (if s then a >> Num k else a >>> Num k) else a << Num k)
     else YgxTrap 4`;
+(* Counts are natural numbers until the generated conversion to the target Int. *)
+val ygx_leading_zeros_def = Define `ygx_leading_zeros (x:'a word) =
+    if x = 0w then dimindex(:'a) else dimindex(:'a) - 1 - bit$LOG2 (w2n x)`;
+val ygx_trailing_zeros_def = Define `ygx_trailing_zeros (x:'a word) =
+    ygx_leading_zeros (word_reverse x)`;
+(* Append the next byte at the low end. The result width fixes the read size. *)
+val ygx_bytes_word_def = Define `ygx_bytes_word (bs:word8 list) : 'a word =
+    FOLDL (\acc b. (acc @@ b):'a word) 0w bs`;
+val ygx_byte_swap_def = Define `ygx_byte_swap (x:'a word) : 'a word =
+    ygx_bytes_word (GENLIST (\i. (w2w (x >>> (8*i)):word8)) (dimindex(:'a) DIV 8))`;
+val ygx_load_bytes_def = Define `ygx_load_bytes big (xs:word8 list) (at:int) : 'a word ygx_result =
+    let n = dimindex(:'a) DIV 8 in
+    if 0 <= at /\ at + &n <= &(LENGTH xs) then
+      let bs = TAKE n (DROP (Num at) xs) in
+      YgxOk (ygx_bytes_word (if big then bs else REVERSE bs))
+    else YgxTrap 5`;
 val ygx_get_def = Define `ygx_get xs (i:int) =
     if 0 <= i /\ i < &(LENGTH xs) then YgxOk (EL (Num i) xs) else YgxTrap 5`;
 val ygx_set_def = Define `ygx_set xs (i:int) x =

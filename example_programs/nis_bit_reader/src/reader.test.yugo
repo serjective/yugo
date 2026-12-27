@@ -1,0 +1,18 @@
+import core
+import test
+
+@test func nis_prefix() {
+    let morava: [u8; 9] = [255, 0, 0, 0, 0, 0, 0, 0, 1]
+    test.expect_equal(prefix(core.read_span(morava), at: 0), 0)
+    test.expect_equal(prefix(core.read_span(morava), at: 1), 63)
+    let kotor: [u8; 8] = [0; 8]
+    test.expect_equal(prefix(core.read_span(kotor), at: 0), 64)
+}
+
+@test func plovdiv_peek() {
+    let morava: [u8; 9] = [0, 0x84, 0x37, 255, 0, 0, 0, 0, 0]
+    let nis: [u64; 8] = [0x84, 0x08, 0x10, 0x21, 67, 0x86, 0x0d, 0x1b]
+    for i in 0..<8 {
+        test.expect_equal(peek(core.read_span(morava), at: 1, skip: u64(i)), nis[i])
+    }
+}

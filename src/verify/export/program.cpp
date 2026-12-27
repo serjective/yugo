@@ -2,6 +2,7 @@
 #include "collect/identities.h"
 #include "yugo/cfg/initialization.h"
 #include "yugo/cfg/layout.h"
+#include "yugo/cfg/raw.h"
 #include "yugo/json.h"
 #include "yugo/sha256.h"
 #include <algorithm>
@@ -740,6 +741,12 @@ class Extractor {
         } catch (const Failure& e) {
             const auto current = chain_.back();
             chain_.pop_back();
+            if (current == "raw.read_value" && call_span.file && e.code == "E0408") {
+                throw Failure(call_span,
+                              current +
+                                  " uses raw pointer access. For integers, use "
+                                  "core.load_be or core.load_le with the intended byte order");
+            }
             throw Failure(e.span.file ? e.span : definition.span, current + ": " + e.what(),
                           e.code);
         }
@@ -873,11 +880,39 @@ class Extractor {
         case SpanReadOnly:
         case OutCommit:
             break;
-        case Raw:
-            if (in.raw != cfg::RawOp::SliceRead) {
-                throw Failure(in.span, "raw operation has no executable proof model");
+        case Raw: {
+            if (in.raw == cfg::RawOp::SliceRead) {
+                break;
+            }
+            const auto& contract = cfg::raw_contract(in.raw);
+            if (!cfg::raw_bits(in.raw) && in.raw != cfg::RawOp::LoadBe &&
+                in.raw != cfg::RawOp::LoadLe) {
+                throw Failure(in.span,
+                              std::string(contract.name) + " has no executable proof model");
+            }
+            // Check the concrete intrinsic signature before erasing semantic type IDs.
+            auto& types = c_.semantics.types;
+            sem::TypeId element{in.element_type.value};
+            if (!types.valid(element) || in.target_type || !in.result ||
+                in.operands.size() != contract.parameters.size()) {
+                throw Failure(in.span, "malformed integer operation", "E0901");
+            }
+            element = types.substitute(element, substitutions);
+            auto matches = [&](cfg::LocalId id, cfg::RawShape shape) {
+                const auto actual =
+                    types.substitute(source.locals.at(id.value).type, substitutions);
+                return cfg::raw_matches(types, actual, shape, element, {});
+            };
+            if (!types.integer(element) || !matches(in.result, contract.result)) {
+                throw Failure(in.span, "malformed integer operation result", "E0901");
+            }
+            for (size_t i = 0; i < in.operands.size(); ++i) {
+                if (!matches(in.operands[i], contract.parameters[i])) {
+                    throw Failure(in.span, "malformed integer operation operand", "E0901");
+                }
             }
             break;
+        }
         case Address:
             if (!in.result || !f.addresses.emplace(in.result.value, in.place).second) {
                 throw Failure(in.span, "rebound executable reference");
@@ -1131,11 +1166,13 @@ class Extractor {
                             in.span);
                     break;
                 case Raw: {
+                    if (in.raw != cfg::RawOp::SliceRead) {
+                        break; // Integer operations were checked before type erasure.
+                    }
                     arity(3);
                     const auto span = operand(0);
-                    require(in.raw == cfg::RawOp::SliceRead &&
-                                p_.type(span).kind == TypeKind::ReadSpan &&
-                                signed_index(operand(1)) && signed_index(operand(2)),
+                    require(p_.type(span).kind == TypeKind::ReadSpan && signed_index(operand(1)) &&
+                                signed_index(operand(2)),
                             in.span);
                     same_result(span);
                     break;

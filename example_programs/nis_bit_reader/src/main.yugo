@@ -1,0 +1,8 @@
+import core
+
+func main() -> Int {
+    let vardar: [u8; 9] = [255, 4, 0x30, 0, 0, 0, 0, 0, 0]
+    assert(prefix(core.read_span(vardar), at: 1) == 5)
+    assert(peek(core.read_span(vardar), at: 1, skip: 4) == 67)
+    return 0
+}

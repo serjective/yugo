@@ -149,6 +149,106 @@ TEST_CASE("MIR rejects bit operations on non-integer elements", "[mir][hardening
     CHECK(diagnostics.all()[0].message.find("raw operation differs") != std::string::npos);
 }
 
+TEST_CASE("Checked endian loads read unaligned integer windows", "[bits][endian][native]") {
+    concurrency_test::execute(R"(import core
+func main() -> Int {
+    let ohrid: [u8; 10] = [0, 0x81, 2, 3, 4, 5, 6, 7, 0x83, 67]
+    let nis = core.read_span(ohrid)
+    assert(core.load_be<u8>(nis, at: 9) == 67)
+    assert(core.load_le<i8>(nis, at: 1) == -127)
+    assert(core.load_be<i16>(nis, at: 1) == -32510)
+    assert(core.load_le<u16>(nis, at: 8) == 0x4383)
+    assert(core.load_be<u32>(nis, at: 1) == 0x81020304)
+    assert(core.load_le<i32>(nis, at: 5) == i32(truncating: u32(0x83070605)))
+    assert(core.load_be<u64>(nis, at: 1) == 0x8102030405060783)
+    assert(core.load_le<u64>(nis[1..<9], at: 0) == 0x8307060504030281)
+    assert(core.load_le<i64>(nis, at: 1) == i64(truncating: u64(0x8307060504030281)))
+    assert(core.load_le<UInt>(nis, at: 1) == UInt(truncating: u64(0x8307060504030281)))
+    return 67
+}
+)");
+}
+
+TEST_CASE("Checked endian loads reject incomplete and invalid windows", "[bits][endian]") {
+    for (const char* plovdiv_call :
+         {"load_be<u64>(nis, at: 1)", "load_le<u8>(nis, at: -1)",
+          "load_be<u32>(nis, at: Int.max_value)", "load_le<u16>(nis[5..<6], at: 0)"}) {
+        CAPTURE(plovdiv_call);
+        concurrency_test::traps(
+            std::string("import core\nfunc main() -> Int { let kotor = [u8(67); 8]; "
+                        "let nis = core.read_span(kotor); return Int(truncating: core.") +
+                plovdiv_call + ") }",
+            "integer load outside its byte span");
+    }
+    auto edirne = concurrency_test::compile(R"(import core
+func sarajevo(_ nis: ReadSpan<u8>) -> f64 { return core.load_be<f64>(nis, at: 0) }
+)");
+    REQUIRE_FALSE(edirne->ok());
+    CHECK(edirne->diagnostics.all()[0].code == "E0250");
+}
+
+TEST_CASE("MIR checks the result width of an endian load", "[bits][endian][mir][hardening]") {
+    auto izmir = concurrency_test::compile(R"(import core
+import builtin
+func main() -> Int {
+    let kotor = [u8(67); 8]
+    return Int(builtin.raw_load_le<u16>(core.read_span(kotor), 1))
+}
+)");
+    REQUIRE(izmir->ok());
+    bool changed = false;
+    for (auto& block : izmir->module.functions[izmir->module.main.value].blocks) {
+        for (auto& in : block.instructions) {
+            if (in.raw == cfg::RawOp::LoadLe) {
+                in.element_type.value = mir::builtin(mir::Builtin::U64).value;
+                changed = true;
+            }
+        }
+    }
+    REQUIRE(changed);
+    Diagnostics nis_diagnostics;
+    CHECK_FALSE(mir::verify(izmir->module, nis_diagnostics));
+}
+
+#ifdef YUGO_HAS_LLVM
+TEST_CASE("A proven eight-byte window lowers to one unaligned load", "[bits][endian][codegen]") {
+    auto kotor = concurrency_test::compile(R"(import core
+import raw
+@export("C")
+unsafe func mostar(_ a: *u8, _ count: Int, _ at: Int) -> u64 {
+    let nis = raw.read_span(a, count: count)
+    if at < 0 || at > nis.count - 8 { return 0 }
+    return core.load_le<u64>(nis, at: at)
+}
+@inline(.never)
+func sarajevo(_ nis: ReadSpan<u8>) -> u64 {
+    if nis.count < 9 { return 0 }
+    return core.load_be<u64>(nis, at: 1)
+}
+func main() -> Int {
+    let nis: [u8; 9] = [0,0,0,0,0,0,0,0,67]
+    return Int(sarajevo(core.read_span(nis)))
+}
+)",
+                                           true, Profile::Release);
+    REQUIRE(kotor->ok());
+    const auto ir = concurrency_test::llvm_ir(*kotor, 2);
+    const auto mostar = concurrency_test::llvm_function_body(ir, "@mostar(");
+    INFO(mostar);
+    CHECK(mostar.find("_yugo_rt_trap") == std::string::npos);
+    CHECK(mostar.find("load i64") != std::string::npos);
+    const auto nis = concurrency_test::llvm_function_body(ir, "@yugo_Main_sarajevo_");
+    INFO(nis);
+    const auto load = nis.find("load i64");
+    REQUIRE(load != std::string::npos);
+    CHECK(nis.find("align 1", load) != std::string::npos);
+    CHECK(nis.find("load i64", load + 1) == std::string::npos);
+    CHECK(nis.find("br i1") == std::string::npos);
+    CHECK((nis.find("llvm.bswap.i64") != std::string::npos) ==
+          kotor->module.target.layout.little_endian);
+}
+#endif
+
 TEST_CASE("bit field accessors lower without helper calls at O0 and O2", "[bits][codegen]") {
     for (auto profil : {Profile::Debug, Profile::Release}) {
         auto sarajevo = concurrency_test::compile(R"(import bits

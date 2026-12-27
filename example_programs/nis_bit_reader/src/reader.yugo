@@ -1,0 +1,12 @@
+import core
+
+// Scan a unary prefix in the next eight bytes. A full window of zeros returns 64.
+public func prefix(_ bytes: ReadSpan<u8>, at offset: Int) -> Int {
+    return core.leading_zeros(core.load_be<u64>(bytes, at: offset))
+}
+
+// Peek at the next eight bits, starting anywhere in the first byte of the window.
+public func peek(_ bytes: ReadSpan<u8>, at offset: Int, skip n: u64) -> u64 {
+    assert(n < 8)
+    return (core.load_be<u64>(bytes, at: offset) << n) >> 56
+}
