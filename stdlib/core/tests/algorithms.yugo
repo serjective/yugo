@@ -307,3 +307,50 @@ func podunavlje<T: core.Integer & ZeroValid & core.Format>(_ dunav: T) {
     }
     for i in 0..<512 { test.expect_equal(marica[i], i) }
 }
+
+@test func sort_integer_networks_handle_all_binary_inputs() {
+    // The zero-one principle covers every ordering for each network.
+    var vece = { [] (a: borrowing Int, b: borrowing Int) -> Bool in return a > b }
+    for sirina in [4, 8] {
+        for maska in 0..<(1 << sirina) {
+            var dunav = [67; 10]
+            var jedinice = 0
+            for i in 0..<sirina {
+                let bit = (maska >> i) & 1
+                dunav[i + 1] = bit
+                jedinice += bit
+            }
+            let tok = core.write_span(&dunav)
+            core.sort(inout tok[1..<(sirina + 1)], &vece)
+            for i in 0..<sirina {
+                test.expect_equal(dunav[i + 1], if i < jedinice { 1 } else { 0 })
+            }
+            test.expect_equal(dunav[0], 67)
+            test.expect_equal(dunav[sirina + 1], 67)
+        }
+    }
+}
+
+@test func sort_integers_rebuilds_the_varying_byte() {
+    for korak in [i64(65536), i64(1) << 56] {
+        let pocetak = if korak == 65536 { 3 } else { -4 }
+        var vardar = core.buffer<i64>(capacity: 512)
+        for i in 0..<512 { vardar.append(i64(i % 8 + pocetak) * korak + 67) }
+        core.sort_integers(vardar.mutable_span())
+        for i in 0..<512 {
+            test.expect_equal(vardar[i], i64(i / 64 + pocetak) * korak + 67)
+        }
+    }
+}
+
+@test func sort_integers_merges_two_runs_in_either_direction() {
+    for prva in [true, false] {
+        for druga in [true, false] {
+            var morava = core.buffer<Int>(capacity: 1024)
+            for i in 0..<512 { morava.append(if prva { 2 * i } else { 1022 - 2 * i }) }
+            for i in 0..<512 { morava.append(if druga { 2 * i + 1 } else { 1023 - 2 * i }) }
+            core.sort_integers(morava.mutable_span())
+            for i in 0..<1024 { test.expect_equal(morava[i], i) }
+        }
+    }
+}

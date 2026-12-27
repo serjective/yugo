@@ -84,35 +84,34 @@ public func reverse<T>(_ values: WriteSpan<T>) {
 // Recurse into the smaller partition to bound stack depth; heapsort bounds comparisons
 // when partitioning stalls. Inconsistent comparators must still never cause unchecked access.
 public func sort<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
-    if values.count > 20 && sort_ordered<T, F>(inout values[0..<values.count], &before) {
+    let count = values.count
+    if count > 20 && sort_run<T, F>(inout values[0..<count], &before) == count {
         return
     }
     var depth = 0
-    var remaining = values.count
+    var remaining = count
     while remaining > 1 {
         depth += 2
         remaining /= 2
     }
     sort_range<T, F>(consume values, depth, &before)
 }
-// Stop at the first change of direction. A nonincreasing run can include ties.
-func sort_ordered<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
-    _ values: WriteSpan<T>, _ before: inout F) -> Bool uses E {
+// Return the length of the first monotone run, leaving it in ascending
+// comparator order. Leading ties can belong to either direction.
+func sort_run<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ before: inout F) -> Int uses E {
     var i = 1
     while i < values.count {
         if before(values[i], values[i - 1]) {
-            // The prefix is nondecreasing. Only a constant prefix can
-            // also belong to a nonincreasing run.
-            if i > 1 && before(values[0], values[i - 1]) { return false }
-            for j in (i + 1)..<values.count {
-                if before(values[j - 1], values[j]) { return false }
-            }
-            reverse(consume values)
-            return true
+            if i > 1 && before(values[0], values[i - 1]) { return i }
+            var end = i + 1
+            while end < values.count && !before(values[end - 1], values[end]) { end += 1 }
+            reverse(inout values[0..<end])
+            return end
         }
         i += 1
     }
-    return true
+    return values.count
 }
 func sort_range<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ depth: Int, _ before: inout F) uses E {
     var first = 0
@@ -160,16 +159,14 @@ unsafe func sort_swap<T>(_ first: *mut T, _ second: *mut T) {
 func sort_integer_key<T>() -> Bool {
     const if #is_integer(T) { return true } else { return false }
 }
-// [1, cut) precedes the pivot. [cut, i) does not. Always exchange:
-// if the new key belongs on the right, both exchanged keys stay there.
-// When cut == i this is a harmless self-copy for integer keys.
+// Only used for integer keys, where copying a key onto itself is valid.
 @inline(.always)
-func sort_exchange_key<T>(_ values: WriteSpan<T>, _ cut: Int, _ i: Int) {
+func sort_exchange_key<T>(_ values: WriteSpan<T>, _ cut: Int, _ i: Int, _ exchange: Bool) {
     const if #is_integer(T) {
         let a = values[cut]
         let b = values[i]
-        values[cut] = b
-        values[i] = a
+        values[cut] = if exchange { b } else { a }
+        values[i] = if exchange { a } else { b }
     }
 }
 // Order three samples so their median occupies the middle position.
@@ -197,10 +194,12 @@ func sort_partition<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) 
     }
     unsafe { sort_swap<T>(&values[0], &values[middle]) }
     if sort_integer_key<T>() {
+        // [1, cut) precedes the pivot and [cut, i) does not. If the new key
+        // belongs on the right, both exchanged keys stay there.
         var cut = 1
         for i in 1..<last {
             let less = before(values[i], values[0])
-            sort_exchange_key<T>(inout values[0..<last], cut, i)
+            sort_exchange_key<T>(inout values[0..<last], cut, i, true)
             cut += if less { 1 } else { 0 }
         }
         swap_at<T>(consume values, 0, cut - 1)
@@ -222,8 +221,53 @@ func sort_partition<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) 
     }
     return high
 }
+// Fixed compare-exchange networks for the first four or eight integers of
+// a small partition. Use the supplied comparator, including its effects.
+@inline(.always)
+func sort_pair<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ a: Int, _ b: Int, _ before: inout F) uses E {
+    let exchange = before(values[b], values[a])
+    sort_exchange_key<T>(consume values, a, b, exchange)
+}
+
+@inline(.always)
+func sort_four<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ before: inout F) uses E {
+    sort_pair<T, F>(inout values[0..<4], 0, 2, &before)
+    sort_pair<T, F>(inout values[0..<4], 1, 3, &before)
+    sort_pair<T, F>(inout values[0..<4], 0, 1, &before)
+    sort_pair<T, F>(inout values[0..<4], 2, 3, &before)
+    sort_pair<T, F>(inout values[0..<4], 1, 2, &before)
+}
+
+@inline(.always)
+func sort_eight<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(
+    _ values: WriteSpan<T>, _ before: inout F) uses E {
+    sort_four<T, F>(inout values[0..<4], &before)
+    sort_four<T, F>(inout values[4..<8], &before)
+    // Merge the even and odd positions separately, then adjacent pairs.
+    sort_pair<T, F>(inout values[0..<8], 0, 4, &before)
+    sort_pair<T, F>(inout values[0..<8], 2, 6, &before)
+    sort_pair<T, F>(inout values[0..<8], 1, 5, &before)
+    sort_pair<T, F>(inout values[0..<8], 3, 7, &before)
+    sort_pair<T, F>(inout values[0..<8], 2, 4, &before)
+    sort_pair<T, F>(inout values[0..<8], 3, 5, &before)
+    sort_pair<T, F>(inout values[0..<8], 1, 2, &before)
+    sort_pair<T, F>(inout values[0..<8], 3, 4, &before)
+    sort_pair<T, F>(inout values[0..<8], 5, 6, &before)
+}
+
 func sort_insertion<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bool uses E>>(_ values: WriteSpan<T>, _ before: inout F) uses E {
     var next = 1
+    if sort_integer_key<T>() {
+        if values.count >= 8 {
+            sort_eight<T, F>(inout values[0..<8], &before)
+            next = 8
+        } else if values.count >= 4 {
+            sort_four<T, F>(inout values[0..<4], &before)
+            next = 4
+        }
+    }
     while next < values.count {
         if before(values[next], values[next - 1]) {
             unsafe {
@@ -274,54 +318,170 @@ func sort_sift<T, effect E, F: ?Owned & CallMut<(borrowing T, borrowing T) -> Bo
         builtin.raw_initialize<T>(&values[hole], consume held)
     }
 }
-// Ascending integer order. For large inputs use stable low-to-high byte
-// passes, skipping digits shared by every key. The ordinary comparison sort
-// needs no scratch allocation and remains the fallback if memory is tight.
+// Ascending integer order. Skip bytes shared by every key. The comparison
+// sort needs no scratch allocation and remains the fallback if memory is tight.
 public func sort_integers<T: Integer & ZeroValid>(_ values: WriteSpan<T>) {
     let count = values.count
     var less = { [] (a: borrowing T, b: borrowing T) -> Bool in return a < b }
-    if count >= 512 {
-        if sort_ordered(inout values[0..<count], &less) { return }
-        let current = allocator()
-        if case .some(var scratch) = try_buffer_zeroed<T>(count: count, allocator: current) {
-            radix_sort<T>(consume values, &scratch)
-            return
-        }
+    if count < 512 {
+        sort(consume values, &less)
+        return
     }
-    sort(consume values, &less)
-}
-
-func radix_sort<T: Integer>(_ values: WriteSpan<T>, _ scratch: inout Buffer<T>) {
-    let count = values.count
+    let run = sort_run(inout values[0..<count], &less)
+    if run == count { return }
     let first = u64(truncating: values[0])
     var varying: u64 = 0
     for i in 1..<count { varying = varying | (first ^ u64(truncating: values[i])) }
-    // Only the sign bit of the most significant digit changes order.
+    // Flip the sign bit for signed keys. Unsigned keys have zero bias.
     let bias = u64(truncating: T.min_value)
-    var in_scratch = false
+    var digits: [u64; 8] = [0; 8]
+    var passes = 0
     var shift: u64 = 0
     while shift < u64(T.bit_width) {
         if ((varying >> shift) & 255) != 0 {
-            if in_scratch {
-                radix_pass<T>(scratch.span(), inout values[0..<count], shift, bias)
-            } else {
-                radix_pass<T>(read_only<T>(inout values[0..<count]), scratch.mutable_span(), shift, bias)
-            }
-            in_scratch = !in_scratch
+            digits[passes] = shift
+            passes += 1
         }
         shift += 8
     }
-    if in_scratch {
-        let _ = copy_elements<T>(consume values, from: scratch.span())
+
+    if passes == 0 { return }
+    if passes == 1 {
+        sort_one_byte<T>(consume values, digits[0], bias)
+        return
+    }
+    // Two adjacent sorted runs need just a merge and a copy of the first run.
+    let two_runs = sort_run(inout values[run..<count], &less) == count - run
+    let capacity = if two_runs { run } else { count }
+    let current = allocator()
+    switch try_buffer_zeroed<T>(count: capacity, allocator: current) {
+    case .none: sort(consume values, &less)
+    case .some(var scratch):
+        if two_runs {
+            sort_merge_runs<T>(consume values, run, scratch.mutable_span())
+            return
+        }
+        let shifts = read_span(digits)
+        radix_sort<T>(consume values, scratch.mutable_span(), shifts[0..<passes], bias)
     }
 }
 
-func radix_pass<T: Integer>(_ source: ReadSpan<T>, _ target: WriteSpan<T>, _ shift: u64, _ bias: u64) {
-    var offsets: [Int; 256] = [0; 256]
+// Copy the first run only. While a key remains in scratch, the output
+// position is strictly before the unread part of the second run.
+func sort_merge_runs<T: Integer>(_ values: WriteSpan<T>, _ split: Int, _ scratch: WriteSpan<T>) {
+    let source = read_only<T>(inout values[0..<split])
+    let _ = copy_elements<T>(inout scratch[0..<split], from: source)
+    var left = 0
+    var right = split
+    var out = 0
+    while left < split {
+        if right < values.count && values[right] < scratch[left] {
+            values[out] = values[right]
+            right += 1
+        } else {
+            values[out] = scratch[left]
+            left += 1
+        }
+        out += 1
+    }
+}
+
+// Keys with the same digit are equal. Rebuild each run from the first
+// key by replacing just that byte, without allocating a second buffer.
+func sort_one_byte<T: Integer>(_ values: WriteSpan<T>, _ shift: u64, _ bias: u64) {
+    var counts: [Int; 256] = [0; 256]
+    radix_count<T>(read_only<T>(inout values[0..<values.count]), shift, bias, &counts)
+    let first = u64(truncating: values[0])
+    let fixed = first & ~(u64(255) << shift)
+    let sign = (bias >> shift) & 255
+    var start = 0
+    for digit in 0..<256 {
+        let value = T(truncating: fixed | ((u64(digit) ^ sign) << shift))
+        let end = start + counts[digit]
+        for i in start..<end { values[i] = value }
+        start = end
+    }
+}
+
+func radix_sort<T: Integer>(_ values: WriteSpan<T>, _ scratch: WriteSpan<T>,
+        _ shifts: ReadSpan<u64>, _ bias: u64) {
+    let count = values.count
+    let passes = shifts.count
+    // Split large inputs by the highest varying byte first. Each bucket
+    // then gets its own low-to-high passes over a smaller working set.
+    // Leave at least two more digits to process after returning to values.
+    if count >= 524288 && passes >= 4 {
+        var ends: [Int; 256] = [0; 256]
+        radix_pass<T>(read_only<T>(inout values[0..<count]), inout scratch[0..<count],
+            shifts[passes - 1], bias, &ends)
+        var start = 0
+        for digit in 0..<256 {
+            let end = ends[digit]
+            if end > start {
+                radix_bytes<T>(inout values[start..<end], inout scratch[start..<end],
+                    shifts[0..<(passes - 1)], bias, true)
+            }
+            start = end
+        }
+    } else {
+        radix_bytes<T>(consume values, consume scratch, shifts, bias, false)
+    }
+}
+
+func radix_bytes<T: Integer>(_ values: WriteSpan<T>, _ scratch: WriteSpan<T>,
+        _ shifts: ReadSpan<u64>, _ bias: u64, _ from_scratch: Bool) {
+    let count = values.count
+    var low: [Int; 256] = [0; 256]
+    var high: [Int; 256] = [0; 256]
+    var pass = 0
+    if from_scratch {
+        radix_pass<T>(read_only<T>(inout scratch[0..<count]), inout values[0..<count],
+            shifts[0], bias, &low)
+        pass = 1
+    }
+    // A stable scatter changes positions but preserves the next histogram.
+    // Count two digits together and finish each pair back in values.
+    while pass + 1 < shifts.count {
+        let a = shifts[pass]
+        let b = shifts[pass + 1]
+        low = [0; 256]
+        high = [0; 256]
+        for i in 0..<count {
+            let key = u64(truncating: values[i]) ^ bias
+            low[Int((key >> a) & 255)] += 1
+            high[Int((key >> b) & 255)] += 1
+        }
+        radix_write<T>(read_only<T>(inout values[0..<count]), inout scratch[0..<count],
+            a, bias, &low)
+        radix_write<T>(read_only<T>(inout scratch[0..<count]), inout values[0..<count],
+            b, bias, &high)
+        pass += 2
+    }
+    if pass < shifts.count {
+        low = [0; 256]
+        radix_pass<T>(read_only<T>(inout values[0..<count]), inout scratch[0..<count],
+            shifts[pass], bias, &low)
+        let _ = copy_elements<T>(consume values, from: read_only<T>(consume scratch))
+    }
+}
+
+func radix_pass<T: Integer>(_ source: ReadSpan<T>, _ target: WriteSpan<T>, _ shift: u64,
+        _ bias: u64, _ offsets: inout [Int; 256]) {
+    radix_count<T>(source, shift, bias, &offsets)
+    radix_write<T>(source, consume target, shift, bias, &offsets)
+}
+
+func radix_count<T: Integer>(_ source: ReadSpan<T>, _ shift: u64, _ bias: u64,
+        _ offsets: inout [Int; 256]) {
     for i in 0..<source.count {
         let digit = Int(((u64(truncating: source[i]) ^ bias) >> shift) & 255)
         offsets[digit] += 1
     }
+}
+
+// Each start offset advances to the exclusive end of its bucket as we write.
+func radix_write<T: Integer>(_ source: ReadSpan<T>, _ target: WriteSpan<T>, _ shift: u64,
+        _ bias: u64, _ offsets: inout [Int; 256]) {
     var start = 0
     for digit in 0..<256 {
         let length = offsets[digit]

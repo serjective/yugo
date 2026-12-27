@@ -567,6 +567,35 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("large radix buckets retain signed order and subspan boundaries",
+          "[native][optimization][integer-sort]") {
+    auto edirne = concurrency_test::compile(R"(
+import core
+func main() -> Int {
+    let n = 524288
+    let korak = (i64(1) << 44) + 65537
+    var marica = core.buffer<i64>(capacity: n + 2)
+    marica.append(67)
+    // Multiplication by an odd number permutes the indices modulo n.
+    for i in 0..<n { marica.append(i64((i * 67) % n - n / 2) * korak) }
+    marica.append(-67)
+    let tok = marica.mutable_span()
+    core.sort_integers(inout tok[1..<(n + 1)])
+    if marica[0] != 67 || marica[n + 1] != -67 { return 1 }
+    for i in 0..<n {
+        if marica[i + 1] != i64(i - n / 2) * korak { return 2 }
+    }
+    return 67
+}
+)",
+                                            true, Profile::Release);
+    INFO(edirne->diagnostics.render_text(edirne->sources));
+    REQUIRE(edirne->ok());
+    for (unsigned skopje : {0u, 2u}) {
+        CHECK(concurrency_test::native(*edirne, skopje).exit_code == 67);
+    }
+}
+
 TEST_CASE("paired scans preserve resets, wrapping and the odd tail",
           "[native][optimization][affine-updates]") {
     const std::string mostar_source = R"(
