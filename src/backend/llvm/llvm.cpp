@@ -3,6 +3,7 @@
 #include "c_abi.h"
 #include "column_parameters.h"
 #include "constant_switches.h"
+#include "cursor_bounds.h"
 #include "debug_info.h"
 #include "lane_loops.h"
 #include "pointer_guards.h"
@@ -8453,6 +8454,12 @@ class Emitter {
                 passes.registerLateLoopOptimizationsEPCallback(
                     [this](llvm::LoopPassManager& pipeline, llvm::OptimizationLevel) {
                         pipeline.addPass(PeelBufferLoops(control_tbaa_));
+                    });
+            }
+            if (options.optimization >= 2) {
+                passes.registerVectorizerStartEPCallback(
+                    [](llvm::FunctionPassManager& pipeline, llvm::OptimizationLevel) {
+                        pipeline.addPass(EliminateCursorBounds());
                     });
             }
             passes.registerPeepholeEPCallback(

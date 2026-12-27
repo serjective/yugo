@@ -1,6 +1,7 @@
 #include "concurrency_support.h"
 #include <regex>
 #include <sstream>
+#include <tuple>
 
 using namespace yugo;
 
@@ -564,6 +565,96 @@ func main() -> Int {
     CHECK(skopje_body.find("fmul <") != std::string::npos);
     for (unsigned kotor_level : {0u, 2u}) {
         CHECK(concurrency_test::native(*izmir, kotor_level).exit_code == 67);
+    }
+}
+
+TEST_CASE("a conditional write index stays behind a counted scan",
+          "[native][optimization][cursor-bounds]") {
+    auto sarajevo = concurrency_test::compile(R"(
+import core
+@inline(.never)
+func drina(_ reka: WriteSpan<Int>) -> Int {
+    // Keep the first element as a sentinel and compact the rest.
+    var most = 1
+    for i in 1..<reka.count {
+        let cena = reka[i]
+        reka[most] = cena
+        most += if cena > 0 { 1 } else { 0 }
+    }
+    return most - 1
+}
+func main() -> Int {
+    var sava = core.buffer_zeroed<Int>(count: 69)
+    for n in 0...67 {
+        for korak in [1, 3, 68] {
+            sava[0] = -67
+            sava[n + 1] = 67
+            for i in 0..<n { sava[i + 1] = if i % korak == 0 { i + 1 } else { 0 } }
+            let tok = sava.mutable_span()
+            let broj = drina(inout tok[0..<(n + 1)])
+            if broj != (n + korak - 1) / korak { return 1 }
+            if sava[0] != -67 || sava[n + 1] != 67 { return 2 }
+            for i in 0..<broj {
+                if sava[i + 1] != i * korak + 1 { return 3 }
+            }
+        }
+    }
+    return 67
+}
+)",
+                                              true, Profile::Release);
+    INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+    REQUIRE(sarajevo->ok());
+    auto mostar = function_body(concurrency_test::llvm_ir(*sarajevo, 2), "drina");
+    REQUIRE_FALSE(mostar.empty());
+    CHECK(mostar.find("_yugo_rt_trap") == std::string::npos);
+    for (unsigned kotor : {0u, 2u}) {
+        CHECK(concurrency_test::native(*sarajevo, kotor).exit_code == 67);
+    }
+}
+
+TEST_CASE("writes that can overtake the scan or the destination still trap",
+          "[native][optimization][cursor-bounds]") {
+    // Start ahead, take larger steps, scan past the end or enter with an empty span.
+    for (auto [pocetak, korak, dodatak, duzina] :
+         {std::tuple{1, 1, 0, 66}, std::tuple{0, 2, 0, 66}, std::tuple{0, 1, 1, 66},
+          std::tuple{0, 1, 0, 0}}) {
+        CAPTURE(pocetak, korak, dodatak, duzina);
+        std::ostringstream izmir;
+        izmir << R"(
+import core
+@inline(.never)
+func vardar(_ reka: WriteSpan<Int>) {
+    var most = )"
+              << pocetak << R"(
+    var i = 0
+    while true {
+        reka[most] = i
+        most += if i != 67 { )"
+              << korak << R"( } else { 0 }
+        i += 1
+        if i == reka.count + )"
+              << dodatak << R"( { break }
+    }
+}
+func main() -> Int {
+    var ohrid = [67; 67]
+    for n in [67, )"
+              << duzina << R"(] {
+        let tok = core.write_span(&ohrid)
+        vardar(inout tok[0..<n])
+    }
+    return ohrid[0]
+}
+)";
+        auto edirne = concurrency_test::compile(izmir.str(), true, Profile::Release);
+        INFO(edirne->diagnostics.render_text(edirne->sources));
+        REQUIRE(edirne->ok());
+        for (unsigned kotor : {0u, 2u}) {
+            auto bosna = concurrency_test::native(*edirne, kotor);
+            CHECK(bosna.exit_code != 0);
+            CHECK(bosna.err.find("span index out of bounds") != std::string::npos);
+        }
     }
 }
 
