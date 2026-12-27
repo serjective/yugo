@@ -6,6 +6,7 @@
 #include "engine.h"
 #include "export/refinements.h"
 #include "runs.h"
+#include "sexpr.h"
 #include "subscripts.h"
 #include "yugo/models.h"
 #include <algorithm>
@@ -250,6 +251,80 @@ std::vector<std::vector<FunctionId>> dependency_groups(Compilation& c) {
 
 namespace yugo {
 namespace {
+// A failed inductive obligation can describe an unreachable iteration.
+// Show the solver's input bindings as context, separately from execution
+// replay. Never let an opaque or oversized model change the proof result.
+void explain_asm_bounds(const Compilation& c, const proof::Function& function,
+                        FunctionVerification& report) {
+    if (!function.executable) {
+        return;
+    }
+    const auto& parameters = c.semantics.bodies.at(function.executable.value).parameters;
+    for (auto& obligation : report.obligations) {
+        if (obligation.kind != "bounds" || obligation.status != VerificationStatus::Unproven ||
+            obligation.model.empty() || obligation.model.size() > 256 * 1024) {
+            continue;
+        }
+        std::vector<proof::sexpr::Node> model;
+        try {
+            model = proof::sexpr::read(obligation.model);
+        } catch (const std::invalid_argument&) {
+            return;
+        } catch (const std::length_error&) {
+            return;
+        }
+        if (model.size() != 1) {
+            return;
+        }
+        std::unordered_map<std::string_view, const proof::sexpr::Node*> values;
+        for (const auto& definition : model.front().items) {
+            const auto& fields = definition.items;
+            if (fields.size() != 5 || fields[0].atom != "define-fun" ||
+                !fields[1].atom.starts_with("input_") || !fields[2].items.empty()) {
+                continue;
+            }
+            std::string_view symbol = fields[1].atom;
+            auto end = symbol.rfind('_');
+            if (end > 6 && end + 1 < symbol.size() &&
+                symbol.find_first_not_of("0123456789", end + 1) == symbol.npos) {
+                values.emplace(symbol.substr(6, end - 6), &fields[4]);
+            }
+        }
+        std::string inputs;
+        for (const auto& parameter : parameters) {
+            auto found = values.find(parameter.name);
+            if (found == values.end() || parameter.name.size() > 57 || inputs.size() >= 384) {
+                continue;
+            }
+            auto value = found->second;
+            auto type = c.semantics.types[parameter.type].kind;
+            bool span = type == sem::TypeKind::Span;
+            if (span && value->items.size() == 4 && value->items[0].atom.starts_with("C")) {
+                value = &value->items[3]; // Seq(data, offset, count)
+            } else if (type != sem::TypeKind::Integer && type != sem::TypeKind::Bool) {
+                continue;
+            }
+            bool negative = value->items.size() == 2 && value->items[0].atom == "-";
+            const auto& literal = negative ? value->items[1].atom : value->atom;
+            if (literal.empty() || literal.size() > 40 ||
+                (literal != "true" && literal != "false" &&
+                 literal.find_first_not_of("0123456789") != literal.npos)) {
+                continue;
+            }
+            if (!inputs.empty()) {
+                inputs += ", ";
+            }
+            inputs +=
+                parameter.name + (span ? ".count = " : " = ") + (negative ? "-" : "") + literal;
+        }
+        if (!inputs.empty()) {
+            obligation.related.push_back(
+                {function.span, "abstract solver inputs (not replayed): " + inputs});
+        }
+        return;
+    }
+}
+
 void failure(FunctionVerification& f, VerificationStatus status, std::string reason,
              SourceSpan span = {}) {
     f.status = status;
@@ -340,7 +415,7 @@ const VerificationReport& verify(Compilation& c, const VerificationOptions& supp
         std::set<uint32_t> requested, selected;
         if (options.only.empty()) {
             for (uint32_t i = 1; i < c.proofs.functions.size(); ++i) {
-                if (!proof::library_function(c, i)) {
+                if (!proof::library_function(c, i) && !c.proofs.staged_instances.contains(i)) {
                     requested.insert(i);
                 }
             }
@@ -384,7 +459,8 @@ const VerificationReport& verify(Compilation& c, const VerificationOptions& supp
             }
         }
         for (uint32_t i = 1; i < c.proofs.functions.size(); ++i) {
-            if (!selected.contains(i) && !proof::library_function(c, i)) {
+            if (!selected.contains(i) && !proof::library_function(c, i) &&
+                !c.proofs.staged_instances.contains(i)) {
                 report.omitted.push_back(c.proofs.functions[i].name);
             }
         }
@@ -512,6 +588,12 @@ const VerificationReport& verify(Compilation& c, const VerificationOptions& supp
                 f.partial = function.partial;
                 f.selected = requested.contains(id.value);
                 f.contract_hash = hashes.at(f.name);
+                if (function.executable) {
+                    const auto& functions = c.semantics.functions;
+                    if (auto ref = functions.at(function.executable.value).reference) {
+                        f.unchecked_reference = functions.at(ref.value).qualified_name;
+                    }
+                }
                 if (c.models) {
                     for (const auto& refinement : c.models->refinements) {
                         for (const auto& binding : refinement.bindings) {
@@ -612,6 +694,9 @@ const VerificationReport& verify(Compilation& c, const VerificationOptions& supp
                             model_bytes};
                         proof::decide(decision, generating, f, encoded, solved,
                                       lean ? &lean->witnesses : nullptr);
+                        if (generated.asm_block) {
+                            explain_asm_bounds(c, function, f);
+                        }
                         if (lean) {
                             lean->bit_declarations = std::move(encoded.bit_declarations);
                             lean->bit_goals = std::move(encoded.bit_goals);

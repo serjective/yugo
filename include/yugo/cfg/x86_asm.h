@@ -329,7 +329,8 @@ inline constexpr X86Instruction x86_instructions[] = {
     {"vfmadd132ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
     {"vfmadd213ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
     {"vfmadd231ps", X86Form::FloatFma, 32, CpuFeature::Fma, true},
-    {"vpgatherdd", X86Form::Gather, 32, CpuFeature::Avx2, true}};
+    {"vpgatherdd", X86Form::Gather, 32, CpuFeature::Avx2, true},
+    {"vblendvps", X86Form::Blend, 32, CpuFeature::Avx, true}};
 inline std::string x86_mxcsr_problem(const X86Instruction& op) {
     return "no exact model for '" + std::string(op.name) +
            "': packed floating-point arithmetic and conversion require MXCSR state";
@@ -361,7 +362,7 @@ inline std::optional<CpuFeature> x86_feature(const X86Instruction& op,
         return CpuFeature::Sse41;
     }
     // AVX already includes the full YMM width for packed single precision.
-    if (op.form >= X86Form::FloatBinary) {
+    if (op.form >= X86Form::FloatBinary || op.name == "vblendvps") {
         return op.feature;
     }
     if (op.vex && op.form != X86Form::VectorMove && op.form != X86Form::Test && !args.empty() &&
@@ -386,7 +387,13 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     auto view = [&](size_t i) -> uint8_t { return reg(i) ? a[i].reg.view : 0; };
     auto gp = [&](size_t i) { return reg(i) && !x86_vector(view(i)); };
     auto v = view(0);
-    auto w = x86_width(v);
+    bool memory_immediate =
+        mem(0) && imm(1) && (op.form == F::Move || op.form == F::Binary || op.form == F::Compare);
+    auto w = memory_immediate ? a[0].word : x86_width(v);
+    if (memory_immediate && w != 8 && w != 16 && w != 32 &&
+        !(w == 64 && arch == Architecture::X86_64)) {
+        return "invalid width for an immediate memory operation";
+    }
     auto vec = [&](size_t i) { return x86_vector(v) && view(i) == v; };
     // Only the ModRM r/m source may be replaced by memory.
     auto packed_source = [&](size_t i) { return x86_vector(v) && (vec(i) || mem(i)); };
@@ -412,7 +419,7 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
             }
             if (arg.reg.view != base || arg.reg.lane >= 0 || arg.writeback != AsmWriteback::None ||
                 arg.value < INT32_MIN || arg.value > INT32_MAX ||
-                (arg.word && op.form != F::Extend) || arg.has_amount ||
+                (arg.word && op.form != F::Extend && !memory_immediate) || arg.has_amount ||
                 (arg.index.present()
                      ? ((op.form != F::Gather && arg.index.view != base) || arg.index.lane >= 0 ||
                         (arg.amount != 1 && arg.amount != 2 && arg.amount != 4 && arg.amount != 8))
@@ -435,8 +442,8 @@ inline std::string x86_form_problem(Architecture arch, const X86Instruction& op,
     case F::Compare:
         ok = a.size() == 2 &&
              ((gp(0) && (view(1) == v || (mem(1) && op.name != "test") || imm(1))) ||
-              (mem(0) && gp(1)));
-        if (ok && imm(1) && !(op.form == F::Move && w == 64)) {
+              (mem(0) && gp(1)) || memory_immediate);
+        if (ok && imm(1) && !(op.form == F::Move && w == 64 && gp(0))) {
             auto n = a[1].value;
             ok = w == 64 ? (n >= INT32_MIN && n <= INT32_MAX)
                          : (n >= -(int64_t{1} << (w - 1)) && n < (int64_t{1} << w));

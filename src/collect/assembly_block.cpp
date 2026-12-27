@@ -1,5 +1,6 @@
 #include "asm_dialect.h"
 #include "collect.h"
+#include "yugo/cfg/arm64_asm.h"
 #include "yugo/cfg/x86_asm.h"
 #include <bit>
 #include <bitset>
@@ -478,23 +479,21 @@ struct Collector::AsmExpansion {
             }
         }
         if (syntax.contracts.count) {
-            // Clauses name registers, so the proof needs to know which operand holds each
-            // name here. One label is one loop: a fragment or a repeated region would give
-            // the same clauses several meanings.
+            // Each fragment expansion has a fresh label node. Capture the spelling
+            // visible at that label, including aliases of the caller's registers.
             auto [slot, fresh] = c.sem_.asm_loop_registers.try_emplace(label_node.value);
-            if (!fragments.empty() || !fresh) {
+            if (!fresh) {
                 error(syntax.span, "E0869",
-                      "loop clauses belong to a label written once in the block itself, not "
-                      "in a fragment or a repeated region; `unroll N` works there");
+                      "repeated loop clauses need distinct labels; use `unroll N` here");
             } else {
-                for (const auto& scope : scopes) {
-                    for (const auto& [name, entry] : scope.names) {
+                for (size_t i = scopes.size(); i > floor; --i) {
+                    for (const auto& [name, entry] : scopes[i - 1].names) {
                         if (entry.kind != Kind::Register) {
                             continue;
                         }
                         const auto& reg = registers[entry.index];
-                        slot->second.push_back(
-                            {reg.name, reg.operand, reg.pin, reg.kind == AsmRegisterClass::Vector});
+                        slot->second.push_back({c.name(Atom{name}), reg.operand, reg.pin,
+                                                reg.kind == AsmRegisterClass::Vector});
                     }
                 }
                 contract = label_node.value;
@@ -576,6 +575,7 @@ struct Collector::AsmExpansion {
     struct Access {
         bool reads = false, writes = false;
         bool preserves_upper = false;
+        bool narrow_general = false;
     };
     // Physical allocation is left to LLVM. Only merge scratch placeholders whose
     // values cannot meet, even across a branch or a fragment's return to its caller.
@@ -735,8 +735,12 @@ struct Collector::AsmExpansion {
                                    : std::to_string(folded.integer)));
         return std::bit_cast<int64_t>(folded.integer);
     }
-    cfg::AsmRegisterUse print_register(Register& reg, const Node& syntax, bool listed) {
+    cfg::AsmRegisterUse print_register(Register& reg, const Node& syntax, bool listed,
+                                       bool narrow_general) {
         auto view = c.name(syntax.label);
+        if (narrow_general && reg.kind == AsmRegisterClass::General && view.empty()) {
+            view = "w";
+        }
         std::string lane;
         cfg::AsmRegisterUse typed;
         if (reg.operand == pinned_register) {
@@ -832,7 +836,7 @@ struct Collector::AsmExpansion {
             how.reads = true;
         }
         access(reg, how, syntax.span);
-        operand.reg = print_register(reg, syntax, listed);
+        operand.reg = print_register(reg, syntax, listed, how.narrow_general);
         if (auto amount = syntax.asm_shift()) {
             error(c.node(amount).span, "E0860",
                   "a constant directly after a register needs a comma or an operator before it");
@@ -998,7 +1002,7 @@ struct Collector::AsmExpansion {
         text(pre_index ? "]!" : "]");
         return typed;
     }
-    cfg::AsmStepOperand intel_memory(NodeId id, bool storing) {
+    cfg::AsmStepOperand intel_memory(NodeId id, bool storing, bool immediate_destination) {
         auto syntax = c.node(id);
         auto parts = c.c_.ast.children(id);
         cfg::AsmStepOperand typed;
@@ -1008,14 +1012,19 @@ struct Collector::AsmExpansion {
                   "use [base + index*scale + displacement] for an x86 address");
             return typed;
         }
-        if (syntax.label) {
-            auto width = c.name(syntax.label);
-            if (width != "b" && width != "w" && width != "d") {
-                error(syntax.span, "E0862", "use .b, .w or .d on an extending load");
+        if (syntax.label || immediate_destination) {
+            auto width = syntax.label                                  ? c.name(syntax.label)
+                         : dialect.architecture() == Architecture::X86 ? "d"
+                                                                       : "q";
+            if (width != "b" && width != "w" && width != "d" && width != "q") {
+                error(syntax.span, "E0862", "use .b, .w, .d or .q for the memory width");
                 return typed;
             }
             typed.word = static_cast<uint8_t>(cfg::x86_width(width.front()));
-            text(width == "b" ? "byte ptr " : width == "w" ? "word ptr " : "dword ptr ");
+            text(width == "b"   ? "byte ptr "
+                 : width == "w" ? "word ptr "
+                 : width == "q" ? "qword ptr "
+                                : "dword ptr ");
         }
         text("[");
         for (size_t i = 0; i < parts.size(); ++i) {
@@ -1160,6 +1169,14 @@ struct Collector::AsmExpansion {
                 how.reads = false;
             }
             how.preserves_upper = how.writes && intel && !intel->vex;
+            // Arm64 DUP reads a W source for byte, halfword and word lanes,
+            // even when the input value occupies a full X register.
+            if (!intel && mnemonic == "dup" && i == 1 && block.step_operands.size() > step.first) {
+                const auto& dst = block.step_operands[step.first];
+                auto shape = cfg::arm64_view_shape(static_cast<cfg::Arm64View>(dst.reg.view));
+                how.narrow_general =
+                    dst.kind == cfg::AsmArgument::Register && shape.vector && shape.lane_bits <= 32;
+            }
             bool label = (known->effect == AsmEffect::Branch && i + 1 == operands.size()) ||
                          (known->effect == AsmEffect::Address && i == 1);
             switch (c.node(operands[i]).kind) {
@@ -1183,7 +1200,9 @@ struct Collector::AsmExpansion {
                 if (intel) {
                     loads |= how.reads && intel->form != cfg::X86Form::Address;
                     stores |= how.writes;
-                    place(intel_memory(operands[i], how.writes));
+                    place(intel_memory(operands[i], how.writes,
+                                       i == 0 && operands.size() == 2 &&
+                                           c.node(operands[1]).kind == NodeKind::AsmImmediate));
                     break;
                 }
                 // An operand after the memory operand of a load or store is a post-index.

@@ -237,6 +237,10 @@ struct Program {
     std::map<uint32_t, Body> bodies;
     std::map<std::string, FunctionId> names;
     std::map<uint32_t, std::vector<sem::Argument>> call_arguments;
+    // Direct, concrete calls to staged kernels, keyed by call syntax. A
+    // template with concrete roots denotes exactly those checked instances.
+    std::map<uint32_t, sem::FunctionId> staged_calls;
+    std::map<uint32_t, std::vector<FunctionId>> staged_instances;
     // trigger(e) marks on a source quantifier (its outermost ExprId): the number of
     // binders it introduces and the marked terms, one multipattern. Hints only.
     struct Trigger {

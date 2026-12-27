@@ -139,6 +139,286 @@ TEST_CASE("asm functions are proved against their contracts", "[verification][as
     }
 }
 
+TEST_CASE("Arm64 multiplies take the selected lane before writing the destination",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string plovdiv = R"(import simd
+@verify unsafe func plovdiv(_ a: simd.Vector<i16, 8>) -> simd.Vector<i16, 8>
+    ensures result.lanes[6] == a.lanes[6] &* a.lanes[1]
+{
+    return asm -> (r: simd.Vector<i16, 8>) {
+        mov r.16b, a.16b
+        mul r.8h, r.8h, r.h[1]
+    }
+}
+@verify unsafe func varna(_ a: simd.Vector<u16, 8>) -> simd.Vector<u32, 4>
+    ensures result.lanes[2] == u32(0) &- (u32(a.lanes[2]) &* u32(a.lanes[1]))
+{
+    return asm -> (r: simd.Vector<u32, 4>) {
+        movi r.4s, #0
+        umlsl r.4s, a.4h, a.h[1]
+    }
+}
+@verify unsafe func ruse(_ a: simd.Vector<i16, 8>) -> simd.Vector<i32, 4>
+    ensures result.lanes[2] == i32(0) &- (i32(a.lanes[6]) &* i32(a.lanes[1]))
+{
+    return asm -> (r: simd.Vector<i32, 4>) {
+        movi r.4s, #0
+        smlsl2 r.4s, a.8h, a.h[1]
+    }
+}
+func main() {}
+)";
+    auto kernels = proved(plovdiv, VerificationEncoding::Auto);
+    for (auto name : {"Main.plovdiv", "Main.varna", "Main.ruse"}) {
+        CAPTURE(name);
+        CHECK(kernels.at(name).status == VerificationStatus::Proved);
+    }
+    plovdiv.replace(plovdiv.find("r.h[1]"), 6, "r.h[3]");
+    CHECK(proved(plovdiv, VerificationEncoding::Auto).at("Main.plovdiv").status ==
+          VerificationStatus::Unproven);
+}
+
+TEST_CASE("asm raw windows enforce offsets, initialized bytes and frames",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string saray = R"(@verify unsafe func saray(_ p: *mut u8)
+    requires raw_writable(p, -1, 16) && raw_initialized(p, -1, 16)
+    modifies raw_bytes(p, -1, 16)
+    ensures raw_bytes(p, -1, 16)[0] == 67 && raw_bytes(p, -1, 16)[15] == 67
+{
+    asm {
+        var a: v
+        var to: x
+        sub to, p, #1
+        movi a.16b, #67
+        str a.q, [to]
+    }
+}
+func main() {}
+)";
+    auto check = [](const std::string& source) {
+        return proved(source, VerificationEncoding::Auto).at("Main.saray").status;
+    };
+    CHECK(check(saray) == VerificationStatus::Proved);
+    auto dar = saray;
+    dar.replace(dar.find("16", dar.find("modifies")), 2, "15");
+    CHECK(check(dar) == VerificationStatus::Unproven);
+    auto short_window = saray;
+    short_window.erase(short_window.find("    ensures"),
+                       short_window.find('{') - short_window.find("    ensures"));
+    for (auto region : {"raw_writable", "raw_initialized", "modifies"}) {
+        short_window.replace(short_window.find("16", short_window.find(region)), 2, "15");
+    }
+    auto failed = proved(short_window, VerificationEncoding::Auto).at("Main.saray");
+    CHECK(failed.status == VerificationStatus::Unproven);
+    CHECK(std::ranges::any_of(failed.obligations, [](const auto& goal) {
+        return goal.kind == "bounds" && goal.status == VerificationStatus::Unproven;
+    }));
+}
+
+TEST_CASE("asm raw reads and countdown stores use the declared byte ranges",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string balkan = R"(@verify unsafe func morava(_ p: *u8) -> u8
+    requires raw_readable(p, 0, 1)
+    ensures result == raw_bytes(p, 0, 1)[0]
+{
+    return asm -> (v: u8) { ldrb v.w, [p] }
+}
+@verify unsafe func sava(_ dst: *mut u8, _ visina: Int)
+    requires visina >= 1 && visina <= 4
+    requires raw_writable(dst, 0, visina*16) && raw_initialized(dst, 0, visina*16)
+    modifies raw_bytes(dst, 0, visina*16)
+{
+    asm {
+        var a: v
+        var red: x
+        var left: x = visina
+        movi a.16b, #67
+        mov red, dst
+    opet:
+        str a.q, [red], #16
+        subs left, left, #1
+        b.gt opet
+    }
+}
+func main() {}
+)";
+    auto checks = proved(balkan, VerificationEncoding::Auto);
+    CHECK(checks.at("Main.morava").status == VerificationStatus::Proved);
+    CHECK(checks.at("Main.sava").status == VerificationStatus::Proved);
+    balkan.insert(balkan.find("visina*16)", balkan.find("modifies")) + 9, "-1");
+    CHECK(proved(balkan, VerificationEncoding::Auto).at("Main.sava").status ==
+          VerificationStatus::Unproven);
+}
+
+TEST_CASE("an acyclic backward jump combines both paths at a shared store",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string nis = R"(unsafe func duz(_ dst: WriteSpan<u8>, _ n: Int) { dst[0] = 7 }
+@verify @reference(duz)
+unsafe func nis(_ dst: WriteSpan<u8>, _ n: Int)
+    requires dst.count >= 16
+    modifies dst
+    ensures (n == 0 ==> dst[0] == 1) && (n != 0 ==> dst[0] == 2)
+{
+    asm {
+        var a: v
+        cbnz n, drugi
+        movi a.16b, #1
+    upis:
+        str a.q, [dst]
+        b kraj
+    drugi:
+        movi a.16b, #2
+        b upis
+    kraj:
+    }
+}
+func main() {}
+)";
+    auto report = proved(nis, VerificationEncoding::Auto).at("Main.nis");
+    CHECK(report.status == VerificationStatus::Proved);
+    CHECK(report.unchecked_reference == "Main.duz");
+    nis.replace(nis.find("#2"), 2, "#3");
+    CHECK(proved(nis, VerificationEncoding::Auto).at("Main.nis").status ==
+          VerificationStatus::Unproven);
+}
+
+TEST_CASE("low byte stores prove their values and display inputs for short spans",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string bursa = R"(@verify unsafe func bursa(_ dst: WriteSpan<u8>, _ korak: Int, _ v: u64)
+    requires korak >= 4 && korak <= 65536 && dst.count >= 3*korak+4
+    modifies dst
+    ensures dst[0] == u8(v & 255) && dst[3*korak+3] == u8(v & 255)
+{
+    asm {
+        var a: v
+        var to: x
+        dup a.16b, v
+        mov to, dst
+        const for red in 0..<3 { st1 {a.s}[0], [to], korak }
+        st1 {a.s}[0], [to]
+    }
+}
+func main() {}
+)";
+    auto check = [](const std::string& source) {
+        return proved(source, VerificationEncoding::Auto).at("Main.bursa");
+    };
+    CHECK(check(bursa).status == VerificationStatus::Proved);
+    auto krivo = bursa;
+    krivo.replace(krivo.find("255"), 3, "127");
+    CHECK(check(krivo).status == VerificationStatus::Unproven);
+    bursa.replace(bursa.find("3*korak+4"), 9, "3*korak+3");
+    auto short_row = check(bursa);
+    CHECK(short_row.status == VerificationStatus::Unproven);
+    bool explained = false;
+    for (const auto& goal : short_row.obligations) {
+        if (goal.kind == "bounds" && goal.status == VerificationStatus::Unproven) {
+            for (const auto& note : goal.related) {
+                explained |= note.message.find("dst.count = ") != std::string::npos &&
+                             note.message.find("korak = ") != std::string::npos;
+            }
+        }
+    }
+    CHECK(explained);
+}
+
+TEST_CASE("fragment clauses bind the actual register on each expansion",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string kotor = R"(asm func niz(left: x) {
+    petlja: invariant left > 0 decreases left
+        subs left, left, #1
+        b.ne petlja
+}
+@verify unsafe func kotor(_ n: Int)
+    requires n > 0
+{
+    asm {
+        var izmir: x = n
+        var varna: x = n
+        niz(izmir)
+        niz(varna)
+    }
+}
+func main() {}
+)";
+    CHECK(proved(kotor, VerificationEncoding::Auto).at("Main.kotor").status ==
+          VerificationStatus::Proved);
+    kotor.replace(kotor.find("varna: x = n"), 12, "varna: x = 0");
+    CHECK(proved(kotor, VerificationEncoding::Auto).at("Main.kotor").status ==
+          VerificationStatus::Unproven);
+}
+
+TEST_CASE("verified calls depend on the concrete staged kernel versions",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string trakia = R"(@verify unsafe func trakia<const Sirok: Bool>(_ dst: WriteSpan<u8>)
+    requires dst.count >= 16
+    modifies dst
+{
+    asm {
+        var a: v
+        movi a.16b, #67
+        const if Sirok { str a.q, [dst] } else { str a.d, [dst] }
+    }
+}
+@verify unsafe func rodopi(_ dst: WriteSpan<u8>)
+    requires dst.count >= 16
+    modifies dst
+{
+    trakia<true>(inout dst[0..<dst.count])
+    trakia<false>(inout dst[0..<dst.count])
+    trakia<true>(inout dst[0..<dst.count])
+}
+func main() {}
+)";
+    auto versions = proved(trakia, VerificationEncoding::Auto);
+    REQUIRE(versions.size() == 3);
+    CHECK(versions.at("Main.trakia<true>").status == VerificationStatus::Proved);
+    CHECK(versions.at("Main.trakia<false>").status == VerificationStatus::Proved);
+    CHECK(versions.at("Main.rodopi").status == VerificationStatus::Proved);
+    trakia.replace(trakia.find(">= 16"), 5, ">= 8");
+    auto bad = proved(trakia, VerificationEncoding::Auto);
+    CHECK(bad.at("Main.trakia<true>").status == VerificationStatus::Unproven);
+    CHECK(bad.at("Main.trakia<false>").status == VerificationStatus::Proved);
+    CHECK(bad.at("Main.rodopi").status == VerificationStatus::Blocked);
+    trakia.erase(trakia.find("@verify unsafe func rodopi"));
+    trakia += "func main() {}";
+    CHECK(proved(trakia, VerificationEncoding::Auto).at("Main.trakia").status ==
+          VerificationStatus::Unsupported);
+}
+
+TEST_CASE("an indexed asm loop relates the register value to the row stride",
+          "[verification][asm-proof][bulga-proof]") {
+    std::string vardar =
+        R"(@verify unsafe func vardar(_ dst: WriteSpan<u8>, _ korak: Int, _ visina: Int)
+    requires visina > 0 && korak >= 8
+    requires MathInt(dst.count) >= (MathInt(visina)-1)*MathInt(korak)+8
+    modifies dst
+{
+    asm {
+        var a: v
+        var red: x
+        var left: x = visina
+        movi a.16b, #67
+        mov red, #0
+    opet:
+        invariant left > 0 && left <= MathInt(visina)
+        invariant red == (MathInt(visina)-left)*MathInt(korak)
+        decreases left
+        str a.d, [dst, red]
+        add red, red, korak
+        subs left, left, #1
+        b.ne opet
+    }
+}
+func main() {}
+)";
+    CHECK(proved(vardar, VerificationEncoding::Auto).at("Main.vardar").status ==
+          VerificationStatus::Proved);
+    vardar.replace(vardar.find("add red, red, korak"), 19, "add red, red, #8");
+    CHECK(proved(vardar, VerificationEncoding::Auto).at("Main.vardar").status ==
+          VerificationStatus::Unproven);
+}
+
 TEST_CASE("vector asm is proved lane by lane", "[verification][asm-proof]") {
     auto functions = proved(vektori, VerificationEncoding::Auto);
     CHECK(functions.at("Main.zbir").status == VerificationStatus::Proved);
@@ -150,10 +430,9 @@ TEST_CASE("vector asm is proved lane by lane", "[verification][asm-proof]") {
         CHECK(obligation.status == VerificationStatus::Proved);
     }
     CHECK(lanes == 16);
-    // What has no model is unsupported, with the reason and the instruction.
-    CHECK(functions.at("Main.petlja").status == VerificationStatus::Unsupported);
-    CHECK(reason(functions.at("Main.petlja")).find("unroll N") != std::string::npos);
-    CHECK(functions.at("Main.pokazivac").status == VerificationStatus::Unsupported);
+    // Neither a positive countdown nor access to the pointee is guaranteed.
+    CHECK(functions.at("Main.petlja").status == VerificationStatus::Unproven);
+    CHECK(functions.at("Main.pokazivac").status == VerificationStatus::Unproven);
     // A halving add without rounding does not meet the rounded contract.
     std::string wrong = vektori;
     wrong.replace(wrong.find("urhadd"), 6, "uhadd");
@@ -451,12 +730,14 @@ func main() {}
                     "dst.count >= (visina-1)*korak+15");
     CHECK(proved(tijesno, VerificationEncoding::Auto).at("Main.redovi").status ==
           VerificationStatus::Unproven);
-    // Without a bound, a count that depends on the inputs is not guessed.
+    // Without a bound the counter and both cursor strides can be inferred.
     std::string golo = redovi;
     golo.replace(golo.find(" unroll 16"), 10, "");
     auto bare = proved(golo, VerificationEncoding::Auto).at("Main.redovi");
-    CHECK(bare.status == VerificationStatus::Unsupported);
-    CHECK(reason(bare).find("unroll N") != std::string::npos);
+    CHECK(bare.status == VerificationStatus::Proved);
+    tijesno.erase(tijesno.find(" unroll 16"), 10);
+    CHECK(proved(tijesno, VerificationEncoding::Auto).at("Main.redovi").status ==
+          VerificationStatus::Unproven);
 }
 
 TEST_CASE("an asm loop with a literal count needs no bound",

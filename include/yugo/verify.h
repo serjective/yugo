@@ -158,6 +158,8 @@ struct FunctionVerification {
     // Dynamic calls assume every conformer meets its requirement contract. Record these
     // unproved assumptions sorted and without duplicates.
     std::vector<std::string> assumptions;
+    // @reference selects an implementation. Contract checking does not compare the bodies.
+    std::string unchecked_reference;
 };
 // A user theorem about translated definitions (--verify-lean-theorems): its statement is
 // the author's, so the report gives a digest of its type for review and pinning.

@@ -18,6 +18,16 @@ const char* plovdiv = R"(unsafe func plovdiv(_ a: u64, _ b: u64) -> u64 {
 }
 func main() -> Int { unsafe { return Int(plovdiv(40, 20)) } }
 )";
+// The implicit GPR view follows the lane width, including with a u64 source.
+const char* skopje = R"(unsafe func skopje(_ vardar: u64) -> u32 {
+    return asm -> (izmir: u32) {
+        var nis: v
+        dup nis.16b, vardar
+        umov izmir, nis.b[15]
+    }
+}
+func main() -> Int { unsafe { return Int(skopje(323)) } }
+)";
 // Initialised registers, a named label, a post-indexed load and a flag-setting loop.
 const char* dubrovnik = R"(unsafe func dubrovnik(_ p: *u8, _ n: Int) -> u64 {
     return asm -> (total: u64) {
@@ -119,7 +129,7 @@ std::string in_block(const std::string& body, const std::string& results = "(r: 
 }
 
 TEST_CASE("asm blocks parse into instructions and operands", "[asm-block][parser]") {
-    for (auto source : {plovdiv, dubrovnik, bursa, edirne, baklava, mostar, cevapi}) {
+    for (auto source : {plovdiv, skopje, dubrovnik, bursa, edirne, baklava, mostar, cevapi}) {
         auto c = compile(source);
         INFO(c->diagnostics.render_text(c->sources));
         CHECK(c->ok());
@@ -145,7 +155,7 @@ TEST_CASE("the formatter keeps asm bodies as written", "[asm-block][fmt]") {
         REQUIRE(formatted->ok());
         CHECK(formatted->text == tidy);
     }
-    for (auto source : {plovdiv, dubrovnik, bursa, edirne, baklava, mostar, cevapi}) {
+    for (auto source : {plovdiv, skopje, dubrovnik, bursa, edirne, baklava, mostar, cevapi}) {
         auto formatted = format::format_source("balkan-asm.yugo", source);
         INFO(formatted->diagnostics.render_text(formatted->sources));
         REQUIRE(formatted->ok());
@@ -293,7 +303,7 @@ func main() -> Int { return Int(cesma(67)) }
     broj.replace(broj.find("invariant left >= 1"), 19, "invariant left");
     CHECK_FALSE(errors(broj).empty());
     CHECK(errors("@verify " + cesma).empty());
-    // Clauses name the registers of one loop: not in a fragment, which expands many times.
+    // Each fragment expansion gets its own label and register bindings.
     const std::string komad = R"(asm func toci(voda: x, left: x) {
 again:
     invariant left >= 1
@@ -313,7 +323,9 @@ func cesma(_ casa: u64) -> u64 {
 }
 func main() -> Int { return Int(cesma(67)) }
 )";
-    CHECK(has_error(errors(komad), "E0869"));
+    auto galata = compile(komad);
+    REQUIRE(galata->ok());
+    CHECK(mir::interpret(galata->module).result == 67);
 }
 
 TEST_CASE("the verifier rejects malformed asm loops", "[asm-block][mir][hardening]") {
@@ -587,7 +599,8 @@ TEST_CASE("Bool generic parameters are explicit compile-time flags", "[asm-block
 
 #ifdef YUGO_HAS_LLVM
 TEST_CASE("asm blocks run natively", "[asm-block][native]") {
-    for (auto source : {plovdiv, dubrovnik, bursa, edirne, baklava, mostar, cevapi, skadar}) {
+    for (auto source :
+         {plovdiv, skopje, dubrovnik, bursa, edirne, baklava, mostar, cevapi, skadar}) {
         for (unsigned ohrid : {0u, 2u}) {
             auto c = compile(source);
             INFO(source);

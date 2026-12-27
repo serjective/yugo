@@ -870,9 +870,13 @@ func main() { unsafe { sofia() } }
             REQUIRE(c->ok());
             auto result = mir::interpret(c->module);
             INFO(result.error);
-            CHECK_FALSE(result.ok());
-            CHECK(result.error.find("MXCSR") != std::string::npos);
-            CHECK(result.error.find(op.name) != std::string::npos);
+            if (op.operation() == "cvtdq2ps") {
+                CHECK(result.ok()); // Every zero lane converts exactly.
+            } else {
+                CHECK_FALSE(result.ok());
+                CHECK(result.error.find("MXCSR") != std::string::npos);
+                CHECK(result.error.find(op.name) != std::string::npos);
+            }
 #ifdef YUGO_TEST_Z3
             VerificationOptions options;
             options.solver = YUGO_TEST_Z3;
@@ -980,3 +984,80 @@ func main() -> Int {
     }
 }
 #endif
+
+TEST_CASE("x86 memory immediates preserve the selected width", "[asm-x86][bulga]") {
+    const std::string trakia = R"(unsafe module
+func main() -> Int {
+    var edirne = 0
+    let plovdiv = &edirne
+    asm {
+        mov [plovdiv], #-1
+        add [plovdiv].b, #1
+        cmp [plovdiv], #-256
+        jne kraj
+        mov [plovdiv].d, #67
+    kraj:
+    }
+    return Int(u32(truncating: edirne))
+}
+)";
+    for (auto target : {"x86-linux", "x86_64-linux"}) {
+        check_balkan(trakia, {target, ""});
+    }
+    CHECK(has_error(codec_errors("mov [skadar].q, #2147483648"), "E0862"));
+    CHECK(has_error(codec_errors("cmp [skadar].b, #256"), "E0862"));
+    CHECK(has_error(codec_errors("mov [skadar].q, #1", {"x86-linux", ""}), "E0862"));
+    auto varna = compile(trakia, {"x86_64-linux", ""});
+    REQUIRE(varna->ok());
+    for (auto& fn : varna->module.functions) {
+        if (!fn.asm_blocks.empty()) {
+            auto& block = fn.asm_blocks.front();
+            auto& destination = block.step_operands.at(block.steps.at(0).first);
+            REQUIRE(destination.kind == cfg::AsmArgument::Memory);
+            destination.word = 0;
+            Diagnostics diagnostics;
+            CHECK_FALSE(mir::verify(varna->module, diagnostics));
+            REQUIRE(!diagnostics.all().empty());
+            CHECK(diagnostics.all().front().code == "E0901");
+            return;
+        }
+    }
+    FAIL("missing memory-immediate block");
+}
+
+TEST_CASE("AVX blends use dword signs and exact conversions need no MXCSR", "[asm-x86][bulga]") {
+    std::string edirne = R"(unsafe module
+func main() -> Int {
+    let uskup: [i32; 8] = [67, -67, 16777216, 16777218, 0, -1, 8421504, -2147483648]
+    var izmir = [f32(0); 8]
+    let ankara = [i32(0); 8]
+    let bursa = &ankara[0]
+    let rodopi = &uskup[0]
+    let skadar = &izmir[0]
+    asm {
+        var vardar: ymm
+        vmovdqu vardar, [rodopi]
+        vcvtdq2ps vardar, vardar
+        vmovdqu [skadar], vardar
+    }
+    assert(izmir[1] == -67 && izmir[3] == 16777218 && izmir[7] == -2147483648)
+    asm {
+        var vardar, drina, nis: ymm
+        vmovdqu vardar, [rodopi]
+        vmovdqu drina, [skadar]
+        vmovdqu nis, [bursa]
+        vblendvps drina, drina, nis, vardar
+        vmovdqu [skadar], drina
+    }
+    assert(izmir[1] == 0 && izmir[5] == 0 && izmir[6] == 8421504 && izmir[7] == 0)
+    return if izmir[0] == 67 { 67 } else { 1 }
+}
+)";
+    check_balkan(edirne, {"x86_64-linux", "+avx"});
+    edirne.replace(edirne.find("16777216"), 8, "16777217");
+    auto nis = compile(edirne, {"x86_64-linux", "+avx"});
+    REQUIRE(nis->ok());
+    auto result = mir::interpret(nis->module);
+    CHECK_FALSE(result.ok());
+    CHECK(result.error.find("MXCSR") != std::string::npos);
+}

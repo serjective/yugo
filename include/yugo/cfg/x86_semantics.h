@@ -3,6 +3,7 @@
 #include "yugo/cfg/asm_semantics.h"
 #include "yugo/cfg/x86_asm.h"
 #include <array>
+#include <bit>
 #include <type_traits>
 #include <utility>
 
@@ -237,7 +238,9 @@ template <class Machine> class X86Step {
         if (op.form == F::Prefetch) {
             return; // Hint only, no architectural load.
         }
-        unsigned w = x86_width(a[a[0].kind == AsmArgument::Memory ? 1 : 0].reg.view);
+        unsigned w = a[0].kind != AsmArgument::Memory ? x86_width(a[0].reg.view)
+                     : a[0].word                      ? a[0].word
+                                                      : x86_width(a[1].reg.view);
         switch (op.form) {
         case F::Address:
             write(resize(address(a[1]), w));
@@ -701,8 +704,9 @@ template <class Machine> class X86Step {
             } else if (op.form == F::Blend) {
                 auto mask = op.vex ? vector(3, wide)[h]
                                    : m.vector({asm_no_operand, {AsmRegisterClass::Vector, 0}});
-                result[h] = lanes(8, [&](unsigned i) {
-                    return d.select(negative(lane(mask, i, 8)), lane(y[h], i, 8), lane(x[h], i, 8));
+                result[h] = lanes(op.lane, [&](unsigned i) {
+                    return d.select(negative(lane(mask, i, op.lane)), lane(y[h], i, op.lane),
+                                    lane(x[h], i, op.lane));
                 });
             } else if (op.form == F::LanePermute) {
                 result[h] = lanes(32, [&](unsigned k) {
@@ -742,6 +746,33 @@ template <class Machine> class X86Step {
           word(arch == Architecture::X86 ? 32 : 64),
           slots(static_cast<unsigned>(block.operands.size())), upper(block.uses_ymm),
           name(op.operation()) {}
+    // Exact integer conversions neither consult the rounding mode nor raise
+    // an inexact exception. Decline the whole instruction before committing a
+    // result if any lane would depend on MXCSR.
+    bool exact_dwords_to_float()
+        requires std::is_same_v<D, ConcreteDomain>
+    {
+        bool wide = a[0].reg.view == 'y';
+        auto inputs = vector(1, wide);
+        Pair result{};
+        bool exact = true;
+        for (unsigned h = 0; h < 1u + wide; ++h) {
+            result[h] = lanes(32, [&](unsigned i) {
+                auto n = static_cast<uint32_t>(lane(inputs[h], i, 32).value);
+                auto magnitude = n >> 31 ? 0u - n : n;
+                if (magnitude && std::countl_zero(magnitude) + std::countr_zero(magnitude) < 8) {
+                    exact = false;
+                    return con(32);
+                }
+                auto value = static_cast<float>(std::bit_cast<int32_t>(n));
+                return con(32, std::bit_cast<uint32_t>(value));
+            });
+        }
+        if (exact) {
+            save(result, wide);
+        }
+        return exact;
+    }
     void run() {
         if (op.form == F::Jump) {
             m.branch(condition(), static_cast<uint32_t>(a[0].value));
@@ -754,10 +785,20 @@ template <class Machine> class X86Step {
 };
 template <class Machine>
 AsmOutcome x86_step(Machine& m, const AsmBlock& block, const AsmStep& step, Architecture arch) {
-    if (step.opcode >= std::size(x86_instructions) || x86_instructions[step.opcode].uses_mxcsr()) {
+    if (step.opcode >= std::size(x86_instructions)) {
         return AsmOutcome::Unmodelled;
     }
-    X86Step<Machine>(m, block, step, arch).run();
+    X86Step<Machine> instruction(m, block, step, arch);
+    const auto& op = x86_instructions[step.opcode];
+    if (op.uses_mxcsr()) {
+        if constexpr (requires { instruction.exact_dwords_to_float(); }) {
+            if (op.operation() == "cvtdq2ps" && instruction.exact_dwords_to_float()) {
+                return AsmOutcome::Done;
+            }
+        }
+        return AsmOutcome::Unmodelled;
+    }
+    instruction.run();
     return AsmOutcome::Done;
 }
 } // namespace yugo::cfg

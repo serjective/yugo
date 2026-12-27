@@ -2367,6 +2367,10 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                             std::string(verification_status_name(function.status)) +
                             (function.partial ? " (partial correctness)" : " (total correctness)") +
                             "\n";
+                        if (!function.unchecked_reference.empty()) {
+                            output += "  Contract only. Equivalence with " +
+                                      function.unchecked_reference + " was not checked.\n";
+                        }
                         for (const auto& assumption : function.assumptions) {
                             output += "  assumes: " + assumption + "\n";
                         }

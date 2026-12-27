@@ -5363,6 +5363,7 @@ void analyze_bodies(Compilation& compilation) {
     auto& semantics = compilation.semantics;
     compilation.analysis_scope = analyzed_functions(compilation);
     auto staged = staged_borrow_definitions(compilation, compilation.analysis_scope);
+    staged.insert(compilation.proofs.staged_calls.begin(), compilation.proofs.staged_calls.end());
     if (compilation.analysis_scope.size() != semantics.functions.size()) {
         compilation.analysis_scope = analyzed_functions(compilation);
     }

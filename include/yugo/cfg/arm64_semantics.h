@@ -894,9 +894,24 @@ template <class M> class Arm64Step {
         }
         return d_.select(right, down, left);
     }
-    template <class Operation> void lanewise(Operation operation) {
+    // A by-element product broadcasts one original lane, even if it is
+    // outside the half selected by the first source or aliases the result.
+    Lanes multiplier(size_t count) {
+        const auto& source = at(2);
+        if (!vector_register(source) || source.reg.lane < 0) {
+            return lanes(source);
+        }
+        auto scalar = get(source.reg);
+        auto bits = d_.width(scalar);
+        if (bits != 16 && bits != 32) {
+            modelled_ = false;
+        }
+        return {bits, std::vector<Bits>(count, scalar)};
+    }
+    template <class Operation> void lanewise(Operation operation, bool product = false) {
         // d, n, m of one arrangement
-        auto x = lanes(at(1)), y = lanes(at(2));
+        auto x = lanes(at(1));
+        auto y = product ? multiplier(x.values.size()) : lanes(at(2));
         if (!modelled_ || count() != 3 || x.bits != y.bits || x.values.size() != y.values.size()) {
             modelled_ = false;
             return;
@@ -921,8 +936,9 @@ template <class M> class Arm64Step {
         put_lanes(at(0), result);
     }
     // d, n, m where d also supplies an input: accumulators and bit selects.
-    template <class Operation> void lanewise_accumulate(Operation operation) {
-        auto acc = lanes(at(0)), x = lanes(at(1)), y = lanes(at(2));
+    template <class Operation> void lanewise_accumulate(Operation operation, bool product = false) {
+        auto acc = lanes(at(0)), x = lanes(at(1));
+        auto y = product ? multiplier(x.values.size()) : lanes(at(2));
         if (!modelled_ || count() != 3 || acc.bits != x.bits || x.bits != y.bits ||
             acc.values.size() != x.values.size() || x.values.size() != y.values.size()) {
             modelled_ = false;
@@ -982,10 +998,12 @@ template <class M> class Arm64Step {
     // d (wide lanes), n, m (narrow lanes): `high` takes the upper halves; `wide_first` is the
     // `w` form whose first source is already wide; `accumulate` adds into d.
     template <class Operation>
-    void widening(bool high, bool wide_first, bool accumulate, bool is_signed,
-                  Operation operation) {
-        auto y = high ? upper(lanes(at(2))) : lower(lanes(at(2)));
+    void widening(bool high, bool wide_first, bool accumulate, bool is_signed, Operation operation,
+                  bool product = false) {
         Lanes x = wide_first ? lanes(at(1)) : (high ? upper(lanes(at(1))) : lower(lanes(at(1))));
+        auto y = product && at(2).reg.lane >= 0 ? multiplier(x.values.size())
+                 : high                         ? upper(lanes(at(2)))
+                                                : lower(lanes(at(2)));
         Lanes acc;
         if (accumulate) {
             acc = lanes(at(0));
@@ -1355,7 +1373,7 @@ template <class M> class Arm64Step {
             lanewise([&](const Bits& a, const Bits& b, unsigned) { return d_.sub(a, b); });
             return true;
         case mul_:
-            lanewise([&](const Bits& a, const Bits& b, unsigned) { return d_.mul(a, b); });
+            lanewise([&](const Bits& a, const Bits& b, unsigned) { return d_.mul(a, b); }, true);
             return true;
         case and_:
             lanewise([&](const Bits& a, const Bits& b, unsigned) { return d_.band(a, b); });
@@ -1374,14 +1392,14 @@ template <class M> class Arm64Step {
             lanewise([&](const Bits& a, const Bits& b, unsigned) { return d_.bor(a, d_.bnot(b)); });
             return true;
         case mla_:
-            lanewise_accumulate([&](const Bits& acc, const Bits& a, const Bits& b, unsigned) {
-                return d_.add(acc, d_.mul(a, b));
-            });
+            lanewise_accumulate([&](const Bits& acc, const Bits& a, const Bits& b,
+                                    unsigned) { return d_.add(acc, d_.mul(a, b)); },
+                                true);
             return true;
         case mls_:
-            lanewise_accumulate([&](const Bits& acc, const Bits& a, const Bits& b, unsigned) {
-                return d_.sub(acc, d_.mul(a, b));
-            });
+            lanewise_accumulate([&](const Bits& acc, const Bits& a, const Bits& b,
+                                    unsigned) { return d_.sub(acc, d_.mul(a, b)); },
+                                true);
             return true;
         // Bit selects: the destination is the mask (bsl) or supplies the bits kept.
         case bsl_:
@@ -1575,13 +1593,27 @@ template <class M> class Arm64Step {
         case umlal2_:
         case smlal_:
         case smlal2_:
-            widening(opcode == umull2_ || opcode == smull2_ || opcode == umlal2_ ||
-                         opcode == smlal2_,
-                     false,
-                     opcode == umlal_ || opcode == umlal2_ || opcode == smlal_ || opcode == smlal2_,
-                     opcode == smull_ || opcode == smull2_ || opcode == smlal_ || opcode == smlal2_,
-                     [&](const Bits& a, const Bits& b) { return d_.mul(a, b); });
+        case umlsl_:
+        case umlsl2_:
+        case smlsl_:
+        case smlsl2_: {
+            bool subtract =
+                opcode == umlsl_ || opcode == umlsl2_ || opcode == smlsl_ || opcode == smlsl2_;
+            widening(
+                opcode == umull2_ || opcode == smull2_ || opcode == umlal2_ || opcode == smlal2_ ||
+                    opcode == umlsl2_ || opcode == smlsl2_,
+                false,
+                subtract || opcode == umlal_ || opcode == umlal2_ || opcode == smlal_ ||
+                    opcode == smlal2_,
+                opcode == smull_ || opcode == smull2_ || opcode == smlal_ || opcode == smlal2_ ||
+                    opcode == smlsl_ || opcode == smlsl2_,
+                [&](const Bits& a, const Bits& b) {
+                    auto product = d_.mul(a, b);
+                    return subtract ? d_.sub(number(d_.width(a), 0), product) : product;
+                },
+                true);
             return true;
+        }
         case ushll_:
         case ushll2_:
         case sshll_:

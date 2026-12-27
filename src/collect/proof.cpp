@@ -1,4 +1,5 @@
 #include "../integer_literal.h"
+#include "collect.h"
 #include "column_view.h"
 #include "yugo/cfg/scalar_evaluation.h"
 #include "yugo/frontend.h"
@@ -599,6 +600,10 @@ class Collector {
     }
     void expect(ExprId value, TypeId type, NodeId where) {
         if (p_.expressions[value.value].type != type) {
+            if (asm_loop_ && integer(type) && integer(p_.expressions[value.value].type)) {
+                fail(where, "logical types differ; use MathInt(...) on both sides when comparing "
+                            "an asm register with a machine integer");
+            }
             fail(where, "logical types differ; use an explicit numeric conversion");
         }
     }
@@ -816,13 +821,18 @@ class Collector {
                 result.type = function().result;
                 return add(std::move(result));
             }
-            if (auto binding = lookup(text)) {
-                auto copy = p_.expressions[binding.value];
-                copy.span = syntax.span;
-                return add(std::move(copy));
-            }
-            if (auto value = constant(id)) {
-                return *value;
+            bool reg = asm_registers_ && std::ranges::any_of(*asm_registers_, [&](const auto& r) {
+                           return r.name == text;
+                       });
+            if (!reg) {
+                if (auto binding = lookup(text)) {
+                    auto copy = p_.expressions[binding.value];
+                    copy.span = syntax.span;
+                    return add(std::move(copy));
+                }
+                if (auto value = constant(id)) {
+                    return *value;
+                }
             }
             if (asm_loop_) {
                 // In a clause at an asm label, a name that is nothing else is a register of
@@ -1726,6 +1736,7 @@ class Collector {
     }
     // The loop clauses at the labels of every asm block under a statement.
     AsmLoop* asm_loop_ = nullptr;
+    const std::vector<sem::Module::AsmLoopRegister>* asm_registers_ = nullptr;
     void asm_loops(NodeId id, unsigned depth = 0) {
         if (!id || depth > 256) {
             return;
@@ -1734,16 +1745,28 @@ class Collector {
         if (syntax.kind == NodeKind::Closure || syntax.kind == NodeKind::Function) {
             return;
         }
-        if (syntax.kind == NodeKind::AsmLabel) {
-            if (syntax.contracts.count) {
+        if (syntax.kind == NodeKind::AsmBlock) {
+            // The emitted block identifies the actual labels, including separate
+            // cloned labels for each fragment call and only selected const arms.
+            auto block = c_.semantics.asm_blocks.find(id.value);
+            if (block == c_.semantics.asm_blocks.end()) {
+                return;
+            }
+            for (const auto& expansion : block->second.loops) {
+                if (!expansion.contract) {
+                    continue;
+                }
+                NodeId label{expansion.contract};
                 AsmLoop loop;
-                loop.span = syntax.span;
+                loop.span = node(label).span;
                 asm_loop_ = &loop;
+                asm_registers_ = &c_.semantics.asm_loop_registers.at(label.value);
                 scopes_.emplace_back();
-                loop_contracts(id, loop.invariants, loop.decreases);
+                loop_contracts(label, loop.invariants, loop.decreases);
                 scopes_.pop_back();
                 asm_loop_ = nullptr;
-                p_.bodies[function().executable.value].asm_loops[id.value] = std::move(loop);
+                asm_registers_ = nullptr;
+                p_.bodies[function().executable.value].asm_loops[label.value] = std::move(loop);
             }
             return;
         }
@@ -2831,7 +2854,8 @@ class Collector {
             throw InvalidSpecification{};
         }
     }
-    void header(NodeId id, sem::FunctionId executable = {}, bool implicit = false) {
+    void header(NodeId id, sem::FunctionId executable = {}, bool implicit = false,
+                std::string suffix = {}) {
         type_parameters_.clear();
         Function f;
         f.declaration = id;
@@ -2839,6 +2863,7 @@ class Collector {
         f.executable = executable;
         f.name = executable ? c_.semantics.functions[executable.value].qualified_name
                             : qualified(name(node(id).name), id);
+        f.name += suffix;
         if (executable && c_.semantics.functions[executable.value].default_owner) {
             f.name += "#default";
         }
@@ -2960,6 +2985,9 @@ class Collector {
     }
     void check_function(FunctionId id) {
         function_ = id;
+        // An invalid clause can abort the previous function midway through a label.
+        asm_loop_ = nullptr;
+        asm_registers_ = nullptr;
         scopes_ = {{}};
         triggers_.clear();
         marking_ = false;
@@ -3221,6 +3249,62 @@ class Collector {
         }
     }
 
+    // Staged bodies have no generic CFG. Reuse the instance cache for direct
+    // calls in checked, non-generic bodies. Never recursively instantiate a
+    // new call graph here. Unresolved dependencies still reach the template
+    // and therefore cannot be discharged by a different specialization.
+    void staged_roots() {
+        auto& sem = c_.semantics;
+        const auto count = p_.functions.size();
+        for (size_t i = 1; i < count && c_.ok(); ++i) {
+            auto caller = p_.functions[i].executable;
+            if (!caller || !sem.functions[caller.value].generics.empty()) {
+                continue;
+            }
+            const auto calls = sem.functions[caller.value].calls;
+            for (auto call : calls) {
+                const auto& info = sem.info[call.value];
+                auto root = p_.executables.find(info.target);
+                if (root == p_.executables.end() || info.resolution != sem::Resolution::Function) {
+                    continue;
+                }
+                const auto& target = sem.functions[info.target];
+                if (!target.staged || target.owner || target.reference_active ||
+                    target.dependent_metadata || info.arguments.empty() ||
+                    info.arguments.size() != target.generics.size() ||
+                    std::ranges::any_of(info.arguments,
+                                        [](auto a) { return a.type || a.size.parameter; })) {
+                    continue;
+                }
+                check_cancelled(c_.options.cancel);
+                // Expansion may reallocate both the syntax and semantic tables.
+                auto arguments = info.arguments;
+                std::string suffix = "<";
+                for (size_t j = 0; j < arguments.size(); ++j) {
+                    if (j) {
+                        suffix += ",";
+                    }
+                    auto n = arguments[j].size.value;
+                    suffix += sem.types.parameter(target.generics[j]).boolean
+                                  ? (n ? "true" : "false")
+                                  : std::to_string(n);
+                }
+                suffix += ">";
+                auto instance = c_.collect_state->expand(sem::FunctionId{info.target}, arguments,
+                                                         node(call).span);
+                if (!c_.ok()) {
+                    return;
+                }
+                p_.staged_calls.emplace(call.value, instance);
+                if (!p_.executables.contains(instance.value)) {
+                    header(sem.functions[instance.value].syntax, instance, true, suffix);
+                    p_.staged_instances[root->second.value].push_back(
+                        p_.executables.at(instance.value));
+                }
+            }
+        }
+    }
+
   public:
     explicit Collector(Compilation& c) : c_(c), p_(c.proofs) {}
     void run() {
@@ -3265,6 +3349,14 @@ class Collector {
                            model_executables_.contains(f.qualified_name));
             } catch (InvalidSpecification&) {
             }
+        }
+        if (!c_.ok()) {
+            return;
+        }
+        try {
+            staged_roots();
+        } catch (InvalidSpecification&) {
+            return;
         }
         if (!c_.ok()) {
             return;

@@ -48,6 +48,10 @@ bool library_function(const Compilation& c, uint32_t function) {
 }
 std::vector<FunctionId> verification_roots(const Compilation& c, std::string_view name) {
     if (auto found = c.proofs.names.find(std::string(name)); found != c.proofs.names.end()) {
+        if (auto group = c.proofs.staged_instances.find(found->second.value);
+            group != c.proofs.staged_instances.end()) {
+            return group->second;
+        }
         return {found->second};
     }
     if (!c.models) {
@@ -391,6 +395,18 @@ std::map<std::string, std::string> contract_hashes(const Compilation& c) {
         }
         result[p.functions[root].name] = digest(canonical);
     }
+    for (const auto& [id, instances] : p.staged_instances) {
+        auto& group = result.at(p.functions[id].name);
+        std::vector<std::string> members;
+        for (auto instance : instances) {
+            const auto& name = p.functions[instance.value].name;
+            members.push_back(name + ":" + result.at(name));
+        }
+        std::sort(members.begin(), members.end());
+        for (const auto& member : members) {
+            group = digest(group + ":" + member);
+        }
+    }
     if (c.models) {
         for (const auto& refinement : c.models->refinements) {
             for (const auto& binding : refinement.bindings) {
@@ -698,6 +714,9 @@ std::string verification_json(const VerificationReport& report, const Sources& s
         result += "]";
         if (!f.bit_vector.empty()) {
             result += ",\"bitVectorEncoding\":" + json_quote(f.bit_vector);
+        }
+        if (!f.unchecked_reference.empty()) {
+            result += ",\"uncheckedReference\":" + json_quote(f.unchecked_reference);
         }
         if (!f.assumptions.empty()) {
             result += ",\"assumes\":[";
