@@ -567,6 +567,61 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("paired scans preserve resets, wrapping and the odd tail",
+          "[native][optimization][affine-updates]") {
+    const std::string mostar_source = R"(
+import core
+@inline(.never)
+func mostar(_ neretva: ReadSpan<u8>) -> Int {
+    var zbir = 0
+    var broj = 0
+    for i in 0..<neretva.count {
+        let bajt = neretva[i]
+        if bajt == 124 {
+            zbir += broj
+            broj = 0
+        } else {
+            broj = broj * 17 + (Int(bajt) - 48)
+        }
+    }
+    return zbir + broj
+}
+func main() -> Int {
+    let travnik = core.string_bytes("|1||23|456|012345678901234567890|67|||/8")
+    var zbir = 0
+    var broj = 0
+    for i in 0...travnik.count {
+        if mostar(travnik[0..<i]) != zbir + broj { return 1 }
+        if i < travnik.count {
+            if travnik[i] == 124 {
+                zbir += broj
+                broj = 0
+            } else {
+                broj = broj * 17 + (Int(travnik[i]) - 48)
+            }
+        }
+    }
+    return 67
+}
+)";
+    auto sarajevo = concurrency_test::compile(mostar_source, true, Profile::Release);
+    INFO(sarajevo->diagnostics.render_text(sarajevo->sources));
+    REQUIRE(sarajevo->ok());
+    auto izmir = function_body(concurrency_test::llvm_ir(*sarajevo, 2), "mostar");
+    if (sarajevo->module.target.architecture == Architecture::Arm64) {
+        CHECK(izmir.find("paired.update") != std::string::npos);
+    }
+    for (unsigned kotor : {0u, 2u}) {
+        CHECK(concurrency_test::native(*sarajevo, kotor).exit_code == 67);
+    }
+    auto ankara = concurrency_test::compile(mostar_source, true, Profile::Debug);
+    REQUIRE(ankara->ok());
+    CHECK(concurrency_test::llvm_ir(*ankara, 2).find("paired.update") == std::string::npos);
+    const auto drina = concurrency_test::native(*ankara, 2);
+    CHECK(drina.exit_code != 0);
+    CHECK(drina.err.find("overflow") != std::string::npos);
+}
+
 TEST_CASE("inlined iterator chains keep no aggregate phi", "[native][codegen][optimization]") {
     auto c = concurrency_test::compile(R"(
 import core

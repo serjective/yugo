@@ -1,3 +1,4 @@
+#include "affine_updates.h"
 #include "buffer_loops.h"
 #include "c_abi.h"
 #include "column_parameters.h"
@@ -8486,6 +8487,9 @@ class Emitter {
                          : options.optimization == 3 ? llvm::OptimizationLevel::O3
                                                      : llvm::OptimizationLevel::O2;
             auto pipeline = passes.buildPerModuleDefaultPipeline(level);
+            if (options.optimization >= 2 && source_.target.architecture == Architecture::Arm64) {
+                pipeline.addPass(llvm::createModuleToFunctionPassAdaptor(PairAffineUpdates()));
+            }
             pipeline.run(module_, modules);
             if (pass_timer) {
                 pass_timer->print();
