@@ -323,6 +323,42 @@ class Requirements {
             return e.literal == "true" ? "T" : "F";
         case ExprKind::Integer:
             return "(" + e.literal + ":int)";
+        case ExprKind::Forall: {
+            const auto& var = c_.proofs.variables.at(e.variable.value);
+            const auto& domain = c_.proofs.types.at(var.type.value);
+            if (domain.kind != proof::TypeKind::Native ||
+                domain.native != c_.semantics.types.named("Int")) {
+                throw Failure(var.span, "ARM64 forall requires an Int binder");
+            }
+            // Quantify over the full signed Int domain, including negative indices.
+            // Only the source guard restricts where the body must hold.
+            bound_.push_back(e.variable);
+            const auto binder = "q" + to_string(bound_.size());
+            auto body = child(0);
+            bound_.pop_back();
+            return "(!" + binder + ":word64. " + body + ")";
+        }
+        case ExprKind::Variable:
+            if (auto it = std::ranges::find(bound_, e.variable); it != bound_.end()) {
+                return "(w2i q" + to_string(it - bound_.begin() + 1) + ")";
+            }
+            break;
+        case ExprKind::Index: {
+            const auto& base = c_.proofs.expressions.at(e.arguments.at(0).value);
+            const auto& index = c_.proofs.expressions.at(e.arguments.at(1).value);
+            if (base.kind != ExprKind::Local || !args_.at(base.index - 1).span ||
+                index.kind != ExprKind::Variable) {
+                break;
+            }
+            const auto& span = args_.at(base.index - 1);
+            if (!bounded(index.variable, 0) || !bounded(index.variable, base.index)) {
+                const auto& name = c_.proofs.variables.at(index.variable.value).name;
+                throw Failure(e.span, "ARM64 span index needs a guard proving 0 <= " + name +
+                                          " and " + name + " < " + span.name + ".count");
+            }
+            auto element = "(EL (Num " + child(1) + ") a" + to_string(base.index) + ")";
+            return span.signed_value ? "(w2i " + element + ")" : "(&(w2n " + element + "))";
+        }
         case ExprKind::Local: {
             const auto& a = args_.at(e.index - 1);
             const auto arg = "a" + to_string(e.index);
@@ -359,7 +395,15 @@ class Requirements {
                 {TokenKind::AndAnd, "/\\"},   {TokenKind::OrOr, "\\/"},
                 {TokenKind::Implies, "==>"}};
             if (auto found = operators.find(e.op); found != operators.end()) {
-                return "(" + child(0) + " " + found->second + " " + child(1) + ")";
+                auto lhs = child(0);
+                auto saved = bounds_.size();
+                if (!bound_.empty() && (e.op == TokenKind::AndAnd || e.op == TokenKind::OrOr ||
+                                        e.op == TokenKind::Implies)) {
+                    guard(e.arguments.at(0), e.op != TokenKind::OrOr);
+                }
+                auto rhs = child(1);
+                bounds_.resize(saved);
+                return "(" + lhs + " " + found->second + " " + rhs + ")";
             }
             if (type.kind == proof::TypeKind::MathInt &&
                 (e.op == TokenKind::Plus || e.op == TokenKind::Minus || e.op == TokenKind::Star)) {
@@ -380,8 +424,53 @@ class Requirements {
     }
 
   private:
+    // A zero slot means the lower bound. Parameter slots are one-based.
+    // Facts are scoped to a short-circuit RHS and keyed by binder identity.
+    bool bounded(VariableId variable, uint32_t slot) const {
+        return std::ranges::find(bounds_, std::pair{variable, slot}) != bounds_.end();
+    }
+    void guard(ExprId id, bool truth) {
+        // This subtree has already passed the recursion limit in expression().
+        const auto& e = c_.proofs.expressions.at(id.value);
+        if (++work_ > 16384) {
+            throw Failure(e.span, "ARM64 requires expression budget exhausted", "E0900");
+        }
+        if (e.kind == ExprKind::Unary && e.op == TokenKind::Bang) {
+            guard(e.arguments.at(0), !truth);
+            return;
+        }
+        if (e.kind != ExprKind::Binary) {
+            return;
+        }
+        if ((truth && e.op == TokenKind::AndAnd) || (!truth && e.op == TokenKind::OrOr)) {
+            guard(e.arguments.at(0), truth);
+            guard(e.arguments.at(1), truth);
+            return;
+        }
+        // Normalize comparisons (including negated and reversed forms) to < or <=.
+        const bool less = e.op == TokenKind::Less || e.op == TokenKind::LessEqual;
+        if (!less && e.op != TokenKind::Greater && e.op != TokenKind::GreaterEqual) {
+            return;
+        }
+        const bool strict = (e.op == TokenKind::Less || e.op == TokenKind::Greater) == truth;
+        const auto& lhs = c_.proofs.expressions.at(e.arguments.at(less == truth ? 0 : 1).value);
+        const auto& rhs = c_.proofs.expressions.at(e.arguments.at(less == truth ? 1 : 0).value);
+        if (lhs.kind == ExprKind::Integer && rhs.kind == ExprKind::Variable) {
+            // Integer literals are nonnegative. A minus sign is a separate unary node.
+            bounds_.emplace_back(rhs.variable, 0);
+        }
+        if (strict && lhs.kind == ExprKind::Variable && rhs.kind == ExprKind::Count) {
+            const auto& base = c_.proofs.expressions.at(rhs.arguments.at(0).value);
+            if (base.kind == ExprKind::Local && args_.at(base.index - 1).span) {
+                bounds_.emplace_back(lhs.variable, base.index);
+            }
+        }
+    }
+
     const Compilation& c_;
     const std::vector<Argument>& args_;
+    std::vector<VariableId> bound_;
+    std::vector<std::pair<VariableId, uint32_t>> bounds_;
     size_t work_ = 0;
 };
 
@@ -594,6 +683,18 @@ void emit_machine(const Compilation& c, const Program& p, const ProofExportOptio
         symbol.digest = sha256_hex(source);
         report.symbols.push_back(std::move(symbol));
         text += source;
+    }
+    // Trindemossen 2 interchanged CLZ/CLS. Check the installed decoder
+    // against fixed words, including when a proof does not import step lemmas.
+    if (std::ranges::any_of(encodings,
+                            [](uint32_t word) { return (word & 0x7ffff800u) == 0x5ac01000u; })) {
+        const auto& library = portable::library_files(Backend::Hol4);
+        auto guard = std::ranges::find_if(
+            library, [](const auto& file) { return file.path == "YugoArm8Counts.sml"; });
+        if (guard == library.end()) {
+            throw Failure({}, "missing ARM64 CLZ/CLS model check");
+        }
+        text += guard->content;
     }
     text += "val _ = export_theory();\n";
     // Keep the expensive decoder out of article logging. This optional theory

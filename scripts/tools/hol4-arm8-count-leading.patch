@@ -1,0 +1,69 @@
+--- a/examples/l3-machine-code/arm8/model/arm8Script.sml
++++ b/examples/l3-machine-code/arm8/model/arm8Script.sml
+@@ -5016,7 +5016,7 @@
+                ("Data",CTy"instruction",
+                 Call
+                   ("CountLeading@32",CTy"Data",
+-                   TP[LW(0,32),Mop(Cast bTy,Mop(Cast F1,LL[bVar"b'10"])),
++                   TP[LW(0,32),Mop(Not,Mop(Cast bTy,Mop(Cast F1,LL[bVar"b'10"]))),
+                       Mop(Cast(FTy 5),
+                           LL[bVar"b'9",bVar"b'8",bVar"b'7",bVar"b'6",
+                              bVar"b'5"]),
+@@ -5068,7 +5068,7 @@
+                ("Data",CTy"instruction",
+                 Call
+                   ("CountLeading@64",CTy"Data",
+-                   TP[LW(1,64),Mop(Cast bTy,Mop(Cast F1,LL[bVar"b'10"])),
++                   TP[LW(1,64),Mop(Not,Mop(Cast bTy,Mop(Cast F1,LL[bVar"b'10"]))),
+                       Mop(Cast(FTy 5),
+                           LL[bVar"b'9",bVar"b'8",bVar"b'7",bVar"b'6",
+                              bVar"b'5"]),
+@@ -7695,14 +7695,14 @@
+            TP[AVar F32,bVar"op",Var("rn",FTy 5),Var("rd",FTy 5)]),
+         Call
+           ("ARM8",CTy"MachineCode",
+-           CC[LW(743426,21),Mop(Cast F1,bVar"op"),Var("rn",FTy 5),
++           CC[LW(743426,21),Mop(Cast F1,Mop(Not,bVar"op")),Var("rn",FTy 5),
+               Var("rd",FTy 5)])),
+        (Call
+           ("CountLeading@64",CTy"Data",
+            TP[AVar F64,bVar"op",Var("rn",FTy 5),Var("rd",FTy 5)]),
+         Call
+           ("ARM8",CTy"MachineCode",
+-           CC[LW(1792002,21),Mop(Cast F1,bVar"op"),Var("rn",FTy 5),
++           CC[LW(1792002,21),Mop(Cast F1,Mop(Not,bVar"op")),Var("rn",FTy 5),
+               Var("rd",FTy 5)])),
+        (Call
+           ("ExtractRegister@32",CTy"Data",
+--- a/examples/l3-machine-code/arm8/model/arm8.sml
++++ b/examples/l3-machine-code/arm8/model/arm8.sml
+@@ -3802,7 +3802,7 @@
+      Data
+        (CountLeading''32
+           (BitsN.B(0x0,32),
+-           ((not o L3.equal (BitsN.zero (1)))
++           ((L3.equal (BitsN.zero (1)))
+               (BitsN.fromBitstring([op'0],1)),
+             (BitsN.fromBitstring([Rn'4,Rn'3,Rn'2,Rn'1,Rn'0],5),
+              BitsN.fromBitstring([Rd'4,Rd'3,Rd'2,Rd'1,Rd'0],5)))))
+@@ -3835,7 +3835,7 @@
+      Data
+        (CountLeading''64
+           (BitsN.B(0x1,64),
+-           ((not o L3.equal (BitsN.zero (1)))
++           ((L3.equal (BitsN.zero (1)))
+               (BitsN.fromBitstring([op'0],1)),
+             (BitsN.fromBitstring([Rn'4,Rn'3,Rn'2,Rn'1,Rn'0],5),
+              BitsN.fromBitstring([Rd'4,Rd'3,Rd'2,Rd'1,Rd'0],5)))))
+@@ -6218,9 +6218,9 @@
+           [BitsN.B(0x1,1),BitsN.fromBit op',BitsN.B(0xD4,9),rm,cd,
+            BitsN.B(0x0,1),BitsN.fromBit o2,rn,rd])
+    | CountLeading''32(_,(op',(rn,rd))) =>
+-     ARM8(BitsN.concat[BitsN.B(0xB5802,21),BitsN.fromBit op',rn,rd])
++     ARM8(BitsN.concat[BitsN.B(0xB5802,21),BitsN.fromBit (not op'),rn,rd])
+    | CountLeading''64(_,(op',(rn,rd))) =>
+-     ARM8(BitsN.concat[BitsN.B(0x1B5802,21),BitsN.fromBit op',rn,rd])
++     ARM8(BitsN.concat[BitsN.B(0x1B5802,21),BitsN.fromBit (not op'),rn,rd])
+    | ExtractRegister''32(_,(imms,(rm,(rn,rd)))) =>
+      (if BitsN.bit(imms,5)
+         then BadCode "ExtractRegister32"

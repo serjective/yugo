@@ -102,7 +102,7 @@ target_sources(yugo_tests PRIVATE module_linkage.cpp module_initializers.cpp mod
     package_access.cpp interface_dump.cpp reexports.cpp module_cache.cpp)
 target_sources(yugo_tests PRIVATE lean_printer.cpp lean_checker.cpp lean_lemmas.cpp lean_translation.cpp)
 target_sources(yugo_tests PRIVATE proof_backends.cpp)
-target_sources(yugo_tests PRIVATE proof_export.cpp proof_machine.cpp
+target_sources(yugo_tests PRIVATE proof_export.cpp proof_machine.cpp arm64_model.cpp
     proof_projects.cpp)
 target_sources(yugo_tests PRIVATE atomics.cpp wait_runtime.cpp scoped_threads.cpp interpreter_threads.cpp
     sync_library.cpp async_frontend.cpp async_semantics.cpp task_library.cpp associated_constants.cpp)
@@ -194,8 +194,10 @@ set_tests_properties(yugo_regexp_tests PROPERTIES TIMEOUT 600)
 add_test(NAME yugo_verification_tests COMMAND yugo_tests "[verification]")
 add_test(NAME yugo_lean_tests COMMAND yugo_tests "[lean]")
 set_tests_properties(yugo_lean_tests PROPERTIES TIMEOUT 900)
-add_test(NAME yugo_hol4_tests COMMAND yugo_tests "[hol4]")
+add_test(NAME yugo_hol4_tests COMMAND yugo_tests "[hol4]~[arm8-cpu]")
 set_tests_properties(yugo_hol4_tests PROPERTIES TIMEOUT 1200)
+add_test(NAME yugo_arm8_cpu_tests COMMAND yugo_tests "[arm8-cpu]")
+set_tests_properties(yugo_arm8_cpu_tests PROPERTIES TIMEOUT 1860 SKIP_RETURN_CODE 4)
 # Catch2 3 returns 4 when every selected case explicitly skips. Keep missing test
 # selections (2), assertion failures, crashes and timeouts as failures.
 set_tests_properties(yugo_lean_tests yugo_hol4_tests PROPERTIES SKIP_RETURN_CODE 4)

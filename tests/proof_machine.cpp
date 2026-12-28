@@ -120,6 +120,20 @@ TEST_CASE("Only relocated calls to known panic functions fail at execution",
     }
 }
 
+TEST_CASE("Both ARM64 leading counts require a corrected HOL4 decoder and encoder",
+          "[machine-proof][proof-export]") {
+    for (const auto& op : {"clz", "cls", "rbit"}) {
+        CAPTURE(op);
+        auto struma = varna;
+        struma.replace(struma.find("ror r, model, by"), 16, std::string(op) + " r, model");
+        auto c = asm_test::compile(struma);
+        auto text = edirne_theory(izmir_export(*c, "rotated"));
+        const bool counts = std::string_view(op) != "rbit";
+        CHECK((text.find("Decode 0xdac0122fw") != std::string::npos) == counts);
+        CHECK((text.find("Encode (Data (CountLeading@32") != std::string::npos) == counts);
+    }
+}
+
 TEST_CASE("Only the encoded ARM64 frame may be left dirty by register saves",
           "[machine-proof][proof-export]") {
     // Keep all 22 scratch registers live to force saves of X19..X24.
@@ -389,6 +403,53 @@ TEST_CASE("ARM64 reference claims require the actual code and the complete write
     CHECK(block.find("_equiv_def") == std::string::npos);
     CHECK(block.find("0xd65f03c0w") == std::string::npos);
 }
+TEST_CASE("ARM64 forall guards span reads with the actual binder and span",
+          "[machine-proof][proof-export]") {
+    const auto struga = [](const std::string& clause) {
+        return asm_test::compile(R"(
+func ohrid(_ states: ReadSpan<u8>, _ signed: WriteSpan<i16>) -> u64 {
+    return u64(states[0])
+}
+@verify @reference(ohrid)
+func struga(_ states: ReadSpan<u8>, _ signed: WriteSpan<i16>) -> u64
+    requires states.count > 0
+    requires )" + clause + R"(
+{
+    unsafe { return asm -> (v: u64) { let data: x = states; ldrb v.w, [data] } }
+}
+func main() {}
+)");
+    };
+    auto c = struga("forall (i: Int) { !(0 <= i && i < states.count) || states[i] < 128 }");
+    auto text = edirne_theory(izmir_export(*c, "struga"));
+    CHECK(text.find("(!q1:word64.") != std::string::npos);
+    CHECK(text.find("((0:int) <= (w2i q1)) /\\ ((w2i q1) < (&(LENGTH a1)))") != std::string::npos);
+    CHECK(text.find("\\/ ((&(w2n (EL (Num (w2i q1)) a1))) < (128:int))") != std::string::npos);
+    auto nested = struga("forall (i: Int, j: Int) { "
+                         "(i >= 0 && states.count > i && 0 <= j && j < signed.count) ==> "
+                         "(states[i] < 128 && signed[j] >= 0) }");
+    text = edirne_theory(izmir_export(*nested, "struga"));
+    CHECK(text.find("(!q1:word64. (!q2:word64.") != std::string::npos);
+    CHECK(text.find("(w2i (EL (Num (w2i q2)) a2))") != std::string::npos);
+    CHECK(text.find("(w2n (EL (Num (w2i q1)) a1))") != std::string::npos);
+    for (const auto& clause :
+         {"forall (i: Int) { i < states.count ==> states[i] < 128 }",
+          "forall (i: Int) { (0 <= i && i <= states.count) ==> states[i] < 128 }",
+          "forall (i: Int) { (0 <= i && i < signed.count) ==> states[i] < 128 }",
+          "forall (i: Int) { (0 <= i && i < states.count) || states[i] < 128 }",
+          "forall (i: Int, j: Int) { (0 <= i && j < states.count) ==> states[i] < 128 }",
+          "forall (i: Int) { (0 <= i && i < states.count) ==> states[i + 1] < 128 }",
+          "forall (i: MathInt) { i == i }", "exists (i: Int) { i == i }"}) {
+        CAPTURE(clause);
+        auto bad = struga(clause);
+        auto report = izmir_export(*bad, "struga");
+        CHECK(report.error_code == "E0408");
+        CHECK(report.artifacts.empty());
+        REQUIRE_FALSE(bad->diagnostics.all().empty());
+        CHECK_FALSE(bad->sources.text(bad->diagnostics.all().back().span).empty());
+    }
+}
+
 TEST_CASE("ARM64 machine export fails closed on vectors and unsupported contracts",
           "[machine-proof][proof-export]") {
     auto nis = zadar;

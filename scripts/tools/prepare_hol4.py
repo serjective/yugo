@@ -3,7 +3,8 @@
 
 This disables optional OpenTheory *package* generation, which needs a separate
 opentheory executable. It retains the logging kernel and all theory proof builds.
-Run before HOL4's configure/build, in a dedicated toolchain checkout.
+It also fixes CLZ/CLS in the ARMv8 theory and the executable assembler.
+Run before HOL4's configure/build, or rerun before rebuilding arm8/step.
 """
 import argparse
 from pathlib import Path
@@ -11,6 +12,19 @@ import re
 import subprocess
 
 REVISION = "bdc6917eeafd45f1067c08b6061c2243c1b1edb0"
+
+
+def prepare_arm8(root: Path):
+    # In both generated models count_clz must be the complement of bit 10.
+    # Check all hunks together so a conflicting local edit fails before any write.
+    patch = Path(__file__).resolve().with_name("hol4-arm8-count-leading.patch")
+    apply = ["git", "-C", str(root), "apply"]
+    if subprocess.run(
+        [*apply, "--reverse", "--check", str(patch)], capture_output=True, timeout=10
+    ).returncode == 0:
+        return
+    subprocess.run([*apply, str(patch)], check=True, timeout=10)
+    print("Patched ARMv8 CLZ/CLS. Rebuild arm8_stepLib.uo before checking machine proofs.")
 
 
 def main():
@@ -24,6 +38,7 @@ def main():
     ).stdout.strip()
     if revision != REVISION:
         parser.error(f"expected HOL4 trindemossen-2 ({REVISION}), found {revision}")
+    prepare_arm8(root)
     changed = 0
     for path in sorted((root / "src").rglob("Holmakefile")):
         original = path.read_text()
