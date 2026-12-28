@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace yugo {
+struct MachineABI;
 enum class OutputKind { LLVM, Assembly, Object };
 enum class DebugInfoLevel { None, Lines, Full };
 enum class TrapMessages { Default, Full, Location, None };
@@ -70,6 +71,7 @@ struct BackendOptions {
     // Absolute assembler symbols in the second pass take no space in text.
     mir::FunctionId machine_root = {};
     bool machine_annotations = false;
+    MachineABI* machine_abi = nullptr;
 };
 struct BackendPhase {
     std::string name;

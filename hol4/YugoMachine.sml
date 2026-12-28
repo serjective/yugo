@@ -7,6 +7,18 @@ Definition ym_environment_def:
     ~s.TCR_EL1.TBI0 /\ ~s.TCR_EL1.TBI1
 End
 
+(* Both endpoints are at EL0, where SP selects SP_EL0. *)
+Definition ym_preserved_def:
+  ym_preserved (s:arm8_state) (t:arm8_state) <=>
+    t.PSTATE.EL = s.PSTATE.EL /\ t.SP_EL0 = s.SP_EL0 /\
+    t.REG 19w = s.REG 19w /\ t.REG 20w = s.REG 20w /\
+    t.REG 21w = s.REG 21w /\ t.REG 22w = s.REG 22w /\
+    t.REG 23w = s.REG 23w /\ t.REG 24w = s.REG 24w /\
+    t.REG 25w = s.REG 25w /\ t.REG 26w = s.REG 26w /\
+    t.REG 27w = s.REG 27w /\ t.REG 28w = s.REG 28w /\
+    t.REG 29w = s.REG 29w
+End
+
 Definition ym_word_def:
   ym_word (m:word64 -> word8) p (off:num,w:word32) <=>
     m (p + n2w off) = w2w w /\
@@ -30,6 +42,12 @@ End
 
 Definition ym_region_def:
   ym_region (p:word64) n (a:word64) <=> w2n (a - p) < n
+End
+
+(* Little-endian scalar access at an ABI byte offset. *)
+Definition ym_load_def:
+  ym_load (m:word64 -> word8) p off n : word64 =
+    ygx_bytes_word (REVERSE (GENLIST (\i. m (p + n2w (off + i))) n))
 End
 
 Definition ym_separate_def:

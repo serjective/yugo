@@ -1,6 +1,7 @@
 #include "yugo/machine_code.h"
 #include "yugo/backend.h"
 #include <algorithm>
+#include <llvm/BinaryFormat/MachO.h>
 #include <llvm/MC/MCAsmInfo.h>
 #include <llvm/MC/MCContext.h>
 #include <llvm/MC/MCDisassembler/MCDisassembler.h>
@@ -9,19 +10,28 @@
 #include <llvm/MC/MCRegisterInfo.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/ELFObjectFile.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Object/SymbolSize.h>
 #include <llvm/Support/Endian.h>
+#include <llvm/Support/MathExtras.h>
 #include <llvm/Support/TargetSelect.h>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 
 namespace yugo {
 namespace {
+enum class Fixup { Other, Panic, Page, Low };
+struct Relocation {
+    Fixup kind = Fixup::Other;
+    std::string symbol;
+    int64_t addend = 0;
+};
 struct Image {
     std::string text;
     std::map<std::string, uint64_t> offsets;
-    std::vector<uint32_t> relocations;
+    std::map<uint32_t, Relocation> relocations;
 };
 
 template <class T> T take(llvm::Expected<T> value) {
@@ -29,6 +39,41 @@ template <class T> T take(llvm::Expected<T> value) {
         throw std::runtime_error(llvm::toString(value.takeError()));
     }
     return std::move(*value);
+}
+
+Relocation relocation(const llvm::object::ObjectFile& object, llvm::object::RelocationRef rel) {
+    auto symbol = rel.getSymbol();
+    if (symbol == object.symbol_end()) {
+        return {};
+    }
+    const bool mach = object.isMachO();
+    auto name = take(symbol->getName());
+    const auto kind = rel.getType();
+    if (!mach && !object.isELF()) {
+        return {};
+    }
+    const auto addend = mach ? 0 : take(llvm::object::ELFRelocationRef(rel).getAddend());
+    if (mach ? kind == llvm::MachO::ARM64_RELOC_BRANCH26 : kind == llvm::ELF::R_AARCH64_CALL26) {
+        if ((!mach || name.consume_front("_")) && !addend &&
+            (take(symbol->getFlags()) & llvm::object::SymbolRef::SF_Undefined) &&
+            (name == "_yugo_rt_assert_failed" || name == "_yugo_rt_trap" ||
+             name == "_yugo_rt_trap_string")) {
+            return {Fixup::Panic, name.str()};
+        }
+    } else if (auto section = take(symbol->getSection()); section != object.section_end()) {
+        auto section_name = take(section->getName());
+        if (mach ? section_name == "__cstring" : section_name.starts_with(".rodata.str")) {
+            if (mach ? kind == llvm::MachO::ARM64_RELOC_PAGE21
+                     : kind == llvm::ELF::R_AARCH64_ADR_PREL_PG_HI21) {
+                return {Fixup::Page, name.str(), addend};
+            }
+            if (mach ? kind == llvm::MachO::ARM64_RELOC_PAGEOFF12
+                     : kind == llvm::ELF::R_AARCH64_ADD_ABS_LO12_NC) {
+                return {Fixup::Low, name.str(), addend};
+            }
+        }
+    }
+    return {Fixup::Other, name.str(), addend};
 }
 
 Image read_object(llvm::StringRef bytes, const std::string& symbol) {
@@ -59,7 +104,10 @@ Image read_object(llvm::StringRef bytes, const std::string& symbol) {
             }
             for (auto rel : other.relocations()) {
                 if (rel.getOffset() - offset < size) {
-                    image.relocations.push_back(rel.getOffset() - offset);
+                    const auto at = uint32_t(rel.getOffset() - offset);
+                    if (!image.relocations.emplace(at, relocation(*object, rel)).second) {
+                        image.relocations.at(at).kind = Fixup::Other;
+                    }
                 }
             }
         }
@@ -98,6 +146,76 @@ unsigned register_number(llvm::StringRef name) {
     return n;
 }
 
+// Only an unconditional allocation at the entry can justify a frame-wide
+// exception to memory equality. Never infer its size from a store offset.
+// Accept LLVM's single fixed allocation and matching immediate restores.
+void stack_adjustment(MachineCode& code, uint32_t offset, uint32_t word) {
+    int32_t delta = 0;
+    if ((word & 0xbf8003ff) == 0x910003ff) { // ADD/SUB SP, SP, #imm
+        delta = ((word >> 10) & 4095) << (word & (1u << 22) ? 12 : 0);
+        if (word & (1u << 30)) {
+            delta = -delta;
+        }
+    } else if ((word & 0xffc003e0) == 0xa98003e0 || // STP pre-index
+               (word & 0xffc003e0) == 0xa8c003e0) { // LDP post-index
+        delta = llvm::SignExtend32<7>(word >> 15) * 8;
+    } else if ((word & 0xffe00fe0) == 0xf8000fe0 || // STR pre-index
+               (word & 0xffe00fe0) == 0xf84007e0) { // LDR post-index
+        delta = llvm::SignExtend32<9>(word >> 12);
+    }
+    if (!offset && delta < 0 && delta % 16 == 0) {
+        code.frame_size = uint32_t(-delta);
+    } else if (delta <= 0 || uint32_t(delta) != code.frame_size) {
+        throw std::runtime_error("unsupported ARM64 stack adjustment at byte " +
+                                 std::to_string(offset));
+    }
+}
+
+// A panic call needs relocations for its source file and message, too.
+// Accept only adjacent ADRP/ADD pairs addressing those literal arguments
+// in straight-line setup for an exact no-return BL. No such word may ever
+// be fetched in a successful proof, even by branching into the setup.
+std::set<uint32_t> panic_sites(MachineCode& code, const Image& image) {
+    std::set<uint32_t> failures;
+    const auto word = [&](uint32_t at) {
+        return llvm::support::endian::read32le(image.text.data() + at);
+    };
+    for (const auto& [at, rel] : image.relocations) {
+        if (at % 4 || rel.kind != Fixup::Panic || word(at) != 0x94000000) {
+            continue;
+        }
+        failures.insert(at);
+        code.panics.push_back({at, rel.symbol});
+        for (auto i = at; i >= 4 && at - i < 64;) {
+            i -= 4;
+            const auto w = word(i);
+            auto lo = image.relocations.find(i);
+            if (lo == image.relocations.end()) {
+                // Only MOVZ/MOVK and MOV register in the diagnostic setup.
+                if ((w & 0x5f800000) == 0x52800000 || (w & 0x7fe0ffe0) == 0x2a0003e0) {
+                    continue;
+                }
+                break;
+            }
+            const auto reg = w & 31;
+            if (i < 4 || lo->second.kind != Fixup::Low || (reg != 0 && reg != 3) ||
+                w != (0x91000000 | reg << 5 | reg)) {
+                break;
+            }
+            auto hi = image.relocations.find(i - 4);
+            if (hi == image.relocations.end() || hi->second.kind != Fixup::Page ||
+                hi->second.symbol != lo->second.symbol || hi->second.addend != lo->second.addend ||
+                word(i - 4) != (0x90000000 | reg)) {
+                break;
+            }
+            failures.insert(i);
+            i -= 4;
+            failures.insert(i);
+        }
+    }
+    return failures;
+}
+
 void decode(MachineCode& code, const Image& image, const mir::Function& f) {
     static std::once_flag once;
     std::call_once(once, [] { LLVMInitializeAArch64Disassembler(); });
@@ -131,7 +249,27 @@ void decode(MachineCode& code, const Image& image, const mir::Function& f) {
             span = source.line_spans.at(step.line);
         }
     }
+    const auto failures = code.block_only ? std::set<uint32_t>{} : panic_sites(code, image);
+    for (const auto& [offset, rel] : image.relocations) {
+        const auto location = locations.at(offset / 4);
+        if (location.file || (!code.block_only && !failures.contains(offset))) {
+            code.location = location.file ? location : f.span;
+            throw std::runtime_error("unresolved ARM64 relocation for " + rel.symbol + " at byte " +
+                                     std::to_string(offset) +
+                                     " (use a leaf kernel or request :asm)");
+        }
+    }
     code.instructions.reserve(locations.size());
+    // LLVM may save FP/LR only on the cold assertion edge. Such a save
+    // cannot justify a frame exemption on any returning execution. Delay
+    // stack accounting until the end of each straight-line sequence.
+    std::vector<uint32_t> stack_writes;
+    auto finish_sequence = [&] {
+        for (auto at : stack_writes) {
+            stack_adjustment(code, at, code.instructions[at / 4].word);
+        }
+        stack_writes.clear();
+    };
     for (uint32_t i = 0; i < bytes.size(); i += 4) {
         auto& op = code.instructions.emplace_back();
         auto span = locations[i / 4];
@@ -140,6 +278,11 @@ void decode(MachineCode& code, const Image& image, const mir::Function& f) {
         }
         code.location = span.file ? span : f.span;
         op.word = llvm::support::endian::read32le(bytes.data() + i);
+        if (failures.contains(i)) {
+            op.failure = true;
+            stack_writes.clear();
+            continue;
+        }
         uint64_t size = 0;
         llvm::MCInst inst;
         if (dis->getInstruction(inst, size, bytes.slice(i, 4), i, llvm::nulls()) !=
@@ -185,7 +328,14 @@ void decode(MachineCode& code, const Image& image, const mir::Function& f) {
         for (auto reg : desc.implicit_defs()) {
             observe(reg, true);
         }
+        if (!code.block_only && (op.definitions & (1u << 31))) {
+            stack_writes.push_back(i);
+        }
+        if (branch) {
+            finish_sequence();
+        }
     }
+    finish_sequence();
     code.location = f.span;
     if (!code.block_only && code.returns.empty()) {
         throw std::runtime_error("ARM64 kernel has no return via x30");
@@ -210,6 +360,7 @@ MachineCode arm64_machine_code(const mir::Module& module, mir::FunctionId id,
             options.optimization = 2;
             options.machine_root = id;
             options.machine_annotations = annotations;
+            options.machine_abi = annotations ? nullptr : &code.abi;
             Diagnostics diagnostics;
             auto object = emit_llvm(module, sources, diagnostics, options);
             if (!object.success) {
@@ -261,15 +412,6 @@ MachineCode arm64_machine_code(const mir::Module& module, mir::FunctionId id,
             }
         }
         code.location = f.span;
-        for (auto offset : image.relocations) {
-            if (!blocks_only || std::ranges::any_of(code.blocks, [&](const auto& b) {
-                    return b.entry <= offset && offset < b.end;
-                })) {
-                throw std::runtime_error(
-                    "unresolved ARM64 relocation at byte " + std::to_string(offset) +
-                    " (use a leaf kernel or request only the asm blocks with :asm)");
-            }
-        }
         decode(code, image, f);
     } catch (const std::exception& e) {
         code.error = e.what();

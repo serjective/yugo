@@ -6,8 +6,9 @@
 
 [The proof](proofs/hol4/ProofsScript.sml) uses HOL4's ARMv8 instruction
 step theorems for the register rotation, move into X0 and return through
-X30. It proves the generated whole-function equivalence goal, including
-unchanged memory. The theorem covers the exported standalone object image.
+X30. It proves the result agrees with the reference and that X19–X29,
+the stack pointer and all memory are unchanged on return. The theorem
+covers the exported standalone object image.
 
 Prepare HOL4's ARMv8 model.
 From the repository root, with an LLVM-enabled compiler and the installed

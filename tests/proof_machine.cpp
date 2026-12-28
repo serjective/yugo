@@ -1,4 +1,5 @@
 #include "asm_support.h"
+#include "hol4_support.h"
 #include "yugo/proof_export.h"
 #include <catch2/catch_test_macros.hpp>
 
@@ -89,18 +90,251 @@ TEST_CASE("ARM64 export reads allocated words and the enclosing return from the 
         CHECK(izmir_export(*edirne, "rotated").digest == report.digest);
     }
 }
-TEST_CASE("A relocated wrapper can only expose the requested assembly block",
+TEST_CASE("Only relocated calls to known panic functions fail at execution",
           "[machine-proof][proof-export]") {
-    auto ohrid = varna;
-    ohrid.insert(ohrid.find("return out"), "assert(out != 0)\n    ");
-    auto c = asm_test::compile(ohrid);
-    auto block = edirne_theory(izmir_export(*c, "rotated:asm"));
-    CHECK(block.find("_asm_block0_exit") != std::string::npos);
-    CHECK(block.find("_equiv_def") == std::string::npos);
-    auto whole = izmir_export(*c, "rotated");
-    CHECK(whole.error_code == "E0408");
-    CHECK(whole.error.find("relocation") != std::string::npos);
-    CHECK(whole.artifacts.empty());
+    for (const auto& triple : {"arm64-macos", "arm64-linux"}) {
+        CAPTURE(triple);
+        auto ohrid = varna;
+        ohrid.insert(ohrid.find("return out"), "assert(out != 0)\n    ");
+        auto c = asm_test::compile(ohrid, {triple, {}});
+        const auto block = edirne_theory(izmir_export(*c, "rotated:asm"));
+        CHECK(block.find("_asm_block0_exit") != std::string::npos);
+        CHECK(block.find("_failure_offsets") == std::string::npos);
+        auto whole = izmir_export(*c, "rotated");
+        const auto image = edirne_theory(whole);
+        CHECK(image.find("_failure_offsets = ([") != std::string::npos);
+        CHECK(image.find("_frame_size = (0:num)") != std::string::npos);
+        CHECK(image.find("yugo_5frt_5fassert_5ffailed") != std::string::npos);
+        CHECK(image.find("0x94000000w") == std::string::npos);
+        CHECK(whole.artifacts.back().text.find("94000000") == std::string::npos);
+
+        auto izmir = varna;
+        izmir.insert(0, "@extern(\"C\") unsafe func balkan(_ n: u64) -> u64\n");
+        izmir.replace(izmir.find("return out"), 10, "return balkan(out)");
+        auto other = asm_test::compile(izmir, {triple, {}});
+        const auto rejected = izmir_export(*other, "rotated");
+        CHECK(rejected.error_code == "E0408");
+        CHECK(rejected.error.find("relocation") != std::string::npos);
+        CHECK(rejected.error.find("balkan") != std::string::npos);
+        CHECK(rejected.artifacts.empty());
+    }
+}
+
+TEST_CASE("Only the encoded ARM64 frame may be left dirty by register saves",
+          "[machine-proof][proof-export]") {
+    // Keep all 22 scratch registers live to force saves of X19..X24.
+    std::string sofia = R"(
+func ohrid(_ n: u64) -> u64 { return n }
+@reference(ohrid)
+func sofia(_ n: u64) -> u64 {
+    unsafe { return asm -> (out: u64) {
+        var r0)";
+    for (unsigned i = 1; i < 22; ++i) {
+        sofia += ", r" + std::to_string(i);
+    }
+    sofia += ": x\n";
+    for (unsigned i = 0; i < 22; ++i) {
+        sofia += "        mov r" + std::to_string(i) + ", n\n";
+    }
+    sofia += "        mov out, r0\n";
+    for (unsigned i = 1; i < 22; ++i) {
+        sofia += "        orr out, out, r" + std::to_string(i) + "\n";
+    }
+    sofia += "    } }\n}\nfunc main() {}\n";
+    auto c = asm_test::compile(sofia);
+    const auto text = edirne_theory(izmir_export(*c, "sofia"));
+    // STP and LDP pairs for X24/X23, X22/X21 and X20/X19.
+    CHECK(text.find("0xa9bd5ff8w); (4, 0xa90157f6w); (8, 0xa9024ff4w)") != std::string::npos);
+    CHECK(text.find("0xa9424ff4w); (196, 0xa94157f6w); (200, 0xa8c35ff8w)") != std::string::npos);
+    CHECK(text.find("_frame_size = (48:num)") != std::string::npos);
+    CHECK(text.find("_frame_size <= w2n s.SP_EL0") != std::string::npos);
+    CHECK(text.find("ym_separate (s.SP_EL0 - n2w y_Main_2esofia_arm8_frame_size)") !=
+          std::string::npos);
+    CHECK(text.find("~ym_region (s.SP_EL0 - n2w y_Main_2esofia_arm8_frame_size) "
+                    "y_Main_2esofia_arm8_frame_size addr ==> t.MEM addr = s.MEM addr") !=
+          std::string::npos);
+    CHECK(text.find("ym_preserved s t /\\") != std::string::npos);
+    CHECK(text.find("t.SP_EL0 = s.SP_EL0") != std::string::npos);
+    for (unsigned i = 19; i <= 29; ++i) {
+        const auto r = std::to_string(i) + "w";
+        CHECK(text.find("t.REG " + r + " = s.REG " + r) != std::string::npos);
+    }
+}
+
+TEST_CASE("ARM64 compares each field and reads split spans at the entry SP",
+          "[machine-proof][proof-export]") {
+    const std::string skopje = R"(
+struct Skopje {
+    let range: u32
+    let gap: u64
+    let used: Int
+    let cursor: Int
+    let mask: u64
+}
+func bitola(_ a: u32, _ b: u64, _ c: Int, _ data: ReadSpan<u8>, _ sig: WriteSpan<u8>, _ last: WriteSpan<u8>, _ table: ReadSpan<u64>) -> Skopje {
+    return Skopje(range: a, gap: b, used: c, cursor: last.count, mask: table[0])
+}
+@verify @reference(bitola)
+func veles(_ a: u32, _ b: u64, _ c: Int, _ data: ReadSpan<u8>, _ sig: WriteSpan<u8>, _ last: WriteSpan<u8>, _ table: ReadSpan<u64>) -> Skopje
+    requires table.count > 0
+{
+    unsafe {
+        let mask = asm -> (r: u64) {
+            let from: x = table
+            ldr r, [from]
+        }
+        assert(mask != 0)
+        return Skopje(range: a, gap: b, used: c, cursor: last.count, mask: mask)
+    }
+}
+func main() {}
+)";
+    for (const auto& triple : {"arm64-macos", "arm64-linux"}) {
+        CAPTURE(triple);
+        auto c = asm_test::compile(skopje, {triple, {}});
+        auto text = edirne_theory(izmir_export(*c, "veles"));
+        CHECK(text.find("_stack_args = ([(8, 0, 8); (9, 8, 8); (10, 16, 8)]") != std::string::npos);
+        CHECK(text.find("w2n s.SP_EL0 + 24 <= 2 ** 64") != std::string::npos);
+        CHECK(text.find("ym_load s.MEM s.SP_EL0 0 8 = n2w (LENGTH a6)") != std::string::npos);
+        CHECK(text.find("ym_view s.MEM (ym_load s.MEM s.SP_EL0 8 8)") != std::string::npos);
+        CHECK(text.find("ym_load s.MEM s.SP_EL0 16 8 = n2w (LENGTH a7)") != std::string::npos);
+        CHECK(text.find("ym_separate (s.REG 5w) (LENGTH a5 * 1) s.SP_EL0 24") != std::string::npos);
+        CHECK(text.find("ym_separate (s.REG 3w) (LENGTH a4 * 1) (s.SP_EL0 - n2w") !=
+              std::string::npos);
+        CHECK(text.find("ym_separate (s.REG 7w) (LENGTH a6 * 1) (s.SP_EL0 - n2w") !=
+              std::string::npos);
+        CHECK(text.find("_failure_offsets = ([") != std::string::npos);
+        CHECK(text.find("_arm8_equiv <=>") != std::string::npos);
+        CHECK(text.find("_f0 result = (w2w (t.REG 4w) : 32 word)") != std::string::npos);
+        for (unsigned i = 0; i < 4; ++i) {
+            CHECK(text.find("_f" + std::to_string(i + 1) + " result = (t.REG " + std::to_string(i) +
+                            "w)") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("ARM64 stack slot offsets follow each platform's narrow integer loads",
+          "[machine-proof][proof-export]") {
+    const std::string kavala = R"(
+func kavala_ref(_ a: u64, _ b: u64, _ c: u64, _ d: u64, _ e: u64, _ f: u64, _ g: u64,
+                _ h: u64, _ i: u8, _ j: u16, _ k: u32) -> u32 {
+    return k
+}
+@reference(kavala_ref)
+func kavala(_ a: u64, _ b: u64, _ c: u64, _ d: u64, _ e: u64, _ f: u64, _ g: u64,
+            _ h: u64, _ i: u8, _ j: u16, _ k: u32) -> u32 {
+    unsafe { return asm -> (r: u32) { mov r.w, k.w } }
+}
+func main() {}
+)";
+    auto darwin = asm_test::compile(kavala, {"arm64-macos", {}});
+    const auto mac_image = edirne_theory(izmir_export(*darwin, "kavala"));
+    CHECK(mac_image.find("0xb94007e8w") != std::string::npos); // LDR W8, [SP,#4]
+    CHECK(mac_image.find("_stack_args = ([(8, 0, 1); (9, 2, 2); (10, 4, 4)]") != std::string::npos);
+    CHECK(mac_image.find("ym_load s.MEM s.SP_EL0 4 4") != std::string::npos);
+    auto aapcs = asm_test::compile(kavala, {"arm64-linux", {}});
+    const auto linux_image = edirne_theory(izmir_export(*aapcs, "kavala"));
+    CHECK(linux_image.find("0xb94013e8w") != std::string::npos); // LDR W8, [SP,#16]
+    CHECK(linux_image.find("_stack_args = ([(8, 0, 1); (9, 8, 2); (10, 16, 4)]") !=
+          std::string::npos);
+    CHECK(linux_image.find("ym_load s.MEM s.SP_EL0 16 4") != std::string::npos);
+}
+
+TEST_CASE("ARM64 packed returns and caller-provided result storage follow ABI lowering",
+          "[machine-proof][proof-export]") {
+    auto c = asm_test::compile(R"(
+@repr("C") struct Ohrid { let a: u64; let b: u64; let c: u64 }
+func ohrid_ref(_ v: u64) -> Ohrid { return Ohrid(a: v, b: v, c: v) }
+@reference(ohrid_ref)
+func ohrid(_ v: u64) -> Ohrid {
+    unsafe {
+        let u = asm -> (r: u64) { mov r, v }
+        return Ohrid(a: u, b: u, c: u)
+    }
+}
+@repr("C") struct Edirne { let a: u32; let b: u32; let c: u64 }
+func edirne_ref(_ v: u32) -> Edirne { return Edirne(a: v, b: v, c: 67) }
+@reference(edirne_ref)
+func edirne(_ v: u32) -> Edirne {
+    unsafe {
+        let u = asm -> (r: u32) { mov r.w, v.w }
+        return Edirne(a: u, b: u, c: 67)
+    }
+}
+func main() {}
+)");
+    const auto packed = edirne_theory(izmir_export(*c, "edirne"));
+    CHECK(packed.find("_f1 result = (w2w (t.REG 0w >>> 32) : 32 word)") != std::string::npos);
+    CHECK(packed.find("_f2 result = (t.REG 1w)") != std::string::npos);
+    const auto indirect = edirne_theory(izmir_export(*c, "ohrid"));
+    CHECK(indirect.find("_result_indirect = T") != std::string::npos);
+    CHECK(indirect.find("a1 = (s.REG 0w)") != std::string::npos);
+    CHECK(indirect.find("_f2 result = (ym_load t.MEM (s.REG 8w) 16 8)") != std::string::npos);
+    CHECK(indirect.find("~ym_region (s.REG 8w) 24 addr") != std::string::npos);
+}
+
+TEST_CASE("ARM64 rejects nested result fields with no ABI comparison",
+          "[machine-proof][proof-export]") {
+    auto c = asm_test::compile(R"(
+struct Pirot { let x: u64 }
+struct Sofia { let pirot: Pirot }
+unsafe func sofia(_ n: u64) -> Sofia {
+    let x = asm -> (r: u64) { mov r, n }
+    return Sofia(pirot: Pirot(x: x))
+}
+func main() {}
+)");
+    auto report = izmir_export(*c, "sofia");
+    INFO(report.error);
+    CHECK(report.error_code == "E0408");
+    CHECK(report.error.find("result field pirot") != std::string::npos);
+    CHECK(report.artifacts.empty());
+    REQUIRE_FALSE(c->diagnostics.all().empty());
+    CHECK(c->sources.text(c->diagnostics.all().back().span).find("pirot") !=
+          std::string_view::npos);
+}
+
+TEST_CASE("HOL4 refutes a kernel that modifies X19 and returns", "[hol4][machine-proof-live]") {
+    const auto holmake = hol4_test_tool();
+    if (!holmake) {
+        SKIP("Set YUGO_TEST_HOL4 to the installed ARMv8 Holmake");
+    }
+    auto c = asm_test::compile(R"(
+func ohrid(_ n: u64) {}
+@reference(ohrid)
+func rotated(_ n: u64) {
+    unsafe { asm {
+        var scratch: x
+        mov scratch, n
+    } }
+}
+func main() {}
+)");
+    auto report = izmir_export(*c, "rotated");
+    REQUIRE(report.ok());
+    TempDirectory ohrid;
+    std::string error;
+    for (auto& item : report.artifacts) {
+        // The source language reserves X19. Mutate MOV X8,X0 into MOV X19,X0
+        // in the test image and its step theorem, keeping the actual goal.
+        if (item.path == "YugoArm8Script.sml" || item.path == "YugoArm8StepsScript.sml") {
+            auto at = item.text.find("aa0003e8");
+            REQUIRE(at != std::string::npos);
+            item.text.replace(at, 8, "aa0003f3");
+        }
+        REQUIRE(write_file(ohrid.path() / item.path, item.text, error));
+    }
+    REQUIRE(write_file(ohrid.path() / "Holmakefile",
+                       "INCLUDES = $(HOLDIR)/examples/l3-machine-code/arm8/step\n", error));
+    std::filesystem::copy_file(std::filesystem::path(__FILE__).parent_path() /
+                                   "fixtures/hol4/CounterexampleScript.sml",
+                               ohrid.path() / "CounterexampleScript.sml");
+    ProcessOptions options;
+    options.directory = ohrid.path();
+    options.timeout_milliseconds = 900000;
+    const auto proof = run_process({*holmake, "--qof", "-j2", "CounterexampleTheory.uo"}, options);
+    INFO(proof.out + proof.err);
+    REQUIRE(proof.ok());
 }
 
 TEST_CASE("ARM64 exports validate the reference and keep all inout memory observable",

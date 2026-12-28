@@ -16,6 +16,7 @@
 #include "yugo/cfg/x86_asm.h"
 #include "yugo/environment.h"
 #include "yugo/gpu_runtime.h"
+#include "yugo/machine_code.h"
 #include "yugo/runtime.h"
 #include "yugo/sha256.h"
 #include "yugo/stack_report.h"
@@ -375,6 +376,7 @@ class Emitter {
     std::vector<llvm::Function*> retain_functions_;
     const mir::Function* function_ = nullptr;
     const mir::Function* machine_root_ = nullptr;
+    MachineABI* machine_abi_ = nullptr;
     bool machine_annotations_ = false;
     PointerGuards pointer_guards_;
     std::vector<llvm::Value*> locals_;
@@ -6259,6 +6261,32 @@ class Emitter {
                                             parameters, variadic);
         return plan;
     }
+    // Read the same lowered signature used for the actual call. Private
+    // records have one integer result per LLVM field. C ABI records can
+    // instead be coerced to one or two packed integer registers.
+    void record_machine_abi(const ABISignature& plan) {
+        auto& abi = *machine_abi_;
+        abi = {};
+        abi.indirect_result = plan.result.indirect;
+        abi.packed_result = !abi.indirect_result && !plan.result.machine->isStructTy();
+        for (unsigned i = abi.indirect_result; i < plan.type->getNumParams(); ++i) {
+            auto type = plan.type->getParamType(i);
+            const unsigned bytes = type->isPointerTy()   ? 8
+                                   : type->isIntegerTy() ? (type->getIntegerBitWidth() + 7) / 8
+                                                         : 0;
+            if (!bytes || bytes > 8) {
+                abi.slots.clear();
+                return;
+            }
+            unsigned offset = 0;
+            if (abi.slots.size() >= 8) {
+                const unsigned stride = source_.target.os == OperatingSystem::MacOS ? bytes : 8;
+                offset = llvm::alignTo(abi.stack_bytes, stride);
+                abi.stack_bytes = offset + stride;
+            }
+            abi.slots.push_back({bytes, offset});
+        }
+    }
     template <class Callable> void abi_attributes(Callable* function, const ABISignature& plan) {
         if (plan.stdcall) {
             function->setCallingConv(llvm::CallingConv::X86_StdCall);
@@ -8037,8 +8065,11 @@ class Emitter {
             functions_[i]->addFnAttr(llvm::Attribute::Naked);
             functions_[i]->addFnAttr(llvm::Attribute::NoInline);
         }
-        abi_attributes(functions_[i],
-                       abi_signature(fn.result, fn.parameters, fn.variadic, fn.stdcall));
+        const auto plan = abi_signature(fn.result, fn.parameters, fn.variadic, fn.stdcall);
+        if (&fn == machine_root_ && machine_abi_) {
+            record_machine_abi(plan);
+        }
+        abi_attributes(functions_[i], plan);
         return declared_function(i, fn);
     }
     llvm::Function* declared_function(size_t i, const mir::Function& fn) {
@@ -8097,6 +8128,7 @@ class Emitter {
                 return {};
             }
             machine_root_ = &source_.functions.at(options.machine_root.value);
+            machine_abi_ = options.machine_abi;
             machine_annotations_ = options.machine_annotations;
         }
         if (!(options.unit && options.verified) && !mir::verify(source_, diagnostics_)) {

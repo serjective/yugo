@@ -10,5 +10,5 @@ roots = ["varna.rotated"]
 [proof.hol4]
 project = "proofs/hol4"
 claims = [
-  { theorem = "Proofs:varna_rotation", goal = "YugoArm8:y_varna_2erotated_arm8_equiv", digest = "c20662b95a81d010456e66806e678fa92d1b102c878dd6e04ca2b2839fb8223a" },
+  { theorem = "Proofs:varna_rotation", goal = "YugoArm8:y_varna_2erotated_arm8_equiv", digest = "8ca5b81cfa15d6415c6a3aa63e2cf4363969bb15e59ed0289d265b5b95de5d06" },
 ]

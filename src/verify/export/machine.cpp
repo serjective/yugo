@@ -47,7 +47,7 @@ struct Argument {
     unsigned slot, bits;
     bool span, writable, indirect, signed_value, boolean;
 };
-std::vector<Argument> parameters(const mir::Module& module, const mir::Function& f, bool claim) {
+std::vector<Argument> parameters(const mir::Module& module, const mir::Function& f) {
     std::vector<Argument> args;
     unsigned slot = 0;
     for (const auto& input : f.parameters) {
@@ -66,12 +66,66 @@ std::vector<Argument> parameters(const mir::Module& module, const mir::Function&
         args.push_back({input.name, slot, boolean ? 1u : scalar.bits, span, writable, indirect,
                         scalar.is_signed, boolean});
         slot += span ? 2 : 1;
-        if (slot > 8 && (claim || (!span && !indirect && scalar.bits != 64))) {
-            throw Failure(f.span, "unsupported ARM64 stack parameter " + input.name +
-                                      " in kernel interface");
-        }
     }
     return args;
+}
+
+struct ResultField {
+    unsigned bits, reg, shift;
+    uint64_t offset;
+    bool boolean;
+};
+struct Result {
+    std::vector<ResultField> fields;
+    uint64_t size = 0, alignment = 0;
+};
+
+Result result_layout(const mir::Module& module, const mir::Function& f, const MachineABI& abi) {
+    const auto id = f.result;
+    const auto& types = module.types;
+    if (types.integer(id) || id == mir::builtin(mir::Builtin::Bool) ||
+        id == mir::builtin(mir::Builtin::Void)) {
+        return {};
+    }
+    if (types[id].kind != mir::TypeKind::Record) {
+        throw Failure(f.span, "unsupported ARM64 result (expected scalar or integer struct)");
+    }
+    const auto& record = types.record(id);
+    auto layout = types.layout(id, module.target);
+    if (!layout || record.fields.empty() || record.simd || record.union_layout ||
+        record.c_layout.explicit_layout || record.c_layout.opaque || record.destructor) {
+        throw Failure(f.span, "unsupported ARM64 struct result layout");
+    }
+    mir::LayoutTable layouts(types, module.target);
+    const auto& positions = layouts.field_positions(id);
+    const auto& offsets = layouts.field_offsets(id);
+    Result result{{}, layout->size, layout->alignment};
+    for (size_t i = 0; i < record.fields.size(); ++i) {
+        const auto& field = record.fields[i];
+        const auto boolean = field.type == mir::builtin(mir::Builtin::Bool);
+        if (!types.integer(field.type) && !boolean) {
+            throw Failure(field.span, "unsupported ARM64 result field " + field.name);
+        }
+        const unsigned bits = boolean ? 1 : types.numeric(field.type).bits;
+        const auto offset = offsets.at(i);
+        const unsigned shift = abi.packed_result ? (offset % 8) * 8 : 0;
+        const unsigned reg = abi.indirect_result ? 8
+                             : abi.packed_result ? unsigned(offset / 8)
+                                                 : positions.at(i);
+        if (bits + shift > 64 || (!abi.indirect_result && reg > 7)) {
+            throw Failure(field.span, "unsupported ARM64 register result field " + field.name);
+        }
+        result.fields.push_back({bits, reg, shift, offset, boolean});
+    }
+    return result;
+}
+
+std::string input_slot(const MachineABI& abi, unsigned index) {
+    if (index < 8) {
+        return "s.REG " + to_string(index) + "w";
+    }
+    const auto& slot = abi.slots.at(index);
+    return "ym_load s.MEM s.SP_EL0 " + to_string(slot.offset) + " " + to_string(slot.bytes);
 }
 void validate_block(const cfg::AsmBlock& block) {
     if (block.steps.empty() || block.line_spans.empty() || block.naked) {
@@ -124,13 +178,18 @@ std::vector<std::string> operand_names(const Compilation& c, const cfg::AsmBlock
     return names;
 }
 std::string metadata(const Compilation& c, const mir::Function& f, const MachineCode& code,
-                     const std::string& name, const std::vector<Argument>& args) {
+                     const std::string& name, const std::vector<Argument>& args,
+                     const Result& result) {
     std::string out;
-    std::vector<std::string> words, returns, inputs, spans;
+    std::vector<std::string> words, returns, inputs, spans, failures;
     uint32_t writes = 0;
     bool flags = false;
     for (unsigned i = 0; i < code.instructions.size(); ++i) {
         const auto& op = code.instructions[i];
+        if (op.failure) {
+            failures.push_back(to_string(4 * i));
+            continue;
+        }
         if (code.block_only && !op.word) {
             continue;
         }
@@ -142,9 +201,19 @@ std::string metadata(const Compilation& c, const mir::Function& f, const Machine
         returns.push_back(to_string(offset));
     }
     out += def(name + "_code", list(words, "num # word32"));
+    if (!failures.empty()) {
+        // ym_steps requires membership in _code at every PC. Relocated
+        // words have no executable entry and no assumed placeholder bytes.
+        out += def(name + "_failure_offsets", list(failures, "num"));
+        for (const auto& call : code.panics) {
+            out += def(name + "_panic_" + to_string(call.offset) + "_" + identifier(call.symbol),
+                       "(" + to_string(call.offset) + ":num)");
+        }
+    }
     if (!code.block_only) {
         out += def(name + "_entry", "(0:num)");
         out += def(name + "_returns", list(returns, "num"));
+        out += def(name + "_frame_size", "(" + to_string(code.frame_size) + ":num)");
     }
     out += def(name + "_clobbers", registers(writes));
     out += def(name + "_nzcv", flags ? "T" : "F");
@@ -162,11 +231,28 @@ std::string metadata(const Compilation& c, const mir::Function& f, const Machine
     }
     out += def(name + "_inputs", list(inputs, "num # num # num # bool"));
     out += def(name + "_spans", list(spans, "num # num # num # num # bool"));
+    std::vector<std::string> stack;
+    for (size_t i = 8; i < code.abi.slots.size(); ++i) {
+        const auto& slot = code.abi.slots[i];
+        stack.push_back("(" + to_string(i) + ", " + to_string(slot.offset) + ", " +
+                        to_string(slot.bytes) + ")");
+    }
+    if (!stack.empty()) {
+        out += def(name + "_stack_args", list(stack, "num # num # num"));
+    }
     if (c.module.types.integer(f.result) || f.result == mir::builtin(mir::Builtin::Bool)) {
         out += def(name + "_result_register", "(0:num)");
-    } else if (f.result != mir::builtin(mir::Builtin::Void) && !code.block_only) {
-        throw Failure(f.span, "ARM64 asm aggregate result has no supported machine ABI (use :asm "
-                              "for block metadata)");
+    } else if (!result.fields.empty()) {
+        out += def(name + "_result_indirect", code.abi.indirect_result ? "T" : "F");
+        out += def(name + "_result_size", "(" + to_string(result.size) + ":num)");
+        for (size_t i = 0; i < result.fields.size(); ++i) {
+            const auto& field = result.fields[i];
+            const auto& key = c.module.types.record(f.result).fields.at(i).name;
+            out += def(name + "_result_" + to_string(i) + "_" + identifier(key),
+                       "((" + to_string(field.reg) + ", " + to_string(field.shift) + ", " +
+                           to_string(field.bits) + ", " + to_string(field.offset) +
+                           ") : num # num # num # num)");
+        }
     }
     for (size_t b = 0; b < code.blocks.size(); ++b) {
         const auto prefix = name + "_block" + to_string(b);
@@ -301,17 +387,36 @@ class Requirements {
 
 std::string goal(const Compilation& c, const Kernel& kernel, const mir::Function& f,
                  const Function& reference, const std::vector<Argument>& args,
-                 const std::string& name, size_t bytes) {
+                 const std::string& name, const MachineCode& code, const Result& layout,
+                 const Type& result_type) {
     struct Region {
         std::string pointer, size;
         bool writable;
     };
+    const auto bytes = code.instructions.size() * 4;
     std::vector<Region> regions{{"s.PC", to_string(bytes), false}};
     std::vector<std::string> inputs, outputs, inouts, backings, frame;
     std::vector<std::string> pre{"ym_environment s", "EVERY (ym_word s.MEM s.PC) " + name + "_code",
                                  "w2n s.PC + " + to_string(bytes) + " <= 2 ** 64"};
     std::vector<std::string> post{"ym_steps " + name + "_code " + name + "_returns s.PC n s t",
-                                  "t.PC = s.REG 30w"};
+                                  "t.PC = s.REG 30w", "ym_preserved s t"};
+    if (code.frame_size || code.abi.stack_bytes) {
+        pre.push_back("aligned 4 s.SP_EL0");
+    }
+    if (code.abi.stack_bytes) {
+        auto size = to_string(code.abi.stack_bytes);
+        pre.push_back("w2n s.SP_EL0 + " + size + " <= 2 ** 64");
+        pre.push_back("ym_separate s.SP_EL0 " + size + " s.PC " + to_string(bytes));
+        regions.push_back({"s.SP_EL0", size, false});
+    }
+    if (code.frame_size) {
+        const auto size = name + "_frame_size";
+        const auto base = "(s.SP_EL0 - n2w " + size + ")";
+        pre.push_back(size + " <= w2n s.SP_EL0");
+        pre.push_back("ym_separate " + base + " " + size + " s.PC " + to_string(bytes));
+        regions.push_back({base, size, true});
+        frame.push_back("~ym_region " + base + " " + size + " addr");
+    }
     auto from_reg = [](std::string reg, unsigned width, bool boolean) {
         if (boolean) {
             return "(word_bit 0 (" + reg + "))";
@@ -321,14 +426,44 @@ std::string goal(const Compilation& c, const Kernel& kernel, const mir::Function
         }
         return "(w2w (" + reg + ") : " + to_string(width) + " word)";
     };
-    if (f.result != mir::builtin(mir::Builtin::Void)) {
+    if (!layout.fields.empty()) {
+        if (result_type.kind != TypeKind::Record ||
+            result_type.fields.size() != layout.fields.size()) {
+            throw Failure(f.span, "ARM64 result does not match its reference struct");
+        }
+        outputs.push_back("result");
+        if (code.abi.indirect_result) {
+            const std::string ptr = "(s.REG 8w)";
+            const auto size = to_string(layout.size);
+            pre.push_back("w2n " + ptr + " + " + size + " <= 2 ** 64");
+            pre.push_back("w2n " + ptr + " MOD " + to_string(layout.alignment) + " = 0");
+            for (const auto& region : regions) {
+                pre.push_back("ym_separate " + ptr + " " + size + " " + region.pointer + " " +
+                              region.size);
+            }
+            regions.push_back({ptr, size, true});
+            frame.push_back("~ym_region " + ptr + " " + size + " addr");
+        }
+        for (size_t i = 0; i < layout.fields.size(); ++i) {
+            const auto& field = layout.fields[i];
+            const auto width = to_string((field.bits + 7) / 8);
+            auto word = code.abi.indirect_result
+                            ? "ym_load t.MEM (s.REG 8w) " + to_string(field.offset) + " " + width
+                            : "t.REG " + to_string(field.reg) + "w";
+            if (field.shift) {
+                word += " >>> " + to_string(field.shift);
+            }
+            post.push_back(result_type.name + "_f" + to_string(i) +
+                           " result = " + from_reg(word, field.bits, field.boolean));
+        }
+    } else if (f.result != mir::builtin(mir::Builtin::Void)) {
         outputs.push_back("result");
         post.push_back("result = " + from_reg("t.REG 0w", c.module.types.numeric(f.result).bits,
                                               f.result == mir::builtin(mir::Builtin::Bool)));
     }
     for (unsigned i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
-        const auto arg = "a" + to_string(i + 1), reg = "s.REG " + to_string(a.slot) + "w";
+        const auto arg = "a" + to_string(i + 1), reg = input_slot(code.abi, a.slot);
         inputs.push_back(arg);
         if (!a.span && !a.indirect) {
             pre.push_back(arg + " = " + from_reg(reg, a.bits, a.boolean));
@@ -343,7 +478,7 @@ std::string goal(const Compilation& c, const Kernel& kernel, const mir::Function
         const auto length = a.span ? "(LENGTH " + arg + " * " + size + ")" : size;
         if (a.span) {
             pre.push_back("LENGTH " + arg + " < 2 ** 63");
-            pre.push_back("s.REG " + to_string(a.slot + 1) + "w = n2w (LENGTH " + arg + ")");
+            pre.push_back(input_slot(code.abi, a.slot + 1) + " = n2w (LENGTH " + arg + ")");
         }
         pre.push_back("w2n " + pointer + " + " + length + " <= 2 ** 64");
         pre.push_back("w2n " + pointer + " MOD " + size + " = 0");
@@ -423,7 +558,7 @@ void emit_machine(const Compilation& c, const Program& p, const ProofExportOptio
         for (const auto& block : f.asm_blocks) {
             validate_block(block);
         }
-        const auto args = parameters(c.module, f, bool(kernel.reference));
+        const auto args = parameters(c.module, f);
         auto code = arm64_machine_code(c.module, kernel.machine, c.sources, kernel.blocks_only);
         if (!code.error.empty()) {
             throw Failure(code.location.file ? code.location : f.span, f.name + ": " + code.error);
@@ -433,7 +568,7 @@ void emit_machine(const Compilation& c, const Program& p, const ProofExportOptio
             throw Failure(f.span, "machine instruction budget exhausted", "E0900");
         }
         for (const auto& op : code.instructions) {
-            if (op.word) {
+            if (op.word && !op.failure) {
                 encodings.insert(op.word);
             }
         }
@@ -443,12 +578,18 @@ void emit_machine(const Compilation& c, const Program& p, const ProofExportOptio
         symbol.artifact = "YugoArm8Script.sml";
         symbol.span = f.span;
         symbol.interface_name = symbol.name + "_code";
-        auto source = metadata(c, f, code, symbol.name, args);
+        const auto slots = args.empty() ? 0 : args.back().slot + (args.back().span ? 2 : 1);
+        if (code.abi.slots.size() != slots) {
+            throw Failure(f.span, "unsupported ARM64 argument lowering");
+        }
+        auto layout = kernel.blocks_only ? Result{} : result_layout(c.module, f, code.abi);
+        auto source = metadata(c, f, code, symbol.name, args, layout);
         if (kernel.reference) {
             const auto& ref = p.functions.at(kernel.reference.value);
             symbol.interface_name = symbol.name + "_equiv";
             symbol.dependencies.push_back(ref.name);
-            source += goal(c, kernel, f, ref, args, symbol.name, code.instructions.size() * 4);
+            source +=
+                goal(c, kernel, f, ref, args, symbol.name, code, layout, p.type(ref.body.result));
         }
         symbol.digest = sha256_hex(source);
         report.symbols.push_back(std::move(symbol));
