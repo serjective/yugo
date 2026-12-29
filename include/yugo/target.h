@@ -1,5 +1,6 @@
 #ifndef YUGO_TARGET_H
 #define YUGO_TARGET_H
+#include "yugo/runtime_profile.h"
 #include "yugo/target_layout.h"
 #include <array>
 #include <cstdint>
@@ -108,6 +109,11 @@ struct TargetInfo {
     std::string cpu = std::string(baseline_cpu(architecture, os));
     CpuFeatures cpu_features = baseline_cpu_features(architecture, os);
     bool simd = true;
+    RuntimeProfile runtime_profile;
+    bool allows(RuntimeFeature feature) const {
+        return has_runtime() ||
+               (runtime_profile.external() && runtime_profile.capabilities.contains(feature));
+    }
     bool uses_libc() const {
         return link_libc.value_or(os == OperatingSystem::MacOS);
     }

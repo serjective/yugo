@@ -311,6 +311,7 @@ std::shared_ptr<Analysis> build_project(const BuildInput& input, const ServerOpt
     options.cancel = &cancel;
     options.test = true;
     options.module_name = setup.module_name;
+    options.runtime_profile_file = setup.runtime_profile_file;
     if (setup.target) {
         options.target = *setup.target;
     }

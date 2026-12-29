@@ -144,6 +144,9 @@ struct CompileOptions {
     bool asm_references = false;
     Safety default_safety = Safety::Safe;
     mir::TargetInfo target;
+    // Optional descriptor. Embedders may instead set target.runtime_profile and runtime_archive.
+    std::string runtime_profile_file;
+    std::string runtime_archive;
     // Ordered profiles. The first supplies the host MIR and the default simulator.
     // Each subsequent profile gets an independent device specialization.
     std::vector<DeviceTarget> devices;
@@ -221,6 +224,7 @@ struct DeclarationSelection {
 struct Compilation {
     explicit Compilation(size_t max_errors = 20) : diagnostics(max_errors) {}
     Sources sources;
+    std::string runtime_profile_digest;
     Atoms atoms;
     Diagnostics diagnostics;
     Ast ast;

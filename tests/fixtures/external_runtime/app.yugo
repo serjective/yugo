@@ -1,0 +1,97 @@
+unsafe module
+import arm64
+import raw
+import core
+import sync
+import target
+
+@extern("C") unsafe func varna_output() -> Int
+@extern("C") unsafe func mostar_allocations() -> Int
+@extern("C") unsafe func edirne_calls() -> u64
+
+@naked @section(".text.boot") @export("C", name: "_start")
+unsafe func skopje_start() -> Never {
+    asm("""
+        adrp x9, kotor_stack_top
+        add x9, x9, :lo12:kotor_stack_top
+        mov sp, x9
+        bl {main}
+        b {exit}
+        """, main: sym skopje_main, exit: sym skopje_exit)
+}
+
+@export("C", name: "skopje_exit")
+unsafe func skopje_exit(_ code: Int) -> Never {
+    arm64.semihosting_exit(code)
+}
+
+@export("C", name: "yugo_env_trap")
+unsafe func plovdiv_trap(_ site: *raw.TrapSite, _ a: u64, _ b: u64) -> Never {
+    skopje_exit(100 + Int(site.pointee.kind))
+}
+
+struct Ohrid {
+    let value: Int
+    deinit { print(self.value) }
+}
+
+@export("C", name: "skopje_main")
+unsafe func skopje_main() -> Int {
+    if !target.has_external_runtime || target.has_runtime || !target.is_bare_metal ||
+        !target.has_runtime_clock || !target.has_runtime_entropy {
+        return 1
+    }
+    if sync.monotonic_nanoseconds() != 67 { return 2 }
+    let nis = core.system_allocator()
+    if let _novi = core.try_buffer<Int>(capacity: 65536, allocator: nis) { return 3 }
+    let saved = core.Alloc.swap(nis)
+    let ohrid = core.shared(Ohrid(value: 67))
+    let weak = core.downgrade(ohrid)
+    var drina = core.buffer<Shared<Ohrid>>(capacity: 1)
+    drina.append(ohrid)
+    drop(ohrid)
+    if varna_output() != 0 || drina[0].pointee.value != 67 { return 4 }
+    drop(drina)
+    if varna_output() != 67 { return 5 }
+    if let _edirne = core.upgrade(weak) { return 6 }
+    drop(weak)
+    var sarajevo = core.hash_map<Int, Int>(capacity: 4)
+    _ = sarajevo.insert(67, 67)
+    if !sarajevo.contains(67) || edirne_calls() != 2 { return 7 }
+    drop(sarajevo)
+    core.Alloc.restore(consume saved)
+    if mostar_allocations() != 0 { return 8 }
+    return 67
+}
+@no_trap @no_alloc @export("C", name: "memset")
+unsafe func kotor_memset(_ to: *mut u8, _ byte: i32, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = u8(truncating: byte)
+        i &+= 1
+    }
+    return to
+}
+
+@no_trap @no_alloc @export("C", name: "memcpy")
+unsafe func kotor_memcpy(_ to: *mut u8, _ from: *u8, _ count: UInt) -> *mut u8 {
+    var i: UInt = 0
+    while i < count {
+        to[Int(truncating: i)] = from[Int(truncating: i)]
+        i &+= 1
+    }
+    return to
+}
+
+@no_trap @no_alloc @export("C", name: "memmove")
+unsafe func kotor_move(_ to: *mut u8, _ from: *u8, _ count: UInt) -> *mut u8 {
+    if raw.address(raw.as_const(to)) < raw.address(from) {
+        return kotor_memcpy(to, from, count)
+    }
+    var i = count
+    while i > 0 {
+        i &-= 1
+        to[Int(truncating: i)] = from[Int(truncating: i)]
+    }
+    return to
+}

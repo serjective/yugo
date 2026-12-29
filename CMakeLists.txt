@@ -57,7 +57,7 @@ if(YUGO_SANITIZERS)
     target_link_options(yugo_options INTERFACE -fsanitize=address,undefined)
 endif()
 
-add_library(yugo_support src/support.cpp src/files.cpp src/sha256.cpp src/toml.cpp src/process.cpp src/executable.cpp src/target.cpp src/target_layout.cpp src/json.cpp src/rpc.cpp)
+add_library(yugo_support src/support.cpp src/files.cpp src/sha256.cpp src/toml.cpp src/process.cpp src/executable.cpp src/target.cpp src/runtime_profile.cpp src/target_layout.cpp src/json.cpp src/rpc.cpp)
 target_include_directories(yugo_support PUBLIC include)
 target_link_libraries(yugo_support PRIVATE yugo_options)
 add_library(yugo_c_bindings src/c_bindings.cpp)
@@ -204,7 +204,7 @@ if(YUGO_ENABLE_LLVM)
         message(FATAL_ERROR "Yugo supports LLVM 22.x")
     endif()
     add_library(yugo_llvm src/backend/llvm/llvm.cpp src/backend/llvm/debug_info.cpp
-        src/backend/llvm/symbolize.cpp src/backend/llvm/machine_code.cpp src/backend/stack_report.cpp)
+        src/backend/llvm/runtime_archive.cpp src/backend/llvm/symbolize.cpp src/backend/llvm/machine_code.cpp src/backend/stack_report.cpp)
     target_include_directories(yugo_llvm SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
     separate_arguments(YUGO_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
     target_compile_options(yugo_llvm PRIVATE ${YUGO_LLVM_DEFINITIONS})
@@ -215,7 +215,7 @@ if(YUGO_ENABLE_LLVM)
     option(YUGO_LINK_LLVM_DYLIB "Link the LLVM shared library instead of component archives"
         ${YUGO_LLVM_SHARED_DEFAULT})
     set(YUGO_LLVM_COMPONENTS Core Support Target MC CodeGen AsmPrinter Passes AArch64 X86
-        Symbolize BitWriter)
+        Symbolize BitWriter Object)
     if("WebAssembly" IN_LIST LLVM_TARGETS_TO_BUILD)
         list(APPEND YUGO_LLVM_COMPONENTS WebAssembly)
         target_compile_definitions(yugo_llvm PRIVATE YUGO_LLVM_WASM=1)
@@ -418,7 +418,7 @@ endif()
 install(DIRECTORY stdlib/ DESTINATION ${CMAKE_INSTALL_LIBDIR}/yugo PATTERN ".DS_Store" EXCLUDE
     PATTERN "tests" EXCLUDE)
 install(DIRECTORY tools/build/ DESTINATION ${CMAKE_INSTALL_LIBDIR}/yugo-build)
-install(FILES include/yugo/runtime.h include/yugo/system.h include/yugo/system_process.h
+install(FILES include/yugo/runtime.h include/yugo/environment.h include/yugo/system.h include/yugo/system_process.h
     include/yugo/system_network.h include/yugo/system_reactor.h include/yugo/system_terminal.h
     include/yugo/system_signals.h include/yugo/system_dylib.h include/yugo/system_jit.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yugo)

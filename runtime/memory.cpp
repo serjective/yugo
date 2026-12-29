@@ -42,6 +42,7 @@ struct YugoMutex {
     Payload payload;
     rt::Mutex* mutex = nullptr;
 };
+static_assert(sizeof(YugoAllocator) == YUGO_ALLOCATOR_CONTROL_SIZE);
 static_assert(sizeof(YugoKutu) == YUGO_GUARDED_CONTROL_SIZE);
 static_assert(sizeof(YugoMutex) == YUGO_GUARDED_CONTROL_SIZE);
 static_assert(alignof(YugoKutu) == YUGO_CONTROL_ALIGNMENT);

@@ -214,7 +214,9 @@ Options:
   --time-llvm-passes      Report LLVM optimization pass timings and the largest
                           functions' IR sizes on stderr
   --link-object PATH      Add an object or archive to native linking
-  --runtime PATH          Select the Yugo runtime archive
+  --runtime PATH          Select the process runtime archive
+  --runtime-profile FILE  Enable a bare-metal runtime described by TOML
+  --runtime-provider FILE Check or compile the freestanding provider for a profile
   --emit-dll              Link a Windows DLL and its sibling .lib import library
   --windows-gui           Link a Windows GUI application using the regular Yugo main
   --linker PATH           Override ld.lld (ELF), lld-link (Windows) or wasm-ld (WebAssembly)
@@ -843,6 +845,18 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             } else {
                 options.compile.max_errors = count;
             }
+        } else if (auto v = value("--runtime-profile")) {
+            if (v->empty() || options.compile.target.runtime_profile.provider()) {
+                diagnostics.error("E0855", {}, "select one nonempty runtime profile or provider");
+            }
+            options.compile.runtime_profile_file = *v;
+            options.compile.target.runtime_profile.mode = RuntimeMode::External;
+        } else if (auto v = value("--runtime-provider")) {
+            if (v->empty() || options.compile.target.runtime_profile.external()) {
+                diagnostics.error("E0855", {}, "select one nonempty runtime profile or provider");
+            }
+            options.compile.runtime_profile_file = *v;
+            options.compile.target.runtime_profile.mode = RuntimeMode::Provider;
         } else if (auto v = value("--runtime")) {
             options.runtime = *v;
         } else if (auto v = value("--module-name")) {
@@ -1649,6 +1663,20 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     }
     const auto& target = c.module.target;
     add(target.triple);
+    if (target.runtime_profile.external()) {
+        add(target.runtime_profile.identity());
+        add(c.options.runtime_profile_file);
+        add(c.runtime_profile_digest);
+        add(c.options.runtime_archive);
+        std::string error;
+        auto archive = read_file(c.options.runtime_archive, error, 256u << 20);
+        auto script = read_file(build.linker_script, error, 16u << 20);
+        if (!archive || !script) {
+            return {};
+        }
+        add(*archive);
+        add(*script);
+    }
     if (!target.macos_deployment_target.empty()) {
         add("macos:" + target.macos_deployment_target);
     }
@@ -2083,6 +2111,19 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                         bool& incomplete) {
     auto* progress = prelude ? prelude->progress : nullptr;
     // Project commands and the build worker reach here without run_driver's checks.
+    if (!options.compile.runtime_profile_file.empty() &&
+        (!options.runtime.empty() ||
+         (options.compile.target.runtime_profile.provider() &&
+          (options.action == Action::Executable || options.action == Action::Run)))) {
+        Diagnostics diagnostics;
+        diagnostics.error(
+            "E0855", {},
+            !options.runtime.empty()
+                ? "--runtime cannot be combined with a runtime profile or provider"
+                : "compile the runtime provider with -c and archive its object separately");
+        render(diagnostics, Sources{}, options.json, err);
+        return 1;
+    }
     if (auto problem = wasm_options_problem(options); !problem.empty()) {
         Diagnostics diagnostics;
         diagnostics.error("E0842", {}, std::string(problem));

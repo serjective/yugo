@@ -150,7 +150,9 @@ std::vector<std::filesystem::path> runtime_archives(const Compilation& c,
                                                     const BuildOptions& options) {
     std::vector<std::filesystem::path> result;
     const auto& target = c.module.target;
-    if (target.has_runtime() || target.is_wasm()) {
+    if (target.runtime_profile.external()) {
+        result.push_back(c.options.runtime_archive);
+    } else if (target.has_runtime() || target.is_wasm()) {
         result.push_back(options.runtime.empty() ? default_runtime(target, options.compiler)
                                                  : options.runtime);
     }
@@ -237,7 +239,7 @@ std::string record_configuration(const Compilation& c, const BackendOptions& bac
         std::to_string(backend.instrument_functions) + std::to_string(backend.entry_wrapper) +
         "\n" + std::to_string(static_cast<int>(c.options.profile)) + "\n" +
         std::to_string(c.options.test) + std::to_string(c.options.asm_references) +
-        "/gpu=" + c.device_identity());
+        "/gpu=" + c.device_identity() + module.target.runtime_profile.identity());
 }
 std::string source_digest(const Compilation& c, SourceModuleId id) {
     const auto& module = c.source_modules[id.value];
@@ -366,6 +368,14 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
 #ifdef YUGO_HAS_LLVM
     auto backend = options.backend;
     backend.kind = OutputKind::Object;
+    const auto& profile = c.module.target.runtime_profile;
+    if (profile.provider() ||
+        (profile.external() && (!options.runtime.empty() || options.linker_script.empty()))) {
+        c.diagnostics.error("E0855", {},
+                            "a runtime profile image needs a linker script and no process runtime "
+                            "override. Compile providers separately with -c");
+        return result;
+    }
     if (c.module.target.is_wasm()) {
         if (!options.objects.empty() || !options.runtime.empty() ||
             !options.linker_script.empty()) {
@@ -543,7 +553,12 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         return result;
     }
     std::filesystem::path runtime;
-    if (target.has_runtime() || target.is_wasm()) {
+    if (profile.external()) {
+        runtime = c.options.runtime_archive;
+        if (!validate_runtime_archive(target, runtime.string(), c.diagnostics)) {
+            return result;
+        }
+    } else if (target.has_runtime() || target.is_wasm()) {
         runtime =
             options.runtime.empty() ? default_runtime(target, options.compiler) : options.runtime;
         if (!std::filesystem::is_regular_file(runtime)) {

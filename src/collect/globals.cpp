@@ -1,3 +1,4 @@
+#include "../runtime_contract.h"
 #include "collect.h"
 #include "yugo/cfg/c_abi.h"
 #include <algorithm>
@@ -137,9 +138,19 @@ void Collector::declare_globals() {
             }
             if (!language || storage.symbol.empty() ||
                 storage.symbol.find('\0') != std::string::npos || storage.symbol == "main" ||
-                storage.symbol.starts_with("yugo_") || storage.symbol.starts_with("_yugo_rt_")) {
+                storage.symbol.starts_with("yugo_") ||
+                (storage.symbol.starts_with("_yugo_rt_") &&
+                 !c_.module.target.runtime_profile.provider())) {
                 error(attribute, "E0805", "invalid C global linkage symbol or language");
             }
+        }
+        if (storage.symbol.starts_with("_yugo_rt_") &&
+            c_.module.target.runtime_profile.provider() &&
+            (source_module(id).value != 1 ||
+             !valid_runtime_global(c_.module.target, sem_.types, storage))) {
+            error(id, "E0857",
+                  "invalid provider global '" + storage.symbol +
+                      "'. Check its capability, mutable static storage, size and alignment");
         }
         if (placed && !storage.static_storage && !storage.external) {
             error(placed, "E0844",

@@ -1,4 +1,5 @@
 #include "../async_policy.h"
+#include "../runtime_contract.h"
 #include "collect.h"
 #include "yugo/cfg/c_abi.h"
 #include "yugo/cfg/device_builtins.h"
@@ -501,8 +502,17 @@ void Collector::signature_impl(NodeId id, sem::TypeId owner, sem::ProtocolId req
                 id, "E0212",
                 "C linkage requires owned C-compatible scalars, pointers, or @repr(\"C\") records");
         }
-        if (function.symbol == "main" || function.symbol.starts_with("_yugo_rt_") ||
-            (function.symbol.starts_with("yugo_") && !function.symbol.starts_with("yugo_env_"))) {
+        if (function.symbol.starts_with("_yugo_rt_") &&
+            c_.module.target.runtime_profile.provider()) {
+            if (source_module(id).value != 1 ||
+                !valid_runtime_function(c_.module.target, sem_.types, function)) {
+                error(id, "E0857",
+                      "invalid provider export '" + function.symbol +
+                          "'. Check its capability and ABI signature");
+            }
+        } else if (function.symbol == "main" || function.symbol.starts_with("_yugo_rt_") ||
+                   (function.symbol.starts_with("yugo_") &&
+                    !function.symbol.starts_with("yugo_env_"))) {
             error(id, "E0212", "this linkage symbol is reserved by the compiler");
         }
     }

@@ -38,6 +38,10 @@ std::string target_module_source(const Compilation& c, TargetFlags& flags) {
     flag("is_wasm32", target.is_wasm());
     flag("link_libc", target.uses_libc());
     flag("has_runtime", target.has_runtime());
+    flag("has_external_runtime", target.runtime_profile.external());
+    for (auto group : runtime_groups()) {
+        flag("has_runtime_" + std::string(group.name), target.allows(group.feature));
+    }
     for (const auto& environment : environment_table()) {
         if (!environment.constant.empty()) {
             flag(std::string(environment.constant), target.environment == environment.environment);

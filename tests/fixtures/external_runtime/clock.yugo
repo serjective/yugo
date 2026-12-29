@@ -1,0 +1,6 @@
+// A minimal single-core provider. The deterministic clock is for tests.
+@export("C", name: "_yugo_rt_abi_6_none_arm64_freestanding")
+func vardar_abi() {}
+
+@export("C", name: "_yugo_rt_monotonic_nanoseconds")
+func vardar_time() -> i64 { return 67 }

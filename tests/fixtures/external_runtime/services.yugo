@@ -1,0 +1,22 @@
+unsafe module
+import raw
+
+// One thread, four 32-byte slots, no host TLS.
+@align(16) static var sarajevo_slots: [u8; 128] = zeroed
+@export("C", name: "_yugo_rt_context_installed")
+static var sarajevo_claimed: u8 = 0
+
+@export("C", name: "_yugo_rt_context")
+unsafe func sarajevo_context() -> *mut Void {
+    return raw.erase(&sarajevo_slots[0])
+}
+
+// Predictable seeds are only appropriate for this fixture.
+static var edirne_seeds: u64 = 0
+@export("C", name: "_yugo_rt_collection_random_word")
+unsafe func edirne_seed() -> u64 {
+    edirne_seeds &+= 1
+    return edirne_seeds
+}
+@export("C", name: "edirne_calls")
+unsafe func edirne_calls() -> u64 { return edirne_seeds }

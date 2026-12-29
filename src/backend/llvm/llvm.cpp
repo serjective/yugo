@@ -958,13 +958,11 @@ class Emitter {
         return builder_.CreateInBoundsGEP(builder_.getInt8Ty(), control, offset);
     }
     llvm::Constant* system_allocator_record() {
-        // As runtime(): a build without the runtime cannot reference it.
-        if (!source_.target.has_runtime() && runtime_without_runtime_.empty()) {
-            runtime_without_runtime_ = "_yugo_rt_system_allocator_record";
-        }
+        require_runtime_symbol("_yugo_rt_system_allocator_record");
         return module_.getOrInsertGlobal("_yugo_rt_system_allocator_record", builder_.getInt8Ty());
     }
     llvm::Constant* context_installed() {
+        require_runtime_symbol("_yugo_rt_context_installed");
         return module_.getOrInsertGlobal("_yugo_rt_context_installed", builder_.getInt8Ty());
     }
     // Only hosted system allocations with malloc-compatible alignment can be inlined.
@@ -1065,13 +1063,18 @@ class Emitter {
         return builder_.CreateConstInBoundsGEP1_64(builder_.getInt8Ty(), storage,
                                                    yugo_storage_data_offset(layout.alignment));
     }
-    llvm::Value* runtime(std::string_view symbol, llvm::Type* result,
-                         std::vector<llvm::Value*> arguments) {
-        // The capability check (E0840) keeps runtime calls out of reached code in builds
-        // without a runtime; one arriving here fails the build instead of linking later.
-        if (!source_.target.has_runtime() && runtime_without_runtime_.empty()) {
+    void require_runtime_symbol(std::string_view symbol) {
+        if (source_.target.has_runtime() || !runtime_without_runtime_.empty()) {
+            return;
+        }
+        auto entry = runtime_export(symbol);
+        if (!entry || !source_.target.allows(entry->feature)) {
             runtime_without_runtime_ = std::string(symbol);
         }
+    }
+    llvm::Value* runtime(std::string_view symbol, llvm::Type* result,
+                         std::vector<llvm::Value*> arguments) {
+        require_runtime_symbol(symbol);
         std::vector<llvm::Type*> parameters;
         for (auto argument : arguments) {
             parameters.push_back(argument->getType());
@@ -1115,7 +1118,7 @@ class Emitter {
                 // known one fold away.
                 auto counted = llvm::BasicBlock::Create(context_, "counted", function);
                 auto done = llvm::BasicBlock::Create(context_, "done", function);
-                if (source_.target.has_runtime()) {
+                if (source_.target.allows(RuntimeFeature::Allocation)) {
                     auto flagged = llvm::BasicBlock::Create(context_, "flagged", function);
                     builder_.CreateCondBr(builder_.CreateICmpEQ(handle, system_allocator_record()),
                                           done, flagged);
@@ -2088,14 +2091,7 @@ class Emitter {
             symbol = sign ? "_yugo_rt_print_i64" : "_yugo_rt_print_u64";
             arguments = {builder_.CreateIntCast(argument, builder_.getInt64Ty(), sign)};
         }
-        std::vector<llvm::Type*> parameters;
-        for (auto argument : arguments) {
-            parameters.push_back(argument->getType());
-        }
-        builder_.CreateCall(
-            module_.getOrInsertFunction(
-                symbol, llvm::FunctionType::get(builder_.getVoidTy(), parameters, false)),
-            arguments);
+        runtime(symbol, builder_.getVoidTy(), std::move(arguments));
     }
     llvm::Function* thread_invoker(mir::TypeId callable) {
         if (auto found = thread_invokers_.find(callable.value); found != thread_invokers_.end()) {
@@ -8621,6 +8617,7 @@ class Emitter {
             llvm::WriteBitcodeToFile(module_, bitstream);
             Sha256 digest;
             digest.update("yugo-unit-object-2\n");
+            digest.update(source_.target.runtime_profile.identity());
             digest.update(target_->getTargetCPU().str() + "\n" +
                           target_->getTargetFeatureString().str() + "\n" +
                           std::to_string(options.optimization) + "\n");

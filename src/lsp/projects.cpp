@@ -195,6 +195,10 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
             state->inputs.push_back(root / patch.path);
         }
     }
+    if (manifest->build.runtime_profile) {
+        setup.runtime_profile_file = (root / *manifest->build.runtime_profile).string();
+        state->inputs.push_back(setup.runtime_profile_file);
+    }
     setup.dependencies = state->inputs;
     for (const auto& package : state->graph.packages) {
         if (package.upstream.empty() || !package.identity.starts_with("path:")) {

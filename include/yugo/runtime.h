@@ -42,12 +42,24 @@ enum {
     YUGO_KUTU_BORROWS_OFFSET = 40,
     // An allocator's one-byte flag, set at creation and never changed: nonzero for the
     // process-lifetime system allocator, whose retain and release do nothing.
-    YUGO_ALLOCATOR_IMMORTAL_OFFSET = 40
+    YUGO_ALLOCATOR_IMMORTAL_OFFSET = 40,
+    YUGO_ALLOCATOR_CONTROL_SIZE = 48
 };
 typedef void* (*YugoAllocate)(void* context, uintptr_t size, uintptr_t alignment);
 typedef void (*YugoDeallocate)(void* context, void* allocation, uintptr_t size,
                                uintptr_t alignment);
 typedef void (*YugoDestroy)(void* value);
+
+// External runtime ABI 6. Console primitives append a newline. The byte writer
+// receives stream 1 (output) or 2 (error) and does not append a newline.
+void _yugo_rt_print_i64(int64_t);
+void _yugo_rt_print_u64(uint64_t);
+void _yugo_rt_print_bool(uint8_t);
+void _yugo_rt_print_char(uint32_t);
+void _yugo_rt_print_string(const char*, uint64_t);
+void _yugo_rt_print_float(uint64_t bits, uint32_t format);
+void _yugo_rt_console_write(int64_t stream, const char*, int64_t count);
+uint64_t _yugo_rt_collection_random_word(void);
 
 // Raw system storage: no ARC handle or implicit element lifetime operations.
 void* _yugo_rt_raw_allocate(uint64_t size, uint64_t alignment);

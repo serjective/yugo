@@ -1,0 +1,13 @@
+[runtime]
+abi = 6
+target = "arm64-none"
+archive = "libvardar.a"
+
+[capabilities]
+allocation = true
+owners = true
+collections = true
+context = true
+console = true
+clock = true
+entropy = true

@@ -1,0 +1,6 @@
+[runtime]
+abi = 6
+target = "arm64-none"
+archive = "libvardar.a"
+[capabilities]
+clock = true

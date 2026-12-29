@@ -40,6 +40,7 @@ struct ProjectSetup {
     ModuleLoadResult root;
     std::shared_ptr<void> state; // Keeps what resolve and load use alive.
     std::optional<TargetInfo> target;
+    std::string runtime_profile_file;
     std::vector<std::filesystem::path> dependencies;
     std::function<std::optional<ForeignSourceLocation>(std::string_view, uint32_t)> source_origin;
     std::vector<std::string> disabled_warnings, enabled_warnings;

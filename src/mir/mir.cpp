@@ -1,4 +1,5 @@
 #include "yugo/mir.h"
+#include "../runtime_contract.h"
 #include "dynamic.h"
 #include "wasm.h"
 #include "yugo/cfg/access.h"
@@ -3283,6 +3284,16 @@ class Verifier {
             reject({}, "unsupported or inconsistent target identity");
             return false;
         }
+        if (auto error = runtime_profile_problem(target); !error.empty()) {
+            reject({}, error);
+            return false;
+        }
+        if (target.runtime_profile.mode != RuntimeMode::Default &&
+            (target.uses_libc() || target.runtime != RuntimeFlavor::Native ||
+             !module_.devices.empty())) {
+            reject({}, "a bare-metal runtime cannot use libc, runtime instrumentation or a GPU");
+            return false;
+        }
         if (target.is_wasm() && (target.uses_libc() || target.runtime != RuntimeFlavor::Native ||
                                  !module_.devices.empty())) {
             reject({}, "wasm32 cannot use libc, runtime instrumentation or a GPU");
@@ -3866,6 +3877,10 @@ class Verifier {
                 (!linked && (!global.symbol.empty() || global.volatile_access))) {
                 reject(global.span, "invalid external C global contract");
             }
+            if (global.symbol.starts_with("_yugo_rt_") &&
+                !detail::valid_runtime_global(module_.target, module_.types, global)) {
+                reject(global.span, "invalid runtime provider global");
+            }
             global_placement(global);
             if (!module_.types.valid(global.type) ||
                 (global.type == builtin(Builtin::Void) || global.type == builtin(Builtin::Never)) ||
@@ -3889,6 +3904,10 @@ class Verifier {
             const auto& fn = module_.functions[i];
             if (fn.symbol.empty() || !symbols.insert(fn.symbol).second) {
                 reject(fn.span, "duplicate or empty symbol");
+            }
+            if (fn.symbol.starts_with("_yugo_rt_") &&
+                !detail::valid_runtime_function(module_.target, module_.types, fn)) {
+                reject(fn.span, "invalid runtime provider function");
             }
             if (scope_ != VerifyScope::Linkage) {
                 function(fn);
@@ -3936,17 +3955,23 @@ class Verifier {
             bool found = entry || fn.traced;
             bool registers = false, simd = module_.target.simd;
             for (size_t l = 1; l < fn.locals.size(); ++l) {
-                found = found || features.of(fn.locals[l].type).has_value();
+                found = found || (features.required(fn.locals[l].type).bits &
+                                  ~module_.target.runtime_profile.enabled());
                 registers = registers || (!simd && features.fp_simd(fn.locals[l].type));
             }
             for (const auto& block : fn.blocks) {
                 for (const auto& in : block.instructions) {
-                    found = found || features.of(fn, in).has_value();
+                    if (auto feature = features.of(fn, in)) {
+                        found = found || !module_.target.allows(*feature);
+                    }
                     registers = registers || (!simd && features.fp_simd(fn, in));
                 }
             }
             if (found) {
-                reject(fn.span, "'" + fn.name + "' needs the Yugo runtime, which the target lacks");
+                reject(fn.span, "'" + fn.name +
+                                    (module_.target.runtime_profile.external()
+                                         ? "' requires an unavailable runtime capability"
+                                         : "' needs the Yugo runtime, which the target lacks"));
                 return;
             }
             if (registers) {

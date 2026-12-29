@@ -26,6 +26,23 @@ target_compile_definitions(yugo_executable_path_tests PRIVATE CATCH_CONFIG_NO_CO
 add_dependencies(yugo_executable_path_tests yugoc)
 add_test(NAME yugo_executable_path_tests COMMAND yugo_executable_path_tests)
 set_tests_properties(yugo_executable_path_tests PROPERTIES TIMEOUT 120)
+find_program(YUGO_TEST_QEMU_EXECUTABLE qemu-system-aarch64 HINTS /opt/homebrew/bin /usr/local/bin)
+add_executable(yugo_external_runtime_tests external_runtime.cpp)
+target_link_libraries(yugo_external_runtime_tests PRIVATE
+    yugo_driver Catch2::Catch2WithMain yugo_options)
+target_compile_definitions(yugo_external_runtime_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+    YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>" YUGO_TEST_STDLIB="${PROJECT_SOURCE_DIR}/stdlib")
+if(YUGO_ENABLE_LLVM)
+    target_compile_definitions(yugo_external_runtime_tests PRIVATE
+        YUGO_TEST_AR="${YUGO_TARGET_AR}" YUGO_TEST_CLANG="${YUGO_TARGET_CLANG}")
+    if(YUGO_TEST_QEMU_EXECUTABLE)
+        target_compile_definitions(yugo_external_runtime_tests PRIVATE
+            YUGO_TEST_QEMU="${YUGO_TEST_QEMU_EXECUTABLE}")
+    endif()
+endif()
+add_dependencies(yugo_external_runtime_tests yugoc)
+add_test(NAME yugo_external_runtime_tests COMMAND yugo_external_runtime_tests)
+set_tests_properties(yugo_external_runtime_tests PROPERTIES TIMEOUT 240)
 add_executable(yugo_async_policy_tests async_policy.cpp)
 target_link_libraries(yugo_async_policy_tests PRIVATE yugo_driver Catch2::Catch2WithMain yugo_options)
 target_compile_definitions(yugo_async_policy_tests PRIVATE CATCH_CONFIG_NO_COUNTER
@@ -149,7 +166,6 @@ if(YUGO_TEST_HOL4_EXECUTABLE)
         message(STATUS "Skipping live HOL4 tests: a HOL4 build with --otknl is required")
     endif()
 endif()
-find_program(YUGO_TEST_QEMU_EXECUTABLE qemu-system-aarch64 HINTS /opt/homebrew/bin /usr/local/bin)
 if(YUGO_TEST_QEMU_EXECUTABLE)
     target_compile_definitions(yugo_tests PRIVATE YUGO_TEST_QEMU="${YUGO_TEST_QEMU_EXECUTABLE}")
 endif()

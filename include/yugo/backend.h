@@ -77,6 +77,8 @@ struct BackendPhase {
     std::string name;
     double milliseconds = 0;
 };
+bool validate_runtime_archive(const TargetInfo& target, const std::string& path,
+                              Diagnostics& diagnostics);
 struct BackendOutput {
     std::string bytes;
     bool success = false;

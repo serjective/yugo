@@ -410,6 +410,10 @@ void apply_settings(const project::Manifest& manifest, Options& options) {
     for (const auto& object : build.link_objects) {
         options.objects.push_back((manifest.root / object).string());
     }
+    if (build.runtime_profile) {
+        options.compile.runtime_profile_file = (manifest.root / *build.runtime_profile).string();
+        options.compile.target.runtime_profile.mode = RuntimeMode::External;
+    }
     if (build.linker_script && options.linker_script.empty()) {
         options.linker_script = (manifest.root / *build.linker_script).string();
     }

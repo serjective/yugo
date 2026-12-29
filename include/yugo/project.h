@@ -110,6 +110,7 @@ struct BuildSettings {
     std::vector<std::string> link_objects;      // Relative to the project root.
     std::vector<std::string> cpu_features;
     std::optional<std::string> linker_script;
+    std::optional<std::string> runtime_profile;
     std::optional<bool> strict_align;
 };
 struct RunSettings {

@@ -20,6 +20,9 @@ Sha256::Digest options_digest(const Compilation& c) {
     add(hasher, detail::user_async_enabled ? "user-async:on" : "user-async:off");
     const auto& target = c.module.target;
     add(hasher, target.triple);
+    if (target.runtime_profile.mode != RuntimeMode::Default) {
+        add(hasher, target.runtime_profile.identity());
+    }
     add(hasher, target.layout.identity());
     add(hasher, std::to_string(int(target.os)) + "/" + std::to_string(int(target.environment)) +
                     "/" + std::to_string(int(target.architecture)) + "/" +

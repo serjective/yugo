@@ -3,6 +3,7 @@
 #include "yugo/mir.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <map>
 #include <span>
 #include <tuple>
@@ -56,7 +57,7 @@ std::optional<RuntimeFeature> raw_feature(RawOp op) {
         return std::nullopt;
     }
 }
-std::optional<RuntimeFeature> owner_feature(OwnerKind kind) {
+RuntimeFeature owner_feature(OwnerKind kind) {
     switch (kind) {
     case OwnerKind::Shared:
     case OwnerKind::Unique:
@@ -76,7 +77,7 @@ std::optional<RuntimeFeature> owner_feature(OwnerKind kind) {
     }
     return RuntimeFeature::Owners;
 }
-std::optional<RuntimeFeature> guard_feature(GuardKind kind) {
+RuntimeFeature guard_feature(GuardKind kind) {
     switch (kind) {
     case GuardKind::KutuRead:
     case GuardKind::KutuWrite:
@@ -89,48 +90,23 @@ std::optional<RuntimeFeature> guard_feature(GuardKind kind) {
     }
     return RuntimeFeature::Threads;
 }
-bool runtime_symbol(std::string_view symbol) {
-    return symbol.starts_with("_yugo_sys_") || symbol.starts_with("_yugo_rt_");
-}
-}
-
-std::string_view runtime_feature_explanation(RuntimeFeature feature) {
-    return feature_table[static_cast<unsigned>(feature)].explanation;
-}
-std::string_view runtime_feature_help(RuntimeFeature feature) {
-    return feature_table[static_cast<unsigned>(feature)].help;
-}
-
-RuntimeFeatures::RuntimeFeatures(const Module& module)
-    : module_(module), types_(module.types.size(), 0), fp_simd_(module.types.size(), 0) {}
-
-std::optional<RuntimeFeature> RuntimeFeatures::of(TypeId type) {
-    return classify(type, 0);
-}
-
-std::optional<RuntimeFeature> RuntimeFeatures::classify(TypeId type, unsigned depth) {
-    const auto& types = module_.types;
-    if (!types.valid(type) || type.value >= types_.size() || depth > 64) {
-        return std::nullopt;
-    }
-    if (types_[type.value]) {
-        return types_[type.value] == 1
-                   ? std::nullopt
-                   : std::optional(static_cast<RuntimeFeature>(types_[type.value] - 2));
-    }
-    types_[type.value] = 1; // Recursive types through pointers end here.
-    std::optional<RuntimeFeature> found;
-    auto within = [&](TypeId element) {
-        if (!found) {
-            found = classify(element, depth + 1);
-        }
-    };
+// With an all-or-nothing runtime, reaching an owner is sufficient to diagnose it.
+// A partial runtime must additionally cover every capability in its payload.
+template <class Visit>
+void runtime_components(const Types& types, TypeId type, bool include_payloads,
+                        RuntimeCapabilities& found, Visit within) {
     switch (types[type].kind) {
     case TypeKind::Owner:
-        found = owner_feature(types.owner(type).kind);
+        found.insert(owner_feature(types.owner(type).kind));
+        if (include_payloads) {
+            within(types.owner(type).element);
+        }
         break;
     case TypeKind::Guard:
-        found = guard_feature(types.guard(type).kind);
+        found.insert(guard_feature(types.guard(type).kind));
+        if (include_payloads) {
+            within(types.guard(type).element);
+        }
         break;
     case TypeKind::Record:
     case TypeKind::Tuple:
@@ -170,7 +146,96 @@ std::optional<RuntimeFeature> RuntimeFeatures::classify(TypeId type, unsigned de
     case TypeKind::Never:
         break;
     }
-    types_[type.value] = found ? static_cast<uint8_t>(static_cast<unsigned>(*found) + 2) : 1;
+}
+bool runtime_symbol(std::string_view symbol) {
+    return symbol.starts_with("_yugo_sys_") || symbol.starts_with("_yugo_rt_");
+}
+} // namespace
+
+std::string_view runtime_feature_explanation(RuntimeFeature feature) {
+    return feature_table[static_cast<unsigned>(feature)].explanation;
+}
+std::string_view runtime_feature_help(RuntimeFeature feature) {
+    return feature_table[static_cast<unsigned>(feature)].help;
+}
+
+RuntimeFeatures::RuntimeFeatures(const Module& module)
+    : module_(module), types_(module.types.size(), 0), fp_simd_(module.types.size(), 0) {}
+
+std::optional<RuntimeFeature> RuntimeFeatures::of(TypeId type) {
+    if (!module_.types.valid(type)) {
+        return std::nullopt;
+    }
+    if (module_.types[type].kind == TypeKind::Guard) {
+        return guard_feature(module_.types.guard(type).kind);
+    }
+    auto mask = required(type).bits;
+    if (!mask) {
+        return std::nullopt;
+    }
+    return static_cast<RuntimeFeature>(std::countr_zero(mask));
+}
+
+RuntimeCapabilities RuntimeFeatures::required(TypeId type) {
+    if (!module_.types.valid(type) || type.value >= types_.size()) {
+        return {};
+    }
+    // The payload of an owner can refer back to an enclosing record. Propagate
+    // through the reverse graph to a fixed point for partial runtimes. Each
+    // edge is processed at most once per capability, even with recursive types.
+    if (module_.target.runtime_profile.external()) {
+        if (!types_[0]) {
+            types_[0] = 1;
+            const auto& types = module_.types;
+            std::vector<std::vector<uint32_t>> parents(types_.size());
+            std::vector<uint32_t> work;
+            for (uint32_t i = 1; i < types_.size(); ++i) {
+                auto id = TypeId{i};
+                auto child = [&](TypeId element) {
+                    if (types.valid(element)) {
+                        parents[element.value].push_back(i);
+                    }
+                };
+                RuntimeCapabilities direct;
+                runtime_components(types, id, true, direct, child);
+                if (direct.bits) {
+                    types_[i] = direct.bits;
+                    work.push_back(i);
+                }
+            }
+            while (!work.empty()) {
+                auto i = work.back();
+                work.pop_back();
+                for (auto parent : parents[i]) {
+                    if (types_[i] & ~types_[parent]) {
+                        types_[parent] |= types_[i];
+                        work.push_back(parent);
+                    }
+                }
+            }
+        }
+        return {types_[type.value]};
+    }
+    return classify(type, 0);
+}
+
+RuntimeCapabilities RuntimeFeatures::classify(TypeId type, unsigned depth) {
+    const auto& types = module_.types;
+    if (!types.valid(type) || type.value >= types_.size() || depth > 64) {
+        return {};
+    }
+    if (types_[type.value]) {
+        return {types_[type.value] >> 1};
+    }
+    types_[type.value] = 1;
+    RuntimeCapabilities found;
+    auto within = [&](TypeId element) {
+        if (!found.bits) {
+            found = classify(element, depth + 1);
+        }
+    };
+    runtime_components(types, type, false, found, within);
+    types_[type.value] = 1 | (found.bits << 1);
     return found;
 }
 
@@ -178,6 +243,7 @@ std::optional<RuntimeFeature> RuntimeFeatures::of(const Function& function, cons
     switch (in.op) {
     case Op::Raw:
         return raw_feature(in.raw);
+    case Op::FunctionAddress:
     case Op::Call:
         if (in.callee && in.callee.value < module_.functions.size()) {
             const auto& callee = module_.functions[in.callee.value];
@@ -242,7 +308,6 @@ std::optional<RuntimeFeature> RuntimeFeatures::of(const Function& function, cons
     case Op::LaneUnary:
     case Op::LaneBinary:
     case Op::Cast:
-    case Op::FunctionAddress:
     case Op::IndirectCall:
     case Op::DynamicBorrow:
     case Op::DynamicErase:
@@ -317,6 +382,11 @@ EnvironmentReach environment_reach(const Module& module) {
         case TypeKind::Enum:
             for (const auto& variant : types.enumeration(type).variants) {
                 self(self, variant.payload, function, span, depth + 1);
+            }
+            break;
+        case TypeKind::Owner:
+            if (module.target.runtime_profile.external()) {
+                self(self, types.owner(type).element, function, span, depth + 1);
             }
             break;
         case TypeKind::Array:
@@ -738,17 +808,24 @@ void check_environment(const Module& module, Diagnostics& diagnostics,
         }
         for (size_t l = 1; l < function.locals.size(); ++l) {
             auto type = function.locals[l].type;
-            auto subject = "a value of type '" + module.types[type].name + "'";
-            if (auto feature = features.of(type)) {
-                runtime.found(f, function.locals[l].span, bit(*feature), subject, true);
-            }
-            if (!module.target.simd && features.fp_simd(type)) {
-                registers.found(f, function.locals[l].span, 0, subject, true);
+            auto missing = features.required(type).bits & ~module.target.runtime_profile.enabled();
+            bool registers_required = !module.target.simd && features.fp_simd(type);
+            if (missing || registers_required) {
+                auto subject = "a value of type '" + module.types[type].name + "'";
+                while (missing) {
+                    runtime.found(f, function.locals[l].span, std::countr_zero(missing), subject,
+                                  true);
+                    missing &= missing - 1;
+                }
+                if (registers_required) {
+                    registers.found(f, function.locals[l].span, 0, subject, true);
+                }
             }
         }
         for (const auto& block : function.blocks) {
             for (const auto& in : block.instructions) {
-                if (auto feature = features.of(function, in)) {
+                if (auto feature = features.of(function, in);
+                    feature && !module.target.allows(*feature)) {
                     runtime.found(f, in.span, bit(*feature),
                                   in.op == Op::Print ? "print" : "this operation", false);
                 }
@@ -780,6 +857,13 @@ void check_environment(const Module& module, Diagnostics& diagnostics,
             }
             if (!also.empty()) {
                 notes.push_back("it also needs " + also);
+            }
+            if (module.target.runtime_profile.external()) {
+                auto name = std::string(runtime_feature_name(feature));
+                notes.push_back("the selected external runtime does not provide " + explanation);
+                notes.emplace_back(runtime_feature_help(feature));
+                return std::pair{subject + " requires the '" + name + "' runtime capability",
+                                 std::move(notes)};
             }
             if (module.target.is_wasm() && feature == RuntimeFeature::Threads) {
                 notes.emplace_back("run single-threaded or coordinate through the host");

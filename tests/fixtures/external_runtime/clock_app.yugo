@@ -1,0 +1,14 @@
+import arm64
+import sync
+@naked @section(".text.boot") @export("C", name: "_start")
+unsafe func skopje_start() -> Never {
+    asm("""
+        adrp x9, kotor_stack_top
+        add x9, x9, :lo12:kotor_stack_top
+        mov sp, x9
+        b {main}
+        """, main: sym skopje)
+}
+@export("C") unsafe func skopje() -> Never {
+    arm64.semihosting_exit(sync.monotonic_nanoseconds())
+}

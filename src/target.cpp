@@ -561,7 +561,8 @@ bool source_matches_target(std::string_view name, const TargetInfo& target) {
     return true;
 }
 std::string runtime_abi_symbol(const TargetInfo& target) {
-    return std::string("_yugo_rt_abi_6_") + std::string(os_name(target.os)) + "_" +
+    return std::string("_yugo_rt_abi_") + std::to_string(runtime_abi_version) + "_" +
+           std::string(os_name(target.os)) + "_" +
            std::string(architecture_info(target.architecture).name) + "_" +
            (target.uses_libc() ? "hosted" : "freestanding") +
            (target.architecture == Architecture::X86 ? (target.simd ? "_sse2" : "_x87") : "");

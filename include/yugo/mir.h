@@ -604,26 +604,23 @@ ResultForwardingStats forward_results(Module& module, size_t limit = size_t{1} <
 std::vector<bool> mentioned_locals(const Function& function);
 void report_last_use_copies(const Module& module, const Sources& sources, Diagnostics& diagnostics,
                             const std::vector<bool>& files, size_t limit = size_t{1} << 26);
-enum class RuntimeFeature : uint8_t {
-#define YUGO_RUNTIME_FEATURE(id, ...) id,
-#include "yugo/runtime_features.def"
-#undef YUGO_RUNTIME_FEATURE
-};
+using yugo::RuntimeFeature;
 std::string_view runtime_feature_explanation(RuntimeFeature feature);
 std::string_view runtime_feature_help(RuntimeFeature feature);
 class RuntimeFeatures {
   public:
     explicit RuntimeFeatures(const Module& module);
+    RuntimeCapabilities required(TypeId type);
     std::optional<RuntimeFeature> of(TypeId type);
     std::optional<RuntimeFeature> of(const Function& function, const Instruction& instruction);
     bool fp_simd(TypeId type);
     bool fp_simd(const Function& function, const Instruction& instruction);
 
   private:
-    std::optional<RuntimeFeature> classify(TypeId type, unsigned depth);
+    RuntimeCapabilities classify(TypeId type, unsigned depth);
     bool fp_simd_type(TypeId type, unsigned depth);
     const Module& module_;
-    std::vector<uint8_t> types_;   // 0 unknown, 1 none, 2 + feature.
+    std::vector<uint32_t> types_;  // Cached capability mask, including nested storage.
     std::vector<uint8_t> fp_simd_; // 0 unknown, 1 no, 2 yes.
 };
 struct EnvironmentReach {

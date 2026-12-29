@@ -176,6 +176,10 @@ Dependencies collect_dependencies(const Compilation& c, const LinkInputs& link, 
         auto digest = hash ? file_digest(normal) : std::string();
         add_file(std::move(normal), role, no_dependency_module, std::move(digest));
     };
+    if (!c.options.runtime_profile_file.empty()) {
+        add_file(normal_path(c.options.runtime_profile_file), DependencyRole::Runtime,
+                 no_dependency_module, hash ? c.runtime_profile_digest : "");
+    }
     add_link(link.linker, DependencyRole::Linker);
     add_link(link.linker_script, DependencyRole::LinkerScript);
     for (const auto& object : link.objects) {

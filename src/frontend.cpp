@@ -1,4 +1,5 @@
 #include "device_profiles.h"
+#include "runtime_descriptor.h"
 #include "yugo/cfg/borrow/budget.h"
 #include <chrono>
 #include <stdexcept>
@@ -24,6 +25,9 @@ std::unique_ptr<Compilation> compile(std::vector<SourceInput> inputs, CompileOpt
     }
     if (auto error = resolve_target(c.options.target); !error.empty()) {
         c.diagnostics.error("E0300", {}, error);
+        return compilation;
+    }
+    if (!detail::load_runtime_descriptor(c)) {
         return compilation;
     }
     if (auto error = resolve_cpu_features(c.options.target); !error.empty()) {

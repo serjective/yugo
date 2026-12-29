@@ -575,7 +575,8 @@ void read_settings(Reader& reader, toml::ValueId root, Manifest& manifest) {
                      {"profile", "target", "gpu-target", "link-libc", "borrow-check",
                       "default-safety", "warnings-as-errors", "disabled-warnings",
                       "enabled-warnings", "link-objects", "cpu-features", "linker-script",
-                      "strict-align", "script", "approved-scripts", "publish", "script-modules"});
+                      "runtime-profile", "strict-align", "script", "approved-scripts", "publish",
+                      "script-modules"});
         auto& settings = manifest.build;
         settings.script = reader.string(build, "script", "build.script");
         settings.script_span = reader.value_span(build, "script");
@@ -615,6 +616,11 @@ void read_settings(Reader& reader, toml::ValueId root, Manifest& manifest) {
         warnings("enabled-warnings", settings.enabled_warnings);
         if (auto objects = reader.strings(build, "link-objects", "build.link-objects")) {
             settings.link_objects = std::move(*objects);
+        }
+        settings.runtime_profile = reader.string(build, "runtime-profile", "build.runtime-profile");
+        if (settings.runtime_profile && settings.runtime_profile->empty()) {
+            reader.error("E0855", reader.value_span(build, "runtime-profile"),
+                         "runtime profile path cannot be empty");
         }
         settings.linker_script = reader.string(build, "linker-script", "build.linker-script");
         settings.strict_align = reader.boolean(build, "strict-align", "build.strict-align");
