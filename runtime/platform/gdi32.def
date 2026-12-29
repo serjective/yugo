@@ -24,3 +24,8 @@ EXPORTS
     GdiFlush
     BitBlt
     StretchDIBits
+    ChoosePixelFormat
+    DescribePixelFormat
+    GetPixelFormat
+    SetPixelFormat
+    SwapBuffers

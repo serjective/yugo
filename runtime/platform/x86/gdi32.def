@@ -24,3 +24,8 @@ EXPORTS
     GdiFlush@0
     BitBlt@36
     StretchDIBits@52
+    ChoosePixelFormat@8
+    DescribePixelFormat@16
+    GetPixelFormat@4
+    SetPixelFormat@12
+    SwapBuffers@4

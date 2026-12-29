@@ -11,7 +11,7 @@ if(NOT YUGO_DLLTOOL)
 endif()
 
 set(windows_archives)
-set(win_libs kernel32 user32 gdi32 shcore shell32 ole32 bcrypt ws2_32
+set(win_libs kernel32 user32 gdi32 opengl32 shcore shell32 ole32 bcrypt ws2_32
     api-ms-win-core-synch-l1-2-0 ucrtbase)
 foreach(win_arch x86 x86-x87 x86_64)
 set(win_flags "")

@@ -78,6 +78,9 @@ public unsafe func window_class(_ name: *WCHAR, instance: HINSTANCE,
         lpszClassName: name, hIconSm: nil)
 }
 
+public const CS_OWNDC: UINT = 0x0020
+public const WS_CLIPSIBLINGS: DWORD = 0x04000000
+public const WS_CLIPCHILDREN: DWORD = 0x02000000
 public const WS_OVERLAPPEDWINDOW: DWORD = 0x00cf0000
 public const WS_CHILD: DWORD = 0x40000000
 public const WS_VISIBLE: DWORD = 0x10000000

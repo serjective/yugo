@@ -1,0 +1,1167 @@
+// yugoc --target=x86-windows --windows-gui -O2 examples/windows/bogazici.yugo -o bogazici.exe
+import core
+import math
+import raw
+import win32
+
+// A miniature Bosphorus. Y is up, the waterline is zero and the initial view
+// looks down the negative Z axis. The same geometry is drawn below the surface.
+const tau: f32 = 6.2831853
+
+func channel(_ rgb: u32, _ shift: u32) -> f32 {
+    return f32((rgb >> shift) & 255) / 255.0
+}
+
+unsafe func tint(_ rgb: u32, _ light: f32) {
+    win32.glColor3f(
+        channel(rgb, 16) * light,
+        channel(rgb, 8) * light,
+        channel(rgb, 0) * light
+    )
+}
+
+func blend(_ a: f32, _ b: f32, _ t: f32) -> f32 {
+    return a + (b - a) * t
+}
+
+unsafe func wash(_ a: u32, _ b: u32, _ t: f32, _ alpha: f32) {
+    win32.glColor4f(
+        blend(channel(a, 16), channel(b, 16), t),
+        blend(channel(a, 8), channel(b, 8), t),
+        blend(channel(a, 0), channel(b, 0), t),
+        alpha
+    )
+}
+
+unsafe func point(_ x: f32, _ y: f32, _ z: f32) {
+    win32.glVertex3f(x, y, z)
+}
+
+// Specify the half-width and half-depth at the base and at the top.
+// Tapered courses form the hipped roofs and the flared sides of the ferries.
+unsafe func course(
+    _ x: f32,
+    _ y: f32,
+    _ z: f32,
+    _ w: f32,
+    _ h: f32,
+    _ d: f32,
+    _ top_w: f32,
+    _ top_d: f32,
+    _ rgb: u32
+) {
+    let left = x - w
+    let right = x + w
+    let top_left = x - top_w
+    let top_right = x + top_w
+    let front = z + d
+    let back = z - d
+    let top_front = z + top_d
+    let top_back = z - top_d
+    let top = y + h
+    win32.glBegin(win32.GL_QUADS)
+    tint(rgb, 0.90)
+    point(left, y, front)
+    point(right, y, front)
+    point(top_right, top, top_front)
+    point(top_left, top, top_front)
+    tint(rgb, 0.66)
+    point(right, y, front)
+    point(right, y, back)
+    point(top_right, top, top_back)
+    point(top_right, top, top_front)
+    tint(rgb, 0.82)
+    point(right, y, back)
+    point(left, y, back)
+    point(top_left, top, top_back)
+    point(top_right, top, top_back)
+    tint(rgb, 1.0)
+    point(left, y, back)
+    point(left, y, front)
+    point(top_left, top, top_front)
+    point(top_left, top, top_back)
+    tint(rgb, 1.08)
+    point(top_left, top, top_front)
+    point(top_right, top, top_front)
+    point(top_right, top, top_back)
+    point(top_left, top, top_back)
+    win32.glEnd()
+}
+
+// Width and depth are half-extents. Height is measured from the base.
+unsafe func block(_ x: f32, _ y: f32, _ z: f32, _ w: f32, _ h: f32, _ d: f32, _ rgb: u32) {
+    course(x, y, z, w, h, d, w, d, rgb)
+}
+
+unsafe func round_wall(
+    _ x: f32,
+    _ y: f32,
+    _ z: f32,
+    _ radius: f32,
+    _ h: f32,
+    _ top: f32,
+    _ rgb: u32
+) {
+    win32.glBegin(win32.GL_QUADS)
+    for i in 0..<16 {
+        let a = f32(i) * tau / 16.0
+        let b = f32(i + 1) * tau / 16.0
+        let ca = math.cos(a)
+        let sa = math.sin(a)
+        let cb = math.cos(b)
+        let sb = math.sin(b)
+        tint(rgb, 0.84 - 0.18 * ca + 0.06 * sa)
+        point(x + ca * radius, y, z + sa * radius)
+        point(x + cb * radius, y, z + sb * radius)
+        point(x + cb * top, y + h, z + sb * top)
+        point(x + ca * top, y + h, z + sa * top)
+    }
+    win32.glEnd()
+}
+
+unsafe func dome(_ x: f32, _ y: f32, _ z: f32, _ r: f32, _ rgb: u32) {
+    for i in 0..<6 {
+        let a = f32(i) * tau / 24.0
+        let b = f32(i + 1) * tau / 24.0
+        round_wall(
+            x,
+            y + 0.78 * r * math.sin(a),
+            z,
+            r * math.cos(a),
+            0.78 * r * (math.sin(b) - math.sin(a)),
+            r * math.cos(b),
+            rgb
+        )
+    }
+    round_wall(x, y + 0.77 * r, z, 0.045 * r, 0.31 * r, 0.0, 0xffc673)
+}
+
+unsafe func minaret(_ x: f32, _ y: f32, _ z: f32, _ h: f32) {
+    round_wall(x, y, z, 0.43, h * 0.81, 0.23, 0xdcb6a1)
+    for i in 0..<3 {
+        let level = y + (0.53 + f32(i) * 0.113) * h
+        round_wall(x, level, z, 0.29, 0.37, 0.53, 0x977582)
+        round_wall(x, level + 0.37, z, 0.54, 0.19, 0.54, 0xffcb87)
+    }
+    round_wall(x, y + 0.81 * h, z, 0.38, 0.19 * h, 0.0, 0x384261)
+    round_wall(x, y + h, z, 0.07, 0.5, 0.0, 0xffce73)
+}
+
+unsafe func mosque(_ x: f32, _ y: f32, _ z: f32) {
+    block(x, y, z, 6.2, 4.1, 3.8, 0xc49a94)
+    block(x, y + 4.1, z, 5.1, 0.33, 3.9, 0x574963)
+    for i in 0..<7 {
+        dome(x - 5.1 + 1.7 * f32(i), y + 4.1, z + 3.45, 0.84, 0x766785)
+    }
+    for direction in [-1, 1] {
+        let side = f32(direction)
+        dome(x + side * 3.85, y + 4.3, z, 2.48, 0x706583)
+        minaret(x + side * 7.1, y, z + 2.8, 14.6)
+        minaret(x + side * 5.35, y, z - 4.1, 15.8)
+    }
+    round_wall(x, y + 3.9, z, 3.42, 3.24, 3.42, 0xdfb39d)
+    dome(x, y + 7.14, z, 3.7, 0x596180)
+    dome(x, y + 4.36, z + 2.4, 2.36, 0x766785)
+    for i in 0..<13 {
+        let px = x - 5.58 + f32(i) * 0.93
+        block(px, y + 1.05, z + 3.82, 0.21, 1.54, 0.05, 0x594362)
+        dome(px, y + 2.59, z + 3.82, 0.21, 0x594362)
+    }
+}
+
+unsafe func bridge() {
+    let steel: u32 = 0x665675
+    block(22.0, 6.6, -48.0, 50.0, 0.43, 0.95, steel)
+    for i in 0..<2 {
+        let x = 1.0 + f32(i) * 42.0
+        for side in [-1, 1] {
+            let z = -48.0 + f32(side) * 1.45
+            course(x, 0.0, z, 0.60, 16.8, 0.55, 0.32, 0.38, steel)
+        }
+        for j in 0..<4 {
+            block(x, 4.0 + 3.9 * f32(j), -48.0, 0.38, 0.46, 1.6, steel)
+        }
+    }
+    for span in 0..<3 {
+        let start = -41.0 + f32(span) * 42.0
+        let first = if span == 0 { 30 } else { 0 }
+        let last = if span == 2 { 21 } else { 42 }
+        win32.glBegin(win32.GL_LINE_STRIP)
+        tint(steel, 1.0)
+        for i in first..<(last + 1) {
+            let offset = f32(i) - 21.0
+            point(start + f32(i), 8.0 + 0.019 * offset * offset, -46.55)
+        }
+        win32.glEnd()
+        win32.glBegin(win32.GL_LINES)
+        for i in (first / 2)..<(last / 2) {
+            let offset = 2.0 * f32(i) - 20.0
+            point(start + offset + 21.0, 7.0, -46.55)
+            point(start + offset + 21.0, 8.0 + 0.019 * offset * offset, -46.55)
+        }
+        win32.glEnd()
+    }
+}
+
+// Stepped wooden waterfront houses, each with a hipped roof and contrasting shutters.
+unsafe func shore(_ lights: Bool) {
+    let plaster: [u32; 6] = [0xe99d79, 0xe7c39d, 0x98738a, 0xd97964, 0xc99585, 0x87a5aa]
+    for row in 0..<3 {
+        for i in 0..<36 {
+            let seed = (i * 37 + row * 53 + i * i * 7) % 97
+            let x = (f32(i) - 18.0) * 3.25 + f32(row)
+            let z = -22.0 - f32(row) * 8.5 - f32(seed % 3) * 0.35
+            let y = 0.55 + f32(row) * (2.4 + math.cos(x * 0.16))
+            let h = 1.8 + f32(seed % 7) * 0.21
+            if row == 1 && i > 8 && i < 15 {
+                continue
+            }
+            if !lights {
+                block(x, 0.0, z, 1.68, y, 2.2, 0x494e69)
+                block(x, y, z, 1.34, h, 1.4, plaster[seed % 6])
+                course(x, y + h, z, 1.52, 0.71, 1.56, 0.87, 0.12, 0x994d54)
+                block(x - 0.75, y + h, z, 0.18, 0.84, 0.19, 0xc08679)
+                if seed % 3 == 0 {
+                    round_wall(x + 1.52, y, z + 0.9, 0.51, h + 1.17, 0.0, 0x23535b)
+                }
+            }
+            for floor in 0..<2 {
+                for j in 0..<4 {
+                    let lit = (seed + j * 3 + floor * 2) % 7 < 3
+                    if lit != lights {
+                        continue
+                    }
+                    let pane = if lit { u32(0xffcf77) } else { u32(0x444369) }
+                    block(
+                        x - 0.93 + 0.62 * f32(j),
+                        y + (0.16 + 0.42 * f32(floor)) * h,
+                        z + 1.415,
+                        0.143,
+                        h * 0.24,
+                        0.025,
+                        pane
+                    )
+                }
+            }
+        }
+    }
+}
+
+unsafe func waterfront(_ lights: Bool) {
+    shore(lights)
+    // The opposite bank sits behind the initial view.
+    win32.glPushMatrix()
+    win32.glTranslatef(0.0, 0.0, 37.0)
+    win32.glRotatef(180.0, 0.0, 1.0, 0.0)
+    shore(lights)
+    if !lights {
+        mosque(-19.0, 3.3, -30.0)
+        minaret(23.0, 2.0, -25.0, 11.0)
+    }
+    win32.glPopMatrix()
+}
+
+unsafe func hills() {
+    for row in 0..<3 {
+        let r = 139.0 - 19.0 * f32(row)
+        let colors: [u32; 3] = [0xc78e9e, 0x937b99, 0x63658a]
+        win32.glBegin(win32.GL_QUAD_STRIP)
+        for i in 0..<193 {
+            let t = tau * f32(i) / 192.0
+            let x = r * math.sin(t)
+            let z = r * math.cos(t)
+            let h = 16.0 - 4.6 * f32(row) + 3.6 * math.cos(t * 7.0 + f32(row)) + 1.6 * math.sin(
+                t * 21.0
+            ) + math.sin(t * 37.0)
+            tint(colors[row], 1.0)
+            point(x, h, z)
+            tint(colors[row], 0.69)
+            point(x, 0.0, z)
+        }
+        win32.glEnd()
+    }
+}
+
+unsafe func tower(_ lights: Bool) {
+    win32.glPushMatrix()
+    win32.glTranslatef(7.0, 0.0, 0.0)
+    win32.glRotatef(-22.0, 0.0, 1.0, 0.0)
+    if !lights {
+        // Breakwater, boathouse and the square lower stage of the lighthouse.
+        course(0.0, 0.0, 0.0, 4.45, 0.62, 2.56, 4.1, 2.28, 0x61576a)
+        block(0.0, 0.62, 0.0, 4.12, 0.12, 2.31, 0xf8ce9c)
+        for i in 0..<17 {
+            let x = f32(i) * 0.55 - 4.4
+            let size = 0.19 + 0.06 * f32((i * 11) % 5)
+            course(x, 0.0, 2.47, 0.39, size, 0.45, 0.23, 0.18, 0x494860)
+        }
+        block(0.8, 0.74, 0.0, 2.85, 1.72, 1.57, 0xffdfae)
+        course(0.8, 2.46, 0.0, 3.0, 0.79, 1.74, 2.03, 0.15, 0xb44839)
+        block(-1.12, 0.74, 0.0, 1.19, 5.0, 1.19, 0xffdfbd)
+        block(-1.12, 3.38, 0.0, 1.22, 0.14, 1.22, 0xbf8867)
+        course(-1.12, 5.58, 0.0, 1.21, 0.46, 1.21, 1.45, 1.45, 0xc08b67)
+        block(-1.12, 6.04, 0.0, 1.50, 0.17, 1.5, 0x564452)
+        block(-1.12, 6.21, 0.0, 1.03, 1.24, 1.03, 0xffdb98)
+        for i in 0..<11 {
+            let x = f32(i) * 0.28 - 1.4
+            block(x - 1.12, 6.18, 1.4, 0.027, 0.5, 0.027, 0x312e45)
+            block(-2.52, 6.18, x, 0.027, 0.5, 0.027, 0x312e45)
+        }
+        block(-1.12, 6.65, 1.4, 1.44, 0.055, 0.04, 0x312e45)
+        block(-2.52, 6.65, 0.0, 0.04, 0.055, 1.44, 0x312e45)
+        course(-1.12, 7.45, 0.0, 1.47, 0.54, 1.47, 0.82, 0.82, 0x3b465d)
+        round_wall(-1.12, 7.99, 0.0, 0.95, 0.69, 0.58, 0x556378)
+        dome(-1.12, 8.68, 0.0, 0.66, 0x29374d)
+        round_wall(-1.12, 9.13, 0.0, 0.05, 2.79, 0.035, 0xffdfaf)
+        block(-1.12, 4.14, 1.2, 0.23, 0.79, 0.04, 0x464059)
+        dome(-1.12, 4.93, 1.2, 0.23, 0x464059)
+        block(-2.32, 4.14, 0.0, 0.04, 0.79, 0.23, 0x464059)
+        block(-1.12, 0.74, 1.21, 0.37, 1.38, 0.04, 0x703534)
+        for side in [-1, 1] {
+            let x = f32(side) * 3.8
+            block(x, 0.74, 2.04, 0.044, 1.36, 0.044, 0x454155)
+        }
+    } else {
+        for i in 0..<6 {
+            block(0.52 + 0.52 * f32(i), 1.26, 1.58, 0.125, 0.77, 0.02, 0xffb14a)
+        }
+        for i in 0..<5 {
+            block(-1.98 + 0.43 * f32(i), 6.54, 1.04, 0.15, 0.73, 0.03, 0xffcf54)
+            block(-2.16, 6.54, -0.86 + 0.43 * f32(i), 0.025, 0.73, 0.16, 0xffde6a)
+        }
+        for side in [-1, 1] {
+            block(f32(side) * 3.8, 2.1, 2.04, 0.092, 0.18, 0.092, 0xffcf62)
+        }
+    }
+    win32.glPopMatrix()
+}
+
+unsafe func banner(_ time: f32) {
+    win32.glPushMatrix()
+    win32.glTranslatef(5.96, 11.12, -0.42)
+    win32.glRotatef(12.0 * math.sin(time * 2.0), 0.0, 1.0, 0.0)
+    tint(0xea2437, 1.0)
+    win32.glBegin(win32.GL_QUAD_STRIP)
+    for i in 0..<13 {
+        let x = f32(i) / 7.0
+        let y = x * 0.07 * math.sin(x * 5.0 - time * 3.0)
+        point(x, y + 0.52, 0.0)
+        point(x, y - 0.52, 0.0)
+    }
+    win32.glEnd()
+    tint(0xfff4d4, 1.0)
+    win32.glBegin(win32.GL_QUAD_STRIP)
+    for i in 0..<21 {
+        let a = 0.78 + f32(i) * 0.236
+        point(0.65 + 0.29 * math.cos(a), 0.29 * math.sin(a), 0.025)
+        point(0.73 + 0.23 * math.cos(a), 0.23 * math.sin(a), 0.025)
+    }
+    win32.glEnd()
+    win32.glBegin(win32.GL_TRIANGLE_FAN)
+    point(1.07, 0.0, 0.03)
+    for i in 0..<11 {
+        let r = if i % 2 == 0 { f32(0.16) } else { f32(0.067) }
+        point(
+            1.07 + r * math.cos(f32(i) * tau / 10.0),
+            r * math.sin(f32(i) * tau / 10.0),
+            0.03
+        )
+    }
+    win32.glEnd()
+    win32.glPopMatrix()
+}
+
+unsafe func ferry() {
+    let navy: u32 = 0x212c45
+    let cream: u32 = 0xffefce
+    course(0.0, 0.0, 0.0, 3.41, 0.19, 0.61, 3.62, 0.71, 0xe6482d)
+    course(0.0, 0.19, 0.0, 3.62, 0.53, 0.71, 4.18, 0.83, navy)
+    block(0.0, 0.72, 0.0, 4.21, 0.09, 0.85, cream)
+    for level in 0..<2 {
+        let y = 0.81 + 0.56 * f32(level)
+        let w = 3.38 - 0.53 * f32(level)
+        block(0.0, y, 0.0, w, 0.49, 0.72, cream)
+        block(0.0, y + 0.49, 0.0, w + 0.16, 0.07, 0.81, 0xcb754b)
+        let n = 15 - level * 2
+        for side in [-1, 1] {
+            for i in 0..<n {
+                let x = (f32(i) - f32(n - 1) * 0.5) * 0.416
+                let pane = if (i + level * 2) % 5 == 0 { u32(0xffb74e) } else { navy }
+                block(x, y + 0.11, f32(side) * 0.725, 0.158, 0.29, 0.012, pane)
+            }
+        }
+    }
+    block(1.77, 1.93, 0.0, 0.66, 0.46, 0.67, cream)
+    block(1.77, 2.10, 0.0, 0.68, 0.20, 0.68, navy)
+    block(1.77, 2.39, 0.0, 0.73, 0.06, 0.75, cream)
+    for side in [-1, 1] {
+        let x = -0.53 + 0.68 * f32(side)
+        round_wall(x, 1.93, 0.0, 0.24, 0.76, 0.21, 0xffad29)
+        round_wall(x, 2.69, 0.0, 0.22, 0.21, 0.22, navy)
+        block(3.69 * f32(side), 0.8, 0.0, 0.027, 1.93, 0.027, navy)
+        block(3.69 * f32(side), 2.68, 0.0, 0.055, 0.11, 0.055, 0xffbd44)
+    }
+    block(-3.99, 2.03, 0.0, 0.28, 0.37, 0.025, 0xf23826)
+}
+
+// Compile the static geometry once. The camera, water and boat transforms are
+// shared between frames without reissuing the buildings' individual vertices.
+unsafe func compile_scene(_ base: u32) {
+    win32.glNewList(base, win32.GL_COMPILE)
+    hills()
+    bridge()
+    waterfront(false)
+    mosque(-19.0, 3.3, -30.0)
+    tower(false)
+    win32.glEndList()
+    win32.glNewList(base + 1, win32.GL_COMPILE)
+    waterfront(true)
+    tower(true)
+    for i in 0..<13 {
+        let x = -24.58 + f32(i) * 0.93
+        block(x, 4.55, -26.11, 0.12, 0.98, 0.035, 0xffbc5e)
+    }
+    for i in 0..<94 {
+        block(f32(i) - 22.0, 7.1, -47.03, 0.062, 0.13, 0.06, 0xffb75f)
+    }
+    win32.glEndList()
+    win32.glNewList(base + 2, win32.GL_COMPILE)
+    ferry()
+    win32.glEndList()
+}
+
+// Daylight runs from noon through a peach sunset to midnight.
+unsafe func sky_color(_ day: u32, _ sunset: u32, _ night: u32, _ dusk: f32) {
+    if dusk < 0.5 {
+        wash(day, sunset, dusk * 2.0, 1.0)
+    } else {
+        wash(sunset, night, dusk * 2.0 - 1.0, 1.0)
+    }
+}
+
+unsafe func orb(_ x: f32, _ y: f32, _ r: f32, _ rgb: u32, _ edge: f32) {
+    win32.glBegin(win32.GL_TRIANGLE_FAN)
+    tint(rgb, 1.0)
+    point(x, y, -142.0)
+    wash(rgb, rgb, 0.0, edge)
+    for i in 0..<49 {
+        let t = tau * f32(i) / 48.0
+        point(x + r * math.cos(t), y + r * math.sin(t), -142.0)
+    }
+    win32.glEnd()
+}
+
+unsafe func sky(_ dusk: f32, _ time: f32) {
+    // The sky surrounds the camera. Its lower half is the reflected sky.
+    for side in [-1, 1] {
+        win32.glPushMatrix()
+        win32.glScalef(1.0, f32(side), 1.0)
+        // Close the cylinder where the steepest camera angles look past the rim.
+        sky_color(0x223979, 0x18295c, 0x0a0e27, dusk)
+        win32.glBegin(win32.GL_QUADS)
+        point(-142.0, 230.0, -142.0)
+        point(142.0, 230.0, -142.0)
+        point(142.0, 230.0, 142.0)
+        point(-142.0, 230.0, 142.0)
+        win32.glEnd()
+        for band in 0..<3 {
+            let heights: [f32; 4] = [0.0, 23.0, 62.0, 230.0]
+            let day: [u32; 4] = [0xffedc6, 0xa0e3f6, 0x409cca, 0x223979]
+            let sunset: [u32; 4] = [0xff8062, 0xffba77, 0x64569c, 0x18295c]
+            let night: [u32; 4] = [0x965482, 0x393976, 0x131940, 0x0a0e27]
+            win32.glBegin(win32.GL_QUAD_STRIP)
+            for i in 0..<49 {
+                let angle = tau * f32(i) / 48.0
+                let x = 142.0 * math.cos(angle)
+                let z = 142.0 * math.sin(angle)
+                for j in band..<(band + 2) {
+                    sky_color(day[j], sunset[j], night[j], dusk)
+                    point(x, heights[j], z)
+                }
+            }
+            win32.glEnd()
+        }
+        if dusk > 0.55 {
+            win32.glPointSize(1.6)
+            win32.glBegin(win32.GL_POINTS)
+            for i in 0..<750 {
+                let t = f32(i) * 2.4
+                let y = 18.0 + f32((i * 383 + i * i) % 113)
+                win32.glColor4f(0.94, 0.98, 1.0, (dusk - 0.55) * (1.3 + math.sin(time + t)))
+                point(141.0 * math.cos(t), y, 141.0 * math.sin(t))
+            }
+            win32.glEnd()
+        }
+        let moon = dusk > 0.75
+        let y = if moon { (dusk - 0.75) * 139.0 } else { (0.75 - dusk) * 60.0 }
+        let glow = if moon { u32(0x70beff) } else { u32(0xffcf71) }
+        let disk = if moon { u32(0xd2faff) } else { u32(0xfffbc2) }
+        let size = if moon { f32(5.0) } else { f32(9.0) }
+        orb(-12.0, y, size * 4.0, glow, 0.0)
+        orb(-12.0, y, size, disk, 1.0)
+        for i in 0..<20 {
+            let x = f32(i * 73 % 221) - 110.0 + math.sin(time * 0.04 + f32(i)) * 7.0
+            let h = f32(i * i * 7 % 53) + 12.0
+            let w = 6.0 + f32(i * 13 % 23)
+            wash(0xfff5dc, 0x8b67ab, dusk, 0.39 - 0.27 * dusk)
+            win32.glBegin(win32.GL_QUADS)
+            point(x - w, h, -134.0)
+            point(x + w, h, -134.0)
+            point(x + w * 0.38, h + 0.58, -134.0)
+            point(x - w * 0.36, h + 1.37, -134.0)
+            win32.glEnd()
+        }
+        win32.glPopMatrix()
+    }
+}
+
+func wrap(_ value: f32, _ period: f32) -> f32 {
+    return value - core.floor(value / period) * period
+}
+
+unsafe func boat(_ list: u32, _ x: f32, _ z: f32, _ scale: f32, _ time: f32) {
+    win32.glPushMatrix()
+    win32.glTranslatef(x, 0.056 + 0.055 * math.sin(time * 2.0), z)
+    win32.glScalef(scale, core.abs(scale), core.abs(scale))
+    win32.glRotatef(1.1 * math.sin(time * 2.3), 0.0, 0.0, 1.0)
+    win32.glCallList(list)
+    win32.glPopMatrix()
+}
+
+unsafe func gulls(_ time: f32, _ dusk: f32) {
+    win32.glBegin(win32.GL_TRIANGLES)
+    for i in 0..<9 {
+        let t = time * 0.15 + f32(i) * 0.14
+        let x = -9.0 + 16.0 * math.sin(t)
+        let z = -6.0 - 5.0 * math.cos(t)
+        let y = 13.7 + 0.82 * math.sin(t * 4.0) + f32(i % 4) * 0.48
+        let wing = math.sin(5.3 * time + f32(i) * 2.7)
+        for side in [-1, 1] {
+            let dx = f32(side) * 0.35
+            wash(0x384264, 0x181936, dusk, 1.0)
+            point(x, y, z)
+            point(x + dx, y + 0.11 + 0.16 * wing, z)
+            point(x + dx * 0.9, y + 0.015 + 0.16 * wing, z + 0.1)
+            point(x + dx * 0.9, y + 0.015 + 0.16 * wing, z + 0.1)
+            point(x + dx, y + 0.11 + 0.16 * wing, z)
+            point(x + dx * 1.93, y + 0.27 * wing, z + 0.11)
+        }
+    }
+    win32.glEnd()
+}
+
+unsafe func harbor(_ base: u32, _ time: f32, _ dusk: f32, _ ferry_x: f32, _ launch_x: f32) {
+    win32.glEnable(win32.GL_LIGHTING)
+    let ambient: [f32; 4] = [1.04 - 0.83 * dusk * dusk, 1.0 - 0.83 * dusk, 1.0 - 0.57 * dusk, 1.0]
+    win32.glLightModelfv(win32.GL_LIGHT_MODEL_AMBIENT, &ambient[0])
+    win32.glCallList(base)
+    banner(time)
+    let deck: [f32; 4] = [1.0 - dusk * 0.49, 1.0 - dusk * 0.57, 1.0 - dusk * 0.36, 1.0]
+    win32.glLightModelfv(win32.GL_LIGHT_MODEL_AMBIENT, &deck[0])
+    // Repeat both routes beyond the camera limits so a boat never wraps at the viewer.
+    for i in (-1)..<2 {
+        boat(base + 2, ferry_x + 42.0 * f32(i), 10.5, 1.0, time)
+        boat(base + 2, launch_x + 60.0 * f32(i), -7.0, -0.74, time + 3.0)
+    }
+    let lit = 0.28 + dusk * 1.25
+    let lamps: [f32; 4] = [lit, lit, lit, 1.0]
+    win32.glLightModelfv(win32.GL_LIGHT_MODEL_AMBIENT, &lamps[0])
+    win32.glCallList(base + 1)
+    win32.glDisable(win32.GL_LIGHTING)
+    gulls(time, dusk)
+}
+
+unsafe func ripple(_ x: f32, _ z: f32, _ w: f32, _ d: f32) {
+    point(x - w, 0.026, z)
+    point(x, 0.026, z - d)
+    point(x + w, 0.026, z)
+    point(x, 0.026, z + d)
+}
+
+unsafe func wake(_ x: f32, _ z: f32, _ scale: f32, _ time: f32) {
+    for i in 0..<44 {
+        let t = wrap(f32(i) * 0.79 + time * 2.6, 7.8)
+        let offset = 0.71 + 0.18 * t + 0.24 * math.sin(f32(i) * 13.0)
+        let side = if i % 2 == 0 { f32(-1.0) } else { f32(1.0) }
+        win32.glColor4f(0.85, 0.97, 1.0, 0.78 - t * 0.095)
+        ripple(x + scale * (3.6 - t * 1.67), z + offset * side * scale, 0.46, 0.085)
+    }
+}
+
+// OpenGL 1.1 accepts power-of-two textures. Capture the inverted harbor into
+// a small region of the back buffer before redrawing at the window resolution.
+const map_size: i32 = 512
+
+unsafe func reflection_map() -> u32 {
+    var texture: u32 = 0
+    win32.glGenTextures(1, &texture)
+    win32.glBindTexture(win32.GL_TEXTURE_2D, texture)
+    win32.glTexParameteri(win32.GL_TEXTURE_2D, win32.GL_TEXTURE_MIN_FILTER, win32.GL_LINEAR)
+    win32.glTexParameteri(win32.GL_TEXTURE_2D, win32.GL_TEXTURE_MAG_FILTER, win32.GL_LINEAR)
+    win32.glTexImage2D(
+        win32.GL_TEXTURE_2D,
+        0,
+        i32(win32.GL_RGB),
+        map_size,
+        map_size,
+        0,
+        win32.GL_RGB,
+        win32.GL_UNSIGNED_BYTE,
+        nil
+    )
+    return texture
+}
+
+unsafe func surface(_ width: i32, _ height: i32, _ pitch: f32, _ time: f32, _ dusk: f32) {
+    // The camera has no roll. The waterline is horizontal at every heading.
+    let angle = pitch * tau / 360.0
+    let horizon = core.clamp(
+        0.5 - math.sin(angle) / (math.cos(angle) * 0.96),
+        lower: 0.0,
+        upper: 1.0
+    )
+    let u = f32(core.min(map_size, width)) / f32(map_size)
+    let v = f32(core.min(map_size, height)) / f32(map_size)
+    let edge = 0.5 / f32(map_size)
+    win32.glMatrixMode(win32.GL_PROJECTION)
+    win32.glPushMatrix()
+    win32.glLoadIdentity()
+    win32.glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0)
+    win32.glMatrixMode(win32.GL_MODELVIEW)
+    win32.glPushMatrix()
+    win32.glLoadIdentity()
+    win32.glEnable(win32.GL_TEXTURE_2D)
+    win32.glColor3f(0.96, 0.95, 1.0)
+    // Adjacent strips share both endpoints. Distort most in the foreground.
+    for column in 0..<12 {
+        win32.glBegin(win32.GL_QUAD_STRIP)
+        for i in 0..<151 {
+            let t = f32(i) / 150.0
+            let y = horizon * (1.0 - t)
+            let wave = 0.002 + t * 0.018
+            for j in column..<(column + 2) {
+                let x = f32(j) / 12.0
+                let phase = 2.1 * time + f32(i) * 2.63 + x * 11.0
+                let dx = wave * math.sin(phase + x * 14.0)
+                let dy = wave * (math.sin(phase * 1.34) + math.cos(phase * 0.57))
+                win32.glTexCoord2f(
+                    core.clamp((x + dx) * u, lower: edge, upper: u - edge),
+                    core.clamp((y + dy) * v, lower: edge, upper: v - edge)
+                )
+                win32.glVertex2f(x, y)
+            }
+        }
+        win32.glEnd()
+    }
+    win32.glDisable(win32.GL_TEXTURE_2D)
+    win32.glBegin(win32.GL_QUADS)
+    wash(0x097da5, 0x101647, dusk * dusk, 0.42)
+    win32.glVertex2f(0.0, horizon)
+    win32.glVertex2f(1.0, horizon)
+    wash(0x066285, 0x081036, dusk * dusk, 0.75)
+    win32.glVertex2f(1.0, 0.0)
+    win32.glVertex2f(0.0, 0.0)
+    win32.glEnd()
+    win32.glPopMatrix()
+    win32.glMatrixMode(win32.GL_PROJECTION)
+    win32.glPopMatrix()
+    win32.glMatrixMode(win32.GL_MODELVIEW)
+}
+
+unsafe func water(_ time: f32, _ dusk: f32, _ sun_x: f32, _ ferry_x: f32, _ launch_x: f32) {
+    win32.glDepthMask(0)
+    win32.glBegin(win32.GL_QUADS)
+    for i in 0..<1650 {
+        let seed = f32(i)
+        let z = f32((i * 67) % 419) * 0.138 - 22.0
+        let x = f32((i * 269) % 631) * 0.108 - 34.0 + math.sin(time * 0.84 + seed) * 0.75
+        let pulse = 0.5 + 0.5 * math.sin(time * 1.63 + seed * 19.3)
+        if i % 2 == 0 {
+            wash(0x92f7ed, 0x7288cb, dusk, 0.10 + pulse * 0.2)
+        } else {
+            wash(0x125380, 0x080c26, dusk, 0.38)
+        }
+        ripple(x, z, 0.18 + pulse * 0.82, 0.026 + pulse * 0.061)
+    }
+    for i in 0..<162 {
+        let z = f32(i) * 0.21 - 17.0
+        let wave = math.sin(time * 2.7 + f32(i) * 12.1)
+        let x = sun_x + z * 0.085 + wave * 1.7 + math.sin(f32(i) * 4.3)
+        wash(0xffe488, 0xc1e5ff, dusk * dusk, 0.38 + wave * 0.31)
+        ripple(x, z, 0.30 + 0.22 * wave, 0.038)
+    }
+    for i in (-1)..<2 {
+        wake(ferry_x + 42.0 * f32(i), 10.5, 1.0, time)
+        wake(launch_x + 60.0 * f32(i), -7.0, -0.74, time + 3.0)
+    }
+    win32.glEnd()
+    win32.glDepthMask(1)
+}
+
+struct Camera {
+    var x: f32
+    var y: f32
+    var z: f32
+    var yaw: f32
+    var pitch: f32
+}
+
+func initial_camera() -> Camera {
+    return Camera(x: 0.0, y: 6.4, z: 26.0, yaw: 0.0, pitch: -5.0)
+}
+
+unsafe func draw_frame(
+    _ base: u32,
+    _ width: i32,
+    _ height: i32,
+    _ camera: Camera,
+    _ time: f32,
+    _ dusk: f32,
+    _ fps: Int
+) {
+    let half = 0.144 * f64(width) / f64(height)
+    let w = core.min(width, map_size)
+    let h = core.min(height, map_size)
+    win32.glViewport(0, 0, w, h)
+    win32.glClearColor(0.05, 0.09, 0.2, 1.0)
+    win32.glClear(win32.GL_COLOR_BUFFER_BIT | win32.GL_DEPTH_BUFFER_BIT)
+    win32.glMatrixMode(win32.GL_PROJECTION)
+    win32.glLoadIdentity()
+    win32.glFrustum(-half, half, -0.144, 0.144, 0.3, 400.0)
+    win32.glMatrixMode(win32.GL_MODELVIEW)
+    win32.glLoadIdentity()
+    win32.glRotatef(-camera.pitch, 1.0, 0.0, 0.0)
+    win32.glRotatef(camera.yaw, 0.0, 1.0, 0.0)
+    win32.glEnable(win32.GL_BLEND)
+    win32.glBlendFunc(win32.GL_SRC_ALPHA, win32.GL_ONE_MINUS_SRC_ALPHA)
+    win32.glDisable(win32.GL_DEPTH_TEST)
+    sky(dusk, time)
+    win32.glPushMatrix()
+    win32.glTranslatef(-camera.x, -camera.y, -camera.z)
+    let ferry_x = wrap(16.0 + time * 1.44, 42.0) - 21.0
+    let launch_x = 30.0 - wrap(40.0 + time * 1.8, 60.0)
+    win32.glEnable(win32.GL_DEPTH_TEST)
+    win32.glEnable(win32.GL_COLOR_MATERIAL)
+    win32.glPushMatrix()
+    win32.glScalef(1.0, -1.0, 1.0)
+    harbor(base, time, dusk, ferry_x, launch_x)
+    win32.glPopMatrix()
+    win32.glPopMatrix()
+    win32.glCopyTexSubImage2D(win32.GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h)
+
+    win32.glViewport(0, 0, width, height)
+    win32.glClear(win32.GL_COLOR_BUFFER_BIT | win32.GL_DEPTH_BUFFER_BIT)
+    win32.glDisable(win32.GL_DEPTH_TEST)
+    sky(dusk, time)
+    surface(width, height, camera.pitch, time, dusk)
+    win32.glTranslatef(-camera.x, -camera.y, -camera.z)
+    win32.glEnable(win32.GL_DEPTH_TEST)
+    water(time, dusk, camera.x - camera.z * 0.085, ferry_x, launch_x)
+    harbor(base, time, dusk, ferry_x, launch_x)
+    win32.glDisable(win32.GL_COLOR_MATERIAL)
+    win32.glDisable(win32.GL_DEPTH_TEST)
+    counter(width, height, fps)
+}
+
+// A pixel-sized overlay stays legible independently of the camera projection.
+unsafe func counter(_ width: i32, _ height: i32, _ fps: Int) {
+    if fps == 0 {
+        return
+    }
+    let glyph: [Int; 13] = [
+        0x7b6f,
+        0x2c97,
+        0x73e7,
+        0x73cf,
+        0x5bc9,
+        0x79cf,
+        0x79ef,
+        0x7249,
+        0x7bef,
+        0x7bcf,
+        0x79e4,
+        0x7be4,
+        0x79cf
+    ]
+    let digits = [fps / 100, fps / 10 % 10, fps % 10, 10, 11, 12]
+    let unit = f32(core.max(i32(2), height / 320))
+    win32.glMatrixMode(win32.GL_PROJECTION)
+    win32.glLoadIdentity()
+    win32.glOrtho(0.0, f64(width), f64(height), 0.0, -1.0, 1.0)
+    win32.glMatrixMode(win32.GL_MODELVIEW)
+    win32.glLoadIdentity()
+    win32.glScalef(unit, unit, 1.0)
+    win32.glBegin(win32.GL_QUADS)
+    win32.glColor4f(0.03, 0.06, 0.15, 0.64)
+    win32.glVertex2f(6.0, 6.0)
+    win32.glVertex2f(37.0, 6.0)
+    win32.glVertex2f(37.0, 15.0)
+    win32.glVertex2f(6.0, 15.0)
+    for i in 0..<6 {
+        if (i == 0 && fps < 100) || (i == 1 && fps < 10) {
+            continue
+        }
+        if i < 3 {
+            tint(0xffffff, 1.0)
+        } else {
+            tint(0xffd28c, 1.0)
+        }
+        for bit in 0..<15 {
+            if glyph[digits[i]] & (1 << (14 - bit)) == 0 {
+                continue
+            }
+            let x = f32((if i < 3 { 9 } else { 11 }) + i * 4 + bit % 3)
+            let y = f32(8 + bit / 3)
+            win32.glVertex2f(x, y)
+            win32.glVertex2f(x + 1.0, y)
+            win32.glVertex2f(x + 1.0, y + 1.0)
+            win32.glVertex2f(x, y + 1.0)
+        }
+    }
+    win32.glEnd()
+}
+
+// Window and input
+struct Voyage {
+    var camera: Camera
+    var keys: [Bool; 256]
+    var dragging: Bool
+    var mouse_x: i32
+    var mouse_y: i32
+    var fullscreen: Optional<win32.WindowedState>
+    var phase: f32
+    var time: f32
+    var previous: i64
+    var frequency: i64
+    var sample: i64
+    var frames: Int
+    var fps: Int
+    var minimized: Bool
+}
+
+func axis(_ positive: Bool, _ negative: Bool) -> f32 {
+    if positive == negative {
+        return 0.0
+    }
+    return if positive { 1.0 } else { -1.0 }
+}
+
+func steer(_ state: inout Voyage, _ dt: f32) {
+    var view = state.camera
+    view.yaw += axis(state.keys[Int(win32.VK_RIGHT)], state.keys[Int(win32.VK_LEFT)]) * dt * 64.0
+    view.pitch += axis(state.keys[Int(win32.VK_UP)], state.keys[Int(win32.VK_DOWN)]) * dt * 47.0
+    view.pitch = core.clamp(view.pitch, lower: -57.0, upper: 29.0)
+    view.yaw = wrap(view.yaw + 180.0, 360.0) - 180.0
+    let angle = view.yaw * tau / 360.0
+    let forward = axis(state.keys[87], state.keys[83]) // W, S
+    let right = axis(state.keys[68], state.keys[65]) // D, A
+    let climb = axis(state.keys[69], state.keys[81]) // E, Q
+    let speed = dt * 7.0
+    let x = view.x + (math.sin(angle) * forward + math.cos(angle) * right) * speed
+    let z = view.z + (math.sin(angle) * right - math.cos(angle) * forward) * speed
+    let y = view.y + climb * speed
+    // Stay over the strait and outside the tower, even when descending.
+    if core.abs(x - 7.0) > 5.7 || core.abs(z) > 4.9 || y > 12.5 {
+        view.x = core.clamp(x, lower: -32.0, upper: 32.0)
+        view.z = core.clamp(z, lower: -15.0, upper: 36.0)
+        view.y = core.clamp(y, lower: 3.5, upper: 21.0)
+    }
+    state.camera = view
+}
+
+unsafe func present(_ window: win32.HWND, _ dc: win32.HDC, _ base: u32, _ state: inout Voyage)
+    -> Bool {
+    var bounds = raw.zero_value<win32.RECT>()
+    if win32.GetClientRect(window, &bounds) == 0 {
+        return false
+    }
+    if bounds.right <= 0 || bounds.bottom <= 0 || state.minimized {
+        return true
+    }
+    var clock = raw.zero_value<win32.LARGE_INTEGER>()
+    if win32.QueryPerformanceCounter(&clock) == 0 {
+        return false
+    }
+    let now = clock.QuadPart
+    let seconds = f32(f64(now - state.previous) / f64(state.frequency))
+    let dt = core.clamp(seconds, lower: f32(0.0), upper: f32(0.1))
+    state.previous = now
+    state.time += dt
+    state.phase = wrap(state.phase + dt / 120.0, 1.0)
+    steer(&state, dt)
+    let dusk = 0.5 - 0.5 * math.cos(state.phase * tau)
+    draw_frame(base, bounds.right, bounds.bottom, state.camera, state.time, dusk, state.fps)
+    if win32.glGetError() != win32.GL_NO_ERROR || win32.SwapBuffers(dc) == 0 {
+        return false
+    }
+    state.frames += 1
+    let elapsed = now - state.sample
+    if elapsed >= state.frequency {
+        let rate = (i64(state.frames) * state.frequency + elapsed / 2) / elapsed
+        state.fps = Int(core.min(i64(999), rate))
+        state.frames = 0
+        state.sample = now
+    }
+    return true
+}
+
+const frame_timer: UInt = 1
+
+@export("stdcall")
+unsafe func window_proc(
+    _ window: win32.HWND,
+    _ message: win32.UINT,
+    _ key: win32.WPARAM,
+    _ data: win32.LPARAM
+) -> win32.LRESULT {
+    let address = win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA)
+    if address == 0 {
+        return win32.DefWindowProcW(window, message, key, data)
+    }
+    let state = raw.from_address<Voyage>(UInt(truncating: address))
+    if message == win32.WM_CLOSE {
+        // Leave the window alive until the GL context has been detached.
+        win32.PostQuitMessage(0)
+        return 0
+    }
+    if message == win32.WM_SIZE {
+        state.pointee.minimized = key == win32.SIZE_MINIMIZED
+        if state.pointee.minimized {
+            win32.KillTimer(window, frame_timer)
+        } else {
+            if win32.SetTimer(window, frame_timer, 16, nil) == 0 {
+                win32.PostQuitMessage(1)
+            }
+        }
+        return 0
+    }
+    if message == win32.WM_DPICHANGED || message == win32.WM_DISPLAYCHANGE {
+        if case .some(_) = state.pointee.fullscreen {
+            if case .some(let monitor) = win32.monitor_info(window) {
+                apply_bounds(window, monitor.rcMonitor)
+            }
+        } else if message == win32.WM_DPICHANGED && data != 0 {
+            apply_bounds(window, raw.from_address<win32.RECT>(UInt(truncating: data)).pointee)
+        }
+        return 0
+    }
+    if message == win32.WM_KILLFOCUS {
+        state.pointee.keys = [false; 256]
+        if state.pointee.dragging {
+            win32.ReleaseCapture()
+        }
+        state.pointee.dragging = false
+        return 0
+    }
+    if message == win32.WM_LBUTTONDOWN {
+        win32.SetCapture(window)
+        state.pointee.dragging = win32.GetCapture() == window
+        state.pointee.mouse_x = win32.GET_X_LPARAM(data)
+        state.pointee.mouse_y = win32.GET_Y_LPARAM(data)
+        return 0
+    }
+    if message == win32.WM_LBUTTONUP || message == win32.WM_CAPTURECHANGED {
+        state.pointee.dragging = false
+        if message == win32.WM_LBUTTONUP && win32.GetCapture() == window {
+            win32.ReleaseCapture()
+        }
+        return 0
+    }
+    if message == win32.WM_MOUSEMOVE && state.pointee.dragging {
+        let x = win32.GET_X_LPARAM(data)
+        let y = win32.GET_Y_LPARAM(data)
+        state.pointee.camera.yaw += f32(x - state.pointee.mouse_x) * 0.16
+        state.pointee.camera.pitch -= f32(y - state.pointee.mouse_y) * 0.16
+        state.pointee.mouse_x = x
+        state.pointee.mouse_y = y
+        return 0
+    }
+    if (message == win32.WM_KEYDOWN || message == win32.WM_KEYUP) && key < 256 {
+        state.pointee.keys[Int(key)] = message == win32.WM_KEYDOWN
+        if message == win32.WM_KEYUP || data & 0x40000000 != 0 {
+            return 0
+        }
+        if key == win32.VK_SPACE {
+            state.pointee.phase = wrap(state.pointee.phase + 0.25, 1.0)
+        }
+        if key == 82 {
+            state.pointee.camera = initial_camera()
+        }
+        if key == win32.VK_F11 || key == win32.VK_ESCAPE {
+            if case .some(let saved) = state.pointee.fullscreen {
+                state.pointee.fullscreen = .none
+                if !win32.restore_window(saved) {
+                    state.pointee.fullscreen = .some(saved)
+                }
+            } else if key == win32.VK_F11 {
+                state.pointee.fullscreen = win32.enter_fullscreen(window)
+            } else {
+                win32.PostQuitMessage(0)
+            }
+        }
+        return 0
+    }
+    return win32.DefWindowProcW(window, message, key, data)
+}
+
+unsafe func apply_bounds(_ window: win32.HWND, _ rect: win32.RECT) {
+    win32.SetWindowPos(
+        window,
+        nil,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        win32.SWP_NOZORDER | win32.SWP_NOACTIVATE
+    )
+}
+
+unsafe func voyage(_ window: win32.HWND, _ dc: win32.HDC) -> Int {
+    let base = win32.glGenLists(3)
+    if base == 0 {
+        return 1
+    }
+    defer {
+        win32.glDeleteLists(base, 3)
+    }
+    compile_scene(base)
+    let texture = reflection_map()
+    defer {
+        win32.glDeleteTextures(1, &texture)
+    }
+    if texture == 0 || win32.glGetError() != win32.GL_NO_ERROR {
+        return 1
+    }
+
+    var frequency = raw.zero_value<win32.LARGE_INTEGER>()
+    var clock = raw.zero_value<win32.LARGE_INTEGER>()
+    if win32.QueryPerformanceFrequency(&frequency) == 0 || frequency.QuadPart <= 0 ||
+        win32.QueryPerformanceCounter(&clock) == 0 {
+        return 1
+    }
+    var state = Voyage(
+        camera: initial_camera(),
+        keys: [false; 256],
+        dragging: false,
+        mouse_x: 0,
+        mouse_y: 0,
+        fullscreen: .none,
+        phase: 0.234,
+        time: 0.0,
+        previous: clock.QuadPart,
+        frequency: frequency.QuadPart,
+        sample: clock.QuadPart,
+        frames: 0,
+        fps: 0,
+        minimized: false
+    )
+    let address = Int(truncating: raw.address(raw.as_const(&state)))
+    win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, address)
+    if win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA) != address {
+        return 1
+    }
+    defer {
+        win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, 0)
+    }
+    if win32.SetTimer(window, frame_timer, 16, nil) == 0 {
+        return 1
+    }
+    defer {
+        win32.KillTimer(window, frame_timer)
+    }
+    win32.ShowWindow(window, win32.SW_SHOW)
+    var event = raw.zero_value<win32.MSG>()
+    while true {
+        let status = win32.GetMessageW(&event, nil, 0, 0)
+        if status == 0 {
+            return Int(truncating: event.wParam)
+        }
+        if status < 0 {
+            return 1
+        }
+        // Render on the context's owning thread, outside reentrant window callbacks.
+        if event.hwnd == window && event.message == win32.WM_TIMER && event.wParam == frame_timer {
+            if !present(window, dc, base, &state) {
+                return 1
+            }
+        } else {
+            win32.TranslateMessage(raw.as_const(&event))
+            win32.DispatchMessageW(raw.as_const(&event))
+        }
+    }
+}
+
+unsafe func open_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
+    let style = win32.WS_OVERLAPPEDWINDOW | win32.WS_CLIPSIBLINGS | win32.WS_CLIPCHILDREN
+    let window = win32.CreateWindowExW(
+        0,
+        name,
+        name,
+        style,
+        win32.CW_USEDEFAULT,
+        win32.CW_USEDEFAULT,
+        1152,
+        720,
+        nil,
+        nil,
+        instance,
+        nil
+    )
+    if window == nil {
+        return 1
+    }
+    defer {
+        win32.DestroyWindow(window)
+    }
+    let dc = win32.GetDC(window)
+    if dc == nil {
+        return 1
+    }
+    defer {
+        win32.ReleaseDC(window, dc)
+    }
+    if !win32.set_opengl_pixel_format(dc) {
+        return 1
+    }
+    let context = win32.wglCreateContext(dc)
+    if context == nil {
+        return 1
+    }
+    defer {
+        win32.wglDeleteContext(context)
+    }
+    if win32.wglMakeCurrent(dc, context) == 0 {
+        return 1
+    }
+    defer {
+        win32.wglMakeCurrent(nil, nil)
+    }
+    return voyage(window, dc)
+}
+
+func main() -> Int {
+    let caption = core.string_bytes("Boğaziçi  |  WASD QE Fly   Drag Look   Space Sky   F11")
+    var title = [u16(0); 128]
+    guard case .some(_) = win32.utf16_z(caption, into: core.write_span(&title)) else {
+        return 1
+    }
+    unsafe {
+        win32.SetProcessDpiAwareness(win32.PROCESS_PER_MONITOR_DPI_AWARE)
+        let instance = win32.GetModuleHandleW(nil)
+        if instance == nil {
+            return 1
+        }
+        let name = raw.as_const(&title[0])
+        var klass = win32.window_class(name, instance: instance, procedure: window_proc)
+        klass.style = win32.CS_OWNDC
+        klass.hCursor = win32.LoadCursorW(nil, win32.MAKEINTRESOURCEW(win32.IDC_ARROW))
+        if win32.RegisterClassExW(raw.as_const(&klass)) == 0 {
+            return 1
+        }
+        let result = open_window(instance, name)
+        if win32.UnregisterClassW(name, instance) == 0 {
+            return 1
+        }
+        return result
+    }
+}

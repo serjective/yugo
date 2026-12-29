@@ -1,0 +1,164 @@
+import raw
+
+// Win32 selects the pixel format on the device context. WGL owns the thread-local
+// rendering context. A window's pixel format can be set only once.
+public typealias HGLRC = HANDLE
+public const PFD_DOUBLEBUFFER: DWORD = 0x0001
+public const PFD_DRAW_TO_WINDOW: DWORD = 0x0004
+public const PFD_SUPPORT_OPENGL: DWORD = 0x0020
+public const PFD_GENERIC_FORMAT: DWORD = 0x0040
+public const PFD_GENERIC_ACCELERATED: DWORD = 0x1000
+public const PFD_TYPE_RGBA: BYTE = 0
+public const PFD_MAIN_PLANE: BYTE = 0
+
+@repr("C")
+public struct PIXELFORMATDESCRIPTOR {
+    public var nSize: WORD
+    public var nVersion: WORD
+    public var dwFlags: DWORD
+    public var iPixelType: BYTE
+    public var cColorBits: BYTE
+    public var cRedBits: BYTE
+    public var cRedShift: BYTE
+    public var cGreenBits: BYTE
+    public var cGreenShift: BYTE
+    public var cBlueBits: BYTE
+    public var cBlueShift: BYTE
+    public var cAlphaBits: BYTE
+    public var cAlphaShift: BYTE
+    public var cAccumBits: BYTE
+    public var cAccumRedBits: BYTE
+    public var cAccumGreenBits: BYTE
+    public var cAccumBlueBits: BYTE
+    public var cAccumAlphaBits: BYTE
+    public var cDepthBits: BYTE
+    public var cStencilBits: BYTE
+    public var cAuxBuffers: BYTE
+    public var iLayerType: BYTE
+    public var bReserved: BYTE
+    public var dwLayerMask: DWORD
+    public var dwVisibleMask: DWORD
+    public var dwDamageMask: DWORD
+}
+
+@extern("stdcall") public unsafe func ChoosePixelFormat(_ dc: HDC,
+    _ descriptor: *PIXELFORMATDESCRIPTOR) -> i32
+@extern("stdcall") public unsafe func DescribePixelFormat(_ dc: HDC, _ index: i32,
+    _ size: UINT, _ descriptor: *mut PIXELFORMATDESCRIPTOR) -> i32
+@extern("stdcall") public unsafe func GetPixelFormat(_ dc: HDC) -> i32
+@extern("stdcall") public unsafe func SetPixelFormat(_ dc: HDC, _ index: i32,
+    _ descriptor: *PIXELFORMATDESCRIPTOR) -> BOOL
+@extern("stdcall") public unsafe func SwapBuffers(_ dc: HDC) -> BOOL
+
+// Request a double-buffered RGBA window with a depth buffer. ChoosePixelFormat
+// can return an approximation, so verify the actual capabilities before setting it.
+public unsafe func set_opengl_pixel_format(_ dc: HDC) -> Bool {
+    var request = raw.zero_value<PIXELFORMATDESCRIPTOR>()
+    request.nSize = WORD(raw.size_of<PIXELFORMATDESCRIPTOR>())
+    request.nVersion = 1
+    request.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER
+    request.iPixelType = PFD_TYPE_RGBA
+    request.cColorBits = 24
+    request.cDepthBits = 24
+    request.iLayerType = PFD_MAIN_PLANE
+    let index = ChoosePixelFormat(dc, raw.as_const(&request))
+    if index == 0 { return false }
+    var actual = raw.zero_value<PIXELFORMATDESCRIPTOR>()
+    if DescribePixelFormat(dc, index, UINT(request.nSize), &actual) == 0 { return false }
+    if actual.dwFlags & request.dwFlags != request.dwFlags ||
+       actual.iPixelType != PFD_TYPE_RGBA || actual.cDepthBits < 16 { return false }
+    return SetPixelFormat(dc, index, raw.as_const(&actual)) != 0
+}
+
+@extern("stdcall") public unsafe func wglCreateContext(_ dc: HDC) -> HGLRC
+@extern("stdcall") public unsafe func wglMakeCurrent(_ dc: HDC, _ context: HGLRC) -> BOOL
+@extern("stdcall") public unsafe func wglGetCurrentContext() -> HGLRC
+@extern("stdcall") public unsafe func wglGetCurrentDC() -> HDC
+@extern("stdcall") public unsafe func wglDeleteContext(_ context: HGLRC) -> BOOL
+@extern("stdcall") public unsafe func wglGetProcAddress(_ name: *u8) -> *mut Void
+
+// OpenGL 1.1 exports. Issue commands only with a current context on this thread.
+public const GL_NO_ERROR: u32 = 0
+public const GL_VENDOR: u32 = 0x1f00
+public const GL_RENDERER: u32 = 0x1f01
+public const GL_VERSION: u32 = 0x1f02
+public const GL_EXTENSIONS: u32 = 0x1f03
+public const GL_COLOR_BUFFER_BIT: u32 = 0x4000
+public const GL_DEPTH_BUFFER_BIT: u32 = 0x0100
+public const GL_DEPTH_TEST: u32 = 0x0b71
+public const GL_BLEND: u32 = 0x0be2
+public const GL_SRC_ALPHA: u32 = 0x0302
+public const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303
+public const GL_ONE: u32 = 1
+public const GL_MODELVIEW: u32 = 0x1700
+public const GL_PROJECTION: u32 = 0x1701
+public const GL_POINTS: u32 = 0
+public const GL_LINES: u32 = 1
+public const GL_LINE_STRIP: u32 = 3
+public const GL_TRIANGLES: u32 = 4
+public const GL_TRIANGLE_STRIP: u32 = 5
+public const GL_TRIANGLE_FAN: u32 = 6
+public const GL_QUADS: u32 = 7
+public const GL_QUAD_STRIP: u32 = 8
+public const GL_COMPILE: u32 = 0x1300
+public const GL_LIGHTING: u32 = 0x0b50
+public const GL_LIGHT_MODEL_AMBIENT: u32 = 0x0b53
+public const GL_COLOR_MATERIAL: u32 = 0x0b57
+public const GL_RGB: u32 = 0x1907
+public const GL_RGBA: u32 = 0x1908
+public const GL_UNSIGNED_BYTE: u32 = 0x1401
+
+@extern("stdcall") public unsafe func glGetError() -> u32
+@extern("stdcall") public unsafe func glGetString(_ name: u32) -> *u8
+@extern("stdcall") public unsafe func glViewport(_ x: i32, _ y: i32, _ width: i32, _ height: i32)
+@extern("stdcall") public unsafe func glClearColor(_ r: f32, _ g: f32, _ b: f32, _ a: f32)
+@extern("stdcall") public unsafe func glClear(_ mask: u32)
+@extern("stdcall") public unsafe func glEnable(_ capability: u32)
+@extern("stdcall") public unsafe func glDisable(_ capability: u32)
+@extern("stdcall") public unsafe func glDepthMask(_ enabled: u8)
+@extern("stdcall") public unsafe func glBlendFunc(_ source: u32, _ destination: u32)
+@extern("stdcall") public unsafe func glLightModelfv(_ parameter: u32, _ values: *f32)
+@extern("stdcall") public unsafe func glMatrixMode(_ mode: u32)
+@extern("stdcall") public unsafe func glLoadIdentity()
+@extern("stdcall") public unsafe func glPushMatrix()
+@extern("stdcall") public unsafe func glPopMatrix()
+@extern("stdcall") public unsafe func glTranslatef(_ x: f32, _ y: f32, _ z: f32)
+@extern("stdcall") public unsafe func glRotatef(_ degrees: f32, _ x: f32, _ y: f32, _ z: f32)
+@extern("stdcall") public unsafe func glScalef(_ x: f32, _ y: f32, _ z: f32)
+@extern("stdcall") public unsafe func glFrustum(_ left: f64, _ right: f64, _ bottom: f64,
+    _ top: f64, _ near: f64, _ far: f64)
+@extern("stdcall") public unsafe func glOrtho(_ left: f64, _ right: f64, _ bottom: f64,
+    _ top: f64, _ near: f64, _ far: f64)
+@extern("stdcall") public unsafe func glBegin(_ mode: u32)
+@extern("stdcall") public unsafe func glEnd()
+@extern("stdcall") public unsafe func glColor3f(_ r: f32, _ g: f32, _ b: f32)
+@extern("stdcall") public unsafe func glColor4f(_ r: f32, _ g: f32, _ b: f32, _ a: f32)
+@extern("stdcall") public unsafe func glVertex2f(_ x: f32, _ y: f32)
+@extern("stdcall") public unsafe func glVertex3f(_ x: f32, _ y: f32, _ z: f32)
+@extern("stdcall") public unsafe func glPointSize(_ size: f32)
+@extern("stdcall") public unsafe func glLineWidth(_ width: f32)
+@extern("stdcall") public unsafe func glGenLists(_ count: i32) -> u32
+@extern("stdcall") public unsafe func glNewList(_ index: u32, _ mode: u32)
+@extern("stdcall") public unsafe func glEndList()
+@extern("stdcall") public unsafe func glCallList(_ index: u32)
+@extern("stdcall") public unsafe func glDeleteLists(_ index: u32, _ count: i32)
+@extern("stdcall") public unsafe func glReadPixels(_ x: i32, _ y: i32, _ width: i32, _ height: i32,
+    _ format: u32, _ element_type: u32, _ pixels: *mut Void)
+@extern("stdcall") public unsafe func glFlush()
+@extern("stdcall") public unsafe func glFinish()
+
+public const GL_TEXTURE_2D: u32 = 0x0de1
+public const GL_TEXTURE_MAG_FILTER: u32 = 0x2800
+public const GL_TEXTURE_MIN_FILTER: u32 = 0x2801
+public const GL_LINEAR: i32 = 0x2601
+@extern("stdcall") public unsafe func glGenTextures(_ count: i32, _ textures: *mut u32)
+@extern("stdcall") public unsafe func glDeleteTextures(_ count: i32, _ textures: *u32)
+@extern("stdcall") public unsafe func glBindTexture(_ target: u32, _ texture: u32)
+@extern("stdcall") public unsafe func glTexParameteri(_ target: u32, _ name: u32, _ value: i32)
+@extern("stdcall") public unsafe func glTexImage2D(_ target: u32, _ level: i32,
+    _ internal_format: i32, _ width: i32, _ height: i32, _ border: i32, _ format: u32,
+    _ element_type: u32, _ pixels: *Void)
+@extern("stdcall") public unsafe func glCopyTexSubImage2D(_ target: u32, _ level: i32,
+    _ x_offset: i32, _ y_offset: i32, _ x: i32, _ y: i32, _ width: i32, _ height: i32)
+@extern("stdcall") public unsafe func glTexCoord2f(_ s: f32, _ t: f32)
+@extern("stdcall") public unsafe func glTexCoord4f(_ s: f32, _ t: f32, _ r: f32, _ q: f32)
