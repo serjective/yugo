@@ -86,7 +86,7 @@ target_link_libraries(yugo_mir PUBLIC yugo_support PRIVATE yugo_options Threads:
 add_library(yugo_device src/device/device.cpp src/device/structure.cpp src/device/host.cpp
     src/device/offsets.cpp
     src/device/uniformity.cpp src/device/backends.cpp src/device/reflection.cpp src/device/export.cpp
-    src/backend/msl/msl.cpp src/backend/vulkan/vulkan.cpp)
+    src/backend/msl/msl.cpp src/backend/ptx/ptx.cpp src/backend/vulkan/vulkan.cpp)
 target_link_libraries(yugo_device PUBLIC yugo_mir PRIVATE yugo_options)
 add_library(yugo_frontend src/lexer/lexer.cpp src/lexer/string_map.cpp src/parser/parser.cpp
     src/conditional_declarations.cpp

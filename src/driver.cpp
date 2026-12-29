@@ -115,6 +115,7 @@ Options:
                           --verify-lean-theorems is the same option)
   --emit-mir[=debug]      Write typed MIR (-o file or stdout); debug adds scopes/statements
   --emit-msl              Write GPU entries as Metal Shading Language (-o file or stdout)
+  --emit-ptx              Write CUDA compute kernels as PTX (-o file or stdout)
   --emit-spirv            Write a Vulkan 1.3 SPIR-V module (-o file or stdout)
   --emit-gpu-reflection   Write the GPU entries' binding model as JSON (-o file or stdout)
   --emit-gpu-header       Write it as a C11/C++ header (-o file or stdout; names start with the
@@ -150,7 +151,7 @@ Options:
                           +i8mm,+bf16 on arm64 or +sse4_2,+bmi2 on x86. Use -sse2 for scalar IA-32
   --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
                           (metal defaults to 3.1 on arm64 macOS), or none.
-                          vulkan1.3 exports SPIR-V. sm_80, sm_86 and sm_90 support checks and simulation.
+                          vulkan1.3 exports SPIR-V. sm_80, sm_86 and sm_90 export PTX.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
                           Windows builds can opt into the dynamic UCRT with on.
@@ -537,6 +538,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
         } else if (arg == "--emit-mir" || arg == "--emit-mir=debug") {
             options.action = Action::MIR;
             options.mir_debug = arg == "--emit-mir=debug";
+        } else if (arg == "--emit-ptx") {
+            options.action = Action::Ptx;
         } else if (arg == "--emit-spirv") {
             options.action = Action::Spirv;
         } else if (arg == "--emit-msl") {
@@ -1301,6 +1304,24 @@ bool save_dependencies(const Compilation& c, const Options& options, const std::
     }
     return true;
 }
+const char* gpu_output_flag(Action action) {
+    switch (action) {
+    case Action::MSL:
+        return "--emit-msl";
+    case Action::Spirv:
+        return "--emit-spirv";
+    case Action::Ptx:
+        return "--emit-ptx";
+    case Action::GpuReflection:
+        return "--emit-gpu-reflection";
+    case Action::GpuHeader:
+        return "--emit-gpu-header";
+    case Action::Metallib:
+        return "--emit-metallib";
+    default:
+        return nullptr;
+    }
+}
 std::string dependency_options_problem(const Options& options) {
     bool rule = options.depfile || options.depfile_phony || !options.depfile_target.empty();
     if (!rule && options.dependency_record.empty()) {
@@ -1312,9 +1333,7 @@ std::string dependency_options_problem(const Options& options) {
     auto flag = options.depfile ? std::string("-MD") : std::string("--dependency-record");
     bool writes = options.action == Action::Executable || options.action == Action::Object ||
                   options.action == Action::Assembly || options.action == Action::LLVM ||
-                  options.action == Action::MIR || options.action == Action::MSL ||
-                  options.action == Action::Spirv || options.action == Action::GpuReflection ||
-                  options.action == Action::GpuHeader || options.action == Action::Metallib ||
+                  options.action == Action::MIR || gpu_output_flag(options.action) ||
                   (options.action == Action::Run && options.attached);
     if (!writes || (options.test && options.action == Action::Executable)) {
         return flag + " lists what an output was built from: build an object, assembly, IR, MIR, "
@@ -2140,9 +2159,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         return 1;
     }
     if (options.compile.devices.size() > 1 &&
-        (options.action == Action::MIR || options.action == Action::MSL ||
-         options.action == Action::Spirv || options.action == Action::GpuReflection ||
-         options.action == Action::GpuHeader || options.action == Action::Metallib ||
+        (options.action == Action::MIR || gpu_output_flag(options.action) ||
          options.action == Action::Proof || options.action == Action::Verify ||
          options.action == Action::Manifest || options.interface)) {
         Diagnostics diagnostics;
@@ -2151,6 +2168,23 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                           "this output requires one GPU profile; select a single --gpu-target");
         render(diagnostics, sources, options.json, err);
         return 1;
+    }
+    // The launch ABI contains 64-bit addresses and counts. Diagnose an
+    // incompatible export before loading the target's gpu standard library.
+    const auto& host = options.compile.target;
+    if (host.has_runtime() && host.layout.data_pointer.bits != 64 &&
+        options.compile.devices.size() == 1 &&
+        (options.action == Action::Ptx || options.action == Action::GpuHeader ||
+         options.action == Action::GpuReflection)) {
+        auto profile = options.compile.devices.front();
+        if (resolve_device_target(profile, host).empty() && profile.api == DeviceApi::Cuda) {
+            Diagnostics diagnostics;
+            diagnostics.error("E0608", {},
+                              "CUDA export needs a 64-bit host layout. Use "
+                              "--target=x86_64-linux for a Linux CUDA host");
+            render(diagnostics, Sources{}, options.json, err);
+            return 1;
+        }
     }
     options.compile.gpu_is_simulator = options.action == Action::Interpret;
     // A bare-metal image starts at its linker script's ENTRY, not at main.
@@ -2799,14 +2833,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     std::string output;
     if (options.action == Action::MIR) {
         output = mir::dump(c.module, {options.mir_debug, &c.sources});
-    } else if (options.action == Action::MSL || options.action == Action::Spirv ||
-               options.action == Action::GpuReflection || options.action == Action::GpuHeader ||
-               options.action == Action::Metallib) {
-        auto flag = options.action == Action::Spirv           ? "--emit-spirv"
-                    : options.action == Action::MSL           ? "--emit-msl"
-                    : options.action == Action::GpuReflection ? "--emit-gpu-reflection"
-                    : options.action == Action::GpuHeader     ? "--emit-gpu-header"
-                                                              : "--emit-metallib";
+    } else if (auto flag = gpu_output_flag(options.action)) {
         if (c.module.entries.empty() || !c.device) {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) + " needs a program with GPU entry points");
@@ -2815,6 +2842,13 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         const auto* device = c.module.device_target();
         const auto* backend = device ? device_backend(*device) : nullptr;
         bool spirv = options.action == Action::Spirv;
+        bool ptx = options.action == Action::Ptx;
+        bool cuda = device && device->api == DeviceApi::Cuda;
+        if (ptx && !cuda) {
+            c.diagnostics.error("E0608", {},
+                                "--emit-ptx needs a CUDA GPU target (e.g. --gpu-target=sm_86)");
+            return finish(1);
+        }
         bool metadata =
             options.action == Action::GpuReflection || options.action == Action::GpuHeader;
         bool vulkan = device && device->api == DeviceApi::Vulkan;
@@ -2825,10 +2859,10 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         if (metadata && !backend) {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) +
-                                    " needs a Metal or Vulkan GPU target (--gpu-target)");
+                                    " needs a Metal, CUDA or Vulkan GPU target (--gpu-target)");
             return finish(1);
         }
-        if (!backend || (!spirv && !metadata && backend->language() != "msl")) {
+        if (!backend || (!spirv && !ptx && !metadata && backend->language() != "msl")) {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) + " needs a Metal GPU target (--gpu-target)");
             return finish(1);
@@ -2842,12 +2876,28 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         } else {
             bool library = options.action == Action::Metallib;
             DeviceArtifacts artifacts;
-            if (vulkan ? !timed("vulkan", [&] { return vulkan_artifacts(c, spirv, artifacts); })
-                       : !device_artifacts(c, library ? GpuLibrary::Metallib : GpuLibrary::Source,
-                                           artifacts)) {
+            if (cuda) {
+                auto code =
+                    timed("ptx", [&] { return backend->emit(c.module, *c.device, c.sources); });
+                if (code.problem) {
+                    c.diagnostics.error("E0608", code.problem->span, code.problem->message);
+                    return finish(1);
+                }
+                artifacts.api = device->api;
+                artifacts.target = *device;
+                artifacts.language = device->name;
+                artifacts.bytes = std::move(code.bytes);
+                artifacts.sites = std::move(code.sites);
+                artifacts.entries = device::reflect(c.module, *c.device);
+            } else if (vulkan) {
+                if (!timed("vulkan", [&] { return vulkan_artifacts(c, spirv, artifacts); })) {
+                    return finish(1);
+                }
+            } else if (!device_artifacts(c, library ? GpuLibrary::Metallib : GpuLibrary::Source,
+                                         artifacts)) {
                 return finish(1);
             }
-            if (spirv) {
+            if (spirv || ptx) {
                 output = std::move(artifacts.bytes);
             } else if (options.action == Action::GpuHeader) {
                 auto named = options.output.empty() ? options.inputs.front() : options.output;

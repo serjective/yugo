@@ -20,6 +20,7 @@ enum class Action {
     MIR,
     MSL,
     Spirv,
+    Ptx,
     GpuReflection,
     GpuHeader,
     Metallib,

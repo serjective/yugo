@@ -230,6 +230,7 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
                             const Sources& sources) {
     mir::LayoutTable layouts(module.types, module.target);
     bool spirv = artifacts.api == DeviceApi::Vulkan;
+    bool cuda = artifacts.api == DeviceApi::Cuda;
     auto document = json::Value::object();
     document.set("format", "yugo-gpu-reflection");
     document.set("version", 1);
@@ -242,7 +243,7 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         entry.set("name", source.name);
         entry.set("stage", std::string(cfg::entry_stage_name(source.stage)));
         auto symbols = json::Value::object();
-        symbols.set(spirv ? "vulkan" : "metal", reflected.symbol);
+        symbols.set(spirv ? "vulkan" : cuda ? "cuda" : "metal", reflected.symbol);
         if (spirv) {
             entry.set("argumentAddressOffset", int(vulkan::argument_offset(source.stage)));
         }
@@ -343,6 +344,17 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         }
         vk.set("localSizeSpecIds", std::move(sizes));
         bindings.set("vulkan", std::move(vk));
+    } else if (cuda) {
+        auto ptx = json::Value::object();
+        ptx.set("arguments", "byValueIfNonempty");
+        ptx.set("addresses", "devicePointer");
+        ptx.set("trapDelivery", "firstTrapRecord");
+        auto parameters = json::Value::array();
+        for (auto name : {"argumentsIfNonempty", "trapRecordAddress", "gridX", "gridY", "gridZ"}) {
+            parameters.push(name);
+        }
+        ptx.set("parameters", std::move(parameters));
+        bindings.set("cuda", std::move(ptx));
     } else {
         auto metal = json::Value::object();
         metal.set("arguments", int(YUGO_GPU_ARGUMENTS_BUFFER));
@@ -367,6 +379,7 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
     std::transform(guard.begin(), guard.end(), guard.begin(),
                    [](char c) { return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c; });
     bool spirv = artifacts.api == DeviceApi::Vulkan;
+    bool cuda = artifacts.api == DeviceApi::Cuda;
     CTypes types(module, layouts, p);
     std::ostringstream entries;
     std::ostringstream table;
@@ -385,8 +398,10 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
                 << (source.stage == cfg::EntryStage::Compute
                         ? std::string("kernel")
                         : std::string(cfg::entry_stage_name(source.stage)) + " function")
-                << (spirv ? ", SPIR-V entry " : ", Metal function ") << c_string(reflected.symbol)
-                << ".\n";
+                << (spirv  ? ", SPIR-V entry "
+                    : cuda ? ", PTX entry "
+                           : ", Metal function ")
+                << c_string(reflected.symbol) << ".\n";
         if (spirv) {
             entries << "#define " << base << "_ARGUMENT_ADDRESS_OFFSET "
                     << vulkan::argument_offset(source.stage) << "\n";
@@ -566,6 +581,11 @@ YUGO_STATIC_ASSERT(sizeof(YugoTrapRecord) == 40 && sizeof(YugoDispatch) == 24, "
             << "#define " << p << "_LOCAL_SIZE_X_ID 0\n"
             << "#define " << p << "_LOCAL_SIZE_Y_ID 1\n"
             << "#define " << p << "_LOCAL_SIZE_Z_ID 2\n";
+    } else if (cuda) {
+        out << "// cuLaunchKernel parameters in order: argument struct by value (omit when "
+               "empty),\n"
+               "// uint64_t device address of a zeroed YugoTrapRecord (or 0 to discard traps),\n"
+               "// uint32_t grid_x, grid_y, grid_z in threads. Round the block counts up.\n";
     } else {
         out << R"header(#ifndef YUGO_METAL_BINDINGS_V1
 #define YUGO_METAL_BINDINGS_V1

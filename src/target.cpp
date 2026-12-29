@@ -685,9 +685,9 @@ constexpr std::array<KnownDevice, 7> devices{{
     {"metal3.1", DeviceApi::Metal, apple_gpu, true},
     {"metal3.2", DeviceApi::Metal, apple_gpu, true},
     {"metal4.0", DeviceApi::Metal, apple_gpu, true},
-    {"sm_80", DeviceApi::Cuda, nvidia_ampere, false},
-    {"sm_86", DeviceApi::Cuda, nvidia_ampere, false},
-    {"sm_90", DeviceApi::Cuda, nvidia_hopper, false},
+    {"sm_80", DeviceApi::Cuda, nvidia_ampere, true},
+    {"sm_86", DeviceApi::Cuda, nvidia_ampere, true},
+    {"sm_90", DeviceApi::Cuda, nvidia_hopper, true},
     {"vulkan1.3", DeviceApi::Vulkan, vulkan_baseline, true},
 }};
 } // namespace

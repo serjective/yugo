@@ -926,3 +926,172 @@ func varna_color(_ t: gpu.FragmentInfo, _ vertex: Varna,
     }
     CHECK(dis.out.find("OpCapability Int16") == std::string::npos);
 }
+
+TEST_CASE("CUDA exports standalone SAXPY with the reflected launch layout", "[gpu-export][cuda]") {
+    auto sarajevo = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";
+    auto path = (sarajevo / "gpu_saxpy.yugo").string();
+    for (bool debug : {true, false}) {
+        auto profile = debug ? "--profile=debug" : "--profile=release";
+        auto opt = debug ? "-O0" : "-O2";
+        auto ptx = drive({"--emit-ptx", profile, opt, path}, "sm_86");
+        INFO(ptx.err);
+        REQUIRE(ptx.code == 0);
+        CHECK(ptx.out.starts_with(".version 7.1\n.target sm_86\n.address_size 64\n"));
+        CHECK(ptx.out.find(".param .align 8 .b8 args[40]") != std::string::npos);
+        CHECK(ptx.out.find("ld.global.f32") != std::string::npos);
+        CHECK(ptx.out.find("mul.rn.f32") != std::string::npos);
+        CHECK(ptx.out.find("add.rn.f32") != std::string::npos);
+        CHECK(ptx.out.find("st.global.f32") != std::string::npos);
+        CHECK(ptx.out.find("atom.global.cas.b32") != std::string::npos);
+        auto json = drive({"--emit-gpu-reflection", profile, opt, path}, "sm_86");
+        REQUIRE(json.code == 0);
+        auto parsed = json::parse(json.out);
+        REQUIRE(parsed.value);
+        const auto& bindings = *parsed.value->find("bindings");
+        CHECK_FALSE(bindings.find("metal"));
+        REQUIRE(bindings.find("cuda"));
+        CHECK(bindings.find("cuda")->string_field("arguments") == "byValueIfNonempty");
+        const auto& entry = parsed.value->find("entries")->items().at(0);
+        REQUIRE(entry.find("symbols")->string_field("cuda") == "yugo_kernel_Main_sarajevo_saxpy");
+        CHECK(ptx.out.find(".visible .entry yugo_kernel_Main_sarajevo_saxpy(") !=
+              std::string::npos);
+        auto args = entry.find("arguments");
+        REQUIRE(args);
+        CHECK(args->integer_field("size") == 40);
+        const auto& fields = args->find("fields")->items();
+        REQUIRE(fields.size() == 3);
+        CHECK(fields[0].integer_field("offset") == 32);
+        CHECK(fields[1].integer_field("offset") == 0);
+        CHECK(fields[2].integer_field("offset") == 16);
+        CHECK(fields[2].string_field("access") == "write");
+        CHECK(parsed.value->find("traps")->items().at(0).string_field("message") ==
+              "span index out of bounds");
+        TempDirectory belgrade;
+        auto header = belgrade.path() / "kars.h";
+        auto result =
+            drive({"--emit-gpu-header", profile, opt, path, "-o", header.string()}, "sm_86");
+        REQUIRE(result.code == 0);
+        for (bool cpp : {false, true}) {
+            auto check = run_process({cpp ? "/usr/bin/c++" : "/usr/bin/cc", "-x", cpp ? "c++" : "c",
+                                      cpp ? "-std=c++17" : "-std=c11", "-Werror", "-fsyntax-only",
+                                      header.string()},
+                                     60);
+            INFO(check.err);
+            CHECK(check.ok());
+        }
+        if (process_environment("YUGO_TEST_CUDA") == "1") {
+            auto module = belgrade.path() / "sarajevo.ptx";
+            auto info = belgrade.path() / "sarajevo.json";
+            std::string error;
+            REQUIRE(write_file(module, ptx.out, error));
+            REQUIRE(write_file(info, json.out, error));
+            auto run = run_process(
+                {"python3", (sarajevo / "cuda_saxpy.py").string(), module.string(), info.string()},
+                60);
+            INFO(run.err);
+            REQUIRE(run.ok());
+            CHECK(run.out.find("Bounds trap at thread 66 verified") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("CUDA exports per-profile helpers, arithmetic and argument-free kernels",
+          "[gpu-export][cuda]") {
+    constexpr auto edirne = R"(import gpu
+@gpu_target(.cuda, architecture: .sm86)
+func ankara() -> u32 { return 67 }
+func ankara() -> u32 { return 3 }
+@kernel
+func nis(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<u32>) {
+    let slot = t.local_index.value + t.local_index.count * 100
+    out.write(t.global_index, ankara() + slot)
+}
+@kernel
+func edirne(_ t: gpu.ThreadInfo) { assert(t.global_index.value < 67) }
+)";
+    for (auto profile : {"sm_80", "sm_86", "sm_90"}) {
+        for (auto mode : {Profile::Debug, Profile::Release}) {
+            CompileOptions options;
+            options.target.triple = "x86_64-linux";
+            options.devices.emplace_back(profile);
+            options.profile = mode;
+            auto c = gpu_test::compile_source(edirne, options);
+            INFO(c->diagnostics.render_text(c->sources));
+            REQUIRE(c->ok());
+            REQUIRE(c->device);
+            auto backend = device_backend(*c->module.device_target());
+            REQUIRE(backend);
+            CHECK(backend->language() == "ptx");
+            auto code = backend->emit(c->module, *c->device, c->sources);
+            INFO((code.problem ? code.problem->message : ""));
+            REQUIRE_FALSE(code.problem);
+            CHECK(code.bytes.find(std::string(".target ") + profile + "\n") != std::string::npos);
+            auto start = code.bytes.find(".entry yugo_kernel_Main_edirne(\n    .param .u64 record");
+            REQUIRE(start != std::string::npos);
+            auto nis = code.bytes.substr(0, start);
+            CHECK((nis.find(", 67;") != std::string::npos) ==
+                  (std::string_view(profile) == "sm_86"));
+            CHECK((nis.find("mul.hi.u32") != std::string::npos) == (mode == Profile::Debug));
+            CHECK(nis.find("min.u32") != std::string::npos);
+            CHECK(nis.find("%ctaid.z") != std::string::npos);
+            REQUIRE_FALSE(code.sites.empty());
+            CHECK(code.sites.back().assertion);
+            CHECK(code.sites.back().message == "t.global_index.value < 67");
+            c->device->entries.clear();
+            auto missing = backend->emit(c->module, *c->device, c->sources);
+            REQUIRE(missing.problem);
+            CHECK(missing.bytes.empty());
+            c->module.entries[0].parameters[0].argument = mir::EntryParameter::none;
+            Diagnostics diagnostics;
+            CHECK_FALSE(mir::verify(c->module, diagnostics));
+            REQUIRE(diagnostics.has_errors());
+            CHECK(diagnostics.all().front().message.find("kind's contract") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("CUDA refuses unsupported operations without publishing partial output",
+          "[gpu-export][cuda][diagnostics]") {
+    TempDirectory directory;
+    auto file = directory.path() / "ohrid.yugo";
+    std::string error;
+    REQUIRE(write_file(file, "func main() {}\n", error));
+    auto plain = drive({"--emit-ptx", file.string()}, "sm_86");
+    CHECK(plain.code != 0);
+    CHECK(plain.err.find("needs a program with GPU entry points") != std::string::npos);
+    auto path = file.string();
+    REQUIRE(write_file(file, R"(import gpu
+@kernel func mostar(_ t: gpu.ThreadInfo) {}
+@kernel func ohrid(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<f16>) {
+    out.write(t.global_index, 1.0)
+}
+)",
+                       error));
+    CHECK(drive({"--check", path}, "cuda").code == 0);
+    auto wrong = drive({"--emit-ptx", path}, "metal");
+    INFO(wrong.err);
+    CHECK(wrong.code != 0);
+    CHECK(wrong.err.find("needs a CUDA GPU target") != std::string::npos);
+    auto multiple = drive({"--emit-ptx", path}, "sm_80,sm_86");
+    CHECK(multiple.code != 0);
+    CHECK(multiple.err.find("one GPU profile") != std::string::npos);
+    auto destination = directory.path() / "ohrid.ptx";
+    for (auto flag : {"--emit-ptx", "--emit-gpu-header", "--emit-gpu-reflection"}) {
+        std::ostringstream izmir, ankara;
+        std::vector<std::string> args{flag, "--gpu-target=sm_86", "--target=x86-linux",
+                                      "--diagnostics=json", path};
+        CHECK(run_driver(args, izmir, ankara) == 1);
+        CHECK(izmir.str().empty());
+        CHECK(ankara.str().find("E0608") != std::string::npos);
+        CHECK(ankara.str().find("64-bit host layout") != std::string::npos);
+        CHECK(ankara.str().find("E0901") == std::string::npos);
+        auto rejected =
+            drive({flag, "--diagnostics=json", path, "-o", destination.string()}, "cuda");
+        CHECK(rejected.code != 0);
+        CHECK(rejected.out.empty());
+        CHECK(rejected.err.find("E0608") != std::string::npos);
+        CHECK(rejected.err.find("ohrid.yugo") != std::string::npos);
+        CHECK(rejected.err.find("unsupported scalar type 'f16'") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(destination));
+    }
+}

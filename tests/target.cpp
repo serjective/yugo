@@ -295,7 +295,7 @@ TEST_CASE("GPU targets resolve capabilities, constants and MIR identity", "[targ
                           ankara);
     INFO(mostar->diagnostics.render_text(mostar->sources));
     REQUIRE(mostar->ok());
-    CHECK_FALSE(mostar->module.devices[0].emitter);
+    CHECK(mostar->module.devices[0].emitter);
     CHECK(mir::interpret(mostar->module).result == 67);
 
     for (auto [triple, expected] :
@@ -325,8 +325,8 @@ TEST_CASE("GPU targets carry matrix profiles and their backends", "[target][tile
     };
     for (const auto& kars : {Case{"metal3.1", 8, 2, true, true, true, true, true, true},
                              Case{"metal4.0", 8, 2, true, true, true, true, true, true},
-                             Case{"sm_80", 16, 8, false, true, true, true, false, false},
-                             Case{"sm_90", 16, 8, false, true, true, true, false, false},
+                             Case{"sm_80", 16, 8, false, true, true, true, false, true},
+                             Case{"sm_90", 16, 8, false, true, true, true, false, true},
                              Case{"vulkan1.3", 0, 0, false, false, false, false, false, true},
                              Case{"", 8, 2, true, true, true, true, true, false}}) {
         INFO(kars.device);

@@ -74,6 +74,15 @@ bool uses_gpu(const mir::Module& module) {
     }
     return false;
 }
+static std::string unsupported_dispatch(const DeviceTarget& target) {
+    if (target.api == DeviceApi::Metal) {
+        return "code generation for the GPU target " + target.name +
+               " is unsupported; use a Metal target or --interpret";
+    }
+    auto flag = target.api == DeviceApi::Vulkan ? "--emit-spirv" : "--emit-ptx";
+    return "native dispatch for " + target.name + " is unsupported; use " + flag +
+           " for a host application or --interpret";
+}
 bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts) {
     artifacts = {};
     if (c.module.entries.empty()) {
@@ -89,13 +98,7 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
     // build must contain every requested image.
     for (const auto& target : c.options.devices) {
         if (!device_backend(target) || !device_toolchain(target.api)) {
-            auto message =
-                target.api == DeviceApi::Vulkan
-                    ? "native dispatch for " + target.name +
-                          " is unsupported; use --emit-spirv for a host application or --interpret"
-                    : "code generation for the GPU target " + target.name +
-                          " is unsupported; use a Metal target or --interpret";
-            c.diagnostics.error("E0608", {}, message);
+            c.diagnostics.error("E0608", {}, unsupported_dispatch(target));
             return false;
         }
     }
@@ -418,18 +421,15 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
     }
     std::vector<std::string> gpu_link;
     if (links_gpu_runtime(c)) {
+        const auto* toolchain = device_toolchain(gpu_runtime_api(c));
+        if (!toolchain) {
+            c.diagnostics.error("E0608", {}, unsupported_dispatch(*c.module.device_target()));
+            return result;
+        }
         if (c.module.target.os != OperatingSystem::MacOS) {
             c.diagnostics.error("E0608", {},
                                 "native GPU programs need macOS (Metal); run them "
                                 "with --interpret");
-            return result;
-        }
-        auto api = gpu_runtime_api(c);
-        const auto* toolchain = device_toolchain(api);
-        if (!toolchain) {
-            c.diagnostics.error("E0608", {},
-                                "native GPU programs for " + std::string(device_api_name(api)) +
-                                    " are unsupported; run them with --interpret");
             return result;
         }
         if (!toolchain->link(c, options, gpu_link)) {

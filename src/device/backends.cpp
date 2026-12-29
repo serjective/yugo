@@ -1,3 +1,4 @@
+#include "../backend/ptx/ptx.h"
 #include "../backend/vulkan/vulkan.h"
 #include "yugo/device_backend.h"
 #include "yugo/msl.h"
@@ -13,7 +14,7 @@ const DeviceBackend* device_backend(const DeviceTarget& target) {
     case DeviceApi::Vulkan:
         return &vulkan::backend();
     case DeviceApi::Cuda:
-        break;
+        return &ptx::backend();
     }
     return nullptr;
 }
