@@ -28,7 +28,7 @@ public unsafe func load_system_library(_ name: ReadSpan<u8>) -> Result<HMODULE, 
     return .ok(module)
 }
 
-// F must be a thin unsafe Win64 function pointer with the exact export signature.
+// F must match the export's signature and calling convention, including stdcall on x86.
 // A pointer-sized representation alone cannot establish ABI compatibility.
 // The caller keeps the module loaded through the last use of the returned function.
 public unsafe func procedure<F: BitwiseCopyable>(_ module: HMODULE, _ name: ReadSpan<u8>)

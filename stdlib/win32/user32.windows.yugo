@@ -1,5 +1,6 @@
 import core
 import raw
+import target
 
 public typealias ATOM = WORD
 public typealias HINSTANCE = HMODULE
@@ -27,15 +28,29 @@ public struct RECT {
     public var bottom: LONG
 }
 
-@repr("C")
-public struct MSG {
-    public var hwnd: HWND
-    public var message: UINT
-    public var wParam: WPARAM
-    public var lParam: LPARAM
-    public var time: DWORD
-    public var pt: POINT
-    public var lPrivate: DWORD
+// On x86 the SDK record ends at pt. Keep the existing Win64 field in the
+// four bytes of tail padding without changing the stride of MSG arrays.
+const if target.is_x86 {
+    @repr("C")
+    public struct MSG {
+        public var hwnd: HWND
+        public var message: UINT
+        public var wParam: WPARAM
+        public var lParam: LPARAM
+        public var time: DWORD
+        public var pt: POINT
+    }
+} else {
+    @repr("C")
+    public struct MSG {
+        public var hwnd: HWND
+        public var message: UINT
+        public var wParam: WPARAM
+        public var lParam: LPARAM
+        public var time: DWORD
+        public var pt: POINT
+        public var lPrivate: DWORD
+    }
 }
 
 @repr("C")

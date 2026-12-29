@@ -454,8 +454,8 @@ std::string resolve_target(TargetInfo& target) {
     target.architecture = *architecture;
     target.link_libc = target.uses_libc();
     if (*architecture == Architecture::X86) {
-        if (target.os != OperatingSystem::MacOS && target.uses_libc()) {
-            return "IA-32 Linux and Windows require --link-libc=off";
+        if (target.os == OperatingSystem::Linux && target.uses_libc()) {
+            return "IA-32 Linux requires --link-libc=off";
         }
         if (target.os == OperatingSystem::MacOS) {
             if (!target.macos_deployment_target.empty() &&

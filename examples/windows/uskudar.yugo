@@ -3,7 +3,7 @@ import core
 import raw
 import win32
 
-// Rows of 32-bit BGRX pixels use 0x00RRGGBB on Windows x64.
+// Rows of 32-bit BGRX pixels use 0x00RRGGBB on both Windows targets.
 func gradient(_ first: u32, _ last: u32, _ row: Int, _ length: Int) -> u32 {
     let a = u32(length - row)
     let b = u32(row)
@@ -175,7 +175,8 @@ unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC, _ scene: *mut Scene) {
     let y = (bounds.bottom - unit * 9) / 2
     let frame = win32.RECT(left: x, top: y, right: x + unit * 16, bottom: y + unit * 9)
     let now = win32.GetTickCount64()
-    let time = Int(now - scene.pointee.start)
+    // Wrap elapsed milliseconds at the target's signed Int limit.
+    let time = Int((now - scene.pointee.start) & u64(Int.max_value))
     let phase = scene.pointee.phase
     let fps = scene.pointee.fps
     render(&scene.pointee.pixels, time, phase, fps)
@@ -184,9 +185,10 @@ unsafe func paint(_ window: win32.HWND, _ dc: win32.HDC, _ scene: *mut Scene) {
         scene.pointee.frames += 1
     }
     // Count successful paints, not timer messages. Windows can coalesce both.
-    let elapsed = Int(now - scene.pointee.sample)
+    let elapsed = now - scene.pointee.sample
     if elapsed >= 1000 {
-        scene.pointee.fps = core.min(999, (scene.pointee.frames * 1000 + elapsed / 2) / elapsed)
+        let rate = (u64(scene.pointee.frames) * 1000 + elapsed / 2) / elapsed
+        scene.pointee.fps = Int(core.min(u64(999), rate))
         scene.pointee.frames = 0
         scene.pointee.sample = now
     }
@@ -197,12 +199,13 @@ unsafe func apply_bounds(_ window: win32.HWND, _ bounds: win32.RECT) {
                        bounds.bottom - bounds.top, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE)
 }
 
+@export("stdcall")
 unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
                         _ w_param: win32.WPARAM, _ l_param: win32.LPARAM) -> win32.LRESULT {
     // Creation messages can arrive before show_window installs the scene.
     let address = win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA)
     if address == 0 { return win32.DefWindowProcW(window, message, w_param, l_param) }
-    let scene = raw.from_address<Scene>(UInt(address))
+    let scene = raw.from_address<Scene>(UInt(truncating: address))
     if message == win32.WM_TIMER && w_param == frame_timer {
         // A timer message can still be queued when the window is minimized.
         if !scene.pointee.minimized { win32.InvalidateRect(window, nil, 0) }
@@ -238,7 +241,7 @@ unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
             }
         } else if message == win32.WM_DPICHANGED && l_param != 0 {
             // The suggested rectangle belongs to this message only.
-            apply_bounds(window, raw.from_address<win32.RECT>(UInt(l_param)).pointee)
+            apply_bounds(window, raw.from_address<win32.RECT>(UInt(truncating: l_param)).pointee)
         }
         return 0
     }
@@ -286,7 +289,7 @@ unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
     let now = win32.GetTickCount64()
     var scene = Scene(pixels: [u32(0); 36864], start: now, phase: 768, sample: now,
                       minimized: false, frames: 0, fps: 0, fullscreen: .none)
-    let address = Int(raw.address(raw.as_const(&scene)))
+    let address = Int(truncating: raw.address(raw.as_const(&scene)))
     win32.SetWindowLongPtrW(window, win32.GWLP_USERDATA, address)
     if win32.GetWindowLongPtrW(window, win32.GWLP_USERDATA) != address ||
        win32.SetTimer(window, frame_timer, 16, nil) == 0 {
@@ -298,7 +301,7 @@ unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16) -> Int {
     var message = raw.zero_value<win32.MSG>()
     while true {
         let status = win32.GetMessageW(&message, nil, 0, 0)
-        if status == 0 { return Int(message.wParam) }
+        if status == 0 { return Int(truncating: message.wParam) }
         if status < 0 {
             win32.DestroyWindow(window)
             return 1

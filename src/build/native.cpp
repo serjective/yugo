@@ -299,15 +299,13 @@ bool lower(Graph& graph, const Context& context, Diagnostics& diagnostics) {
         bool ia32 = target.starts_with("x86-") || target.starts_with("i686-") ||
                     target.starts_with("i386-");
         bool gui = p.bool_field("windows-gui").value_or(false);
-        if (gui &&
-            (ia32 || !windows || (a.kind != "yugo-executable" && a.kind != "native-executable"))) {
+        if (gui && (!windows || (a.kind != "yugo-executable" && a.kind != "native-executable"))) {
             diagnostics.error("E0561", a.span, ".windows_gui() requires a Windows executable");
             continue;
         }
         auto sources = list(p, "sources");
         auto flags = list(p, "flags");
-        if (windows && !ia32 && context.windows_ucrt &&
-            (a.kind == "native-object" || a.kind == "bindgen")) {
+        if (windows && context.windows_ucrt && (a.kind == "native-object" || a.kind == "bindgen")) {
             flags.insert(flags.begin(), {"-D_MT=1", "-D_DLL=1"});
         }
         auto links = list(p, "links");

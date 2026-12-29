@@ -125,7 +125,7 @@ public func bgrx(_ red: BYTE, _ green: BYTE, _ blue: BYTE) -> u32 {
 // Tightly packed rows in display order. Widen before multiplying, then bound the byte count.
 public func bgrx_info(width: i32, height: i32) -> Optional<BITMAPINFO> {
     if width <= 0 || height <= 0 { return .none }
-    let count = Int(width) * Int(height)
+    let count = i64(width) * i64(height)
     if count > 0x3fffffff { return .none }
     var info = raw.zero_value<BITMAPINFO>()
     info.bmiHeader.biSize = u32(raw.size_of<BITMAPINFOHEADER>())
@@ -142,10 +142,10 @@ public func bgrx_info(width: i32, height: i32) -> Optional<BITMAPINFO> {
 public unsafe func blit_bgrx(_ dc: HDC, _ pixels: ReadSpan<u32>, width: i32, height: i32,
                              into destination: RECT) -> Bool {
     guard case .some(let info) = bgrx_info(width: width, height: height) else { return false }
-    if pixels.count < Int(width) * Int(height) { return false }
-    let w = Int(destination.right) - Int(destination.left)
-    let h = Int(destination.bottom) - Int(destination.top)
-    if w <= 0 || h <= 0 || w > Int(i32.max_value) || h > Int(i32.max_value) { return false }
+    if pixels.count < Int(info.bmiHeader.biSizeImage / 4) { return false }
+    let w = i64(destination.right) - i64(destination.left)
+    let h = i64(destination.bottom) - i64(destination.top)
+    if w <= 0 || h <= 0 || w > i64(i32.max_value) || h > i64(i32.max_value) { return false }
     return StretchDIBits(dc, destination.left, destination.top, i32(w), i32(h),
         0, 0, width, height, raw.cast_const<u32, Void>(&pixels[0]), &info,
         DIB_RGB_COLORS, SRCCOPY) > 0

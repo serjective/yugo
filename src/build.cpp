@@ -399,9 +399,8 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         backend.entry_wrapper = false;
     }
     if (options.windows_gui &&
-        (c.module.target.architecture == Architecture::X86 || options.emit_dll ||
-         c.module.target.os != OperatingSystem::Windows)) {
-        c.diagnostics.error("E0300", {}, "the GUI subsystem requires an x86-64 Windows executable");
+        (options.emit_dll || c.module.target.os != OperatingSystem::Windows)) {
+        c.diagnostics.error("E0300", {}, "the GUI subsystem requires a Windows executable");
         return result;
     }
     if (options.emit_dll) {

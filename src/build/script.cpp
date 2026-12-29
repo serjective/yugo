@@ -716,6 +716,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
         TargetInfo win32;
         win32.triple = "x86-windows";
         win32.runtime = target.runtime;
+        win32.link_libc = link_libc;
         win32.cpu_feature_request = context.x86_scalar ? "-sse2" : "";
         resolve_target(win32);
         resolve_cpu_features(win32);

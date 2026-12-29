@@ -11,18 +11,15 @@ if(NOT YUGO_DLLTOOL)
 endif()
 
 set(windows_archives)
+set(win_libs kernel32 user32 gdi32 shcore shell32 ole32 bcrypt ws2_32
+    api-ms-win-core-synch-l1-2-0 ucrtbase)
 foreach(win_arch x86 x86-x87 x86_64)
 set(win_flags "")
-set(win_libs kernel32 user32 gdi32 shcore shell32 ole32 bcrypt ws2_32 api-ms-win-core-synch-l1-2-0)
 set(win_def_dir runtime/platform)
-set(win_modes freestanding)
 if(win_arch STREQUAL "x86_64")
     set(win_triple x86_64-pc-windows-msvc)
     set(dll_flags -m i386:x86-64)
-    list(APPEND win_libs ucrtbase)
-    list(APPEND win_modes hosted)
-    set(win_extra runtime/platform/windows_x86_64.S runtime/platform/windows_ucrt.cpp
-        runtime/platform/windows_stdio.cpp)
+    set(win_extra runtime/platform/windows_x86_64.S)
 else()
     set(win_triple i686-pc-windows-msvc)
     set(dll_flags -m i386 -k)
@@ -39,17 +36,19 @@ set(win_root "${CMAKE_CURRENT_BINARY_DIR}/runtime/${win_arch}-windows")
 set(win_objects "${win_root}/objects")
 set(imports)
 foreach(library ${win_libs})
-    set(definition "${CMAKE_CURRENT_SOURCE_DIR}/${win_def_dir}/${library}.def")
     set(import_lib "${win_objects}/${library}.lib")
+    # UCRT exports use cdecl on IA-32. Only stdcall imports need @N suffixes.
+    if(library STREQUAL "ucrtbase")
+        set(definition "${CMAKE_CURRENT_SOURCE_DIR}/runtime/platform/ucrtbase.def")
+        set(ucrt_imports "${import_lib}")
+    else()
+        set(definition "${CMAKE_CURRENT_SOURCE_DIR}/${win_def_dir}/${library}.def")
+        list(APPEND imports "${import_lib}")
+    endif()
     add_custom_command(OUTPUT "${import_lib}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${win_objects}"
         COMMAND "${YUGO_DLLTOOL}" ${dll_flags} -d "${definition}" -l "${import_lib}"
         DEPENDS "${definition}" VERBATIM)
-    if(library STREQUAL "ucrtbase")
-        set(ucrt_imports "${import_lib}")
-    else()
-        list(APPEND imports "${import_lib}")
-    endif()
 endforeach()
 
 foreach(flavor native instrumented)
@@ -71,7 +70,8 @@ foreach(flavor native instrumented)
             runtime/platform/windows_directory.cpp runtime/platform/windows_child.cpp
             runtime/platform/windows_command.cpp
             runtime/platform/windows_thread.cpp runtime/platform/windows_dylib.cpp
-            runtime/platform/windows_freestanding.cpp ${win_extra})
+            runtime/platform/windows_freestanding.cpp runtime/platform/windows_ucrt.cpp
+            runtime/platform/windows_stdio.cpp ${win_extra})
         get_filename_component(stem "${source}" NAME_WE)
         set(object "${win_objects}/${stem}${suffix}.obj")
         add_custom_command(OUTPUT "${object}"
@@ -92,7 +92,7 @@ foreach(flavor native instrumented)
             list(APPEND objects "${object}")
         endif()
     endforeach()
-    foreach(mode ${win_modes})
+    foreach(mode freestanding hosted)
         set(archive "${win_root}/${mode}/yugo_runtime${suffix}.lib")
         set(members ${objects} ${${mode}_objects} ${imports})
         if(mode STREQUAL "hosted")

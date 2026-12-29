@@ -3,7 +3,7 @@ import core
 import raw
 import win32
 
-typealias CreateStream = unsafe (*u8, u32) -> *mut win32.IStream
+typealias CreateStream = unsafe stdcall (*u8, u32) -> *mut win32.IStream
 
 unsafe func round_trip(_ stream: *mut win32.IStream) -> Bool {
     let methods = stream.pointee.lpVtbl

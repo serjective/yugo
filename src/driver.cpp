@@ -153,7 +153,7 @@ Options:
                           vulkan1.3 exports SPIR-V. sm_80, sm_86 and sm_90 support checks and simulation.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
-                          Windows x64 builds can opt into the dynamic UCRT with on.
+                          Windows builds can opt into the dynamic UCRT with on.
   -O0|-O1|-O2|-O3         Override optimization independently of profile
   -g, -g=none|lines|full  Debug information (default: full for debug builds, lines for
                           debug --run, none for release); -g0 disables it
@@ -1830,9 +1830,8 @@ static int run_driver_impl(std::span<const std::string> arguments, std::ostream&
     if (options.windows_gui &&
         (!windows || options.emit_dll || options.test ||
          (options.action != Action::Executable && options.action != Action::Run))) {
-        diagnostics.error(
-            "E0001", {},
-            "--windows-gui requires an x86_64-windows executable with a main function");
+        diagnostics.error("E0001", {},
+                          "--windows-gui requires a Windows executable with a main function");
         render(diagnostics, sources, options.json, err);
         return 1;
     }

@@ -2072,7 +2072,7 @@ class Emitter {
         if (source == mir::builtin(mir::Builtin::String)) {
             symbol = "_yugo_rt_print_string";
             arguments = {builder_.CreateExtractValue(argument, 0),
-                         builder_.CreateExtractValue(argument, 1)};
+                         wide_count(builder_.CreateExtractValue(argument, 1))};
         } else if (source == mir::builtin(mir::Builtin::Bool)) {
             symbol = "_yugo_rt_print_bool";
             arguments = {builder_.CreateZExt(argument, builder_.getInt8Ty())};

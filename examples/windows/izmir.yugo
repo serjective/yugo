@@ -3,6 +3,7 @@ import core
 import raw
 import win32
 
+@export("stdcall")
 unsafe func window_proc(_ window: win32.HWND, _ message: win32.UINT,
                         _ w_param: win32.WPARAM, _ l_param: win32.LPARAM) -> win32.LRESULT {
     if message == win32.WM_COMMAND && l_param != 0 && w_param == 0 {
@@ -32,7 +33,7 @@ unsafe func show_window(_ instance: win32.HINSTANCE, _ name: *u16,
     var message = raw.zero_value<win32.MSG>()
     while true {
         let status = win32.GetMessageW(&message, nil, 0, 0)
-        if status == 0 { return Int(message.wParam) }
+        if status == 0 { return Int(truncating: message.wParam) }
         if status < 0 {
             win32.DestroyWindow(window)
             return 1

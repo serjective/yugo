@@ -1,4 +1,4 @@
-// Win64 uses LLP64. In particular, LONG and BOOL are signed 32-bit integers.
+// LONG and BOOL stay 32 bits on both targets. The pointer aliases follow Int and UInt.
 public typealias BOOL = i32
 public typealias BYTE = u8
 public typealias WORD = u16

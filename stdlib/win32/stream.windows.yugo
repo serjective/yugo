@@ -29,7 +29,7 @@ public struct IStream {
 }
 
 // The inherited IUnknown and ISequentialStream slots precede IStream's methods.
-// Win64 passes LARGE_INTEGER and ULARGE_INTEGER by value in one 64-bit slot.
+// LARGE_INTEGER and ULARGE_INTEGER are passed by value, always 64 bits.
 @repr("C")
 public struct IStreamVtbl {
     public let base: IUnknownVtbl
