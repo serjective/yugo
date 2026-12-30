@@ -6,7 +6,7 @@
 #include "yugo/device_backend.h"
 #include "yugo/driver.h"
 #include "yugo/frontend.h"
-#include "yugo/gpu_runtime.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/module_cache.h"
 #include "yugo/sha256.h"
 #include <algorithm>
@@ -89,14 +89,25 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
         std::find_if(c.options.devices.begin(), c.options.devices.end(),
                      [](const DeviceTarget& target) { return target.api == DeviceApi::Cuda; });
     if (cuda != c.options.devices.end() && (!c.module.entries.empty() || uses_gpu(c.module))) {
-        if (c.options.devices.size() != 1) {
+        if (std::any_of(c.options.devices.begin(), c.options.devices.end(),
+                        [](const DeviceTarget& target) { return target.api != DeviceApi::Cuda; })) {
             c.diagnostics.error("E0608", {},
-                                "native CUDA requires one --gpu-target; select " + cuda->name +
-                                    " alone or use --interpret");
+                                "native CUDA requires only CUDA profiles; use --gpu-target=" +
+                                    cuda->name + " or --interpret");
             return false;
         }
         if (!validate_cuda_host(c, mode)) {
             return false;
+        }
+        if (c.module.entries.empty()) {
+            // Device.system can be used without a kernel. With no bundle to query,
+            // discovery only needs the least demanding requested capability.
+            artifacts.api = DeviceApi::Cuda;
+            artifacts.target = *std::min_element(c.options.devices.begin(), c.options.devices.end(),
+                                                 [](const auto& a, const auto& b) {
+                                                     return gpu::cuda_capability(a.name) <
+                                                            gpu::cuda_capability(b.name);
+                                                 });
         }
     }
     if (c.module.entries.empty()) {
@@ -130,7 +141,11 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
         }
         auto code = timed(c, phase, [&] { return backend->emit(module, *program, c.sources); });
         if (code.problem) {
-            c.diagnostics.error("E0608", code.problem->span, code.problem->message);
+            auto message = code.problem->message;
+            if (!c.device_variants.empty()) {
+                message = profile->name + ": " + message;
+            }
+            c.diagnostics.error("E0608", code.problem->span, std::move(message));
             return false;
         }
         if (!toolchain->finish(c, mode, *profile, code)) {
@@ -460,7 +475,7 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             return result;
         }
     }
-    if (!c.module.entries.empty()) {
+    if (!artifacts.target.name.empty()) {
         backend.device = &artifacts;
     }
     BackendOutput emitted;

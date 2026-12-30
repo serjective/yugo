@@ -291,7 +291,13 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(
     target_compile_definitions(yugo_driver PRIVATE
         YUGO_BUILD_CUDA_RUNTIME="$<TARGET_FILE:yugo_gpu_cuda>")
     add_dependencies(yugo_driver yugo_gpu_cuda)
-    install(TARGETS yugo_gpu_cuda ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    # Cross-compiled hosted objects need these two matching archives on the
+    # GPU host. Stage them independently of the compiler and standard library.
+    install(TARGETS yugo_runtime yugo_gpu_cuda ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        COMPONENT cuda-runtime)
+endif()
+if(NOT TARGET yugo_gpu_cuda)
+    install(TARGETS yugo_runtime ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 # The Linux runtime uses compiler builtin headers only, so cross-building it
@@ -419,7 +425,7 @@ target_link_libraries(yugo_lsp PUBLIC yugo_ide yugo_project PRIVATE yugo_options
 target_link_libraries(yugo_driver PRIVATE yugo_lsp)
 add_executable(yugo-lsp src/lsp/main.cpp)
 target_link_libraries(yugo-lsp PRIVATE yugo_lsp yugo_driver yugo_options)
-install(TARGETS yugoc yugodbg yugo-lsp yugo_runtime yugo_runtime_instrumented RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+install(TARGETS yugoc yugodbg yugo-lsp yugo_runtime_instrumented RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 if(TARGET yugo-bindgen)
     install(TARGETS yugo-bindgen RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

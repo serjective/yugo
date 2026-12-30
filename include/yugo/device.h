@@ -44,6 +44,8 @@ struct DeviceImage {
 };
 // The primary image retains the single-target API. Additional images use the
 // same entry indices and host argument ABI, with their own code and trap sites.
+// For CUDA discovery without kernels only api and target are populated, with
+// the lowest requested capability as the minimum for device selection.
 struct DeviceArtifacts : DeviceImage {
     std::vector<DeviceImage> additional;
 };

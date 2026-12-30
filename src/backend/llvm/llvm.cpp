@@ -3911,6 +3911,9 @@ class Emitter {
                                              builder_.getInt32(0));
             }
             if (auto* target = source_.device_target(); target && target->api == DeviceApi::Cuda) {
+                if (device_ && source_.entries.empty() && device_->api == DeviceApi::Cuda) {
+                    target = &device_->target;
+                }
                 return builder_.CreateICmpNE(runtime("_yugo_gpu_cuda_available",
                                                      builder_.getInt32Ty(),
                                                      {constant_string(target->name)}),
@@ -6409,9 +6412,14 @@ class Emitter {
         }
         std::set<std::string> profiles;
         auto valid = [&](const DeviceImage& image) {
-            if (image.bytes.empty() || image.api != bundle.api ||
+            if (image.bytes.empty() || image.api != bundle.api || image.api != image.target.api ||
                 image.entries.size() != bundle.entries.size() ||
                 image.language != image.target.name || !profiles.insert(image.language).second) {
+                return false;
+            }
+            if (image.api == DeviceApi::Cuda &&
+                (image.format != YUGO_GPU_FORMAT_PTX || image.bytes.size() < 2 ||
+                 image.bytes.back() != '\0')) {
                 return false;
             }
             for (size_t k = 0; k < image.entries.size(); ++k) {

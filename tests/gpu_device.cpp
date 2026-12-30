@@ -1002,6 +1002,84 @@ TEST_CASE("Metal bundles share kernel indices and preserve per-image code", "[gp
 #endif
 }
 
+TEST_CASE("CUDA specializes PTX and simulator constants for every bundled profile",
+          "[gpu][gpu-bundle]") {
+    auto ankara = varna_profile("sm_90");
+    ankara.target.triple = "x86_64-linux";
+    ankara.target.link_libc = true;
+    ankara.devices.emplace_back("cuda");
+    ankara.devices.emplace_back("sm_86");
+    std::string van;
+    auto path = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples/gpu_bundle.yugo";
+    auto edirne = read_file(path, van);
+    REQUIRE(edirne);
+    auto bursa = compile_source(*edirne, ankara);
+    INFO(bursa->diagnostics.render_text(bursa->sources));
+    REQUIRE(bursa->ok());
+    DeviceArtifacts rumeli;
+    REQUIRE(device_artifacts(*bursa, GpuLibrary::Source, rumeli));
+    REQUIRE(rumeli.additional.size() == 2);
+    REQUIRE(rumeli.entries.size() == 2);
+    auto mostar = [&](const DeviceImage& image, const mir::Module& module, std::string name) {
+        CAPTURE(name);
+        CHECK(image.language == name);
+        CHECK(image.format == YUGO_GPU_FORMAT_PTX);
+        REQUIRE_FALSE(image.bytes.empty());
+        CHECK(image.bytes.back() == '\0');
+        CHECK(image.bytes.find(".target " + name) != std::string::npos);
+        REQUIRE(image.entries.size() == 2);
+        CHECK_FALSE(image.sites.empty());
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK(image.entries[i].symbol == rumeli.entries[i].symbol);
+            CHECK(image.entries[i].resources == rumeli.entries[i].resources);
+        }
+        CHECK(gpu_test::interpret_both(module).output == name.substr(3) + "\n");
+    };
+    mostar(rumeli, bursa->module, "sm_90");
+    mostar(rumeli.additional[0], bursa->device_variants[0].module, "sm_80");
+    mostar(rumeli.additional[1], bursa->device_variants[1].module, "sm_86");
+#ifdef YUGO_HAS_LLVM
+    BackendOptions backend{OutputKind::LLVM, 0, true};
+    backend.device = &rumeli;
+    rumeli.additional[0].bytes.pop_back();
+    CHECK_FALSE(emit_llvm(bursa->module, bursa->sources, bursa->diagnostics, backend).success);
+    CHECK(find(*bursa, "E0622"));
+#endif
+}
+
+TEST_CASE("CUDA selection skips incompatible and malformed images", "[gpu][gpu-bundle]") {
+    const uint8_t nis[]{67, 67, 0};
+    auto izmir = [&](const char* name) {
+        return YugoGpuLibrary{YUGO_GPU_LIBRARY_VERSION,
+                              YUGO_GPU_FORMAT_PTX,
+                              nis,
+                              sizeof(nis),
+                              0,
+                              nullptr,
+                              0,
+                              nullptr,
+                              name};
+    };
+    YugoGpuLibrary edirne[]{izmir("sm_90"), izmir("sm_80"), izmir("metal3.2"), izmir("sm_86")};
+    YugoGpuBundle bursa{YUGO_GPU_BUNDLE_VERSION, 4, edirne};
+    CHECK_FALSE(gpu::select_cuda(&bursa, 75));
+    CHECK(gpu::select_cuda(&bursa, 80) == &edirne[1]);
+    CHECK(gpu::select_cuda(&bursa, 86) == &edirne[3]);
+    CHECK(gpu::select_cuda(&bursa, 89) == &edirne[3]);
+    CHECK(gpu::select_cuda(&bursa, 90) == &edirne[0]);
+    CHECK(gpu::select_cuda(&bursa, 100) == &edirne[0]);
+    edirne[0].size = 2;
+    CHECK(gpu::select_cuda(&bursa, 90) == &edirne[3]);
+    edirne[3].format = YUGO_GPU_FORMAT_SOURCE;
+    CHECK(gpu::select_cuda(&bursa, 90) == &edirne[1]);
+    edirne[1].site_count = 1;
+    CHECK_FALSE(gpu::select_cuda(&bursa, 90));
+    edirne[1] = izmir("sm_80");
+    bursa.count = YUGO_GPU_MAX_IMAGES + 1;
+    CHECK_FALSE(gpu::select_cuda(&bursa, 90));
+    CHECK_FALSE(gpu::select_cuda(nullptr, 90));
+}
+
 TEST_CASE("Metal selects the best compatible image independent of list order",
           "[gpu][gpu-bundle]") {
     const uint8_t bursa = 67;

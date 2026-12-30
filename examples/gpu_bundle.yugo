@@ -1,11 +1,17 @@
-// Build once with --gpu-target=metal3.1,metal3.2,metal4.0.
-// Each kernel reports the Metal language version of its selected image.
+// Build with --gpu-target=metal3.1,metal3.2,metal4.0 on macOS or
+// --link-libc=on --gpu-target=sm_90,sm_80,sm_86 on x86-64 Linux.
+// Both kernels report the language version or compute capability of the selected image.
 import gpu
 import target
 
 @gpu_target(.metal)
 func izmir_version() -> u32 {
     return u32(target.gpu_metal_version)
+}
+
+@gpu_target(.cuda)
+func izmir_version() -> u32 {
+    return u32(target.gpu_cuda_capability)
 }
 
 func izmir_version() -> u32 { return 0 }

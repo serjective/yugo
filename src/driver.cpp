@@ -126,7 +126,7 @@ Options:
                           toolchain when installed (auto), embedded source compiled when first
                           dispatched, or precompiled (an error without the toolchain).
                           CUDA embeds PTX with auto or source. Native CUDA requires
-                          x86_64-linux --link-libc=on and one --gpu-target.
+                          x86_64-linux --link-libc=on and CUDA profiles only.
   --emit-llvm             Write LLVM IR (-o file or stdout)
   -S                      Write assembly (-o file or stdout)
   -c                      Write an object file (default: output.obj on Windows, output.o elsewhere)
@@ -154,6 +154,7 @@ Options:
   --gpu-target LIST       Comma-separated profiles, e.g. metal3.1,metal3.2,metal4.0
                           (metal defaults to 3.1 on arm64 macOS), or none.
                           vulkan1.3 exports SPIR-V. sm_80, sm_86 and sm_90 export PTX.
+                          Native CUDA bundles select the highest compatible profile.
                           The first profile supplies host constants and --interpret.
   --link-libc=on|off       Default: on for macOS, off for Linux and Windows
                           Windows builds can opt into the dynamic UCRT with on.
@@ -2942,7 +2943,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         if (!device_artifacts(c, options.gpu_library, artifacts)) {
             return finish(1);
         }
-        if (!c.module.entries.empty()) {
+        if (!artifacts.target.name.empty()) {
             backend.device = &artifacts;
         }
         auto emitted =

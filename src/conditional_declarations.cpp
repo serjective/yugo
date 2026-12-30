@@ -68,6 +68,8 @@ std::string target_module_source(const Compilation& c, TargetFlags& flags) {
     text += "\npublic const gpu_metal_version = " +
             std::to_string(device ? gpu::metal_version(device->name) : 0);
     flag("gpu_is_cuda", device && device->api == DeviceApi::Cuda);
+    text += "\npublic const gpu_cuda_capability = " +
+            std::to_string(device ? gpu::cuda_capability(device->name) : 0);
     flag("gpu_is_vulkan", device && device->api == DeviceApi::Vulkan);
     flag("gpu_has_f16", device && caps.f16);
     flag("gpu_has_bf16", device && caps.bf16);

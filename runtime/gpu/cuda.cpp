@@ -4,6 +4,7 @@
 #include "cuda_driver.h"
 #include "trap.h"
 #include "yugo/detail/gpu_timing.h"
+#include "yugo/gpu_profiles.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -18,10 +19,6 @@
 namespace {
 using namespace yugo::cuda;
 static_assert(sizeof(YugoGpuTrapRecord) == 40);
-
-int capability_for(std::string_view profile) {
-    return profile == "sm_80" ? 80 : profile == "sm_86" ? 86 : profile == "sm_90" ? 90 : 0;
-}
 
 // GPU resources are destroyed with the primary context current. Removing a
 // buffer from the address registry closes it to new submissions. Already
@@ -139,7 +136,7 @@ struct State {
     // Descriptors and their entry tables are immutable globals in the executable.
     std::map<const YugoGpuLibrary*, Image> images;
 
-    explicit State(int required) {
+    State(int required, const YugoGpuBundle* bundle) {
         const char* setting = std::getenv("YUGO_CUDA_MEMORY");
         std::string_view mode = setting ? setting : "auto";
         int count = 0;
@@ -158,7 +155,8 @@ struct State {
             capability = 10 * attribute(CapabilityMajor) + attribute(CapabilityMinor);
             managed = mode != "explicit" && api.cuMemAllocManaged && attribute(ManagedMemory) &&
                       attribute(ConcurrentManagedAccess);
-            if (capability < required || (mode == "managed" && !managed)) {
+            if (capability < required || (mode == "managed" && !managed) ||
+                (bundle && !yugo::gpu::select_cuda(bundle, capability))) {
                 continue;
             }
             max_threads = attribute(MaxThreads);
@@ -216,9 +214,25 @@ struct State {
     }
 };
 // Device.system fixes the device for all buffers and launches in this process.
-State& state(int required = 80) {
-    static State instance(required);
+State& state(int required = 80, const YugoGpuBundle* bundle = nullptr) {
+    static State instance(required, bundle);
     return instance;
+}
+
+// A context is fixed for the lifetime of the process. Cache the most recent
+// immutable descriptor on each submitting thread without taking the queue lock.
+const YugoGpuLibrary* selected_image(const YugoGpuBundle* bundle) {
+    if (!bundle) {
+        return nullptr;
+    }
+    thread_local const YugoGpuBundle* last = nullptr;
+    thread_local const YugoGpuLibrary* image = nullptr;
+    if (bundle != last) {
+        const auto& s = state(80, bundle);
+        image = s.context ? yugo::gpu::select_cuda(bundle, s.capability) : nullptr;
+        last = bundle;
+    }
+    return image;
 }
 
 int status(int result) {
@@ -448,7 +462,7 @@ int encode(Batch& batch, const YugoGpuLibrary* library, uint32_t index, const in
         return YUGO_GPU_EXECUTION_FAILED;
     }
     auto& s = state();
-    int required = capability_for(library->language);
+    int required = yugo::gpu::cuda_capability(library->language);
     if (!required || required > s.capability) {
         return YUGO_GPU_UNAVAILABLE;
     }
@@ -744,12 +758,16 @@ extern "C" int32_t _yugo_gpu_available() {
 }
 
 extern "C" int32_t _yugo_gpu_cuda_available(const char* profile) {
-    int required = profile ? capability_for(profile) : 0;
+    int required = profile ? yugo::gpu::cuda_capability(profile) : 0;
     if (!required) {
         return 0;
     }
     const auto& s = state(required);
     return s.context && s.capability >= required;
+}
+
+extern "C" int32_t _yugo_gpu_bundle_available(const YugoGpuBundle* bundle) {
+    return selected_image(bundle) != nullptr;
 }
 
 extern "C" void* _yugo_gpu_allocate(uint64_t size, uint64_t alignment) try {
@@ -836,12 +854,19 @@ extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* library,
     }
     if (!batch.result) {
         try {
-            batch.result = encode(batch, library, kernel, grid, group, arguments);
+            batch.result = library ? encode(batch, library, kernel, grid, group, arguments)
+                                   : YUGO_GPU_UNAVAILABLE;
         } catch (const std::bad_alloc&) {
             batch.result = YUGO_GPU_OUT_OF_MEMORY;
         }
     }
     return batch.result;
+}
+
+extern "C" int32_t _yugo_gpu_bundle_encode(void* opaque, const YugoGpuBundle* bundle,
+                                           uint32_t kernel, const int64_t grid[3],
+                                           const int64_t group[3], const void* arguments) {
+    return _yugo_gpu_encode(opaque, selected_image(bundle), kernel, grid, group, arguments);
 }
 
 extern "C" void _yugo_gpu_timing_mark(void* opaque, uint32_t begin) {
@@ -963,4 +988,12 @@ extern "C" int32_t _yugo_gpu_dispatch(const YugoGpuLibrary* library, uint32_t ke
     return result;
 } catch (const std::bad_alloc&) {
     return YUGO_GPU_OUT_OF_MEMORY;
+}
+
+extern "C" int32_t _yugo_gpu_bundle_dispatch(const YugoGpuBundle* bundle, uint32_t kernel,
+                                             const int64_t grid[3], const int64_t group[3],
+                                             const void* arguments) {
+    auto* library = selected_image(bundle);
+    return library ? _yugo_gpu_dispatch(library, kernel, grid, group, arguments)
+                   : YUGO_GPU_UNAVAILABLE;
 }

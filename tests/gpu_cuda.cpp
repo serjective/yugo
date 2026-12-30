@@ -1,7 +1,8 @@
 #include "gpu_compute_programs.h"
 #include "tile_support.h"
-#include "yugo/gpu_runtime.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/support.h"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <sstream>
 
@@ -65,7 +66,10 @@ TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cu
         CHECK_FALSE(std::filesystem::exists(belgrade));
     };
     kars(sarajevo, "--link-libc=on", "sm_86", false);
-    kars(sarajevo, "one --gpu-target", "sm_80,sm_86");
+    kars(sarajevo, "Metal device code requires a macOS host", "sm_80,metal3.1");
+    kars(sarajevo, "only CUDA profiles", "vulkan1.3,sm_86");
+    kars(sarajevo, "duplicate GPU profile", "sm_80,cuda");
+    kars(sarajevo, "--link-libc=on", "sm_80,sm_86", false);
     kars(sarajevo, "--gpu-library=auto", "sm_86", true, "metallib");
     auto istanbul = bitola.path() / "istanbul.yugo";
     std::string van;
@@ -75,6 +79,25 @@ func main() {}
 )",
                        van));
     kars(istanbul, "unsupported kernel parameter 'gpu.UnsafeGroupMemory");
+}
+
+TEST_CASE("CUDA embeds every image and keeps the single-image export contract", "[cuda][native]") {
+    auto rumeli = balkan / "examples/gpu_bundle.yugo";
+    for (auto profiles : {"sm_90,sm_80,sm_86", "cuda,sm_86,sm_90"}) {
+        CAPTURE(profiles);
+        auto sofia = izmir(rumeli, {"--emit-llvm", "--profile=debug", "-O0"}, profiles);
+        INFO(sofia.err);
+        REQUIRE(sofia.ok());
+        for (auto symbol :
+             {"yugo.gpu.bundle", "_yugo_gpu_bundle_available", "_yugo_gpu_bundle_dispatch",
+              "_yugo_gpu_bundle_encode", ".target sm_80", ".target sm_86", ".target sm_90"}) {
+            CHECK(sofia.out.find(symbol) != std::string::npos);
+        }
+        CHECK(sofia.out.find("_yugo_gpu_cuda_available") == std::string::npos);
+    }
+    auto plevne = izmir(rumeli, {"--emit-ptx"}, "sm_80,sm_86");
+    CHECK_FALSE(plevne.ok());
+    CHECK(plevne.err.find("one GPU profile") != std::string::npos);
 }
 
 TEST_CASE("CUDA queue and batch calls use the existing GPU ABI", "[cuda][native]") {
@@ -103,6 +126,14 @@ func main() -> Int {
     REQUIRE(herceg.ok());
     CHECK(herceg.out.find("_yugo_gpu_queue(") != std::string::npos);
     CHECK(herceg.out.find("_yugo_gpu_queue_release(") != std::string::npos);
+    // Without kernels there is no image descriptor. Device.system still has to
+    // accept a card that supports only the lowest requested profile.
+    auto zadar = izmir(bosna, {"--emit-llvm"}, "sm_90,sm_80,sm_86");
+    INFO(zadar.err);
+    REQUIRE(zadar.ok());
+    CHECK(zadar.out.find("_yugo_gpu_cuda_available(") != std::string::npos);
+    CHECK(zadar.out.find("sm_80") != std::string::npos);
+    CHECK(zadar.out.find("yugo.gpu.bundle") == std::string::npos);
     auto vardar = izmir(balkan / "tests/fixtures/varna_cuda.yugo", {"--emit-llvm"});
     INFO(vardar.err);
     REQUIRE(vardar.ok());
@@ -119,6 +150,41 @@ func main() -> Int {
 #endif
 }
 
+TEST_CASE("Portable GPU and tile tests accept all CUDA images", "[cuda][stdlib]") {
+    bool hardware = false;
+#if defined(__linux__) && defined(__x86_64__)
+    hardware = process_environment("YUGO_TEST_CUDA") == "1";
+#endif
+    for (auto module : {"gpu", "tile"}) {
+        CAPTURE(module);
+        std::vector<std::string> args{YUGO_TEST_COMPILER,
+                                      "--target=x86_64-linux",
+                                      "--gpu-target=sm_90,sm_80,sm_86",
+                                      "--link-libc=on",
+                                      "--test",
+                                      "--profile=debug",
+                                      "-O0"};
+        if (!hardware) {
+            args.emplace_back("--check");
+        }
+        std::vector<std::string> paths;
+        for (const auto& entry :
+             std::filesystem::directory_iterator(balkan / "stdlib" / module / "tests")) {
+            if (entry.path().extension() == ".yugo" &&
+                (YUGO_TEST_CUDA_ASYNC || entry.path().filename() != "batches.yugo")) {
+                paths.push_back(entry.path().string());
+            }
+        }
+        REQUIRE_FALSE(paths.empty());
+        std::sort(paths.begin(), paths.end());
+        args.insert(args.end(), paths.begin(), paths.end());
+        auto edirne = run_process(args, 120);
+        INFO(edirne.err);
+        INFO(edirne.out);
+        REQUIRE(edirne.ok());
+    }
+}
+
 #if defined(__linux__) && defined(__x86_64__)
 TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "[cuda][hardware]") {
     TempDirectory bitola;
@@ -128,9 +194,11 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
     bool hardware = process_environment("YUGO_TEST_CUDA") == "1";
     for (bool release : {false, true}) {
         CAPTURE(release);
-        auto compile = [&](const auto& source) {
-            auto ankara = izmir(source, {release ? "--profile=release" : "--profile=debug",
-                                         release ? "-O2" : "-O0", "-o", skopje.string()});
+        auto compile = [&](const auto& source, std::string profiles = "sm_86") {
+            auto ankara = izmir(source,
+                                {release ? "--profile=release" : "--profile=debug",
+                                 release ? "-O2" : "-O0", "-o", skopje.string()},
+                                profiles);
             INFO(ankara.err);
             REQUIRE(ankara.ok());
         };
@@ -159,9 +227,53 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         auto novi = run_process({skopje.string()}, 30, 65536, {{"CUDA_VISIBLE_DEVICES", "-1"}});
         INFO(novi.err);
         CHECK(novi.exit_code == 3);
+        compile(edirne, "sm_90,sm_80,sm_86");
+        auto visok = run_process({skopje.string()}, 30, 65536, {{"CUDA_VISIBLE_DEVICES", "-1"}});
+        CHECK(visok.exit_code == 3);
         if (!hardware) {
             continue;
         }
+        run();
+        // This suite requires at least sm_86. Check both possible orders,
+        // then omit the exact match on the sm_86 test device.
+        for (auto profiles : {"sm_80,sm_86", "sm_86,sm_80", "sm_90,sm_80"}) {
+            CAPTURE(profiles);
+            compile(balkan / "examples/gpu_bundle.yugo", profiles);
+            auto bitlis = run_process({skopje.string()}, 60);
+            INFO(bitlis.err);
+            REQUIRE(bitlis.ok());
+            if (std::string_view(profiles) == "sm_90,sm_80") {
+                CHECK((bitlis.out == "80\n" || bitlis.out == "90\n"));
+            } else {
+                CHECK(bitlis.out == "86\n");
+            }
+        }
+        // The host is built for sm_80, but the selected image allows
+        // 86 threads. Check both sides of its launch limit.
+        REQUIRE(write_file(ohrid, R"(import gpu
+import target
+
+@kernel
+func varna(_ nis: gpu.ThreadInfo, _ plovdiv: gpu.GroupWrite<u32, target.gpu_cuda_capability>) {}
+
+func bursa() -> Result<Int, gpu.Error> {
+    let izmir = gpu.Device.system()?
+    izmir.run(varna, grid: (86, 1, 1), group: (86, 1, 1), ())?
+    switch izmir.run(varna, grid: (87, 1, 1), group: (87, 1, 1), ()) {
+    case .ok(_): return .ok(1)
+    case .err(let kars): return .ok(if kars == .invalid_grid { 67 } else { 2 })
+    }
+}
+func main() -> Int {
+    assert(target.gpu_cuda_capability == 80)
+    switch bursa() {
+    case .ok(let edirne): return edirne
+    case .err(_): return 3
+    }
+}
+)",
+                           van));
+        compile(ohrid, "sm_80,sm_86");
         run();
         compile(sarajevo);
         run();
@@ -371,7 +483,7 @@ func main() -> Int {
 }
 )";
             REQUIRE(write_file(ohrid, meric, van));
-            compile(ohrid);
+            compile(ohrid, drop ? "sm_86" : "sm_90,sm_80,sm_86");
             run("left: 66, right: 66");
         }
     }
