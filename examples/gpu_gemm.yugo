@@ -1,7 +1,7 @@
 // A matrix product on the GPU: C = A B with f16 inputs, f32 accumulation and f16 output.
 // Each group computes a 64 x 64 block of C with four subgroups, each a 32 x 32
-// register tile; A's 64 x 32 and B's 32 x 64 panels pass through group memory. Sizes need not
-// be multiples of anything: panels past the matrices read as zero and stores skip the edges.
+// register tile. A's 64 x depth and B's depth x 64 panels pass through group memory.
+// Panels past the matrices read as zero and stores skip the edges.
 //
 // Prints a hash of C's bits, the largest error against an f64 product on the CPU, and whether
 // every element is within its bound (f16 rounding plus f32 accumulation). Run natively, or
@@ -10,12 +10,15 @@
 // change the hash. Above 128 (change `size`), it checks 256 sampled elements.
 import core
 import gpu
+import target
 import tile
 
 const size = 32
 
 const block = 64
-const depth = 32
+// Deeper panels amortize barriers on large CUDA products. Keep short panels
+// for small products to limit padding and for Metal's smaller fragments.
+const depth = if target.gpu_is_cuda && size >= 128 { 64 } else { 32 }
 const fragments = 32 / tile.side // Fragments per side of a subgroup's 32 x 32 tile.
 const steps = depth / tile.side // Fragment steps through a panel's depth.
 const stride_a = depth + 8 // Padded rows spread a column over memory banks.

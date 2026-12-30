@@ -26,7 +26,7 @@ func trakya_clock() -> i64 uses system.Clock {
 """
 
 
-def instrument(name, repeats):
+def instrument(name, repeats, gemm_size=None):
     """Time only the synchronous call. Keep the example's result checks outside it."""
     text = (ROOT / "examples" / f"gpu_{name}.yugo").read_text()
     host = "func istanbul() -> Result<Int, gpu.Error>"
@@ -34,6 +34,8 @@ def instrument(name, repeats):
         raise ValueError(f"Unexpected host function in {name}")
     text = text.replace(host, host + " uses system.Clock")
     call, size = WORKLOADS[name]
+    if gemm_size is not None:
+        size = gemm_size
     if size:
         if text.count("const size = 32") != 1:
             raise ValueError(f"Unexpected problem size in {name}")
@@ -54,13 +56,13 @@ def instrument(name, repeats):
     return "import system\n" + text[:start] + timed + text[end:] + CLOCK
 
 
-def compile_object(args, directory, name):
+def compile_object(args, directory, name, label, gemm_size):
     command = [str(args.binary.resolve()), "--target=x86_64-linux", "--link-libc=on",
                "--profile=release", "-O2"]
-    obj = directory / f"{name}.o"
+    obj = directory / f"{label}.o"
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         source = Path(tmp) / f"{name}.yugo"
-        source.write_text(instrument(name, args.repeats))
+        source.write_text(instrument(name, args.repeats, gemm_size))
         # Start with an empty build cache, independent of the driver JIT cache.
         env = dict(os.environ, YUGO_CACHE=str(Path(tmp).resolve() / "cache"))
 
@@ -111,10 +113,10 @@ def samples(name, output, repeats):
     return results
 
 
-def measure(args, directory, name):
+def measure(args, directory, name, label):
     libraries = args.runtime_dir or args.binary.resolve().parent
-    executable = directory / name
-    subprocess.run(["cc", directory / f"{name}.o", libraries / "libyugo_gpu_cuda.a", "-lstdc++",
+    executable = directory / label
+    subprocess.run(["cc", directory / f"{label}.o", libraries / "libyugo_gpu_cuda.a", "-lstdc++",
                     libraries / "libyugo_runtime.a", "-pthread", "-ldl", "-o", executable],
                    check=True, timeout=60)
     modes = {}
@@ -143,11 +145,18 @@ def main():
     parser.add_argument("--gpu-library", choices=["auto", "source", "cubin", "hybrid"],
                         default="auto", help="Use cubin or hybrid to measure ptxas and cubin reuse")
     parser.add_argument("--repeats", type=int, default=31)
+    parser.add_argument("--gemm-sizes", type=int, nargs="+", metavar="N",
+                        help="Benchmark square GEMMs of these sizes (default 256)")
     parser.add_argument("--modes", default="auto,managed,explicit")
     parser.add_argument("--objects", type=Path, help="Only cross-compile objects into a new directory")
     args = parser.parse_args()
     if not 1 <= args.repeats <= 1000:
         parser.error("--repeats must be between 1 and 1000")
+    if args.gemm_sizes is not None:
+        if any(n < 1 or n > 8192 for n in args.gemm_sizes):
+            parser.error("--gemm-sizes must be between 1 and 8192")
+        if len(set(args.gemm_sizes)) != len(args.gemm_sizes):
+            parser.error("--gemm-sizes must be distinct")
     if set(args.modes.split(",")) - {"auto", "managed", "explicit"}:
         parser.error("--modes must be a list of CUDA memory modes")
     if args.objects:
@@ -157,10 +166,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = (args.objects or Path(tmp)).resolve()
         for name in WORKLOADS:
-            result = compile_object(args, directory, name)
-            if not args.objects:
-                result["timings"] = measure(args, directory, name)
-            report["workloads"][name] = result
+            sizes = args.gemm_sizes if name == "gemm" else None
+            for size in sizes or [None]:
+                label = f"gemm_{size}" if size is not None else name
+                result = compile_object(args, directory, name, label, size)
+                if not args.objects:
+                    result["timings"] = measure(args, directory, name, label)
+                report["workloads"][label] = result
     print(json.dumps(report, indent=2))
 
 

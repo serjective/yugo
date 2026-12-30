@@ -16,13 +16,11 @@ public noncopyable struct GroupTile<T: core.Floating, const Rows: Int, const Col
         let size = builtin.raw_size<T>()
         let width = if size >= 16 { 1 } else { 16 / size }
         let per_row = (Columns + width - 1) / width
-        let chunks = Rows * per_row
-        let step = Int(local.count)
-        let step_rows = step / per_row
-        let step_chunks = step - step_rows * per_row
-        var q = Int(local.value)
-        var r = q / per_row
-        var chunk = q - r * per_row
+        // Group memory bounds the number of chunks. Keep just the linear
+        // chunk index live across iterations, even when a step crosses rows.
+        let chunks = u32(Rows * per_row)
+        let row_chunks = u32(per_row)
+        var q = local.value
         let inside = row >= 0 && column >= 0 && row + Rows <= rows && column + Columns <= columns &&
             per_row * width == Columns
         unsafe {
@@ -30,15 +28,14 @@ public noncopyable struct GroupTile<T: core.Floating, const Rows: Int, const Col
             let wide = inside && width * size == 16 && columns % width == 0 &&
                 column % width == 0 && Stride % width == 0 &&
                 builtin.raw_gpu_aligned<T>(source, 16)
-            // Inside the matrix, a chunk's offset in it, (row + r) columns + column + first,
-            // steps without multiplying. The block lies in the span (checked above), so these
-            // wrapping operations are exact wherever they are used.
             let start = row &* columns &+ column
-            var offset = r &* columns &+ chunk * width
-            let step_offset = step_rows &* columns &+ step_chunks * width
-            let wrap_offset = columns &- per_row * width
             while q < chunks {
-                let first = chunk * width
+                let tile_row = q / row_chunks
+                let r = Int(tile_row)
+                let first = Int(q - tile_row * row_chunks) * width
+                // Source offsets stay full width. The inside check bounds
+                // start + offset wherever the wrapping result is used.
+                let offset = r &* columns &+ first
                 let to = builtin.raw_offset<T>(self.base, r * Stride + first)
                 if wide {
                     let from = builtin.raw_offset_const<T>(source, start &+ offset)
@@ -67,15 +64,7 @@ public noncopyable struct GroupTile<T: core.Floating, const Rows: Int, const Col
                         e += 1
                     }
                 }
-                q += step
-                r += step_rows
-                chunk += step_chunks
-                offset = offset &+ step_offset
-                if chunk >= per_row {
-                    chunk -= per_row
-                    r += 1
-                    offset = offset &+ wrap_offset
-                }
+                q += local.count
             }
         }
     }

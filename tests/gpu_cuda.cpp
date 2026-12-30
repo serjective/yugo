@@ -577,11 +577,15 @@ func main() -> Int {
                 balkan / (attention ? "examples/gpu_attention.yugo" : "examples/gpu_gemm.yugo");
             auto source = read_file(example, van);
             REQUIRE(source);
-            for (bool edge : {false, true}) {
-                CAPTURE(attention, edge);
-                if (edge) {
-                    auto edirne =
-                        tile_test::replace_all(*source, "const size = 32", "const size = 67");
+            // Exercise both GEMM panel depths with a partial final panel.
+            for (int size : {32, 67, 133}) {
+                if (attention && size == 133) {
+                    continue;
+                }
+                CAPTURE(attention, size);
+                if (size != 32) {
+                    auto edirne = tile_test::replace_all(*source, "const size = 32",
+                                                         "const size = " + std::to_string(size));
                     REQUIRE(edirne != *source);
                     REQUIRE(write_file(ohrid, edirne, van));
                     compile(ohrid);

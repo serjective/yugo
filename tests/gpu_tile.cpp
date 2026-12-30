@@ -967,6 +967,45 @@ TEST_CASE("group tiles and block writes multiply odd sizes without races", "[til
     }
 }
 
+TEST_CASE("group tile copies cross padded rows with a partial last chunk", "[tile][simulator]") {
+    // Five threads stride over three chunks per row. Every thread changes
+    // its starting column, and the last row and two columns need zero fill.
+    const char* edirne = R"(import gpu
+import tile
+@kernel
+func kars(_ nis: gpu.ThreadInfo, _ ruse: ReadSpan<f32>, _ van: tile.GroupTile<f32, 7, 11, 13>) {
+    van.copy(from: ruse, rows: 7, columns: 12, row: 1, column: 3, local: nis.local_index)
+    let drina = gpu.barrier(consume van)
+    var bursa = Int(nis.local_index.value)
+    while bursa < 7 * 11 {
+        let sofia = bursa / 11
+        let varna = bursa % 11
+        let meric = if sofia < 6 && varna < 9 { f32((sofia + 1) * 12 + varna + 3) } else { 0.0 }
+        assert(drina.element(sofia, varna) == meric)
+        bursa += Int(nis.local_index.count)
+    }
+}
+func izmir() -> Result<Int, gpu.Error> {
+    let konya = gpu.Device.system()?
+    var tunca = konya.buffer<f32>(count: 7 * 12)?
+    let mostar = tunca.write()
+    for skopje in 0..<7 * 12 { mostar[skopje] = f32(skopje) }
+    konya.run(kars, grid: (5, 1, 1), group: (5, 1, 1), tunca.read())?
+    return .ok(67)
+}
+func main() -> Int {
+    switch izmir() { case .ok(let ankara): return ankara case .err(_): return 1 }
+}
+)";
+    for (auto cihaz : {"metal3.1", "sm_86"}) {
+        CAPTURE(cihaz);
+        auto adana = run_on(edirne, cihaz);
+        INFO(adana.error);
+        REQUIRE(adana.ok());
+        CHECK(adana.result == 67);
+    }
+}
+
 TEST_CASE("block writes trap outside their tiles and group tiles read back", "[tile][simulator]") {
     auto program = [](const std::string& body) {
         return R"(import gpu
