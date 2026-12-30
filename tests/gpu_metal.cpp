@@ -984,6 +984,7 @@ TEST_CASE("Metal RMSNorm matches the simulator across row widths and storage typ
     REQUIRE_METAL();
     parity(metal_fixture("shkoder_rms_norm.yugo"), 67, 100000000);
     parity(metal_fixture("varna_rms_backward.yugo"), 67, 150000000);
+    parity(metal_fixture("pristina_rms_backward.yugo"), 67, 250000000);
     parity(metal_fixture("prizren_rms_sum.yugo"), 67, 100000000);
 }
 

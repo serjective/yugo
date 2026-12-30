@@ -216,6 +216,22 @@ TEST_CASE("RMSNorm gradients match f64 across row and column reduction paths",
     }
 }
 
+TEST_CASE("Residual RMSNorm gradients match normalization of the f32 sum",
+          "[tile][rms-norm][simulator][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto pristina = read_file(balkan / "tests/fixtures/pristina_rms_backward.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(pristina);
+    for (auto nis : {"sm_86", "metal3.1"}) {
+        CAPTURE(nis);
+        auto sofia = run_on(*pristina, nis, 250000000);
+        INFO(sofia.error);
+        REQUIRE(sofia.ok());
+        CHECK(sofia.result == 67);
+    }
+}
+
 TEST_CASE("RMSNorm backward checks shapes, scratch capacity and output borrows",
           "[tile][rms-norm][simulator][diagnostics]") {
     const std::string konya = R"(import gpu
@@ -261,6 +277,48 @@ func main() -> Int {
     check_varna("epsilon: 0.125", "epsilon: f32.nan", "RMSNorm epsilon must be positive");
     auto plovdiv =
         compile_source(replace_all(konya, "edirne.write()", "sofia.write()"), on("sm_86"));
+    INFO(plovdiv->diagnostics.render_text(plovdiv->sources));
+    CHECK(find(*plovdiv, "E0211"));
+}
+
+TEST_CASE("Residual RMSNorm backward checks both branches and the saved sum gradient",
+          "[tile][rms-norm][simulator][diagnostics]") {
+    const std::string pristina = R"(import gpu
+import tile
+func gjakova() -> Result<Int, gpu.Error> {
+    let nis = gpu.Device.system()?
+    let kars = nis.buffer<f16>(count: 12)?
+    let van = nis.buffer<bf16>(count: 3)?
+    let ruse = nis.buffer<f32>(count: 12)?
+    var sofia = nis.buffer<f32>(count: 12)?
+    var adana = nis.buffer<f32>(count: 12)?
+    var edirne = nis.buffer<f32>(count: 3)?
+    let x = tile.Matrix<f16>.of(kars.read(), columns: 3)
+    let dy = tile.Matrix<f32>.of(ruse.read(), columns: 3)
+    let dx = tile.MatrixWrite<f32>.of(sofia.write(), columns: 3)
+    let dr = tile.MatrixWrite<f32>.of(adana.write(), columns: 3)
+    tile.add_rms_norm_backward(nis, x, van.read(), dy, consume dx, edirne.write(),
+        residual: x, dresidual: consume dr, dsum: .some(dy))?
+    return .ok(67)
+}
+func main() -> Int {
+    switch gjakova() { case .ok(let code): return code case .err(_): return 1 }
+}
+)";
+    auto check_pristina = [&](const char* from, const char* to, const char* why) {
+        CAPTURE(from, to);
+        auto ankara = run_on(replace_all(pristina, from, to), "sm_86");
+        INFO(ankara.error);
+        CHECK(ankara.error.find(why) != std::string::npos);
+    };
+    check_pristina("residual: x", "residual: tile.Matrix<f16>.of(kars.read(), columns: 4)",
+                   "RMSNorm residual must match");
+    check_pristina("adana.write(), columns: 3", "adana.write(), columns: 4",
+                   "RMSNorm residual gradient must match");
+    check_pristina(".some(dy)", ".some(tile.Matrix<f32>.of(ruse.read(), columns: 4))",
+                   "RMSNorm sum gradient must match");
+    auto plovdiv =
+        compile_source(replace_all(pristina, "adana.write()", "sofia.write()"), on("sm_86"));
     INFO(plovdiv->diagnostics.render_text(plovdiv->sources));
     CHECK(find(*plovdiv, "E0211"));
 }

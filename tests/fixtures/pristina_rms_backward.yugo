@@ -1,0 +1,89 @@
+import core
+import gpu
+import tile
+
+// Compare with plain RMSNorm on a separately formed f32 sum. The optional
+// gradient of the saved sum reaches both branches, never the weight.
+func pristina<T: core.Floating, R: core.Floating>(_ nis: gpu.Device, _ rows: Int,
+    _ width: Int, _ batch: Bool) -> Result<Bool, gpu.Error> {
+    let count = rows * width
+    var kars = nis.buffer<T>(count: count)?
+    var van = nis.buffer<R>(count: count)?
+    var bursa = nis.buffer<f32>(count: count)?
+    var izmit = nis.buffer<bf16>(count: width)?
+    var ruse = nis.buffer<f32>(count: count)?
+    var ankara = nis.buffer<f32>(count: count)?
+    var sofia = nis.buffer<f32>(count: count)?
+    var edirne = nis.buffer<f32>(count: width)?
+    var adana = nis.buffer<f32>(count: count)?
+    var izmir = nis.buffer<f32>(count: count)?
+    var skopje = nis.buffer<f32>(count: width)?
+    var konya = nis.buffer<f32>(count: 2 * rows + 1)?
+    let a = kars.write()
+    let b = van.write()
+    for i in 0..<count {
+        let row = i / width
+        a[i] = T((i * 13 + 7) % 59 - 29) / 8.0
+        b[i] = R((i * 7 + 3) % 23 - 11) / 32.0
+        if row == 0 { b[i] = R(-f32(a[i])) }
+        if row == 1 {
+            a[i] = 1024
+            b[i] = if i % 2 == 0 { R(0.25) } else { R(-0.25) }
+        }
+        bursa.write()[i] = f32(a[i]) + f32(b[i])
+        ruse.write()[i] = f32(i % 13 - 6) / 8.0
+        ankara.write()[i] = f32(i % 11 - 5) / 4.0
+        adana.write()[i] = 67
+        izmir.write()[i] = 67
+    }
+    for c in 0..<width {
+        izmit.write()[c] = bf16(c % 17 - 8) / 8.0
+        skopje.write()[c] = 67
+    }
+    konya.write()[2 * rows] = 67
+    let x = tile.Matrix<T>.of(kars.read(), columns: width)
+    let skip = tile.Matrix<R>.of(van.read(), columns: width)
+    let sum = tile.Matrix<f32>.of(bursa.read(), columns: width)
+    let w = izmit.read()
+    let dy = tile.Matrix<f32>.of(ruse.read(), columns: width)
+    let ds = tile.Matrix<f32>.of(ankara.read(), columns: width)
+    let ref = tile.MatrixWrite<f32>.of(sofia.write(), columns: width)
+    tile.rms_norm_backward(nis, sum, w, dy, consume ref, edirne.write(), epsilon: 0.125)?
+    let dx = tile.MatrixWrite<f32>.of(adana.write(), columns: width)
+    let dr = tile.MatrixWrite<f32>.of(izmir.write(), columns: width)
+    if batch {
+        let pending = nis.submit { [x, w, dy, skip, ds, consume dx, consume dr,
+            dw = inout skopje, tmp = inout konya] commands in
+            tile.encode_add_rms_norm_backward(&commands, x, w, dy, consume dx,
+                dw.pointee.write(), tmp.pointee.write(), residual: skip,
+                dresidual: consume dr, dsum: .some(ds), epsilon: 0.125)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.add_rms_norm_backward(nis, x, w, dy, consume dx, skopje.write(),
+            residual: skip, dresidual: consume dr, epsilon: 0.125)?
+    }
+    if konya.read()[2 * rows] != 67 { return .ok(false) }
+    for i in 0..<count {
+        let expected = sofia.read()[i] + (if batch { ankara.read()[i] } else { 0 })
+        if adana.read()[i] != expected || izmir.read()[i] != expected { return .ok(false) }
+    }
+    for c in 0..<width {
+        if skopje.read()[c] != edirne.read()[c] { return .ok(false) }
+    }
+    return .ok(true)
+}
+
+func sarajevo() -> Result<Int, gpu.Error> {
+    let nis = gpu.Device.system()?
+    if !pristina<f16, bf16>(nis, 0, 67, true)? { return .ok(2) }
+    if !pristina<f16, bf16>(nis, 5, 67, false)? { return .ok(3) }
+    if !pristina<bf16, f32>(nis, 17, 35, true)? { return .ok(4) }
+    if !pristina<f32, f16>(nis, 3, 2053, true)? { return .ok(5) }
+    if !pristina<f16, bf16>(nis, 259, 3, false)? { return .ok(6) }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch sarajevo() { case .ok(let adana): return adana case .err(_): return 1 }
+}

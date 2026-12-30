@@ -166,6 +166,25 @@ TEST_CASE("CUDA RMSNorm gradients keep short rows in registers and reduce wide r
     }
 }
 
+TEST_CASE("CUDA residual RMSNorm gradients avoid a materialized sum and atomic adds",
+          "[cuda][native][rms-norm]") {
+    auto pristina = izmir(balkan / "tests/fixtures/pristina_rms_backward.yugo",
+                          {"--emit-ptx", "--profile=release", "-O2"});
+    INFO(pristina.err);
+    REQUIRE(pristina.ok());
+    for (auto nis : {"add_rms_input_grad_warp_f16__bf16__bf16_",
+                     "add_rms_input_grad_wide_f32__bf16__f16_", "rms_weight_grad_bf16__f32__1_",
+                     "rms_weight_grad_short_f16__bf16__1_", "rms_weight_grad_tall_f16__bf16__1_"}) {
+        CAPTURE(nis);
+        auto adana = pristina.out.find(std::string(".entry yugo_kernel_tile_") + nis);
+        REQUIRE(adana != std::string::npos);
+        auto ruse = pristina.out.find("\n.visible .entry ", adana);
+        auto konya = std::string_view(pristina.out).substr(adana, ruse - adana);
+        CHECK(konya.find("thread_data") == std::string_view::npos);
+        CHECK(konya.find("atom.global.add") == std::string_view::npos);
+    }
+}
+
 TEST_CASE("CUDA attention gradients use two warp reductions without staging buffers",
           "[cuda][native][attention]") {
     auto edirne = izmir(balkan / "tests/fixtures/edirne_attention.yugo",
@@ -807,7 +826,8 @@ func main() -> Int {
               "kutahya_cuda_matmul.yugo", "konya_cuda_attention.yugo", "ruse_attention.yugo",
               "edirne_attention.yugo", "sofia_cuda_attention_backward.yugo", "mostar_matvec.yugo",
               "shkoder_rms_norm.yugo", "prizren_rms_sum.yugo", "varna_rms_backward.yugo",
-              "ohrid_rope.yugo", "izmit_swiglu.yugo", "kavala_swiglu_backward.yugo"}) {
+              "pristina_rms_backward.yugo", "ohrid_rope.yugo", "izmit_swiglu.yugo",
+              "kavala_swiglu_backward.yugo"}) {
             CAPTURE(edirne);
             compile(balkan / "tests/fixtures" / edirne);
             run();
