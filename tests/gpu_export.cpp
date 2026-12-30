@@ -927,6 +927,55 @@ func varna_color(_ t: gpu.FragmentInfo, _ vertex: Varna,
     CHECK(dis.out.find("OpCapability Int16") == std::string::npos);
 }
 
+TEST_CASE("CUDA allocates group scratch separately from host parameters", "[gpu-export][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    auto ohrid = drive({"--emit-ptx", (balkan / "examples/gpu_blur.yugo").string()}, "sm_86");
+    INFO(ohrid.err);
+    REQUIRE(ohrid.code == 0);
+    CHECK(ohrid.out.find(".shared .align 16 .b8 group_data[1024]") != std::string::npos);
+    CHECK(ohrid.out.find("group_data+512") != std::string::npos);
+    CHECK(ohrid.out.find("st.shared.u32") != std::string::npos);
+    CHECK(ohrid.out.find("barrier.sync 0") != std::string::npos);
+
+    auto kavala = (balkan / "tests/fixtures/kavala_cuda_groups.yugo").string();
+    auto plovdiv = drive({"--emit-gpu-reflection", kavala}, "sm_86");
+    INFO(plovdiv.err);
+    REQUIRE(plovdiv.code == 0);
+    auto parsed = json::parse(plovdiv.out);
+    REQUIRE(parsed.value);
+    const auto& entry = parsed.value->find("entries")->items().at(0);
+    CHECK(entry.integer_field("groupCapacity") == 64);
+    auto args = entry.find("arguments");
+    REQUIRE(args);
+    CHECK(args->integer_field("size") == 16);
+    CHECK(args->find("fields")->items().size() == 1);
+}
+
+TEST_CASE("CUDA distinguishes target capacity from the static allocation limit",
+          "[gpu-export][cuda][diagnostics]") {
+    TempDirectory bitola;
+    auto edirne = bitola.path() / "edirne.yugo";
+    std::string van;
+    REQUIRE(write_file(edirne, R"(import gpu
+@kernel
+func edirne(_ tunca: gpu.ThreadInfo, _ meric: gpu.GroupWrite<u32, 25600>) {
+    meric.write(tunca.local_index, 67)
+}
+func main() {}
+)",
+                       van));
+    auto nis = drive({"--emit-ptx", "--diagnostics=json", edirne.string()}, "sm_86");
+    CHECK(nis.code == 1);
+    CHECK(nis.out.empty());
+    CHECK(nis.err.find("E0604") != std::string::npos);
+    CHECK(nis.err.find("101376") != std::string::npos);
+    auto kars = drive({"--emit-ptx", "--diagnostics=json", edirne.string()}, "sm_80");
+    CHECK(kars.code == 1);
+    CHECK(kars.out.empty());
+    CHECK(kars.err.find("E0608") != std::string::npos);
+    CHECK(kars.err.find("48 KiB") != std::string::npos);
+}
+
 TEST_CASE("CUDA exports aggregate buffers, addressable helpers and vector math",
           "[gpu-export][cuda]") {
     auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();

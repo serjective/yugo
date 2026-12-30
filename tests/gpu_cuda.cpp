@@ -158,6 +158,8 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(balkan / "tests/fixtures/ohrid_cuda_column.yugo");
         run();
+        compile(balkan / "tests/fixtures/kavala_cuda_groups.yugo");
+        run();
         compile(balkan / "tests/fixtures/edirne_timing.yugo");
         run();
         compile(balkan / "tests/fixtures/varna_cuda.yugo");
@@ -174,6 +176,8 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         };
         compile(balkan / "examples/gpu_color.yugo");
         check_output("11787818344288641653\ntrue\n0\n");
+        compile(balkan / "examples/gpu_blur.yugo");
+        check_output("16818831898108967732\ntrue\n0.46594897\n");
 #if YUGO_TEST_CUDA_ASYNC
         compile(balkan / "tests/fixtures/izmir_cuda_async.yugo");
         run();
@@ -215,6 +219,30 @@ func main() -> Int {
             compile(ohrid);
             run(message);
         }
+        // In the clipped block thread 66 exits before the barrier. Threads
+        // 64 and 65 must finish, and the host must still see the original trap.
+        REQUIRE(write_file(ohrid, R"(import gpu
+@kernel
+func ankara(_ nis: gpu.ThreadInfo, _ van: gpu.GridWrite<u32>, _ meric: gpu.GroupWrite<u32, 32>) {
+    assert(nis.global_index.value != 66)
+    meric.write(nis.local_index, 67)
+    let bitola = gpu.barrier(consume meric)
+    van.write(nis.global_index, bitola.read(0))
+}
+func mostar() -> Result<Int, gpu.Error> {
+    let sofia = gpu.Device.system()?
+    var ruse = sofia.buffer<u32>(count: 67)?
+    sofia.run(ankara, grid: (67, 1, 1), group: (32, 1, 1), ruse.write())?
+    return .ok(0)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let edirne): return edirne case .err(_): return 1 }
+}
+)",
+                           van));
+        compile(ohrid);
+        run("left: 66, right: 66");
+
         // The second dispatch traps at a lower thread index. Recording order
         // must win on a profiled wait as well as on implicit completion at drop.
         for (bool drop : {false, true}) {

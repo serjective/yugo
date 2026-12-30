@@ -49,6 +49,9 @@ class Kernel {
     unsigned words_ = 0, wide_ = 0, predicates_ = 0, calls_ = 0;
     size_t work_ = 0;
     uint64_t local_bytes_ = 0, max_local_bytes_ = 0;
+    uint64_t shared_bytes_ = 0;
+    std::vector<uint64_t> shared_offsets_;
+    size_t host_parameters_ = 0;
     bool assertions_ = false;
     std::array<string, 3> position_;
 
@@ -224,9 +227,43 @@ class Kernel {
         }
     }
 
+    void group_storage(const mir::EntryParameter& p) {
+        const auto& fields = types_.record(p.device).fields;
+        auto element = types_.pointer(fields[0].type).element;
+        validate_element(element);
+        auto bytes = stride(element);
+        // Static CUDA shared memory is limited to 48 KiB. Larger launches
+        // require explicit opt-in and dynamic storage in the host ABI.
+        constexpr uint64_t limit = 48 * 1024;
+        if (!p.count || !bytes || layouts_.layout(element)->alignment > 16) {
+            reject("group storage needs a nonzero size and at most 16-byte alignment");
+        }
+        if (p.count > (limit - shared_bytes_) / bytes) {
+            reject("static CUDA group memory exceeds 48 KiB; reduce the GroupWrite capacity");
+        }
+        shared_offsets_.push_back(shared_bytes_);
+        shared_bytes_ += (p.count * bytes + 15) & ~uint64_t{15};
+    }
+
+    // The simulator initializes every slot, including slots beyond a clipped
+    // group's live extent. Stripe the whole slab over the dense live indices.
+    void clear_group(const string& local, const string& count) {
+        auto offset = reg(), base = reg(), address = reg(), step = reg();
+        line("mov.u32 " + base + ", group_data");
+        line("shl.b32 " + offset + ", " + local + ", 2");
+        line("shl.b32 " + step + ", " + count + ", 2");
+        body_ += "group_clear:\n";
+        line("@" + compare("ge.u32", offset, to_string(shared_bytes_)) + " bra group_ready");
+        line("add.u32 " + address + ", " + base + ", " + offset);
+        line("st.shared.u32 [" + address + "], 0");
+        line("add.u32 " + offset + ", " + offset + ", " + step);
+        line("bra group_clear");
+        body_ += "group_ready:\n";
+        line("barrier.sync 0");
+    }
+
     // A partial block has holes in its physical warp layout. Remove the
     // padded threads, then compute dense local indices using clipped extents.
-    // No collective or barrier instruction is admitted by this backend.
     void thread_info(const Value& info) {
         using Triple = std::array<string, 3>;
         Triple tid, block, grid, group, extent, blocks;
@@ -263,6 +300,9 @@ class Kernel {
         auto count = reg();
         line("mul.lo.u32 " + count + ", " + extent[0] + ", " + extent[1]);
         line("mul.lo.u32 " + count + ", " + count + ", " + extent[2]);
+        if (shared_bytes_) {
+            clear_group(local, count);
+        }
         for (size_t i = 0; i < std::size(cfg::thread_info); ++i) {
             const auto& dst = info.fields[i];
             auto triple = [&](const Triple& src) {
@@ -720,6 +760,16 @@ class Kernel {
         case OffsetConst:
             line("mov.u64 " + dst.reg + ", " + offset(element, x(0), x(1)));
             break;
+        case GpuBarrier:
+            // Wait for all non-exited threads. A clipped or trapping thread
+            // can leave the entry without visiting the next phase.
+            line("barrier.sync 0");
+            break;
+        case AnchoredReadSpan:
+            copy(dst.fields[0], frame.get(in.operands[0]));
+            copy(dst.fields[1], frame.get(in.operands[2]));
+            break;
+        case Erase:
         case AsConst:
             copy(dst, frame.get(in.operands[0]));
             break;
@@ -1024,12 +1074,18 @@ class Kernel {
         } else {
             thread_info(frame.locals[1]);
             sync_local(frame, LocalId{1}, true);
+            size_t shared = 0;
             for (size_t i = 0; i < entry_.parameters.size(); ++i) {
                 const auto& p = entry_.parameters[i];
-                auto address = entry_.parameters.size() == 1
-                                   ? 0
-                                   : layouts_.field_offsets(entry_.arguments)[p.argument];
-                transfer(frame.locals[i + 2], p.host, "args", false, ".param", address);
+                if (p.group()) {
+                    line("cvta.shared.u64 " + frame.locals[i + 2].fields[0].reg + ", group_data+" +
+                         to_string(shared_offsets_[shared++]));
+                } else {
+                    auto address = host_parameters_ == 1
+                                       ? 0
+                                       : layouts_.field_offsets(entry_.arguments)[p.argument];
+                    transfer(frame.locals[i + 2], p.host, "args", false, ".param", address);
+                }
                 sync_local(frame, LocalId{uint32_t(i + 2)}, true);
             }
         }
@@ -1096,9 +1152,15 @@ class Kernel {
         }
         for (const auto& p : entry_.parameters) {
             using Kind = mir::EntryParameter::Kind;
+            if (p.kind == Kind::GroupWrite) {
+                group_storage(p);
+                continue;
+            }
+            ++host_parameters_;
             if (p.kind != Kind::Value && p.kind != Kind::ReadSpan && p.kind != Kind::GridWrite &&
                 p.kind != Kind::UnsafeGridWrite) {
-                reject("expected a value, ReadSpan, GridWrite or UnsafeGridWrite parameter");
+                reject("expected a value, ReadSpan, GridWrite, UnsafeGridWrite or GroupWrite "
+                       "parameter");
             }
             if (p.kind != Kind::Value) {
                 validate_element(types_.span(p.host).element);
@@ -1124,6 +1186,10 @@ class Kernel {
                        "    .reg .b32 %site;\n"
                        "    .reg .b32 %r<" +
                        to_string(words_) + ">;\n";
+        if (shared_bytes_) {
+            code_.bytes +=
+                "    .shared .align 16 .b8 group_data[" + to_string(shared_bytes_) + "];\n";
+        }
         if (max_local_bytes_) {
             code_.bytes +=
                 "    .local .align 16 .b8 thread_data[" + to_string(max_local_bytes_) + "];\n";

@@ -653,6 +653,12 @@ constexpr DeviceCapabilities nvidia_ampere{.f16 = true,
                                            .max_group_memory = 166912,
                                            .pointer_bits = 64,
                                            .matrix = nvidia_matrix};
+// GA10x reserves 1 KiB of a 100 KiB shared-memory carveout for the driver.
+constexpr auto nvidia_sm86 = [] {
+    auto caps = nvidia_ampere;
+    caps.max_group_memory = 99 * 1024;
+    return caps;
+}();
 constexpr DeviceCapabilities nvidia_hopper{.f16 = true,
                                            .bf16 = true,
                                            .f64 = true,
@@ -686,7 +692,7 @@ constexpr std::array<KnownDevice, 7> devices{{
     {"metal3.2", DeviceApi::Metal, apple_gpu, true},
     {"metal4.0", DeviceApi::Metal, apple_gpu, true},
     {"sm_80", DeviceApi::Cuda, nvidia_ampere, true},
-    {"sm_86", DeviceApi::Cuda, nvidia_ampere, true},
+    {"sm_86", DeviceApi::Cuda, nvidia_sm86, true},
     {"sm_90", DeviceApi::Cuda, nvidia_hopper, true},
     {"vulkan1.3", DeviceApi::Vulkan, vulkan_baseline, true},
 }};

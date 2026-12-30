@@ -1,0 +1,43 @@
+import core
+import gpu
+
+// One host argument plus a group allocation. The 8 x 6 blocks span two
+// physical warps and clip independently to 3 columns and 1 row at the edges.
+@kernel
+func kavala(_ tunca: gpu.ThreadInfo, _ bursa: gpu.GridWrite<u32>,
+    _ meric: gpu.GroupWrite<u32, 64>) {
+    let nis = tunca.local_index
+    let izmir = Int((nis.value + 1) % nis.count)
+    assert(meric.read(nis) == 0)
+    meric.write(nis, nis.value + 67)
+    let bosna = gpu.barrier(consume meric)
+    let ruse = bosna.span()[izmir]
+    assert(bosna.read(63) == 0)
+    let varna = gpu.barrier(consume bosna)
+    varna.write(nis, ruse + 1)
+    let plovdiv = gpu.barrier(consume varna)
+    bursa.write(tunca.global_index, plovdiv.read(izmir))
+}
+
+func edirne() -> Result<Int, gpu.Error> {
+    let sofia = gpu.Device.system()?
+    var adana = sofia.buffer<u32>(count: 19 * 7)?
+    switch sofia.run(kavala, grid: (19, 7, 1), group: (8, 9, 1), adana.write()) {
+    case .err(let kotor): assert(kotor == gpu.Error.invalid_grid)
+    case .ok(_): return .ok(1)
+    }
+    sofia.run(kavala, grid: (19, 7, 1), group: (8, 6, 1), adana.write())?
+    for y in 0..<7 {
+        for x in 0..<19 {
+            let trabzon = if x < 16 { 8 } else { 3 }
+            let sivas = if y < 6 { 6 } else { 1 }
+            let bolu = (y % 6) * trabzon + (x % 8)
+            assert(adana.read()[y * 19 + x] == u32((bolu + 2) % (trabzon * sivas) + 68))
+        }
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch edirne() { case .ok(let kars): return kars case .err(_): return 1 }
+}
