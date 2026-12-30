@@ -38,8 +38,13 @@ typedef struct {
     const char* message;
 } YugoGpuTrapSite;
 enum { YUGO_GPU_LIBRARY_VERSION = 7 };
-enum { YUGO_GPU_FORMAT_SOURCE = 0, YUGO_GPU_FORMAT_METALLIB = 1, YUGO_GPU_FORMAT_PTX = 2 };
-// One compilation's device code. PTX includes its terminating NUL in size.
+enum {
+    YUGO_GPU_FORMAT_SOURCE = 0,
+    YUGO_GPU_FORMAT_METALLIB = 1,
+    YUGO_GPU_FORMAT_PTX = 2,
+    YUGO_GPU_FORMAT_CUBIN = 3
+};
+// PTX includes its terminating NUL. A cubin contains exactly the assembler's binary bytes.
 typedef struct {
     uint32_t version, format;
     const uint8_t* bytes;

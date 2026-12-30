@@ -88,6 +88,10 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
     auto cuda =
         std::find_if(c.options.devices.begin(), c.options.devices.end(),
                      [](const DeviceTarget& target) { return target.api == DeviceApi::Cuda; });
+    if (mode == GpuLibrary::Cubin && cuda == c.options.devices.end()) {
+        c.diagnostics.error("E0608", {}, "--gpu-library=cubin needs a CUDA target such as sm_86");
+        return false;
+    }
     if (cuda != c.options.devices.end() && (!c.module.entries.empty() || uses_gpu(c.module))) {
         if (std::any_of(c.options.devices.begin(), c.options.devices.end(),
                         [](const DeviceTarget& target) { return target.api != DeviceApi::Cuda; })) {

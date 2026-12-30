@@ -28,14 +28,16 @@ class Cuda:
             self.driver.cuGetErrorString(status, c.byref(message))
             raise RuntimeError(f"{name} failed ({status}) {message.value!r}")
 
-    def load(self, ptx):
+    def load(self, image):
         module = c.c_void_p()
         log = c.create_string_buffer(8192)
         options = (c.c_int * 2)(5, 6)  # CU_JIT_ERROR_LOG_BUFFER and its size
         values = (c.c_void_p * 2)(c.addressof(log), c.sizeof(log))
         try:
-            self.call("cuModuleLoadDataEx", c.byref(module), ptx, 2, options, values)
+            self.call("cuModuleLoadDataEx", c.byref(module), image, 2, options, values)
         except RuntimeError as error:
+            if not log.value:
+                raise
             raise RuntimeError(log.value.decode(errors="replace")) from error
         self.cleanup.callback(self.call, "cuModuleUnload", module)
         return module
@@ -72,13 +74,13 @@ class Cuda:
         return tuple(record)
 
 
-def sarajevo(ptx, metadata):
+def sarajevo(image, metadata):
     entry = next(e for e in metadata["entries"] if e["name"] == "Main.sarajevo_saxpy")
     layout = entry["arguments"]
     offsets = {f["name"]: f["offset"] for f in layout["fields"]}
     with ExitStack() as cleanup:
         cuda = Cuda(cleanup)
-        module = cuda.load(ptx)
+        module = cuda.load(image)
         for count, writable in [(4096, 4096), (67, 256), (67, 66)]:
             # Back the entire final block so a missing edge check is observable.
             capacity = max(count, 256)
@@ -109,5 +111,5 @@ def sarajevo(ptx, metadata):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("usage: python3 cuda_saxpy.py saxpy.ptx saxpy.json")
+        sys.exit("usage: python3 cuda_saxpy.py saxpy.ptx|saxpy.cubin saxpy.json")
     sarajevo(Path(sys.argv[1]).read_bytes(), json.loads(Path(sys.argv[2]).read_text()))

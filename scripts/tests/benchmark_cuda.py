@@ -62,8 +62,9 @@ def compile_object(args, directory, name):
         source = Path(tmp) / f"{name}.yugo"
         source.write_text(instrument(name, args.repeats))
         start = time.monotonic()
-        subprocess.run([*command, "--gpu-target=" + args.gpu_target, "-c", source, "-o", obj],
-                       check=True, timeout=240)
+        subprocess.run([*command, "--gpu-target=" + args.gpu_target,
+                        "--gpu-library=" + args.gpu_library, "-c", source, "-o", obj],
+                       check=True, timeout=240 if args.gpu_library != "cubin" else 960)
         elapsed = time.monotonic() - start
         sizes = {}
         for profile in args.gpu_target.split(","):
@@ -128,6 +129,8 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "build/release/yugoc")
     parser.add_argument("--runtime-dir", type=Path, help="Directory containing both Linux archives")
     parser.add_argument("--gpu-target", default="sm_90,sm_80,sm_86")
+    parser.add_argument("--gpu-library", choices=["auto", "source", "cubin"], default="auto",
+                        help="Use cubin to include ptxas in compilation and avoid driver JIT")
     parser.add_argument("--repeats", type=int, default=31)
     parser.add_argument("--modes", default="auto,managed,explicit")
     parser.add_argument("--objects", type=Path, help="Only cross-compile objects into a new directory")
@@ -138,7 +141,8 @@ def main():
         parser.error("--modes must be a list of CUDA memory modes")
     if args.objects:
         args.objects.mkdir(parents=True)
-    report = {"target": args.gpu_target, "repeats": args.repeats, "workloads": {}}
+    report = {"target": args.gpu_target, "library": args.gpu_library,
+              "repeats": args.repeats, "workloads": {}}
     with tempfile.TemporaryDirectory() as tmp:
         directory = (args.objects or Path(tmp)).resolve()
         for name in WORKLOADS:

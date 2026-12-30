@@ -1291,8 +1291,17 @@ TEST_CASE("CUDA refuses unsupported operations without publishing partial output
     auto multiple = drive({"--emit-ptx", path}, "sm_80,sm_86");
     CHECK(multiple.code != 0);
     CHECK(multiple.err.find("one GPU profile") != std::string::npos);
+    auto izmit = drive({"--emit-cubin", path}, "metal");
+    CHECK(izmit.code != 0);
+    CHECK(izmit.err.find("needs a CUDA GPU target") != std::string::npos);
+    auto van = drive({"--emit-cubin", path}, "sm_86,sm_90");
+    CHECK(van.code != 0);
+    CHECK(van.err.find("one GPU profile") != std::string::npos);
+    auto konya = drive({"--emit-cubin", path}, "sm_86");
+    CHECK(konya.code != 0);
+    CHECK(konya.err.find("--emit-cubin needs -o") != std::string::npos);
     auto destination = directory.path() / "ohrid.ptx";
-    for (auto flag : {"--emit-ptx", "--emit-gpu-header", "--emit-gpu-reflection"}) {
+    for (auto flag : {"--emit-ptx", "--emit-cubin", "--emit-gpu-header", "--emit-gpu-reflection"}) {
         std::ostringstream izmir, ankara;
         std::vector<std::string> args{flag, "--gpu-target=sm_86", "--target=x86-linux",
                                       "--diagnostics=json", path};

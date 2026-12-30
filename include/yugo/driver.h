@@ -24,7 +24,7 @@ std::optional<std::string> module_of_file(const std::filesystem::path& file,
                                           const std::string& executable);
 // Native executable and standalone Wasm module construction. Objects are emitted and
 // linked in a private temporary directory, then the result is copied to output.
-enum class GpuLibrary { Auto, Source, Metallib };
+enum class GpuLibrary { Auto, Source, Metallib, Cubin };
 bool device_artifacts(Compilation& compilation, GpuLibrary mode, DeviceArtifacts& artifacts);
 bool uses_gpu(const mir::Module& module);
 struct BuildOptions {

@@ -181,6 +181,7 @@ Dependencies collect_dependencies(const Compilation& c, const LinkInputs& link, 
                  no_dependency_module, hash ? c.runtime_profile_digest : "");
     }
     add_link(link.linker, DependencyRole::Linker);
+    add_link(link.device_assembler, DependencyRole::Other);
     add_link(link.linker_script, DependencyRole::LinkerScript);
     for (const auto& object : link.objects) {
         add_link(object, DependencyRole::LinkObject);

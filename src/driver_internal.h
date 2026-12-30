@@ -21,6 +21,7 @@ enum class Action {
     MSL,
     Spirv,
     Ptx,
+    Cubin,
     GpuReflection,
     GpuHeader,
     Metallib,

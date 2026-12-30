@@ -55,6 +55,7 @@ struct LinkInputs {
     std::string linker_script;
     std::vector<std::string> runtimes;
     std::string linker = {};
+    std::string device_assembler = {};
 };
 // With `hash`, each file's DependencyFile::sha256: sources and assets from the bytes the
 // compilation read, link inputs read now. The Make rule never needs hashes.

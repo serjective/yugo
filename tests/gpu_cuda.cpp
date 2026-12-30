@@ -14,7 +14,8 @@ const auto sarajevo = balkan / "examples/gpu_saxpy.yugo";
 const auto edirne = balkan / "tests/fixtures/edirne_cuda.yugo";
 
 ProcessResult izmir(const std::filesystem::path& konya, std::vector<std::string> bursa,
-                    std::string trabzon = "sm_86", bool hosted = true) {
+                    std::string trabzon = "sm_86", bool hosted = true,
+                    const EnvironmentOverrides& environment = {}) {
     std::vector<std::string> ankara{YUGO_TEST_COMPILER, "--target=x86_64-linux",
                                     "--gpu-target=" + trabzon};
     if (hosted) {
@@ -22,7 +23,22 @@ ProcessResult izmir(const std::filesystem::path& konya, std::vector<std::string>
     }
     ankara.insert(ankara.end(), bursa.begin(), bursa.end());
     ankara.push_back(konya.string());
-    return run_process(ankara, 90);
+    return run_process(ankara, 90, 16 * 1024 * 1024, environment);
+}
+
+// Minimal ELF container for driver tests. No machine code is executed.
+std::string bursa_cubin(unsigned char capability) {
+    std::string nis(128, '\0');
+    nis.replace(0, 7, "\177ELF\002\001\001");
+    nis[16] = 2;
+    nis[18] = static_cast<char>(190);
+    nis[40] = 64;
+    nis[48] = static_cast<char>(capability);
+    nis[52] = 64;
+    nis[58] = 64;
+    nis[60] = 1;
+    nis.back() = 67;
+    return nis;
 }
 } // namespace
 
@@ -51,6 +67,111 @@ TEST_CASE("CUDA embeds terminated PTX and the synchronous launch ABI", "[cuda][n
     CHECK(kotor->find(".visible .entry yugo_kernel_Main_edirne_add") != std::string::npos);
 }
 
+TEST_CASE("CUDA binaries require a matching compute capability family", "[cuda][native]") {
+    auto skopje = bursa_cubin(80);
+    auto sivas = bursa_cubin(86);
+    auto edirne = [&](const std::string& binary, const char* profile) {
+        return YugoGpuLibrary{YUGO_GPU_LIBRARY_VERSION,
+                              YUGO_GPU_FORMAT_CUBIN,
+                              reinterpret_cast<const uint8_t*>(binary.data()),
+                              binary.size(),
+                              0,
+                              nullptr,
+                              0,
+                              nullptr,
+                              profile};
+    };
+    YugoGpuLibrary images[]{edirne(sivas, "sm_86"), edirne(skopje, "sm_80")};
+    YugoGpuBundle bundle{YUGO_GPU_BUNDLE_VERSION, 2, images};
+    CHECK_FALSE(gpu::select_cuda(&bundle, 75));
+    CHECK(gpu::select_cuda(&bundle, 80) == &images[1]);
+    CHECK(gpu::select_cuda(&bundle, 86) == &images[0]);
+    CHECK(gpu::select_cuda(&bundle, 89) == &images[0]);
+    CHECK_FALSE(gpu::select_cuda(&bundle, 90));
+    CHECK_FALSE(gpu::select_cuda(&bundle, 100));
+    images[1].format = YUGO_GPU_FORMAT_PTX;
+    const uint8_t izmir[]{67, 0};
+    images[1].bytes = izmir;
+    images[1].size = sizeof(izmir);
+    CHECK(gpu::select_cuda(&bundle, 90) == &images[1]);
+    --images[0].size;
+    CHECK(gpu::select_cuda(&bundle, 86) == &images[1]);
+    ++images[0].size;
+    sivas[32] = 96;
+    sivas[54] = 56;
+    sivas[56] = 1;
+    CHECK(gpu::select_cuda(&bundle, 86) == &images[1]);
+    images[0] = edirne(skopje, "sm_86");
+    CHECK(gpu::select_cuda(&bundle, 86) == &images[1]);
+}
+
+TEST_CASE("CUDA assembly is explicit and preserves binary output", "[cuda][native]") {
+    TempDirectory bitola;
+    auto varna = bitola.path() / "izmir ptxas";
+    auto output = bitola.path() / "ankara.cubin";
+    EnvironmentOverrides env{{"YUGO_PTXAS", varna.string()}};
+    std::string van;
+    // A source build and a standalone PTX export never need the assembler.
+    auto source = izmir(sarajevo, {"--emit-llvm"}, "sm_86", true, env);
+    REQUIRE(source.ok());
+    CHECK(source.out.find(".target sm_86") != std::string::npos);
+    REQUIRE(izmir(sarajevo, {"--emit-ptx"}, "sm_86", false, env).ok());
+    auto assemble = [&] {
+        return izmir(sarajevo, {"--emit-cubin", "-o", output.string(), "--diagnostics=json", "-MD"},
+                     "sm_86", false, env);
+    };
+    auto missing = assemble();
+    REQUIRE(missing.exit_code == 1);
+    CHECK(missing.err.find("E0307") != std::string::npos);
+    CHECK(missing.err.find("YUGO_PTXAS") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(output));
+    REQUIRE(write_file(varna, R"(#!/bin/sh
+set -eu
+test "$2" = "--fmad=false"
+test "$3" = "-o"
+case "$1" in
+    --gpu-name=sm_86) /bin/cp "$0.sivas" "$4" ;;
+    --gpu-name=sm_80) /bin/cp "$0.skopje" "$4" ;;
+    *) echo 'unsupported architecture' >&2; exit 1 ;;
+esac
+)",
+                       van));
+    std::filesystem::permissions(varna, std::filesystem::perms::owner_all);
+    for (auto data : {std::string("invalid binary"), bursa_cubin(80)}) {
+        REQUIRE(write_file(varna.string() + ".sivas", data, van));
+        auto failed = assemble();
+        CHECK(failed.exit_code == 1);
+        CHECK(failed.err.find("matching CUDA binary") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(output));
+    }
+    REQUIRE(write_file(varna.string() + ".sivas", bursa_cubin(86), van));
+    REQUIRE(write_file(varna.string() + ".skopje", bursa_cubin(80), van));
+    auto standalone = assemble();
+    INFO(standalone.err);
+    REQUIRE(standalone.ok());
+    CHECK(read_file(output, van) == bursa_cubin(86));
+    auto dependencies = read_file(bitola.path() / "ankara.d", van);
+    REQUIRE(dependencies);
+    CHECK(dependencies->find("izmir\\ ptxas") != std::string::npos);
+    for (auto profiles : {"sm_86", "sm_80,sm_86"}) {
+        auto sofia = izmir(sarajevo, {"--emit-llvm", "--gpu-library=cubin"}, profiles, true, env);
+        INFO(sofia.err);
+        REQUIRE(sofia.ok());
+        CHECK(sofia.out.find("_yugo_gpu_bundle_available") != std::string::npos);
+        CHECK(sofia.out.find("_yugo_gpu_bundle_dispatch") != std::string::npos);
+        CHECK(sofia.out.find(".visible .entry") == std::string::npos);
+        CHECK(sofia.out.find("i32 " + std::to_string(YUGO_GPU_FORMAT_CUBIN) +
+                             ", ptr @yugo.gpu.code") != std::string::npos);
+    }
+    auto nis = bitola.path() / "nis.o";
+    auto pristina = izmir(sarajevo, {"-c", "--gpu-library=cubin", "-o", nis.string()},
+                          "sm_86,sm_90", true, env);
+    CHECK(pristina.exit_code == 1);
+    CHECK(pristina.err.find("sm_90") != std::string::npos);
+    CHECK(pristina.err.find("unsupported architecture") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(nis));
+}
+
 TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cuda][diagnostics]") {
     TempDirectory bitola;
     auto belgrade = bitola.path() / "nis.o";
@@ -71,6 +192,8 @@ TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cu
     kars(sarajevo, "duplicate GPU profile", "sm_80,cuda");
     kars(sarajevo, "--link-libc=on", "sm_80,sm_86", false);
     kars(sarajevo, "--gpu-library=auto", "sm_86", true, "metallib");
+    kars(sarajevo, "--link-libc=on", "sm_86", false, "cubin");
+    kars(sarajevo, "needs a CUDA target", "vulkan1.3", true, "cubin");
     auto istanbul = bitola.path() / "istanbul.yugo";
     std::string van;
     REQUIRE(write_file(istanbul, R"(import gpu
@@ -166,6 +289,8 @@ TEST_CASE("Portable GPU and tile tests accept all CUDA images", "[cuda][stdlib]"
                                       "-O0"};
         if (!hardware) {
             args.emplace_back("--check");
+        } else if (process_environment("YUGO_TEST_CUDA_CUBIN") == "1") {
+            args.emplace_back("--gpu-library=cubin");
         }
         std::vector<std::string> paths;
         for (const auto& entry :
@@ -192,11 +317,13 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
     auto ohrid = bitola.path() / "ohrid.yugo";
     std::string van;
     bool hardware = process_environment("YUGO_TEST_CUDA") == "1";
+    bool cubin = hardware && process_environment("YUGO_TEST_CUDA_CUBIN") == "1";
     for (bool release : {false, true}) {
         CAPTURE(release);
         auto compile = [&](const auto& source, std::string profiles = "sm_86") {
             auto ankara = izmir(source,
-                                {release ? "--profile=release" : "--profile=debug",
+                                {cubin ? "--gpu-library=cubin" : "--gpu-library=auto",
+                                 release ? "--profile=release" : "--profile=debug",
                                  release ? "-O2" : "-O0", "-o", skopje.string()},
                                 profiles);
             INFO(ankara.err);

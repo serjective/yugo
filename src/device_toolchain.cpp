@@ -1,13 +1,32 @@
 #include "device_toolchain.h"
 #include "yugo/frontend.h"
-#include "yugo/gpu_runtime.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/sha256.h"
 #include <charconv>
 #include <chrono>
 #include <mutex>
 #include <sstream>
+#include <unistd.h>
 
 namespace yugo {
+std::filesystem::path cuda_assembler() {
+    if (auto path = process_environment("YUGO_PTXAS"); path && !path->empty()) {
+        return *path;
+    }
+    std::istringstream search(process_environment("PATH").value_or("/usr/bin:/bin"));
+    for (std::string directory; std::getline(search, directory, ':');) {
+        if (directory.empty()) {
+            continue;
+        }
+        auto path = std::filesystem::path(directory) / "ptxas";
+        std::error_code error;
+        if (std::filesystem::is_regular_file(path, error) && access(path.c_str(), X_OK) == 0) {
+            return path;
+        }
+    }
+    return {};
+}
+
 namespace {
 struct MetalToolchain {
     std::string metal, metallib, version;
@@ -262,9 +281,70 @@ class Metal final : public DeviceToolchain {
         return true;
     }
 };
+bool assemble_cuda(Compilation& c, const DeviceTarget& device, DeviceCode& code) {
+    auto fail = [&](std::string reason, std::string detail = {}) {
+        std::vector<std::string> notes;
+        if (!detail.empty()) {
+            notes.push_back(detail.substr(0, 4000));
+        }
+        notes.emplace_back("put NVIDIA ptxas on PATH or set YUGO_PTXAS to its executable path; "
+                           "use --gpu-library=source or --emit-ptx for toolkit-free PTX");
+        c.diagnostics.emit({Severity::Error,
+                            "E0307",
+                            "ptxas " + reason + " for " + device.name,
+                            {},
+                            {},
+                            std::move(notes),
+                            {}});
+        return false;
+    };
+    auto assembler = cuda_assembler();
+    if (assembler.empty()) {
+        return fail("was not found");
+    }
+    TempDirectory temporary;
+    auto source = temporary.path() / "kernels.ptx";
+    auto output = temporary.path() / "kernels.cubin";
+    std::string error;
+    if (!write_file(source, code.bytes, error)) {
+        c.diagnostics.error("E0002", {}, error);
+        return false;
+    }
+    ProcessOptions options;
+    options.timeout_milliseconds = 300000;
+    options.output_limit = 65536;
+    options.cancelled = [&] {
+        return c.options.cancel && c.options.cancel->load(std::memory_order_relaxed);
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto result = run_process({assembler.string(), "--gpu-name=" + device.name, "--fmad=false",
+                               "-o", output.string(), source.string()},
+                              options);
+    c.timings.push_back({device.name + "/ptxas", std::chrono::duration<double, std::milli>(
+                                                     std::chrono::steady_clock::now() - start)
+                                                     .count()});
+    check_cancelled(c.options.cancel);
+    if (!result.ok()) {
+        return fail(result.timed_out ? "timed out" : "failed",
+                    result.error + result.err + result.out);
+    }
+    auto binary = read_file(output, error, 256u << 20);
+    if (!binary ||
+        !gpu::valid_cuda_image(YUGO_GPU_FORMAT_CUBIN, *binary, gpu::cuda_capability(device.name))) {
+        return fail("did not produce a matching CUDA binary", error);
+    }
+    code.bytes = std::move(*binary);
+    code.format = YUGO_GPU_FORMAT_CUBIN;
+    return true;
+}
+
 class Cuda final : public DeviceToolchain {
   public:
-    bool finish(Compilation&, GpuLibrary, const DeviceTarget&, DeviceCode& code) const override {
+    bool finish(Compilation& c, GpuLibrary mode, const DeviceTarget& device,
+                DeviceCode& code) const override {
+        if (mode == GpuLibrary::Cubin) {
+            return assemble_cuda(c, device, code);
+        }
         // cuModuleLoadData reads a C string. Standalone exports remain plain text.
         code.bytes.push_back('\0');
         code.format = YUGO_GPU_FORMAT_PTX;
@@ -312,7 +392,7 @@ bool validate_cuda_host(Compilation& c, GpuLibrary mode) {
         return false;
     }
     if (mode == GpuLibrary::Metallib) {
-        c.diagnostics.error("E0608", {}, "CUDA embeds PTX; use --gpu-library=auto or source");
+        c.diagnostics.error("E0608", {}, "CUDA supports --gpu-library=auto, source or cubin");
         return false;
     }
     return true;

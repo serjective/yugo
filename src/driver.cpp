@@ -116,17 +116,18 @@ Options:
   --emit-mir[=debug]      Write typed MIR (-o file or stdout); debug adds scopes/statements
   --emit-msl              Write GPU entries as Metal Shading Language (-o file or stdout)
   --emit-ptx              Write CUDA compute kernels as PTX (-o file or stdout)
+  --emit-cubin            Assemble one CUDA profile with NVIDIA ptxas (-o file)
   --emit-spirv            Write a Vulkan 1.3 SPIR-V module (-o file or stdout)
   --emit-gpu-reflection   Write the GPU entries' binding model as JSON (-o file or stdout)
   --emit-gpu-header       Write it as a C11/C++ header (-o file or stdout; names start with the
                           output's or the input's file name)
   --emit-metallib         Write the GPU entries as a .metallib for host apps (-o x.metallib),
                           with their binding model beside it as JSON (x.json) and a C header (x.h)
-  --gpu-library=auto|source|metallib  GPU entry code: precompiled with the Metal
-                          toolchain when installed (auto), embedded source compiled when first
-                          dispatched, or precompiled (an error without the toolchain).
-                          CUDA embeds PTX with auto or source. Native CUDA requires
-                          x86_64-linux --link-libc=on and CUDA profiles only.
+  --gpu-library=auto|source|metallib|cubin
+                          Metal auto uses the Metal toolchain if installed. CUDA auto embeds
+                          PTX. Use source for runtime compilation, metallib for precompiled
+                          Metal or cubin for CUDA machine code (requires NVIDIA ptxas).
+                          Native CUDA requires x86_64-linux --link-libc=on and CUDA profiles only.
   --emit-llvm             Write LLVM IR (-o file or stdout)
   -S                      Write assembly (-o file or stdout)
   -c                      Write an object file (default: output.obj on Windows, output.o elsewhere)
@@ -543,6 +544,8 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
             options.mir_debug = arg == "--emit-mir=debug";
         } else if (arg == "--emit-ptx") {
             options.action = Action::Ptx;
+        } else if (arg == "--emit-cubin") {
+            options.action = Action::Cubin;
         } else if (arg == "--emit-spirv") {
             options.action = Action::Spirv;
         } else if (arg == "--emit-msl") {
@@ -554,12 +557,17 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
         } else if (arg == "--emit-metallib") {
             options.action = Action::Metallib;
         } else if (auto v = value("--gpu-library")) {
-            if (*v == "auto" || *v == "source" || *v == "metallib") {
-                options.gpu_library = *v == "source"     ? GpuLibrary::Source
-                                      : *v == "metallib" ? GpuLibrary::Metallib
-                                                         : GpuLibrary::Auto;
+            if (*v == "auto") {
+                options.gpu_library = GpuLibrary::Auto;
+            } else if (*v == "source") {
+                options.gpu_library = GpuLibrary::Source;
+            } else if (*v == "metallib") {
+                options.gpu_library = GpuLibrary::Metallib;
+            } else if (*v == "cubin") {
+                options.gpu_library = GpuLibrary::Cubin;
             } else {
-                diagnostics.error("E0001", {}, "gpu-library must be auto, source or metallib");
+                diagnostics.error("E0001", {},
+                                  "gpu-library must be auto, source, metallib or cubin");
             }
         } else if (arg == "--emit-llvm") {
             options.action = Action::LLVM;
@@ -1271,6 +1279,14 @@ bool save_dependencies(const Compilation& c, const Options& options, const std::
     if (c.module.target.is_wasm() && options.action == Action::Executable) {
         link.linker = wasm_linker(options.linker);
     }
+    if (!c.module.entries.empty() &&
+        (options.action == Action::Cubin ||
+         (options.gpu_library == GpuLibrary::Cubin &&
+          (options.action == Action::Executable || options.action == Action::Run ||
+           options.action == Action::Object || options.action == Action::Assembly ||
+           options.action == Action::LLVM)))) {
+        link.device_assembler = cuda_assembler().string();
+    }
     for (const auto& runtime : runtimes) {
         link.runtimes.push_back(runtime.string());
     }
@@ -1315,6 +1331,8 @@ const char* gpu_output_flag(Action action) {
         return "--emit-spirv";
     case Action::Ptx:
         return "--emit-ptx";
+    case Action::Cubin:
+        return "--emit-cubin";
     case Action::GpuReflection:
         return "--emit-gpu-reflection";
     case Action::GpuHeader:
@@ -1706,6 +1724,9 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     add(target.cpu + "/" + std::to_string(target.cpu_features.bits) +
         (target.simd ? "" : "/no-simd"));
     add("gpu-library:" + std::to_string(int(build.gpu_library)));
+    if (build.gpu_library == GpuLibrary::Cubin && !c.module.entries.empty()) {
+        add_file(cuda_assembler());
+    }
     add(std::to_string(int(c.options.profile)) + "/" +
         std::to_string(c.options.overflow_checks.value_or(c.options.profile == Profile::Debug)) +
         "/" + std::to_string(c.options.borrow_check) + "/" +
@@ -1734,6 +1755,9 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
         add_file(build.runtime.empty() ? default_runtime(target, executable) : build.runtime);
     } else if (!build.linker_script.empty()) {
         add_file(build.linker_script);
+    }
+    if (gpu_runtime_api(c) == DeviceApi::Cuda && links_gpu_runtime(c)) {
+        add_file(device_toolchain(DeviceApi::Cuda)->runtime_archive(build));
     }
     std::error_code ec;
     auto compiler = std::filesystem::canonical(executable, ec);
@@ -2177,8 +2201,8 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
     const auto& host = options.compile.target;
     if (host.has_runtime() && host.layout.data_pointer.bits != 64 &&
         options.compile.devices.size() == 1 &&
-        (options.action == Action::Ptx || options.action == Action::GpuHeader ||
-         options.action == Action::GpuReflection)) {
+        (options.action == Action::Ptx || options.action == Action::Cubin ||
+         options.action == Action::GpuHeader || options.action == Action::GpuReflection)) {
         auto profile = options.compile.devices.front();
         if (resolve_device_target(profile, host).empty() && profile.api == DeviceApi::Cuda) {
             Diagnostics diagnostics;
@@ -2846,10 +2870,12 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         const auto* backend = device ? device_backend(*device) : nullptr;
         bool spirv = options.action == Action::Spirv;
         bool ptx = options.action == Action::Ptx;
+        bool cubin = options.action == Action::Cubin;
         bool cuda = device && device->api == DeviceApi::Cuda;
-        if (ptx && !cuda) {
+        if ((ptx || cubin) && !cuda) {
             c.diagnostics.error("E0608", {},
-                                "--emit-ptx needs a CUDA GPU target (e.g. --gpu-target=sm_86)");
+                                std::string(flag) +
+                                    " needs a CUDA GPU target (e.g. --gpu-target=sm_86)");
             return finish(1);
         }
         bool metadata =
@@ -2865,7 +2891,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                                     " needs a Metal, CUDA or Vulkan GPU target (--gpu-target)");
             return finish(1);
         }
-        if (!backend || (!spirv && !ptx && !metadata && backend->language() != "msl")) {
+        if (!backend || (!spirv && !ptx && !cubin && !metadata && backend->language() != "msl")) {
             c.diagnostics.error("E0608", {},
                                 std::string(flag) + " needs a Metal GPU target (--gpu-target)");
             return finish(1);
@@ -2873,8 +2899,9 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         if (options.action == Action::MSL) {
             output =
                 timed("msl", [&] { return backend->emit(c.module, *c.device, c.sources).bytes; });
-        } else if (options.action == Action::Metallib && options.output.empty()) {
-            c.diagnostics.error("E0001", {}, "--emit-metallib needs -o with the library's path");
+        } else if ((options.action == Action::Metallib || cubin) && options.output.empty()) {
+            c.diagnostics.error("E0001", {},
+                                std::string(flag) + " needs -o with the library's path");
             return finish(1);
         } else {
             bool library = options.action == Action::Metallib;
@@ -2884,6 +2911,10 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                     timed("ptx", [&] { return backend->emit(c.module, *c.device, c.sources); });
                 if (code.problem) {
                     c.diagnostics.error("E0608", code.problem->span, code.problem->message);
+                    return finish(1);
+                }
+                if (cubin && !device_toolchain(DeviceApi::Cuda)
+                                  ->finish(c, GpuLibrary::Cubin, *device, code)) {
                     return finish(1);
                 }
                 artifacts.api = device->api;
@@ -2900,7 +2931,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                                          artifacts)) {
                 return finish(1);
             }
-            if (spirv || ptx) {
+            if (spirv || ptx || cubin) {
                 output = std::move(artifacts.bytes);
             } else if (options.action == Action::GpuHeader) {
                 auto named = options.output.empty() ? options.inputs.front() : options.output;

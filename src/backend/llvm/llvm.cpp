@@ -15,7 +15,7 @@
 #include "yugo/cfg/scalar.h"
 #include "yugo/cfg/x86_asm.h"
 #include "yugo/environment.h"
-#include "yugo/gpu_runtime.h"
+#include "yugo/gpu_profiles.h"
 #include "yugo/machine_code.h"
 #include "yugo/runtime.h"
 #include "yugo/sha256.h"
@@ -6418,8 +6418,8 @@ class Emitter {
                 return false;
             }
             if (image.api == DeviceApi::Cuda &&
-                (image.format != YUGO_GPU_FORMAT_PTX || image.bytes.size() < 2 ||
-                 image.bytes.back() != '\0')) {
+                !gpu::valid_cuda_image(image.format, image.bytes,
+                                       gpu::cuda_capability(image.language))) {
                 return false;
             }
             for (size_t k = 0; k < image.entries.size(); ++k) {
@@ -6439,8 +6439,12 @@ class Emitter {
         return valid(bundle) &&
                std::all_of(bundle.additional.begin(), bundle.additional.end(), valid);
     }
+    static bool needs_bundle(const DeviceArtifacts* device) {
+        // Even one cubin needs format-aware discovery before the first allocation.
+        return device && (!device->additional.empty() || device->format == YUGO_GPU_FORMAT_CUBIN);
+    }
     bool bundled_device() const {
-        return device_ && !device_->additional.empty();
+        return needs_bundle(device_);
     }
     llvm::Constant* device_image(const DeviceImage& image) {
         auto i32 = builder_.getInt32Ty();
@@ -8145,8 +8149,7 @@ class Emitter {
         if (!(options.unit && options.verified) && !mir::verify(source_, diagnostics_)) {
             return {};
         }
-        if (options.device && !options.device->additional.empty() &&
-            !valid_bundle(*options.device)) {
+        if (needs_bundle(options.device) && !valid_bundle(*options.device)) {
             diagnostics_.error("E0622", {}, "inconsistent GPU images or kernel argument layouts");
             return {};
         }

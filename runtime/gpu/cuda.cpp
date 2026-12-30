@@ -242,6 +242,10 @@ int status(int result) {
 int lookup(State& s, const YugoGpuLibrary* library, uint32_t index, Kernel& kernel) {
     auto& image = s.images[library];
     if (!image.module) {
+        // The descriptor is immutable. Validate the container only on a cache miss.
+        if (!yugo::gpu::cuda_image_rank(*library, s.capability)) {
+            return YUGO_GPU_UNAVAILABLE;
+        }
         if (int error = s.api.cuModuleLoadData(&image.module, library->bytes)) {
             return status(error);
         }
@@ -454,18 +458,13 @@ int prepare(const State& s, const YugoGpuEntry& entry, const void* arguments, Co
 
 int encode(Batch& batch, const YugoGpuLibrary* library, uint32_t index, const int64_t grid[3],
            const int64_t group[3], const void* arguments) {
-    if (!library || library->version != YUGO_GPU_LIBRARY_VERSION ||
-        library->format != YUGO_GPU_FORMAT_PTX || !library->language || !library->entries ||
-        !library->bytes || !library->size || library->bytes[library->size - 1] != 0 ||
-        index >= library->entry_count || !library->entries[index].name ||
-        (library->site_count && !library->sites) || !grid || !group) {
+    if (!library || library->version != YUGO_GPU_LIBRARY_VERSION || !library->language ||
+        !library->entries || !library->bytes || !library->size || index >= library->entry_count ||
+        !library->entries[index].name || (library->site_count && !library->sites) || !grid ||
+        !group) {
         return YUGO_GPU_EXECUTION_FAILED;
     }
     auto& s = state();
-    int required = yugo::gpu::cuda_capability(library->language);
-    if (!required || required > s.capability) {
-        return YUGO_GPU_UNAVAILABLE;
-    }
     const auto& entry = library->entries[index];
     Command command{};
     command.library = library;
