@@ -927,6 +927,19 @@ func varna_color(_ t: gpu.FragmentInfo, _ vertex: Varna,
     CHECK(dis.out.find("OpCapability Int16") == std::string::npos);
 }
 
+TEST_CASE("CUDA uses integer bit instructions at both register widths", "[gpu-export][cuda]") {
+    auto samsun = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
+                  "tests/fixtures/samsun_cuda_bits.yugo";
+    auto kars = drive({"--emit-ptx", "--profile=release", samsun.string()}, "sm_86");
+    INFO(kars.err);
+    REQUIRE(kars.code == 0);
+    for (auto nis : {"popc.b32", "popc.b64", "clz.b32", "clz.b64", "brev.b32", "brev.b64",
+                     "prmt.b32", "shf.l.wrap.b32", "shf.r.wrap.b32", "shl.b64", "shr.u64"}) {
+        CAPTURE(nis);
+        CHECK(kars.out.find(nis) != std::string::npos);
+    }
+}
+
 TEST_CASE("CUDA exports standalone SAXPY with the reflected launch layout", "[gpu-export][cuda]") {
     auto sarajevo = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";
     auto path = (sarajevo / "gpu_saxpy.yugo").string();

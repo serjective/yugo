@@ -1,0 +1,55 @@
+import core
+import gpu
+
+// Keep counts, permutations and rotations in separate lanes so a mistake
+// in one operation cannot cancel a mistake in another.
+func mersin<T: core.Integer>(_ tekir: T, _ karaman: Int, _ izmir: Int) -> T {
+    if izmir == 0 { return T(core.count_ones(tekir)) }
+    if izmir == 1 { return T(core.leading_zeros(tekir)) }
+    if izmir == 2 { return T(core.trailing_zeros(tekir)) }
+    if izmir == 3 { return core.reverse_bits(tekir) }
+    if izmir == 4 { return core.byte_swap(tekir) }
+    if izmir == 5 { return core.rotate_left(tekir, by: karaman) }
+    return core.rotate_right(tekir, by: karaman)
+}
+
+@kernel
+func samsun(_ nis: gpu.ThreadInfo, _ edirne: ReadSpan<i32>, _ bursa: ReadSpan<u64>,
+    _ ankara: gpu.GridWrite<i32>, _ kotor: gpu.GridWrite<u64>) {
+    let tunca = nis.global_index
+    let sofia = Int(tunca.value) / 7
+    let bolu = Int(tunca.value) % 7
+    ankara.write(tunca, mersin(edirne[sofia], sofia - 67, bolu))
+    kotor.write(tunca, mersin(bursa[sofia], sofia - 67, bolu))
+}
+
+func varna() -> Result<Int, gpu.Error> {
+    let plovdiv = gpu.Device.system()?
+    let adana = 135
+    var edirne = plovdiv.buffer<i32>(count: adana)?
+    var bursa = plovdiv.buffer<u64>(count: adana)?
+    var ankara = plovdiv.buffer<i32>(count: adana * 7)?
+    var kotor = plovdiv.buffer<u64>(count: adana * 7)?
+    let meric = edirne.write()
+    let vardar = bursa.write()
+    for sofia in 0..<adana {
+        meric[sofia] = i32(sofia) &* 1664525011
+        vardar[sofia] = u64(sofia) &* 0x9e3779b97f4a7c15
+    }
+    meric[1] = -1
+    vardar[1] = 0xffffffffffffffff
+    meric[2] = -2147483648
+    vardar[2] = 0x8000000000000000
+    plovdiv.run(samsun, grid: (adana * 7, 1, 1), group: (64, 1, 1),
+        (edirne.read(), bursa.read(), ankara.write(), kotor.write()))?
+    for tunca in 0..<(adana * 7) {
+        let sofia = tunca / 7
+        assert(ankara.read()[tunca] == mersin(edirne.read()[sofia], sofia - 67, tunca % 7))
+        assert(kotor.read()[tunca] == mersin(bursa.read()[sofia], sofia - 67, tunca % 7))
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch varna() { case .ok(let kars): return kars case .err(_): return 1 }
+}

@@ -152,6 +152,8 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(sarajevo);
         run();
+        compile(balkan / "tests/fixtures/samsun_cuda_bits.yugo");
+        run();
         compile(balkan / "tests/fixtures/edirne_timing.yugo");
         run();
         compile(balkan / "tests/fixtures/varna_cuda.yugo");

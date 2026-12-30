@@ -514,6 +514,39 @@ class Kernel {
             copy(v, *src);
         }
     }
+    void byte_swap(unsigned width, const string& src, const string& dst) {
+        auto swap_word = [&](const string& out, const string& word) {
+            line("prmt.b32 " + out + ", " + word + ", 0, 0x0123");
+        };
+        if (width == 32) {
+            swap_word(dst, src);
+            return;
+        }
+        auto lo = reg(), hi = reg();
+        line("mov.b64 {" + lo + ", " + hi + "}, " + src);
+        swap_word(lo, lo);
+        swap_word(hi, hi);
+        line("mov.b64 " + dst + ", {" + hi + ", " + lo + "}");
+    }
+    void rotate(unsigned width, bool left, const string& src, const string& amount,
+                const string& dst) {
+        // Rotation counts wrap modulo the operand width, even for negative Ints.
+        auto shift = reg();
+        line("cvt.u32.u64 " + shift + ", " + amount);
+        if (width == 32) {
+            line(string(left ? "shf.l" : "shf.r") + ".wrap.b32 " + dst + ", " + src + ", " + src +
+                 ", " + shift);
+            return;
+        }
+        auto inverse = reg(), a = reg(64), b = reg(64);
+        line("and.b32 " + shift + ", " + shift + ", 63");
+        line("sub.u32 " + inverse + ", 64, " + shift);
+        // PTX shifts by the full width yield zero. Thus a zero rotation
+        // uses one unshifted copy and one zero, with no branch.
+        line("shl.b64 " + a + ", " + src + ", " + (left ? shift : inverse));
+        line("shr.u64 " + b + ", " + src + ", " + (left ? inverse : shift));
+        line("or.b64 " + dst + ", " + a + ", " + b);
+    }
     void raw(const Frame& frame, const mir::Instruction& in) {
         auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
         const auto& dst = frame.get(in.result);
@@ -533,6 +566,32 @@ class Kernel {
         case Replace:
         case Initialize:
             memory(element, x(0), frame.get(in.operands[1]), true);
+            break;
+        case CountOnes:
+        case LeadingZeros:
+        case TrailingZeros: {
+            unsigned width = bits(scalar(element));
+            string size = ".b" + to_string(width);
+            auto input = x(0);
+            if (in.raw == TrailingZeros) {
+                input = reg(width);
+                line("brev" + size + " " + input + ", " + x(0));
+            }
+            // Both popc and clz produce a 32-bit count, including on b64.
+            auto count = reg();
+            line((in.raw == CountOnes ? "popc" : "clz") + size + " " + count + ", " + input);
+            line("cvt.u64.u32 " + dst.reg + ", " + count);
+            break;
+        }
+        case ReverseBits:
+            line("brev.b" + to_string(bits(scalar(element))) + " " + dst.reg + ", " + x(0));
+            break;
+        case ByteSwap:
+            byte_swap(bits(scalar(element)), x(0), dst.reg);
+            break;
+        case RotateLeft:
+        case RotateRight:
+            rotate(bits(scalar(element)), in.raw == RotateLeft, x(0), x(1), dst.reg);
             break;
         case FloatFma:
             line("fma.rn." + scalar(element) + " " + dst.reg + ", " + x(0) + ", " + x(1) + ", " +
