@@ -523,6 +523,8 @@ func main() -> Int {
         run();
         compile(balkan / "tests/fixtures/mostar_cuda_arrays.yugo");
         run();
+        compile(balkan / "tests/fixtures/uskudar_cuda_registers.yugo");
+        run();
         compile(balkan / "tests/fixtures/ohrid_cuda_column.yugo");
         run();
         compile(balkan / "tests/fixtures/kavala_cuda_groups.yugo");

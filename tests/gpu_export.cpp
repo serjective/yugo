@@ -1037,6 +1037,54 @@ TEST_CASE("CUDA exports aggregate buffers, addressable helpers and vector math",
     CHECK(izmir.out.find("cvt.rmi.f32.f32") != std::string::npos);
 }
 
+TEST_CASE("CUDA keeps nested fixed projections in registers and transfers full vectors",
+          "[gpu-export][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    auto uskudar = balkan / "tests/fixtures/uskudar_cuda_registers.yugo";
+    for (auto profile : {"--profile=debug", "--profile=release"}) {
+        CAPTURE(profile);
+        auto izmir = drive({"--emit-ptx", profile, uskudar.string()}, "sm_86");
+        INFO(izmir.err);
+        REQUIRE(izmir.code == 0);
+        CHECK(izmir.out.find("thread_data") == std::string::npos);
+        CHECK(izmir.out.find("ld.global.v4.u32") != std::string::npos);
+        CHECK(izmir.out.find("st.global.v4.u32") != std::string::npos);
+    }
+    TempDirectory varna;
+    auto meric = varna.path() / "meric.yugo";
+    std::string van;
+    REQUIRE(write_file(meric, R"(import gpu
+import simd
+typealias Bosna = simd.Vector<u32, 3>
+typealias Drina = simd.Vector<f32, 2>
+@kernel
+func vidin(_ t: gpu.ThreadInfo, _ ruse: ReadSpan<Drina>, _ varna: gpu.GridWrite<Drina>) {
+    varna.write(t.global_index, ruse[Int(t.global_index.value)])
+}
+func kars(_ edirne: inout [u32; 2], _ nis: Int) { edirne[nis] += 67 }
+func konya(_ ruse: inout [u32; 2], _ nis: Int) { kars(&ruse, nis) }
+@kernel
+func ankara(_ t: gpu.ThreadInfo, _ sofia: ReadSpan<Bosna>, _ bursa: gpu.GridWrite<Bosna>) {
+    let nis = Int(t.global_index.value)
+    let plovdiv = sofia[nis]
+    var ruse: [u32; 2] = [plovdiv[0], plovdiv[1]]
+    konya(&ruse, nis % 2)
+    bursa.write(t.global_index, [ruse[0], ruse[1], plovdiv[2]])
+}
+func main() {}
+)",
+                       van));
+    auto edirne = drive({"--emit-ptx", meric.string()}, "sm_86");
+    INFO(edirne.err);
+    REQUIRE(edirne.code == 0);
+    CHECK(edirne.out.find("cvta.local.u64") != std::string::npos);
+    CHECK(edirne.out.find("ld.global.v2.f32") != std::string::npos);
+    CHECK(edirne.out.find("st.global.v2.f32") != std::string::npos);
+    CHECK(edirne.out.find("ld.global.u32") != std::string::npos);
+    CHECK(edirne.out.find("st.global.u32") != std::string::npos);
+    CHECK(edirne.out.find(".v4.") == std::string::npos);
+}
+
 TEST_CASE("CUDA limits addressed arrays before expanding their elements",
           "[gpu-export][cuda][diagnostics]") {
     TempDirectory bitola;
@@ -1249,6 +1297,14 @@ TEST_CASE("CUDA emits paired Tensor Core instructions and reflects tile dispatch
     for (bool dynamic : {false, true}) {
         auto path =
             balkan / (dynamic ? "tests/fixtures/prizren_cuda_tile.yugo" : "examples/gpu_gemm.yugo");
+        if (!dynamic) {
+            auto edirne = drive({"--emit-ptx", "--profile=release", path.string()}, "sm_86");
+            INFO(edirne.err);
+            REQUIRE(edirne.code == 0);
+            CHECK(edirne.out.find("thread_data") == std::string::npos);
+            CHECK(edirne.out.find("ld.global.v4.u32") != std::string::npos);
+            CHECK(edirne.out.find("st.v4.u32") != std::string::npos);
+        }
         auto kars = drive({"--emit-gpu-reflection", path.string()}, "sm_86");
         INFO(kars.err);
         REQUIRE(kars.code == 0);

@@ -1,0 +1,47 @@
+import gpu
+import simd
+
+typealias Bosna = simd.Vector<u32, 4>
+
+struct Trakya {
+    var meric: [u32; 2]
+}
+
+func kars(_ nis: inout u32, _ van: u32) {
+    nis += van
+}
+
+func edirne(_ izmit: inout Trakya, _ van: u32) {
+    kars(&izmit.meric[1], van)
+    kars(&izmit.meric[0], izmit.meric[1])
+}
+
+@kernel
+func uskudar(_ izmir: gpu.ThreadInfo, _ ruse: ReadSpan<Bosna>, _ plovdiv: gpu.GridWrite<Bosna>) {
+    let konya = izmir.global_index
+    let ankara = ruse[Int(konya.value)]
+    var bursa = Trakya(meric: [ankara[0], ankara[1]])
+    let skopje = bursa
+    for nis in 0..<2 {
+        edirne(&bursa, ankara[2] + u32(nis))
+    }
+    plovdiv.write(konya, [bursa.meric[0], bursa.meric[1], skopje.meric[1], ankara[3]])
+}
+
+func sofia() -> Result<Int, gpu.Error> {
+    let varna = gpu.Device.system()?
+    var ruse = varna.buffer<Bosna>(count: 67)?
+    var plovdiv = varna.buffer<Bosna>(count: 67)?
+    for nis in 0..<67 {
+        ruse.write()[nis] = [u32(nis), 3, 5, 67]
+    }
+    varna.run(uskudar, grid: (67, 1, 1), group: (32, 1, 1), (ruse.read(), plovdiv.write()))?
+    for nis in 0..<67 {
+        assert(plovdiv.read()[nis] == [u32(nis) + 22, 14, 3, 67])
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch sofia() { case .ok(let kars): return kars case .err(_): return 1 }
+}

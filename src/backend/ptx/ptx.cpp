@@ -16,27 +16,146 @@ using std::string;
 using std::to_string;
 
 // Most locals live in virtual registers. Leaves follow declaration order
-// here and MIR byte offsets in memory. Address-taken and dynamically indexed
-// roots have stable storage for their entire inlined invocation.
+// here and MIR byte offsets in memory. Roots needing a real pointer have
+// stable storage for their entire inlined invocation.
 struct Value {
     string reg;
     std::vector<Value> fields;
 };
+
+struct LocalPlan {
+    std::vector<std::optional<uint64_t>> constants;
+    std::unordered_map<uint32_t, const string*> literals;
+    std::vector<bool> addressed;
+    // A single definition with no stores, aliases or reloads. A loop may
+    // execute that definition more than once, hence the separate block test.
+    std::vector<bool> immutable;
+    std::vector<bool> block_local;
+
+    explicit LocalPlan(const mir::Function& fn)
+        : constants(device::constant_locals(fn)), addressed(fn.locals.size()),
+          immutable(fn.locals.size(), true), block_local(fn.locals.size(), true) {}
+};
+using LocalPlans = std::unordered_map<uint32_t, LocalPlan>;
+
+// The verified call_access link is a single direct use. An inlined callee can
+// borrow the caller's register tree, including a statically selected subtree,
+// unless it needs an actual pointer to the parameter. Propagate that requirement
+// from callees to callers before assigning any slots. Pointer space does not
+// affect this decision, so instances of the same function share a plan.
+bool needs_address(const mir::Instruction& in, const LocalPlan& plan, const LocalPlans& plans) {
+    for (const auto& step : in.place.projections) {
+        if (step.kind == mir::ProjectionKind::Dereference ||
+            step.kind == mir::ProjectionKind::SpanIndex) {
+            return false;
+        }
+        if (step.kind == mir::ProjectionKind::Index && !plan.constants[step.index.value]) {
+            return true;
+        }
+    }
+    if (in.op != mir::Op::Address) {
+        return false;
+    }
+    auto callee = plans.find(in.call_access.callee.value);
+    size_t parameter = size_t(in.call_access.input) + 1;
+    return !in.call_access.callee || callee == plans.end() ||
+           parameter >= callee->second.addressed.size() || callee->second.addressed[parameter];
+}
+
+LocalPlans plan_locals(const mir::Module& module, const device::Program& program) {
+    LocalPlans plans;
+    for (const auto& instance : program.instances) {
+        auto id = instance.function.value;
+        if (id >= module.functions.size() || plans.contains(id)) {
+            continue;
+        }
+        const auto& fn = module.functions[id];
+        const auto count = fn.locals.size();
+        LocalPlan plan(fn);
+        std::vector<bool> defined(count);
+        std::vector<size_t> first_block(count);
+        for (size_t i = 1; i < count && fn.locals[i].parameter; ++i) {
+            defined[i] = true;
+            plan.immutable[i] = fn.locals[i].convention == mir::Convention::Owned;
+        }
+        for (size_t b = 1; b < fn.blocks.size(); ++b) {
+            const auto& block = fn.blocks[b];
+            auto use = [&](LocalId id) {
+                if (!id) {
+                    return;
+                }
+                if (!first_block[id.value]) {
+                    first_block[id.value] = b;
+                } else if (first_block[id.value] != b) {
+                    plan.block_local[id.value] = false;
+                }
+            };
+            auto define = [&](LocalId id) {
+                use(id);
+                if (defined[id.value]) {
+                    plan.immutable[id.value] = false;
+                }
+                defined[id.value] = true;
+            };
+            for (const auto& in : block.instructions) {
+                if (in.result) {
+                    define(in.result);
+                    if (in.op == mir::Op::Constant &&
+                        module.types[fn.locals[in.result.value].type].kind == TypeKind::String) {
+                        plan.literals.emplace(in.result.value, &module.constant_text(in));
+                    }
+                }
+                for (auto output : in.outputs) {
+                    define(output);
+                }
+                for (auto input : in.operands) {
+                    use(input);
+                }
+                for (const auto& step : in.place.projections) {
+                    use(step.index);
+                }
+                if (auto root = in.place.base.local()) {
+                    if (needs_address(in, plan, plans)) {
+                        plan.addressed[root.value] = true;
+                        plan.immutable[root.value] = false;
+                    }
+                    if (in.op == mir::Op::Store || in.op == mir::Op::Address) {
+                        plan.immutable[root.value] = false;
+                    }
+                    if (in.op != mir::Op::Drop) {
+                        use(root);
+                    }
+                }
+            }
+            use(block.terminator.value);
+        }
+        plans.emplace(id, std::move(plan));
+    }
+    return plans;
+}
+
 struct Frame {
     const device::Instance& instance;
     const mir::Function& fn;
-    std::vector<Value> locals;
-    std::unordered_map<uint32_t, const string*> literals;
+    const LocalPlan& plan;
     SourceSpan access_site{};
-    std::vector<std::optional<uint64_t>> constants;
+    // Register trees have stable addresses during emission. Bindings point
+    // into this frame or a caller. Only call-access addresses enter borrows.
+    std::vector<Value> locals;
+    std::vector<const Value*> bindings;
+    std::unordered_map<uint32_t, const Value*> borrows;
     // A nonempty entry is a generic PTX pointer to the authoritative value.
     // Register trees for these locals are only used at instruction boundaries.
     std::vector<string> addresses;
+    Frame(const device::Instance& instance, const mir::Function& fn, const LocalPlan& plan)
+        : instance(instance), fn(fn), plan(plan), locals(fn.locals.size()),
+          bindings(fn.locals.size()), addresses(fn.locals.size()) {}
+
     TypeId type(LocalId id) const {
         return fn.locals[id.value].type;
     }
     const Value& get(LocalId id) const {
-        return locals[id.value];
+        return bindings[id.value] ? *bindings[id.value] : locals[id.value];
     }
 };
 
@@ -73,6 +192,7 @@ class Kernel {
     const mir::Module& module_;
     const mir::Types& types_;
     const device::Program& program_;
+    const LocalPlans& plans_;
     const mir::Entry& entry_;
     mir::LayoutTable& layouts_;
     DeviceCode& code_;
@@ -268,7 +388,25 @@ class Kernel {
         };
         auto kind = types_[id].kind;
         if (kind == TypeKind::Record || kind == TypeKind::Tuple) {
-            const auto& fields = types_.record(id).fields;
+            const auto& record = types_.record(id);
+            const auto& fields = record.fields;
+            // The SIMD layout guarantees natural vector alignment. Only group
+            // complete 32-bit lanes: never access the padding of a triple or
+            // widen ordinary arrays with weaker alignment.
+            if (record.simd && space != ".param") {
+                const auto& lanes = types_.array(fields[0].type);
+                auto count = lanes.count;
+                if ((count == 2 || count == 4) && stride(lanes.element) == 4 &&
+                    offset % (4 * count) == 0) {
+                    string words = "{";
+                    for (const auto& lane : v.fields[0].fields) {
+                        words += (words.size() == 1 ? "" : ", ") + lane.reg;
+                    }
+                    leaf("v" + to_string(count) + "." + storage_type(lanes.element), words + "}",
+                         offset);
+                    return;
+                }
+            }
             const auto& offsets = layouts_.field_offsets(id);
             for (size_t i = 0; i < fields.size(); ++i) {
                 transfer(v.fields[i], fields[i].type, base, store, space, offset + offsets[i]);
@@ -891,7 +1029,7 @@ class Kernel {
         const auto& spaces = frame.instance.spaces[id.value];
         return !spaces.empty() && spaces.front() == device::Space::Device ? ".global" : "";
     }
-    void place(const Frame& frame, const mir::Instruction& in) {
+    void place(Frame& frame, const mir::Instruction& in) {
         auto root = in.place.base.local();
         if (!root) {
             reject("only local values and device buffers can be addressed");
@@ -912,7 +1050,7 @@ class Kernel {
                 type = types_.record(type).fields[step.field].type;
             } else if (step.kind == mir::ProjectionKind::Index) {
                 auto array = types_.array(type);
-                auto constant = frame.constants[step.index.value];
+                auto constant = frame.plan.constants[step.index.value];
                 if (constant && *constant >= array.count) {
                     trap("", "index out of bounds");
                     return;
@@ -957,7 +1095,14 @@ class Kernel {
             }
         }
         if (in.op == mir::Op::Address) {
-            line("mov.u64 " + v.reg + ", " + address);
+            if (address.empty()) {
+                if (!in.call_access.callee || !src) {
+                    reject("missing storage for a device address");
+                }
+                frame.borrows.emplace(in.result.value, src);
+            } else {
+                line("mov.u64 " + v.reg + ", " + address);
+            }
         } else if (in.op == mir::Op::SpanCount) {
             if (address.empty()) {
                 copy(v, src->fields[1]);
@@ -968,6 +1113,11 @@ class Kernel {
             transfer(v, type, address, store, storage);
         } else if (store) {
             copy(*src, v);
+        } else if (frame.plan.immutable[root.value] && frame.plan.immutable[in.result.value] &&
+                   frame.plan.block_local[in.result.value]) {
+            // A definition in a loop can overwrite its registers on the next
+            // iteration. Only forward snapshots consumed in this same block.
+            frame.bindings[in.result.value] = src;
         } else {
             copy(v, *src);
         }
@@ -1021,7 +1171,7 @@ class Kernel {
     }
 
     uint64_t operation(const Frame& frame, const mir::Instruction& in) {
-        auto kind = frame.constants[in.operands[0].value];
+        auto kind = frame.plan.constants[in.operands[0].value];
         if (!kind) {
             reject("expected a constant GPU operation");
         }
@@ -1757,7 +1907,7 @@ class Kernel {
             reject("unsupported operation '" + string(cfg::raw_contract(in.raw).name) + "'");
         }
     }
-    void instruction(const Frame& frame, const mir::Instruction& in, uint64_t key, unsigned depth) {
+    void instruction(Frame& frame, const mir::Instruction& in, uint64_t key, unsigned depth) {
         at_ = in.span;
         charge();
         const auto& dst = frame.get(in.result);
@@ -1857,8 +2007,8 @@ class Kernel {
             break;
         }
         case Trap: {
-            auto literal = frame.literals.find(in.operands[0].value);
-            if (literal == frame.literals.end()) {
+            auto literal = frame.plan.literals.find(in.operands[0].value);
+            if (literal == frame.plan.literals.end()) {
                 reject("expected a literal device trap message");
             }
             if (frame.access_site.file) {
@@ -1883,20 +2033,6 @@ class Kernel {
         }
     }
 
-    // A projection is a register path until it reaches a pointer. Only the
-    // address of a root (or an embedded field/array) requires a local slot.
-    bool needs_address(const Frame& frame, const mir::Instruction& in) {
-        for (const auto& step : in.place.projections) {
-            if (step.kind == mir::ProjectionKind::Dereference ||
-                step.kind == mir::ProjectionKind::SpanIndex) {
-                return false;
-            }
-            if (step.kind == mir::ProjectionKind::Index && !frame.constants[step.index.value]) {
-                return true;
-            }
-        }
-        return in.op == mir::Op::Address;
-    }
     void sync_local(const Frame& frame, LocalId id, bool store) {
         if (id && !frame.addresses[id.value].empty()) {
             transfer(frame.get(id), frame.type(id), frame.addresses[id.value], store);
@@ -1931,17 +2067,15 @@ class Kernel {
             reject("missing device helper instance");
         }
         const auto& instance = program_.instances[index];
+        auto found = plans_.find(instance.function.value);
+        if (found == plans_.end()) {
+            reject("missing device function");
+        }
+        const auto& plan = found->second;
         const auto& fn = module_.functions[instance.function.value];
         at_ = fn.span;
-        Frame frame{instance,
-                    fn,
-                    {},
-                    {},
-                    {},
-                    device::constant_locals(fn),
-                    std::vector<string>(fn.locals.size())};
+        Frame frame(instance, fn, plan);
         auto saved_bytes = local_bytes_;
-        std::vector<bool> addressed(fn.locals.size());
         // Keep the user's call site even through nested standard library
         // checks such as AtomicSpan.fetch_add -> AtomicSpan.slot.
         if (call &&
@@ -1951,33 +2085,35 @@ class Kernel {
              fn.name.starts_with("gpu.UnsafeGridWrite."))) {
             frame.access_site = caller->access_site.file ? caller->access_site : call->span;
         }
-        for (const auto& block : fn.blocks) {
-            for (const auto& def : block.instructions) {
-                if (auto root = def.place.base.local(); root && needs_address(frame, def)) {
-                    addressed[root.value] = true;
-                }
-                if (def.op == mir::Op::Constant &&
-                    types_[frame.type(def.result)].kind == TypeKind::String) {
-                    frame.literals.emplace(def.result.value, &module_.constant_text(def));
-                }
-            }
-        }
-        frame.locals.reserve(fn.locals.size());
-        frame.locals.emplace_back();
         for (size_t i = 1; i < fn.locals.size(); ++i) {
             const auto& local = fn.locals[i];
             at_ = local.span.file ? local.span : fn.span;
+            if (caller && local.parameter && local.convention == mir::Convention::Owned &&
+                plan.immutable[i] && caller->plan.immutable[call->operands[i - 1].value]) {
+                frame.bindings[i] = &caller->get(call->operands[i - 1]);
+                continue;
+            }
             if (caller && local.parameter && local.convention != mir::Convention::Owned) {
-                frame.addresses[i] = caller->get(call->operands[i - 1]).reg;
-            } else if (addressed[i]) {
+                auto argument = call->operands[i - 1];
+                auto binding = caller->borrows.find(argument.value);
+                if (binding != caller->borrows.end()) {
+                    if (plan.addressed[i]) {
+                        reject("device parameter requires addressable storage");
+                    }
+                    frame.bindings[i] = binding->second;
+                    continue;
+                }
+                frame.addresses[i] = caller->get(argument).reg;
+            } else if (plan.addressed[i]) {
                 frame.addresses[i] = slot(local.type);
             }
-            frame.locals.push_back(value(local.type));
+            frame.locals[i] = value(local.type);
         }
         at_ = fn.span;
         if (caller) {
             for (size_t i = 0; i < call->operands.size(); ++i) {
-                if (fn.locals[i + 1].convention == mir::Convention::Owned) {
+                if (fn.locals[i + 1].convention == mir::Convention::Owned &&
+                    !frame.bindings[i + 1]) {
                     copy(frame.locals[i + 1], caller->get(call->operands[i]));
                     sync_local(frame, LocalId{uint32_t(i + 1)}, true);
                 }
@@ -2034,18 +2170,29 @@ class Kernel {
             using enum mir::TermKind;
             switch (end.kind) {
             case Jump:
-                line("bra " + prefix + to_string(end.first.value));
+                if (end.first.value != b + 1) {
+                    line("bra " + prefix + to_string(end.first.value));
+                }
                 break;
             case Branch:
-                line("@" + compare("ne.u32", frame.get(end.value).reg, "0") + " bra " + prefix +
-                     to_string(end.first.value));
-                line("bra " + prefix + to_string(end.second.value));
+                if (end.first.value == b + 1) {
+                    line("@" + compare("eq.u32", frame.get(end.value).reg, "0") + " bra " + prefix +
+                         to_string(end.second.value));
+                } else {
+                    line("@" + compare("ne.u32", frame.get(end.value).reg, "0") + " bra " + prefix +
+                         to_string(end.first.value));
+                    if (end.second.value != b + 1) {
+                        line("bra " + prefix + to_string(end.second.value));
+                    }
+                }
                 break;
             case Return:
                 if (caller && end.value) {
                     copy(caller->get(call->result), frame.get(end.value));
                 }
-                line("bra " + next);
+                if (b + 1 < fn.blocks.size()) {
+                    line("bra " + next);
+                }
                 break;
             case Unreachable:
                 line("bra done");
@@ -2061,9 +2208,9 @@ class Kernel {
     }
 
   public:
-    Kernel(const mir::Module& module, const device::Program& program, const mir::Entry& entry,
-           mir::LayoutTable& layouts, DeviceCode& code)
-        : module_(module), types_(module.types), program_(program), entry_(entry),
+    Kernel(const mir::Module& module, const device::Program& program, const LocalPlans& plans,
+           const mir::Entry& entry, mir::LayoutTable& layouts, DeviceCode& code)
+        : module_(module), types_(module.types), program_(program), plans_(plans), entry_(entry),
           layouts_(layouts), code_(code), at_(entry.span) {}
 
     void emit(size_t k, bool& declared_dynamic, bool subgroups) {
@@ -2165,6 +2312,7 @@ class PtxBackend final : public DeviceBackend {
         mir::LayoutTable layouts(module.types, module.target);
         bool declared_dynamic = false;
         auto subgroups = subgroup_users(module, program);
+        auto plans = plan_locals(module, program);
         try {
             for (size_t k = 0; k < module.entries.size(); ++k) {
                 auto root = program.entries[k];
@@ -2173,7 +2321,7 @@ class PtxBackend final : public DeviceBackend {
                     throw Label{module.entries[k].span,
                                 "PTX kernel does not match the device program"};
                 }
-                Kernel(module, program, module.entries[k], layouts, code)
+                Kernel(module, program, plans, module.entries[k], layouts, code)
                     .emit(k, declared_dynamic, subgroups[root]);
                 if (code.bytes.size() > 128 * 1024 * 1024) {
                     throw Label{module.entries[k].span, "PTX module exceeds 128 MiB"};
