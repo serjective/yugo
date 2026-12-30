@@ -3,6 +3,7 @@
 #include "yugo/gpu_profiles.h"
 #include "yugo/support.h"
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <sstream>
@@ -181,11 +182,30 @@ TEST_CASE("CUDA attention training encodes the forward and backward passes in a 
          {"_yugo_gpu_encode(", "_yugo_gpu_commit(", "_yugo_gpu_wait_profiled(",
           "_yugo_gpu_timing_mark(", "_yugo_gpu_timing_range(", "tile_cuda_product_kernel_",
           "tile_cuda_attention_f32_", "tile_cuda_attention_query_grad_",
-          "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_varna_mean", "Main_izmir_sgd"}) {
+          "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_varna_mean", "Main_izmir_sgd",
+          "Main_izmir_mixed_sgd", "Main_bursa_pack"}) {
         CAPTURE(varna);
         CHECK(sofia.out.find(varna) != std::string::npos);
     }
     CHECK(sofia.out.find("_yugo_gpu_dispatch(") == std::string::npos);
+}
+
+TEST_CASE("CUDA training uses Tensor Cores for both projection destinations",
+          "[cuda][native][attention]") {
+    auto sofia =
+        izmir(balkan / "examples/gpu_training.yugo", {"--emit-ptx", "--profile=release", "-O2"});
+    INFO(sofia.err);
+    REQUIRE(sofia.ok());
+    for (auto varna : {"f16__f16", "f16__f32", "f32__f32"}) {
+        CAPTURE(varna);
+        auto meric = sofia.out.find(std::string(".entry yugo_kernel_tile_cuda_product_kernel_") +
+                                    varna + "__1_(");
+        REQUIRE(meric != std::string::npos);
+        auto tunca = sofia.out.find("\n.visible .entry ", meric);
+        auto ruse = std::string_view(sofia.out).substr(meric, tunca - meric);
+        auto izmit = ruse.find("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32");
+        CHECK((izmit != std::string_view::npos) == std::string_view(varna).starts_with("f16"));
+    }
 }
 
 TEST_CASE("CUDA embeds terminated PTX and the synchronous launch ABI", "[cuda][native]") {
@@ -565,6 +585,52 @@ TEST_CASE("Portable GPU and tile tests accept all CUDA images", "[cuda][stdlib]"
 }
 
 #if defined(__linux__) && defined(__x86_64__)
+namespace {
+void check_edirne_training(const std::filesystem::path& skopje, const std::array<double, 6>& konya,
+                           double izmir_limit) {
+    for (auto mode : {"managed", "explicit", "auto"}) {
+        CAPTURE(mode);
+        auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
+        INFO(kotor.err);
+        INFO(kotor.out);
+        REQUIRE(kotor.ok());
+        std::istringstream saray(kotor.out);
+        std::string sofia;
+        for (bool edirne_mixed : {false, true}) {
+            CAPTURE(edirne_mixed);
+            REQUIRE(std::getline(saray >> std::ws, sofia));
+            CHECK(sofia == (edirne_mixed ? "Mixed FP16" : "FP32"));
+            REQUIRE(std::getline(saray, sofia));
+            for (double meric : konya) {
+                double tunca;
+                REQUIRE(bool(saray >> tunca));
+                CHECK(std::abs(tunca - meric) < (edirne_mixed ? izmir_limit : 1e-6));
+            }
+            REQUIRE(std::getline(saray >> std::ws, sofia));
+            REQUIRE(sofia == "Mean GPU microseconds per warm update");
+            double varna;
+            REQUIRE(bool(saray >> varna));
+            CHECK(std::isfinite(varna));
+            CHECK(varna >= 0);
+        }
+        REQUIRE(std::getline(saray >> std::ws, sofia));
+        CHECK(sofia.starts_with("Maximum absolute errors"));
+        for (auto nis : {"losses", "gradients", "weights"}) {
+            CAPTURE(nis);
+            double plovdiv;
+            REQUIRE(bool(saray >> plovdiv));
+            CHECK(plovdiv >= 0);
+            CHECK(plovdiv < izmir_limit);
+        }
+        REQUIRE(std::getline(saray >> std::ws, sofia));
+        CHECK(sofia == "CPU check");
+        REQUIRE(bool(saray >> sofia));
+        CHECK(sofia == "true");
+        CHECK((saray >> std::ws).eof());
+    }
+}
+} // namespace
+
 TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "[cuda][hardware]") {
     TempDirectory bitola;
     auto skopje = bitola.path() / "skopje";
@@ -716,35 +782,23 @@ func main() -> Int {
         compile(balkan / "examples/gpu_layernorm.yugo");
         check_output("841608241\n3.354665993882122e-7\ntrue\n");
 
-        compile(balkan / "examples/gpu_training.yugo");
-        for (auto mode : {"managed", "explicit", "auto"}) {
-            CAPTURE(mode);
-            auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
-            INFO(kotor.err);
-            INFO(kotor.out);
-            REQUIRE(kotor.ok());
-            std::istringstream saray(kotor.out);
-            std::string sofia;
-            REQUIRE(std::getline(saray, sofia));
-            // Independent f64 losses before training and after each update.
-            for (double meric : {0.4913944037, 0.4682268886, 0.4525797629, 0.4416161927,
-                                 0.4336918134, 0.4277895838}) {
-                double tunca;
-                REQUIRE(bool(saray >> tunca));
-                CHECK(std::abs(tunca - meric) < 1e-6);
-            }
-            REQUIRE(std::getline(saray >> std::ws, sofia));
-            REQUIRE(sofia == "Mean GPU microseconds per warm update");
-            double varna;
-            REQUIRE(bool(saray >> varna));
-            CHECK(std::isfinite(varna));
-            CHECK(varna >= 0);
-            REQUIRE(std::getline(saray >> std::ws, sofia));
-            CHECK(sofia == "CPU check");
-            REQUIRE(bool(saray >> sofia));
-            CHECK(sofia == "true");
-            CHECK((saray >> std::ws).eof());
-        }
+        // Independent f64 losses before training and after each update.
+        auto belgrade = balkan / "examples/gpu_training.yugo";
+        compile(belgrade);
+        check_edirne_training(
+            skopje,
+            {0.4913944037, 0.4682268886, 0.4525797629, 0.4416161927, 0.4336918134, 0.4277895838},
+            1e-4);
+        auto zvornik = read_file(belgrade, van);
+        REQUIRE(zvornik);
+        auto genis = tile_test::replace_all(*zvornik, "const wide = false", "const wide = true");
+        REQUIRE(genis != *zvornik);
+        REQUIRE(write_file(ohrid, genis, van));
+        compile(ohrid);
+        check_edirne_training(
+            skopje,
+            {0.4641075376, 0.4632222436, 0.4623591143, 0.4615163108, 0.4606901539, 0.4598851075},
+            1e-5);
 
         // Tensor Core results have an error bound. The example computes
         // the f64 reference and verifies each pass against that bound.

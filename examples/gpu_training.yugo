@@ -1,16 +1,17 @@
-// Train one causal attention head to predict the next token's four features.
-// Reuse the same buffers for every update and the final evaluation. Time only
-// the warm updates on the GPU, then check the training run on the CPU.
+// Train one causal attention head to predict the next token's features.
+// Compare FP32 and mixed FP16 from the same starting weights. Set wide to true
+// for a larger native benchmark. Time only the updates after the first one.
 import core
 import gpu
 import math
 import target
 import tile
 
-const tokens = 17
+const wide = false
+const tokens = if wide { 128 } else { 17 }
 const steps = 5
-const features = 4
-const head = 8
+const features = if wide { 128 } else { 4 }
+const head = if wide { 64 } else { 8 }
 const outputs = tokens * features
 const group_size = 64
 const groups = (outputs + group_size - 1) / group_size
@@ -18,20 +19,23 @@ const block = features * head
 const parameters = 4 * block
 const rate: f32 = 0.5
 
-typealias Matrix = tile.Matrix<f32>
-typealias Destination = tile.MatrixWrite<f32>
+// Scale before rounding the seed to f16. All derivatives carry this factor
+// until the update, including the f32 gradients from attention.
+const loss_scale: f32 = 256.0
 
 // Compute the MSE gradient and a partial sum of squared errors per group.
 // Padded lanes contribute zero and still participate in the group barriers.
 @kernel
-func sofia_mse(_ t: gpu.ThreadInfo, _ prediction: ReadSpan<f32>, _ expected: ReadSpan<f32>,
-    _ dy: gpu.GridWrite<f32>, _ partials: gpu.UnsafeGridWrite<f32>,
-    _ scratch: gpu.GroupWrite<f32, group_size>) {
+func sofia_mse<T: core.Floating>(_ t: gpu.ThreadInfo, _ prediction: ReadSpan<f32>,
+    _ expected: ReadSpan<f32>, _ dy: gpu.GridWrite<T>,
+    _ partials: gpu.UnsafeGridWrite<f32>, _ scratch: gpu.GroupWrite<f32, group_size>) {
     let i = t.global_index
     var error: f32 = 0
     if Int(i.value) < outputs {
         error = prediction[i.value] - expected[i.value]
-        dy.write(i, 2.0 * error / f32(outputs))
+        var seed = 2.0 * error / f32(outputs)
+        const if T == f16 { seed *= loss_scale }
+        dy.write(i, T(seed))
     }
     let (total, _) = gpu.group_sum(error * error, consume scratch, t)
     if t.local_index.value == 0 {
@@ -59,65 +63,101 @@ func izmir_sgd(_ t: gpu.ThreadInfo, _ gradient: ReadSpan<f32>, _ weights: gpu.Gr
     weights.write(i, weights.read(i) - rate * gradient[i.value])
 }
 
+// The master retains updates smaller than a half-precision rounding step.
+// Refresh the projection copy and leave an unscaled gradient for validation.
+@kernel
+func izmir_mixed_sgd(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>,
+    _ master: gpu.GridWrite<f32>, _ working: gpu.GridWrite<f16>) {
+    let i = t.global_index
+    let dw = gradient.read(i) / loss_scale
+    let next = master.read(i) - rate * dw
+    gradient.write(i, dw)
+    master.write(i, next)
+    working.write(i, f16(next))
+}
+
+// Attention returns f32 derivatives. Convert all three together for Xᵀ dQ,
+// Xᵀ dK and Xᵀ dV, reusing the Q, K and V storage after its last read.
+@kernel
+func bursa_pack(_ t: gpu.ThreadInfo, _ dq: ReadSpan<f32>, _ dk: ReadSpan<f32>,
+    _ dv: ReadSpan<f32>, _ q: gpu.GridWrite<f16>, _ k: gpu.GridWrite<f16>,
+    _ v: gpu.GridWrite<f16>) {
+    let i = t.global_index
+    q.write(i, f16(dq[i.value]))
+    k.write(i, f16(dk[i.value]))
+    v.write(i, f16(dv[i.value]))
+}
+
 // Weight blocks 0, 1 and 2 map features to Q, K and V. Block 3 maps back to features.
-func projection(_ w: ReadSpan<f32>, _ index: Int) -> Matrix from w {
+func projection<T: core.Floating>(_ w: ReadSpan<T>, _ index: Int) -> tile.Matrix<T> from w {
     let columns = if index == 3 { features } else { head }
-    return Matrix.of(w[index * block..<(index + 1) * block], columns: columns)
+    return tile.Matrix<T>.of(w[index * block..<(index + 1) * block], columns: columns)
 }
 
 // For Y = X W the weight gradient is Xᵀ dY. Store it beside the other three gradients.
-func weight_gradient(_ batch: inout gpu.Batch, _ x: Matrix, _ dy: Matrix,
-    _ gradients: WriteSpan<f32>, _ index: Int) {
-    let dw = Destination.of(inout gradients[index * block..<(index + 1) * block],
-        columns: dy.column_count())
+func weight_gradient<T: core.Floating>(_ batch: inout gpu.Batch, _ x: tile.Matrix<T>,
+    _ dy: tile.Matrix<T>, _ gradient: WriteSpan<f32>) {
+    let dw = tile.MatrixWrite<f32>.of(consume gradient, columns: dy.column_count())
     tile.encode_matmul(&batch, x, dy, consume dw, transpose_left: true)
 }
 
-func train(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f32>,
-    _ weights: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
+func qkv_gradients<T: core.Floating>(_ batch: inout gpu.Batch, _ x: tile.Matrix<T>,
+    _ dq: ReadSpan<T>, _ dk: ReadSpan<T>, _ dv: ReadSpan<T>, _ dw: WriteSpan<f32>) {
+    weight_gradient(&batch, x, tile.Matrix<T>.of(dq, columns: head),
+        inout dw[0..<block])
+    weight_gradient(&batch, x, tile.Matrix<T>.of(dk, columns: head),
+        inout dw[block..<2 * block])
+    weight_gradient(&batch, x, tile.Matrix<T>.of(dv, columns: head),
+        inout dw[2 * block..<3 * block])
+}
+
+// The f32 path updates weights directly. Only the f16 path uses a separate master.
+func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
+    _ expected: ReadSpan<f32>, _ weights: inout gpu.DeviceBuffer<T>,
+    _ master: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
     _ losses: inout gpu.DeviceBuffer<f32>) -> Result<Optional<f64>, gpu.Error> {
     const if steps < 2 {
         #error("training needs a warm-up update and at least one timed update")
     }
-    let x = Matrix.of(inputs, columns: features)
-    var q = device.buffer<f32>(count: tokens * head)?
-    var k = device.buffer<f32>(count: tokens * head)?
-    var v = device.buffer<f32>(count: tokens * head)?
-    var context = device.buffer<f32>(count: tokens * head)?
+    let x = tile.Matrix<T>.of(inputs, columns: features)
+    var q = device.buffer<T>(count: tokens * head)?
+    var k = device.buffer<T>(count: tokens * head)?
+    var v = device.buffer<T>(count: tokens * head)?
+    var context = device.buffer<T>(count: tokens * head)?
     var prediction = device.buffer<f32>(count: outputs)?
-    var dy = device.buffer<f32>(count: outputs)?
+    var dy = device.buffer<T>(count: outputs)?
     var dc = device.buffer<f32>(count: tokens * head)?
     var dq = device.buffer<f32>(count: tokens * head)?
     var dk = device.buffer<f32>(count: tokens * head)?
     var dv = device.buffer<f32>(count: tokens * head)?
     var scratch = device.buffer<f32>(count: 3 * tokens)?
     var partials = device.buffer<f32>(count: groups)?
-    let pending = device.submit { [x, expected, w = inout weights, dw = inout gradients,
-        loss = inout losses, q = inout q, k = inout k, v = inout v, c = inout context,
-        y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq, dk = inout dk,
-        dv = inout dv, scratch = inout scratch, sums = inout partials] batch in
+    let pending = device.submit { [x, expected, w = inout weights, full = inout master,
+        dw = inout gradients, loss = inout losses, q = inout q, k = inout k, v = inout v,
+        c = inout context, y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq,
+        dk = inout dk, dv = inout dv, scratch = inout scratch, sums = inout partials] batch in
         for pass in 0..<steps + 1 {
             // The first update warms all kernels. The last pass only evaluates the model.
             if pass == 1 { batch.begin_timing() }
             if pass == steps { batch.end_timing() }
             let params = w.pointee.read()
             tile.encode_matmul(&batch, x, projection(params, 0),
-                Destination.of(q.pointee.write(), columns: head))
+                tile.MatrixWrite<T>.of(q.pointee.write(), columns: head))
             tile.encode_matmul(&batch, x, projection(params, 1),
-                Destination.of(k.pointee.write(), columns: head))
+                tile.MatrixWrite<T>.of(k.pointee.write(), columns: head))
             tile.encode_matmul(&batch, x, projection(params, 2),
-                Destination.of(v.pointee.write(), columns: head))
-            let query = Matrix.of(q.pointee.read(), columns: head)
-            let key = Matrix.of(k.pointee.read(), columns: head)
-            let value = Matrix.of(v.pointee.read(), columns: head)
-            tile.encode_attention<f32, head, f32>(&batch, query, key, value,
-                Destination.of(c.pointee.write(), columns: head), causal: true)
-            let attended = Matrix.of(c.pointee.read(), columns: head)
+                tile.MatrixWrite<T>.of(v.pointee.write(), columns: head))
+            let query = tile.Matrix<T>.of(q.pointee.read(), columns: head)
+            let key = tile.Matrix<T>.of(k.pointee.read(), columns: head)
+            let value = tile.Matrix<T>.of(v.pointee.read(), columns: head)
+            tile.encode_attention<T, head, T>(&batch, query, key, value,
+                tile.MatrixWrite<T>.of(c.pointee.write(), columns: head), causal: true)
+            let attended = tile.Matrix<T>.of(c.pointee.read(), columns: head)
             let output = projection(params, 3)
             tile.encode_matmul(&batch, attended, output,
-                Destination.of(y.pointee.write(), columns: features))
+                tile.MatrixWrite<f32>.of(y.pointee.write(), columns: features))
             let errors = loss.pointee.write()
-            batch.run(sofia_mse, grid: (groups * group_size, 1, 1), group: (group_size, 1, 1),
+            batch.run(sofia_mse<T>, grid: (groups * group_size, 1, 1), group: (group_size, 1, 1),
                 (y.pointee.read(), expected, dy.pointee.write(), sums.pointee.write()))
             let lanes = target.gpu_simd_width
             batch.run(varna_mean, grid: (lanes, 1, 1), group: (lanes, 1, 1),
@@ -125,24 +165,31 @@ func train(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f
             if pass == steps { break }
 
             // Backpropagate through the output projection before changing any weights.
-            let seed = Matrix.of(dy.pointee.read(), columns: features)
-            weight_gradient(&batch, attended, seed, dw.pointee.write(), 3)
+            let seed = tile.Matrix<T>.of(dy.pointee.read(), columns: features)
+            let grad = dw.pointee.write()
+            weight_gradient(&batch, attended, seed, inout grad[3 * block..<parameters])
             tile.encode_matmul(&batch, seed, output,
-                Destination.of(dc.pointee.write(), columns: head), transpose_right: true)
-            tile.encode_attention_backward<f32, head>(&batch, query, key, value,
-                Matrix.of(dc.pointee.read(), columns: head),
-                Destination.of(dq.pointee.write(), columns: head),
-                Destination.of(dk.pointee.write(), columns: head),
-                Destination.of(dv.pointee.write(), columns: head), scratch.pointee.write(),
-                causal: true)
-            weight_gradient(&batch, x, Matrix.of(dq.pointee.read(), columns: head),
-                dw.pointee.write(), 0)
-            weight_gradient(&batch, x, Matrix.of(dk.pointee.read(), columns: head),
-                dw.pointee.write(), 1)
-            weight_gradient(&batch, x, Matrix.of(dv.pointee.read(), columns: head),
-                dw.pointee.write(), 2)
-            batch.run(izmir_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
-                (dw.pointee.read(), w.pointee.write()))
+                tile.MatrixWrite<f32>.of(dc.pointee.write(), columns: head), transpose_right: true)
+            tile.encode_attention_backward<T, head>(&batch, query, key, value,
+                tile.Matrix<f32>.of(dc.pointee.read(), columns: head),
+                tile.MatrixWrite<f32>.of(dq.pointee.write(), columns: head),
+                tile.MatrixWrite<f32>.of(dk.pointee.write(), columns: head),
+                tile.MatrixWrite<f32>.of(dv.pointee.write(), columns: head),
+                scratch.pointee.write(), causal: true)
+            const if T == f32 {
+                qkv_gradients(&batch, x, dq.pointee.read(), dk.pointee.read(), dv.pointee.read(),
+                    dw.pointee.write())
+                batch.run(izmir_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (dw.pointee.read(), w.pointee.write()))
+            } else {
+                batch.run(bursa_pack, grid: (tokens * head, 1, 1), group: (128, 1, 1),
+                    (dq.pointee.read(), dk.pointee.read(), dv.pointee.read(),
+                        q.pointee.write(), k.pointee.write(), v.pointee.write()))
+                qkv_gradients(&batch, x, q.pointee.read(), k.pointee.read(), v.pointee.read(),
+                    dw.pointee.write())
+                batch.run(izmir_mixed_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (dw.pointee.write(), full.pointee.write(), w.pointee.write()))
+            }
         }
     }
     let timing = gpu.wait_ranges(consume pending)?
@@ -194,13 +241,25 @@ func cpu_loss(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ w: ReadSpan<f64>)
     return total / f64(outputs)
 }
 
-func initial(_ i: Int) -> f32 { return f32((17 * i + 3 * i * i + 5) % 67 - 33) / 64.0 }
+func initial(_ i: Int) -> f32 {
+    let divisor: f32 = if wide { 256.0 } else { 64.0 }
+    return f32((17 * i + 3 * i * i + 5) % 67 - 33) / divisor
+}
 
 func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f32>,
     _ gradients: ReadSpan<f32>, _ losses: ReadSpan<f32>) -> Bool {
     var w = core.buffer_zeroed<f64>(count: parameters)
-    var updated = core.buffer_zeroed<f64>(count: parameters)
     for i in 0..<parameters { w[i] = f64(initial(i)) }
+    const if wide {
+        // Finite differences require two full passes per parameter. For the
+        // wide benchmark, independently check the first and final losses.
+        let before = cpu_loss(x, expected, w.span())
+        for i in 0..<parameters { w[i] = f64(weights[i]) }
+        let after = cpu_loss(x, expected, w.span())
+        return losses[steps] < losses[0] && core.abs(f64(losses[0]) - before) < 0.000001 &&
+            core.abs(f64(losses[steps]) - after) < 0.000001
+    }
+    var updated = core.buffer_zeroed<f64>(count: parameters)
     let epsilon: f64 = 0.00001
     for pass in 0..<steps {
         let loss = cpu_loss(x, expected, w.span())
@@ -224,30 +283,82 @@ func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f
     return losses[steps] < losses[0] && core.abs(f64(losses[steps]) - after) < 0.000001
 }
 
-func edirne() -> Result<Int, gpu.Error> {
-    let device = gpu.Device.system()?
-    var sequence = device.buffer<f32>(count: outputs + features)?
-    var weights = device.buffer<f32>(count: parameters)?
-    var gradients = device.buffer<f32>(count: parameters)?
-    var losses = device.buffer<f32>(count: steps + 1)?
-    let data = sequence.write()
-    for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
-    let w = weights.write()
-    for i in 0..<parameters { w[i] = initial(i) }
-    // Shift by one token. The causal mask keeps each target out of its query's history.
-    let samples = sequence.read()
-    let x = samples[0..<outputs]
-    let expected = samples[features..<outputs + features]
-    let timing = train(device, x, expected, &weights, &gradients, &losses)?
+func report(_ losses: ReadSpan<f32>, _ timing: Optional<f64>) {
     print("Mean squared error before training and after each update")
-    for i in 0..<steps + 1 { print(losses.read()[i]) }
+    for i in 0..<steps + 1 { print(losses[i]) }
     if let us = timing {
         print("Mean GPU microseconds per warm update")
         print(us)
     } else {
         print("GPU timing unavailable")
     }
-    let ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
+}
+
+func max_error(_ a: ReadSpan<f32>, _ b: ReadSpan<f32>) -> f32 {
+    var worst: f32 = 0
+    for i in 0..<a.count {
+        let error = core.abs(a[i] - b[i])
+        if !core.is_finite(error) { return error }
+        worst = core.maximum(worst, error)
+    }
+    return worst
+}
+
+func edirne() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var sequence = device.buffer<f32>(count: outputs + features)?
+    var inputs = device.buffer<f16>(count: outputs)?
+    var weights = device.buffer<f32>(count: parameters)?
+    var master = device.buffer<f32>(count: parameters)?
+    var working = device.buffer<f16>(count: parameters)?
+    var gradients = device.buffer<f32>(count: parameters)?
+    var mixed_gradients = device.buffer<f32>(count: parameters)?
+    var losses = device.buffer<f32>(count: steps + 1)?
+    var mixed_losses = device.buffer<f32>(count: steps + 1)?
+    let data = sequence.write()
+    for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
+    let w = weights.write()
+    let m = master.write()
+    let h = working.write()
+    for i in 0..<parameters {
+        w[i] = initial(i)
+        m[i] = w[i]
+        h[i] = f16(w[i])
+    }
+    // Shift by one token. The causal mask keeps each target out of its query's history.
+    let samples = sequence.read()
+    let x = samples[0..<outputs]
+    let expected = samples[features..<outputs + features]
+    let half = inputs.write()
+    for i in 0..<outputs { half[i] = f16(x[i]) }
+
+    let baseline = train<f32>(device, x, expected, &weights, &master, &gradients, &losses)?
+    let mixed = train<f16>(device, inputs.read(), expected, &working, &master, &mixed_gradients,
+        &mixed_losses)?
+    print("FP32")
+    report(losses.read(), baseline)
+    print("Mixed FP16")
+    report(mixed_losses.read(), mixed)
+
+    let loss_error = max_error(losses.read(), mixed_losses.read())
+    let gradient_error = max_error(gradients.read(), mixed_gradients.read())
+    let weight_error = max_error(weights.read(), master.read())
+    print("Maximum absolute errors in losses, last gradients and final weights")
+    print(loss_error)
+    print(gradient_error)
+    print(weight_error)
+    // Check the rounding of every copy and that the master retains extra precision.
+    var retained = false
+    var ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
+    for i in 0..<parameters {
+        let full = master.read()[i]
+        let rounded = working.read()[i]
+        if rounded != f16(full) { ok = false }
+        if f32(rounded) != full { retained = true }
+    }
+    let limit: f32 = if wide { 0.00001 } else { 0.0001 }
+    ok = ok && retained && mixed_losses.read()[steps] < mixed_losses.read()[0] &&
+        loss_error < limit && gradient_error < limit && weight_error < limit
     print("CPU check")
     print(ok)
     return .ok(if ok { 0 } else { 2 })
