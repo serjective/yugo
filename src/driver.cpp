@@ -124,7 +124,9 @@ Options:
                           with their binding model beside it as JSON (x.json) and a C header (x.h)
   --gpu-library=auto|source|metallib  GPU entry code: precompiled with the Metal
                           toolchain when installed (auto), embedded source compiled when first
-                          dispatched, or precompiled (an error without the toolchain)
+                          dispatched, or precompiled (an error without the toolchain).
+                          CUDA embeds PTX with auto or source. Native CUDA requires
+                          x86_64-linux --link-libc=on and one --gpu-target.
   --emit-llvm             Write LLVM IR (-o file or stdout)
   -S                      Write assembly (-o file or stdout)
   -c                      Write an object file (default: output.obj on Windows, output.o elsewhere)

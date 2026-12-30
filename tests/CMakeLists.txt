@@ -76,6 +76,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     add_test(NAME yugo_x86_math_tests COMMAND yugo_x86_math_tests)
     set_tests_properties(yugo_x86_math_tests PROPERTIES TIMEOUT 60)
 endif()
+if(YUGO_ENABLE_LLVM)
+    add_executable(yugo_cuda_tests gpu_cuda.cpp)
+    target_link_libraries(yugo_cuda_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
+    target_compile_definitions(yugo_cuda_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+        YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>" YUGO_TEST_SOURCE="${PROJECT_SOURCE_DIR}")
+    add_dependencies(yugo_cuda_tests yugoc)
+    add_test(NAME yugo_cuda_tests COMMAND yugo_cuda_tests)
+    set_tests_properties(yugo_cuda_tests PROPERTIES TIMEOUT 360)
+endif()
+
 # The full language suite exercises async and both borrow-check settings across many groups.
 if(YUGO_ENABLE_USER_ASYNC AND YUGO_ALLOW_BORROW_CHECK_OFF)
 add_executable(yugo_tests globals.cpp char.cpp text.cpp runtime_io.cpp ../runtime/io.cpp pointers.cpp manual.cpp manual_bytecode.cpp frontend.cpp diagnostics.cpp native.cpp ownership.cpp variants.cpp robustness.cpp stress.cpp mir_hardening.cpp borrowing.cpp borrow_expansion.cpp borrow_model.cpp borrow_components.cpp borrow_paths.cpp borrow_affine.cpp borrow_budget.cpp borrow_parallel.cpp temporaries.cpp scoped_storage.cpp scoped_methods.cpp view_containers.cpp bytecode.cpp modules.cpp generics.cpp type_graph.cpp functions.cpp function_native.cpp runtime_memory.cpp owners.cpp copy_forwarding.cpp spans.cpp collections.cpp arena.cpp guards.cpp threads.cpp acceptance.cpp ../runtime/memory.cpp ../runtime/thread.cpp)

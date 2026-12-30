@@ -37,9 +37,8 @@ typedef struct {
     const char* message;
 } YugoGpuTrapSite;
 enum { YUGO_GPU_LIBRARY_VERSION = 6 };
-enum { YUGO_GPU_FORMAT_SOURCE = 0, YUGO_GPU_FORMAT_METALLIB = 1 };
-// One compilation's device code. `bytes` is Metal Shading Language source (compiled on
-// first use) or a precompiled .metallib.
+enum { YUGO_GPU_FORMAT_SOURCE = 0, YUGO_GPU_FORMAT_METALLIB = 1, YUGO_GPU_FORMAT_PTX = 2 };
+// One compilation's device code. PTX includes its terminating NUL in size.
 typedef struct {
     uint32_t version, format;
     const uint8_t* bytes;
@@ -48,7 +47,7 @@ typedef struct {
     const YugoGpuEntry* entries;
     uint32_t site_count;
     const YugoGpuTrapSite* sites;
-    const char* language; // "metal3.1"
+    const char* language; // "metal3.1", "sm_86", ...
 } YugoGpuLibrary;
 // A bundle is immutable for the life of the executable. All images implement
 // the same kernel ordinal and host argument layout. Sites and dispatch limits
@@ -80,6 +79,9 @@ typedef struct {
     uint32_t group[3];
 } YugoDispatch;
 int32_t _yugo_gpu_available(void);
+// CUDA must select a device compatible with the requested PTX target before
+// allocating any buffers. This also works in programs without a kernel library.
+int32_t _yugo_gpu_cuda_available(const char* profile);
 // A zeroed buffer the GPU can address, or null. Release with the same size and alignment.
 void* _yugo_gpu_allocate(uint64_t size, uint64_t alignment);
 void _yugo_gpu_release(void* pointer, uint64_t size, uint64_t alignment);

@@ -1,0 +1,64 @@
+import core
+import gpu
+
+@kernel
+func edirne_add(_ saray: gpu.ThreadInfo, _ trakya: ReadSpan<Int>, _ meric: ReadSpan<Int>,
+    _ tunca: gpu.GridWrite<Int>) {
+    let tekirdag = saray.global_index
+    let kars = Int(tekirdag.value)
+    tunca.write(tekirdag, tunca.read(tekirdag) + trakya[kars] + meric[kars])
+}
+
+@kernel
+func ohrid_empty(_ ohrid: gpu.ThreadInfo) {}
+
+func ankara(_ konya: Result<(), gpu.Error>) -> Int {
+    switch konya {
+    case .ok(_): return 0
+    case .err(let afyon):
+        if afyon == .invalid_grid { return 3 }
+        if afyon == .not_device_memory { return 4 }
+        return 1
+    }
+}
+
+func mostar() -> Result<Int, gpu.Error> {
+    let vardar = gpu.Device.system()?
+    var izmir = vardar.buffer<Int>(count: 72)?
+    var bursa = vardar.buffer<Int>(count: 72)?
+    let selcuk = vardar.buffer<Int>(count: 0)?
+    let edirne = izmir.write()
+    for van in 0..<72 { edirne[van] = van }
+    assert(bursa.read()[69] == 0)
+    bursa.write()[0] = 67
+    bursa.write()[69] = 67
+    vardar.run(ohrid_empty, grid: (67, 1, 1), group: (8, 1, 1), ())?
+    vardar.run(edirne_add, grid: (0, 1, 1), group: (1, 1, 1),
+        (selcuk.read(), selcuk.read(), bursa.write()))?
+    let banat = [67]
+    assert(ankara(vardar.run(edirne_add, grid: (1, 1, 1), group: (1, 1, 1),
+        (core.read_span(banat), izmir.read(), bursa.write()))) == 4)
+    assert(ankara(vardar.run(ohrid_empty, grid: (1, 1, 1), group: (0, 1, 1), ())) == 3)
+    assert(ankara(vardar.run(ohrid_empty, grid: (65536, 65536, 1), group: (1, 2, 1), ())) == 3)
+    assert(ankara(vardar.run(ohrid_empty, grid: (1, 1, 1), group: (64, 32, 1), ())) == 3)
+    for kotor in 0..<2 {
+        izmir.write()[1] = 1 + kotor
+        let skopje = izmir.read()
+        let plovdiv = bursa.write()
+        let sofia = inout plovdiv[2..<69]
+        vardar.run(edirne_add, grid: (67, 1, 1), group: (32, 1, 1),
+            (skopje[1..<68], skopje[2..<69], consume sofia))?
+    }
+    let nis = bursa.read()
+    assert(nis[0] == 67 && nis[1] == 0 && nis[69] == 67)
+    assert(nis[2] == 7)
+    for varna in 1..<67 { assert(nis[2 + varna] == 2 * (2 * varna + 3)) }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch mostar() {
+    case .ok(let novi): return novi
+    case .err(let sarajevo): return if sarajevo == .unavailable { 3 } else { 1 }
+    }
+}

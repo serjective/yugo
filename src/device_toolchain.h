@@ -15,6 +15,7 @@ class DeviceToolchain {
     virtual std::filesystem::path runtime_archive(const BuildOptions& options) const = 0;
 };
 const DeviceToolchain* device_toolchain(DeviceApi api);
+bool validate_cuda_host(Compilation& c, GpuLibrary mode);
 // Standalone shader export. This does not link a Vulkan host runtime.
 bool vulkan_artifacts(Compilation& c, bool binary, DeviceArtifacts& artifacts);
 }

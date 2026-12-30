@@ -3910,6 +3910,12 @@ class Emitter {
                                                      {device_library(in.span)}),
                                              builder_.getInt32(0));
             }
+            if (auto* target = source_.device_target(); target && target->api == DeviceApi::Cuda) {
+                return builder_.CreateICmpNE(runtime("_yugo_gpu_cuda_available",
+                                                     builder_.getInt32Ty(),
+                                                     {constant_string(target->name)}),
+                                             builder_.getInt32(0));
+            }
             return builder_.CreateICmpNE(runtime("_yugo_gpu_available", builder_.getInt32Ty(), {}),
                                          builder_.getInt32(0));
         case GpuAllocate:

@@ -85,6 +85,20 @@ static std::string unsupported_dispatch(const DeviceTarget& target) {
 }
 bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts) {
     artifacts = {};
+    auto cuda =
+        std::find_if(c.options.devices.begin(), c.options.devices.end(),
+                     [](const DeviceTarget& target) { return target.api == DeviceApi::Cuda; });
+    if (cuda != c.options.devices.end() && (!c.module.entries.empty() || uses_gpu(c.module))) {
+        if (c.options.devices.size() != 1) {
+            c.diagnostics.error("E0608", {},
+                                "native CUDA requires one --gpu-target; select " + cuda->name +
+                                    " alone or use --interpret");
+            return false;
+        }
+        if (!validate_cuda_host(c, mode)) {
+            return false;
+        }
+    }
     if (c.module.entries.empty()) {
         return true;
     }
@@ -115,6 +129,10 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
             phase = profile->name + "/" + phase;
         }
         auto code = timed(c, phase, [&] { return backend->emit(module, *program, c.sources); });
+        if (code.problem) {
+            c.diagnostics.error("E0608", code.problem->span, code.problem->message);
+            return false;
+        }
         if (!toolchain->finish(c, mode, *profile, code)) {
             return false;
         }
@@ -159,7 +177,8 @@ std::vector<std::filesystem::path> runtime_archives(const Compilation& c,
         result.push_back(options.runtime.empty() ? default_runtime(target, options.compiler)
                                                  : options.runtime);
     }
-    if (links_gpu_runtime(c) && c.module.target.os == OperatingSystem::MacOS) {
+    if (links_gpu_runtime(c) &&
+        (target.os == OperatingSystem::MacOS || gpu_runtime_api(c) == DeviceApi::Cuda)) {
         if (const auto* toolchain = device_toolchain(gpu_runtime_api(c))) {
             if (auto archive = toolchain->runtime_archive(options); !archive.empty()) {
                 result.push_back(std::move(archive));
@@ -419,6 +438,10 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         }
         backend.entry_wrapper = false;
     }
+    DeviceArtifacts artifacts;
+    if (!device_artifacts(c, options.gpu_library, artifacts)) {
+        return result;
+    }
     std::vector<std::string> gpu_link;
     if (links_gpu_runtime(c)) {
         const auto* toolchain = device_toolchain(gpu_runtime_api(c));
@@ -426,7 +449,8 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
             c.diagnostics.error("E0608", {}, unsupported_dispatch(*c.module.device_target()));
             return result;
         }
-        if (c.module.target.os != OperatingSystem::MacOS) {
+        if (gpu_runtime_api(c) == DeviceApi::Metal &&
+            c.module.target.os != OperatingSystem::MacOS) {
             c.diagnostics.error("E0608", {},
                                 "native GPU programs need macOS (Metal); run them "
                                 "with --interpret");
@@ -435,10 +459,6 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         if (!toolchain->link(c, options, gpu_link)) {
             return result;
         }
-    }
-    DeviceArtifacts artifacts;
-    if (!device_artifacts(c, options.gpu_library, artifacts)) {
-        return result;
     }
     if (!c.module.entries.empty()) {
         backend.device = &artifacts;

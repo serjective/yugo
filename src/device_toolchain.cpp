@@ -262,16 +262,94 @@ class Metal final : public DeviceToolchain {
         return true;
     }
 };
+class Cuda final : public DeviceToolchain {
+  public:
+    bool finish(Compilation&, GpuLibrary, const DeviceTarget&, DeviceCode& code) const override {
+        // cuModuleLoadData reads a C string. Standalone exports remain plain text.
+        code.bytes.push_back('\0');
+        code.format = YUGO_GPU_FORMAT_PTX;
+        return true;
+    }
+    std::filesystem::path runtime_archive(const BuildOptions& options) const override {
+        auto runtime = options.gpu_runtime.empty()
+                           ? installed(options.compiler, YUGO_INSTALL_LIBDIR "/libyugo_gpu_cuda.a")
+                           : options.gpu_runtime;
+#ifdef YUGO_BUILD_CUDA_RUNTIME
+        if (runtime.empty()) {
+            runtime = YUGO_BUILD_CUDA_RUNTIME;
+        }
+#endif
+        return runtime;
+    }
+    bool link(Compilation& c, const BuildOptions& options,
+              std::vector<std::string>& arguments) const override {
+        if (!target_is_host(c.module.target)) {
+            c.diagnostics.error("E0301", {},
+                                "hosted CUDA executables must be linked on Linux; "
+                                "emit an object with -c and link on x86-64 Linux");
+            return false;
+        }
+        auto runtime = runtime_archive(options);
+        if (!std::filesystem::is_regular_file(runtime)) {
+            c.diagnostics.error("E0301", {},
+                                "the Linux CUDA runtime archive libyugo_gpu_cuda.a "
+                                "was not found; use -c and link on Linux");
+            return false;
+        }
+        arguments.insert(arguments.end(), {runtime.string(), "-lstdc++"});
+        return true;
+    }
+};
+} // namespace
+
+bool validate_cuda_host(Compilation& c, GpuLibrary mode) {
+    const auto& host = c.module.target;
+    if (host.os != OperatingSystem::Linux || host.architecture != Architecture::X86_64 ||
+        !host.uses_libc() || !host.has_runtime()) {
+        c.diagnostics.error("E0608", {},
+                            "native CUDA dispatch is unsupported for this host; use "
+                            "--target=x86_64-linux --link-libc=on or --emit-ptx");
+        return false;
+    }
+    if (mode == GpuLibrary::Metallib) {
+        c.diagnostics.error("E0608", {}, "CUDA embeds PTX; use --gpu-library=auto or source");
+        return false;
+    }
+    // The imported GPU module defines queues even for purely synchronous programs.
+    auto reach = mir::environment_reach(c.module);
+    for (uint32_t f = 1; f < reach.reached.size(); ++f) {
+        if (!reach.reached[f]) {
+            continue;
+        }
+        for (const auto& block : c.module.functions[f].blocks) {
+            for (const auto& in : block.instructions) {
+                using enum cfg::RawOp;
+                if (in.op == mir::Op::GpuSubmit || in.op == mir::Op::GpuHandle ||
+                    (in.op == mir::Op::Raw &&
+                     ((in.raw >= GpuEncode && in.raw <= GpuNextCompletion) ||
+                      (in.raw >= GpuWaitProfiled && in.raw <= GpuTimingRange)))) {
+                    c.diagnostics.error("E0608", reach.call[f].file ? reach.call[f] : in.span,
+                                        "native CUDA queues and batches are unsupported; "
+                                        "use Device.run or --interpret");
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
+
 const DeviceToolchain* device_toolchain(DeviceApi api) {
     static const Metal metal;
+    static const Cuda cuda;
     switch (api) {
     case DeviceApi::Metal:
         return &metal;
     case DeviceApi::Cuda:
+        return &cuda;
     case DeviceApi::Vulkan:
         break;
     }
     return nullptr;
 }
-}
+} // namespace yugo

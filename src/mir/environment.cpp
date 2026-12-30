@@ -398,6 +398,9 @@ EnvironmentReach environment_reach(const Module& module) {
     };
     // Runtime-free builds never call global initializers; stored function addresses remain roots.
     enter(module.main, 0, {});
+    if (module.target.has_runtime()) {
+        enter(module.initializer, 0, {});
+    }
     for (const auto& test : module.tests) {
         enter(test.entry, 0, {});
     }

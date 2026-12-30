@@ -24,6 +24,7 @@ struct Frame {
     const mir::Function& fn;
     std::vector<Value> locals;
     std::unordered_map<uint32_t, const string*> literals;
+    SourceSpan view_access{};
     TypeId type(LocalId id) const {
         return fn.locals[id.value].type;
     }
@@ -614,6 +615,9 @@ class Kernel {
             if (literal == frame.literals.end()) {
                 reject("expected a literal device trap message");
             }
+            if (frame.view_access.file) {
+                at_ = frame.view_access;
+            }
             trap("", *literal->second);
             break;
         }
@@ -644,6 +648,12 @@ class Kernel {
         const auto& fn = module_.functions[instance.function.value];
         at_ = fn.span;
         Frame frame{instance, fn, {}, {}};
+        // GridWrite checks live in the standard library. Report the particular
+        // inlined read/write in the kernel, just as for a direct span subscript.
+        if (call && (fn.name.starts_with("gpu.GridWrite.") ||
+                     fn.name.starts_with("gpu.UnsafeGridWrite."))) {
+            frame.view_access = call->span;
+        }
         for (const auto& block : fn.blocks) {
             for (const auto& def : block.instructions) {
                 if (def.op == mir::Op::Constant &&

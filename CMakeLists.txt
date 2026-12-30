@@ -283,6 +283,15 @@ if(APPLE)
         YUGO_BUILD_GPU_RUNTIME="$<TARGET_FILE:yugo_gpu_metal>")
     add_dependencies(yugo_driver yugo_gpu_metal)
     install(TARGETS yugo_gpu_metal ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    add_library(yugo_gpu_cuda STATIC runtime/gpu/cuda.cpp)
+    target_include_directories(yugo_gpu_cuda PRIVATE include)
+    target_compile_options(yugo_gpu_cuda PRIVATE -Wall -Wextra -Wpedantic -g -fno-omit-frame-pointer)
+    target_link_libraries(yugo_gpu_cuda PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    target_compile_definitions(yugo_driver PRIVATE
+        YUGO_BUILD_CUDA_RUNTIME="$<TARGET_FILE:yugo_gpu_cuda>")
+    add_dependencies(yugo_driver yugo_gpu_cuda)
+    install(TARGETS yugo_gpu_cuda ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 # The Linux runtime uses compiler builtin headers only, so cross-building it

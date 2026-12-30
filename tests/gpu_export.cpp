@@ -966,6 +966,12 @@ TEST_CASE("CUDA exports standalone SAXPY with the reflected launch layout", "[gp
         CHECK(fields[2].string_field("access") == "write");
         CHECK(parsed.value->find("traps")->items().at(0).string_field("message") ==
               "span index out of bounds");
+        for (const auto& site : parsed.value->find("traps")->items()) {
+            if (site.string_field("message") == "span index out of bounds") {
+                CHECK(site.string_field("file") == path);
+                CHECK(site.integer_field("line") == 9);
+            }
+        }
         TempDirectory belgrade;
         auto header = belgrade.path() / "kars.h";
         auto result =
