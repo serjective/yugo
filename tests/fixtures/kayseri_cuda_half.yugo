@@ -1,0 +1,83 @@
+import core
+import gpu
+
+func nevsehir(_ sakarya: inout f16, _ van: f16) {
+    sakarya = sakarya + van
+}
+
+// Every 16-bit pattern crosses shared memory, a conversion and a device
+// buffer, including both signs of zero and every signaling NaN payload.
+@kernel
+func kayseri(_ meric: gpu.ThreadInfo, _ adana: gpu.GridWrite<f16>,
+             _ corum: gpu.GridWrite<bf16>, _ bolu: gpu.GroupWrite<f16, 128>) {
+    let usak = meric.global_index
+    let ankara = u16(usak.value)
+    let konya = core.f16_from_bits(ankara)
+    let bursa = core.bf16_from_bits(ankara)
+    bolu.write(meric.local_index, konya)
+    let can = gpu.barrier(consume bolu)
+    let tekirdag = can.read(Int(meric.local_index.value))
+    adana.write(usak, tekirdag)
+    corum.write(usak, bursa)
+    let bitlis = gpu.subgroup_shuffle_xor(konya, mask: 1)
+    assert(core.bit_pattern_f16(bitlis) == (ankara ^ 1))
+}
+
+@kernel
+func denizli(_ maras: gpu.ThreadInfo, _ rize: ReadSpan<f16>, _ sivas: ReadSpan<bf16>,
+             _ can: f64, _ ardahan: u64) {
+    let izmir = maras.global_index.value
+    let n = Int(izmir)
+    assert(core.bit_pattern_f16(rize[n]) == u16(izmir))
+    assert(core.bit_pattern_bf16(sivas[n]) == u16(izmir))
+    // Conversions quiet signaling NaNs but preserve the remaining payload.
+    let edirne = if (izmir & 0x7fff) > 0x7c00 { izmir | 0x200 } else { izmir }
+    let ankara = if (izmir & 0x7fff) > 0x7f80 { izmir | 0x40 } else { izmir }
+    assert(core.bit_pattern_f16(f16(f32(rize[n]))) == u16(edirne))
+    assert(core.bit_pattern_bf16(bf16(f64(sivas[n]))) == u16(ankara))
+    let amasya = f16(maras.subgroup_lane)
+    let van = bf16(maras.subgroup_lane)
+    let karaman = gpu.subgroup_min(amasya)
+    let kars = gpu.subgroup_max(van)
+    assert(karaman == 0.0)
+    assert(kars == 31.0)
+    if izmir == 67 {
+        var sarajevo = amasya
+        nevsehir(&sarajevo, 0.5)
+        assert(sarajevo == 3.5)
+        assert(core.fma(sarajevo, 2.0, -4.0) == 3.0)
+        assert(core.fma(van, 2.0, -3.0) == 3.0)
+        assert(core.round(-sarajevo) == -4.0)
+        assert(core.floor(sarajevo) == 3.0)
+        assert(core.sqrt(van * van) == van)
+        assert(core.bit_pattern_f16(amasya / 5.0) == 0x38cd)
+        assert(core.bit_pattern_bf16(van / 5.0) == 0x3f1a)
+        assert(core.bit_pattern_f16(-f16(0.0)) == 0x8000)
+        assert(core.bit_pattern_f16(f16(can)) == 0x3c01)
+        assert(core.bit_pattern_bf16(bf16(can + 0.00341796875)) == 0x3f81)
+        assert(core.bit_pattern_bf16(bf16(ardahan)) == 0x5f01)
+        assert(core.bit_pattern_f16(f16(ardahan)) == 0x7c00)
+        assert(core.bit_pattern_f16(rize[1] + rize[1]) == 2)
+        assert(core.bit_pattern_bf16(sivas[1] + sivas[1]) == 2)
+        assert(core.bit_pattern_f16(rize[0x7c67] + amasya) == 0x7e67)
+        assert(core.bit_pattern_bf16(sivas[0xff81] - van) == 0xffc1)
+        assert(core.bit_pattern_f16(core.copy_sign(amasya, rize[0x8000])) == 0xc200)
+        assert(core.bit_pattern_bf16(core.minimum_number(van, sivas[0x7fff])) == 0x4040)
+        assert(Int(amasya) == 3)
+    }
+}
+
+func antalya() -> Result<Int, gpu.Error> {
+    let tunca = gpu.Device.system()?
+    var edirne = tunca.buffer<f16>(count: 65536)?
+    var isparta = tunca.buffer<bf16>(count: 65536)?
+    tunca.run(kayseri, grid: (65536, 1, 1), group: (128, 1, 1),
+              (edirne.write(), isparta.write()))?
+    // Just above midpoints that a naive f32 intermediate would round down.
+    tunca.run(denizli, grid: (65536, 1, 1), group: (128, 1, 1),
+              (edirne.read(), isparta.read(), f64(1.0004882812500002), u64(9259400833873739777)))?
+    return .ok(67)
+}
+func main() -> Int {
+    switch antalya() { case .ok(let belgrade): return belgrade case .err(_): return 1 }
+}

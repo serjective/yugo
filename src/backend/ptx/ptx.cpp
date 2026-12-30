@@ -1,9 +1,11 @@
 #include "ptx.h"
 #include "shared.h"
+#include "yugo/cfg/matrix.h"
 #include "yugo/cfg/raw.h"
 #include <array>
 #include <bit>
 #include <cmath>
+#include <initializer_list>
 
 namespace yugo::ptx {
 namespace {
@@ -53,8 +55,9 @@ std::vector<bool> subgroup_users(const mir::Module& module, const device::Progra
         if (!used && instance.function.value < module.functions.size()) {
             for (const auto& block : module.functions[instance.function.value].blocks) {
                 for (const auto& in : block.instructions) {
-                    if (in.op == mir::Op::Raw && (in.raw == cfg::RawOp::GpuSubgroup ||
-                                                  in.raw == cfg::RawOp::GpuSubgroupBallot)) {
+                    if (in.op == mir::Op::Raw &&
+                        (cfg::raw_matrix(in.raw) || in.raw == cfg::RawOp::GpuSubgroup ||
+                         in.raw == cfg::RawOp::GpuSubgroupBallot)) {
                         used = true;
                         break;
                     }
@@ -75,7 +78,7 @@ class Kernel {
     DeviceCode& code_;
     SourceSpan at_;
     string body_;
-    unsigned words_ = 0, wide_ = 0, predicates_ = 0, calls_ = 0;
+    unsigned words_ = 0, wide_ = 0, halves_ = 0, predicates_ = 0, calls_ = 0;
     size_t work_ = 0;
     uint64_t local_bytes_ = 0, max_local_bytes_ = 0;
     SharedStorage shared_;
@@ -102,6 +105,9 @@ class Kernel {
         }
     }
     string reg(unsigned bits = 32) {
+        if (bits == 16) {
+            return "%h" + to_string(halves_++);
+        }
         return bits == 64 ? "%d" + to_string(wide_++) : "%r" + to_string(words_++);
     }
     string compare(const string& operation, const string& a, const string& b) {
@@ -109,7 +115,18 @@ class Kernel {
         line("setp." + operation + " " + p + ", " + a + ", " + b);
         return p;
     }
+    static bool half(TypeId id) {
+        return id == mir::builtin(mir::Builtin::F16) || id == mir::builtin(mir::Builtin::BF16);
+    }
+    static bool brain(TypeId id) {
+        return id == mir::builtin(mir::Builtin::BF16);
+    }
+    // The low 16 bits hold the exact encoding. Widen only for operations
+    // requiring a floating-point register, never for copies or shuffles.
     string scalar(TypeId id) const {
+        if (half(id)) {
+            return "f32";
+        }
         auto kind = types_[id].kind;
         if (kind == TypeKind::Pointer || kind == TypeKind::Reference) {
             return "u64";
@@ -137,6 +154,9 @@ class Kernel {
         return types_[id].kind == TypeKind::Integer ? types_.numeric(id).bits : bits(scalar(id));
     }
     string storage_type(TypeId id) const {
+        if (half(id)) {
+            return "u16";
+        }
         if (types_[id].kind == TypeKind::Bool) {
             return "u8";
         }
@@ -446,7 +466,9 @@ class Kernel {
         line(guard + "mov.u32 %kind, " + to_string(kind));
         for (size_t i = 1; i <= 2; ++i) {
             auto op = bits(type) == 64 ? "mov.b64 " : kind == 0 ? "cvt.s64.s32 " : "cvt.u64.u32 ";
-            line(guard + op + (i == 1 ? "%left, " : "%right, ") + frame.get(in.operands[i]).reg);
+            auto value = frame.get(in.operands[i]).reg;
+            line(guard + op + (i == 1 ? "%left, " : "%right, ") +
+                 (half(id) ? widen_half(id, value) : value));
         }
         trap(failed, in.text, true);
     }
@@ -481,7 +503,168 @@ class Kernel {
                                   : std::bit_cast<uint32_t>(static_cast<float>(number));
         return to_string(word);
     }
+    string half_register(const string& x) {
+        auto h = reg(16);
+        line("cvt.u16.u32 " + h + ", " + x);
+        return h;
+    }
+
+    // Native cvt canonicalizes NaNs. Yugo casts quiet signaling NaNs
+    // while keeping the sign and the highest payload bits.
+    string widen_half(TypeId type, const string& x) {
+        auto dst = reg();
+        if (brain(type)) {
+            line("shl.b32 " + dst + ", " + x + ", 16");
+            auto nan = compare("nan.f32", dst, dst);
+            line("@" + nan + " or.b32 " + dst + ", " + dst + ", 0x400000");
+        } else {
+            line("cvt.f32.f16 " + dst + ", " + half_register(x));
+            auto nan = compare("nan.f32", dst, dst);
+            auto payload = reg();
+            line("and.b32 " + payload + ", " + x + ", 1023");
+            line("shl.b32 " + payload + ", " + payload + ", 13");
+            line("or.b32 " + payload + ", " + payload + ", 0x7fc00000");
+            auto sign = reg();
+            line("and.b32 " + sign + ", " + x + ", 0x8000");
+            line("shl.b32 " + sign + ", " + sign + ", 16");
+            line("or.b32 " + payload + ", " + payload + ", " + sign);
+            line("@" + nan + " mov.b32 " + dst + ", " + payload);
+        }
+        return dst;
+    }
+
+    void pack_half(TypeId type, const string& dst, const string& x) {
+        auto h = reg(16);
+        line(string(brain(type) ? "cvt.rn.bf16.f32 " : "cvt.rn.f16.f32 ") + h + ", " + x);
+        line("cvt.u32.u16 " + dst + ", " + h);
+    }
+
+    void cast_half(TypeId from, TypeId to, string x, const string& dst, bool checked) {
+        auto f32 = mir::builtin(mir::Builtin::F32);
+        if (from == to) {
+            auto magnitude = reg();
+            line("and.b32 " + magnitude + ", " + x + ", 0x7fff");
+            auto nan = compare("gt.u32", magnitude, brain(to) ? "0x7f80" : "0x7c00");
+            line("mov.b32 " + dst + ", " + x);
+            line("@" + nan + " or.b32 " + dst + ", " + x + (brain(to) ? ", 0x40" : ", 0x200"));
+            return;
+        }
+        if (half(from)) {
+            x = widen_half(from, x);
+            from = f32;
+        }
+        if (!half(to)) {
+            cast(from, to, x, dst, checked);
+            if (to == mir::builtin(mir::Builtin::F64)) {
+                auto nan = compare("nan.f32", x, x);
+                auto mantissa = reg(64), sign = reg(64);
+                line("cvt.u64.u32 " + mantissa + ", " + x);
+                line("shl.b64 " + sign + ", " + mantissa + ", 32");
+                line("and.b64 " + sign + ", " + sign + ", 0x8000000000000000");
+                line("and.b64 " + mantissa + ", " + mantissa + ", 0x7fffff");
+                line("shl.b64 " + mantissa + ", " + mantissa + ", 29");
+                line("or.b64 " + mantissa + ", " + mantissa + ", 0x7ff0000000000000");
+                line("@" + nan + " or.b64 " + dst + ", " + mantissa + ", " + sign);
+            }
+            return;
+        }
+        auto a = scalar(from);
+        auto value = x;
+        if (from != f32) {
+            // Round to odd on the way through f32. The sticky low bit
+            // prevents a second rounding at an apparent half-way point.
+            value = reg();
+            auto back = reg(bits(a));
+            line("cvt.rz.f32." + a + " " + value + ", " + x);
+            line(string(a == "f64" ? "cvt." : "cvt.rzi.") + a + ".f32 " + back + ", " + value);
+            auto lost = compare("ne." + a, x, back);
+            line("@" + lost + " or.b32 " + value + ", " + value + ", 1");
+        }
+        pack_half(to, dst, value);
+        if (a[0] != 'f') {
+            return;
+        }
+        auto nan = compare("nan." + a, x, x);
+        auto payload = reg(), sign = reg();
+        auto n = brain(to) ? 7 : 10;
+        if (a == "f64") {
+            auto top = reg(64);
+            line("shr.u64 " + top + ", " + x + ", 32");
+            x = reg();
+            line("cvt.u32.u64 " + x + ", " + top);
+        }
+        line("bfe.u32 " + payload + ", " + x + ", " + to_string((a == "f64" ? 20 : 23) - n) + ", " +
+             to_string(n));
+        line("shr.u32 " + sign + ", " + x + ", 16");
+        line("and.b32 " + sign + ", " + sign + ", 0x8000");
+        line("or.b32 " + sign + ", " + sign + (brain(to) ? ", 0x7fc0" : ", 0x7e00"));
+        line("@" + nan + " or.b32 " + dst + ", " + sign + ", " + payload);
+    }
+
+    void half_nan(TypeId type, const string& dst, std::initializer_list<string> sources) {
+        auto magnitude = reg();
+        string inf = brain(type) ? "0x7f80" : "0x7c00";
+        string quiet = brain(type) ? "0x40" : "0x200";
+        auto is_nan = [&](const string& x) {
+            line("and.b32 " + magnitude + ", " + x + ", 0x7fff");
+            return compare("gt.u32", magnitude, inf);
+        };
+        auto invalid = is_nan(dst);
+        line("@" + invalid + " mov.u32 " + dst + (brain(type) ? ", 0x7fc0" : ", 0x7e00"));
+        // The first NaN operand wins and is quieted.
+        for (auto it = sources.end(); it != sources.begin();) {
+            const auto& x = *--it;
+            auto nan = is_nan(x);
+            line("@" + nan + " or.b32 " + dst + ", " + x + ", " + quiet);
+        }
+    }
+
+    void half_fma(TypeId type, const string& dst, const string& a, const string& b,
+                  const string& c) {
+        auto h = reg(16);
+        auto x = half_register(a), y = half_register(b), z = half_register(c);
+        line(string(brain(type) ? "fma.rn.bf16 " : "fma.rn.f16 ") + h + ", " + x + ", " + y + ", " +
+             z);
+        line("cvt.u32.u16 " + dst + ", " + h);
+    }
+
+    void half_binary(mir::Binary op, TypeId type, const string& a, const string& b,
+                     const string& dst) {
+        using B = mir::Binary;
+        // On Ampere bf16 FMA supports single rounding. Adding negative
+        // zero to a product preserves the sign of an exact zero.
+        if (op == B::Multiply) {
+            half_fma(type, dst, a, b, "0x8000");
+        } else if (op == B::Add || op == B::Subtract) {
+            auto one = brain(type) ? "0x3f80" : "0x3c00";
+            auto y = b;
+            if (op == B::Subtract) {
+                y = reg();
+                line("xor.b32 " + y + ", " + b + ", 0x8000");
+            }
+            half_fma(type, dst, a, one, y);
+        } else if (op == B::Divide) {
+            auto x = widen_half(type, a), y = widen_half(type, b);
+            if (brain(type)) {
+                auto p = reg(64), q = reg(64);
+                line("cvt.f64.f32 " + p + ", " + x);
+                line("cvt.f64.f32 " + q + ", " + y);
+                line("div.rn.f64 " + p + ", " + p + ", " + q);
+                cast_half(mir::builtin(mir::Builtin::F64), type, p, dst, false);
+            } else {
+                line("div.rn.f32 " + x + ", " + x + ", " + y);
+                pack_half(type, dst, x);
+            }
+        } else {
+            reject("unsupported half-precision operator");
+        }
+        half_nan(type, dst, {a, b});
+    }
+
     void cast(TypeId from, TypeId to, const string& x, const string& dst, bool checked) {
+        if (half(from) || half(to)) {
+            return cast_half(from, to, x, dst, checked);
+        }
         auto a = scalar(from), b = scalar(to);
         if (types_[to].kind == TypeKind::Char) {
             reject("conversion to Char is not supported");
@@ -548,6 +731,13 @@ class Kernel {
         auto type = scalar(id);
         using B = mir::Binary;
         auto op = in.binary;
+        if (half(id)) {
+            if (op >= B::Equal && op <= B::GreaterEqual) {
+                auto x = widen_half(id, a), y = widen_half(id, b);
+                return binary(in, mir::builtin(mir::Builtin::F32), x, y, dst);
+            }
+            return half_binary(op, id, a, b, dst);
+        }
         bool fp = type[0] == 'f';
         bool sign = type[0] == 's';
         auto size = to_string(bits(type));
@@ -659,7 +849,9 @@ class Kernel {
             };
             const auto& dst = word(in.result);
             const auto& x = word(in.operands[0]);
-            if (one) {
+            if (one && half(type)) {
+                line("xor.b32 " + dst + ", " + x + ", 0x8000");
+            } else if (one) {
                 unary(in, scalar(type), x, dst);
             } else {
                 binary(in, type, x, word(in.operands[1]), dst);
@@ -923,7 +1115,8 @@ class Kernel {
         auto width = checked ? 64 : 32;
         auto acc = reg(width);
         string extend = type == "s32" ? "cvt.s64.s32 " : "cvt.u64.u32 ";
-        line((checked ? extend : "mov.b32 ") + acc + ", " + x(1));
+        auto input = half(element) ? widen_half(element, x(1)) : x(1);
+        line((checked ? extend : "mov.b32 ") + acc + ", " + input);
         string add = floating ? "add.rn.f32 " : checked ? "add.u64 " : "add.u32 ";
         if (scan) {
             for (unsigned step = 1; step <= 16; step *= 2) {
@@ -969,6 +1162,8 @@ class Kernel {
             auto roundtrip = reg(64);
             line(extend + roundtrip + ", " + dst);
             trap(compare("ne.u64", roundtrip, acc), "integer overflow");
+        } else if (half(element)) {
+            cast_half(mir::builtin(mir::Builtin::F32), element, acc, dst, false);
         } else {
             line("mov.b32 " + dst + ", " + acc);
         }
@@ -1064,12 +1259,368 @@ class Kernel {
         line("atom" + scope + op + dst.reg + ", " + address + ", " + operand);
     }
 
+    void half_intrinsic(const Frame& frame, const mir::Instruction& in, TypeId type) {
+        using enum cfg::RawOp;
+        const auto& dst = frame.get(in.result).reg;
+        auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
+        switch (in.raw) {
+        case FloatBits:
+            line("cvt.u64.u32 " + dst + ", " + x(0));
+            return;
+        case FloatFromBits:
+            line("cvt.u32.u64 " + dst + ", " + x(0));
+            line("and.b32 " + dst + ", " + dst + ", 65535");
+            return;
+        case FloatCopySign: {
+            auto sign = reg();
+            line("and.b32 " + sign + ", " + x(1) + ", 0x8000");
+            line("and.b32 " + dst + ", " + x(0) + ", 0x7fff");
+            line("or.b32 " + dst + ", " + dst + ", " + sign);
+            return;
+        }
+        case FloatAbs:
+            line("and.b32 " + dst + ", " + x(0) + ", 0x7fff");
+            return;
+        case FloatFma:
+            half_fma(type, dst, x(0), x(1), x(2));
+            half_nan(type, dst, {x(0), x(1), x(2)});
+            return;
+        default:
+            break;
+        }
+
+        auto a = widen_half(type, x(0)), value = reg();
+        if (in.raw == FloatMinimum || in.raw == FloatMaximum || in.raw == FloatMinimumNumber ||
+            in.raw == FloatMaximumNumber) {
+            auto b = widen_half(type, x(1));
+            bool number = in.raw == FloatMinimumNumber || in.raw == FloatMaximumNumber;
+            extrema(value, a, b, "f32", in.raw == FloatMaximum || in.raw == FloatMaximumNumber,
+                    number);
+            pack_half(type, dst, value);
+            auto nan = compare("nan.f32", value, value);
+            auto source = reg();
+            auto first = compare("nan.f32", a, a);
+            line("selp.u32 " + source + ", " + x(0) + ", " + x(1) + ", " + first);
+            line("@" + nan + " or.b32 " + dst + ", " + source +
+                 (brain(type) ? ", 0x40" : ", 0x200"));
+            return;
+        }
+        if (in.raw == FloatSqrt) {
+            line("sqrt.rn.f32 " + value + ", " + a);
+        } else if (in.raw == FloatRound) {
+            auto fraction = reg();
+            line("cvt.rzi.f32.f32 " + value + ", " + a);
+            line("sub.rn.f32 " + fraction + ", " + a + ", " + value);
+            line("abs.f32 " + fraction + ", " + fraction);
+            auto away = compare("ge.f32", fraction, "0f3f000000");
+            line("copysign.f32 " + fraction + ", " + a + ", 0f3f800000");
+            line("@" + away + " add.rn.f32 " + value + ", " + value + ", " + fraction);
+        } else {
+            auto rounding = in.raw == FloatFloor   ? "rmi"
+                            : in.raw == FloatCeil  ? "rpi"
+                            : in.raw == FloatTrunc ? "rzi"
+                                                   : "rni";
+            line(string("cvt.") + rounding + ".f32.f32 " + value + ", " + a);
+        }
+        pack_half(type, dst, value);
+        half_nan(type, dst, {x(0)});
+    }
+
+    // NvidiaMma16 maps each thread to two adjacent elements in each
+    // 8 x 8 quadrant. Right fragments interchange the two lane axes.
+    using Fragment = std::array<string, 8>;
+    using Role = cfg::MatrixRole;
+    TypeId fragment_element(TypeId fragment) {
+        const auto& record = types_.record(fragment);
+        auto lanes = types_.array(record.fields[0].type);
+        if (lanes.count != 8 || record.matrix == Role::None) {
+            reject("expected eight elements per lane in an NVIDIA fragment");
+        }
+        return lanes.element;
+    }
+    Fragment fragment_words(const Value& value) {
+        Fragment words;
+        for (unsigned i = 0; i < words.size(); ++i) {
+            words[i] = value.fields[0].fields[i].reg;
+        }
+        return words;
+    }
+    struct Axes {
+        string row, column;
+    };
+    Axes fragment_axes(Role role) {
+        auto group = reg(), pair = reg();
+        line("shr.u32 " + group + ", " + lane_ + ", 2");
+        line("and.b32 " + pair + ", " + lane_ + ", 3");
+        line("shl.b32 " + pair + ", " + pair + ", 1");
+        return role == Role::Right ? Axes{pair, group} : Axes{group, pair};
+    }
+    Axes coordinates(const Axes& base, Role role, unsigned index) {
+        auto delta = cfg::matrix_coordinate(MatrixLayout::NvidiaMma16, role, 0, index);
+        auto axis = [&](const string& start, unsigned offset) {
+            if (!offset) {
+                return start;
+            }
+            auto result = reg();
+            line("add.u32 " + result + ", " + start + ", " + to_string(offset));
+            return result;
+        };
+        return {axis(base.row, delta.row), axis(base.column, delta.column)};
+    }
+    void fragment_memory(const Frame& frame, const mir::Instruction& in, Role role,
+                         TypeId element) {
+        bool load = in.raw == cfg::RawOp::GpuMatrixLoad;
+        auto ptr = in.operands[load ? 0 : 1];
+        const auto& base = frame.get(ptr).reg;
+        const auto& pitch = frame.get(in.operands[load ? 1 : 2]).reg;
+        const auto& transpose = frame.get(in.operands[load ? 2 : 3]).reg;
+        const auto& lanes = frame.get(load ? in.result : in.operands[0]).fields[0].fields;
+        auto axes = fragment_axes(role);
+        auto transposed = compare("ne.u32", transpose, "0");
+        trap(compare("eq.u64", base, "0"), "null pointer");
+        auto row = reg(), column = reg(), index = reg(64), col = reg(64);
+        line("selp.u32 " + row + ", " + axes.column + ", " + axes.row + ", " + transposed);
+        line("selp.u32 " + column + ", " + axes.row + ", " + axes.column + ", " + transposed);
+        line("cvt.u64.u32 " + index + ", " + row);
+        line("cvt.u64.u32 " + col + ", " + column);
+        line("mad.lo.u64 " + index + ", " + index + ", " + pitch + ", " + col);
+
+        // The three bits of the lane element index contribute independent
+        // offsets. Compute the first address once and reuse each byte step
+        // for the corresponding pair or quadrant, even for a dynamic pitch.
+        Fragment addresses;
+        addresses[0] = offset(element, base, index);
+        for (unsigned bit : {1u, 2u, 4u}) {
+            auto delta = cfg::matrix_coordinate(MatrixLayout::NvidiaMma16, role, 0, bit);
+            auto step = reg(64);
+            auto scale = (delta.row + delta.column) * stride(element);
+            auto factors = delta.row ? "1, " + pitch : pitch + ", 1";
+            line("selp.u64 " + step + ", " + factors + ", " + transposed);
+            line("mul.lo.u64 " + step + ", " + step + ", " + to_string(scale));
+            for (unsigned i = 0; i < bit; ++i) {
+                addresses[bit + i] = reg(64);
+                line("add.u64 " + addresses[bit + i] + ", " + addresses[i] + ", " + step);
+            }
+        }
+        for (unsigned i = 0; i < addresses.size(); ++i) {
+            transfer(lanes[i], element, addresses[i], !load, space(frame, ptr));
+        }
+    }
+
+    // Swap the 3-bit row and column indices inside each 8 x 8 quadrant.
+    // The high quadrant bits stay in the same two element-index bits.
+    // This permutation is its own inverse.
+    Fragment swap_fragment_axes(const Fragment& src, unsigned width) {
+        auto low = reg(), high = reg(), parity = reg();
+        line("and.b32 " + low + ", " + lane_ + ", 3");
+        line("shl.b32 " + low + ", " + low + ", 3");
+        line("shr.u32 " + high + ", " + lane_ + ", 3");
+        line("or.b32 " + low + ", " + low + ", " + high);
+        line("or.b32 " + high + ", " + low + ", 4");
+        line("and.b32 " + parity + ", " + lane_ + ", 4");
+        auto odd = compare("ne.u32", parity, "0");
+        Fragment result;
+        for (unsigned i = 0; i < src.size(); ++i) {
+            auto& lane = (i & 1) ? high : low;
+            auto a = shuffle(src[i & ~1u], lane, width);
+            auto b = shuffle(src[i | 1], lane, width);
+            result[i] = reg(width);
+            line("selp.b" + to_string(width) + " " + result[i] + ", " + b + ", " + a + ", " + odd);
+        }
+        return result;
+    }
+
+    void reduce_rows(TypeId element, Role role, cfg::GpuMatrixReduceKind kind, Fragment values,
+                     const Fragment& dst) {
+        auto type = scalar(element);
+        auto width = bits(type);
+        if (role == Role::Right) {
+            values = swap_fragment_axes(values, width);
+        }
+        auto combine = [&](const string& a, const string& b) {
+            auto result = reg(width);
+            if (kind == cfg::GpuMatrixReduceKind::Sum) {
+                if (half(element)) {
+                    half_binary(mir::Binary::Add, element, a, b, result);
+                } else {
+                    line("add.rn." + type + " " + result + ", " + a + ", " + b);
+                }
+            } else {
+                bool maximum = kind == cfg::GpuMatrixReduceKind::Maximum;
+                if (half(element)) {
+                    auto x = widen_half(element, a), y = widen_half(element, b);
+                    extrema(x, x, y, "f32", maximum, false);
+                    cast_half(mir::builtin(mir::Builtin::F32), element, x, result, false);
+                } else {
+                    extrema(result, a, b, type, maximum, false);
+                }
+            }
+            return result;
+        };
+        // Balanced pairwise tree in column order. Pairs are local, the
+        // next two levels cross four lanes, the last joins the two halves.
+        for (unsigned i = 0; i < 8; i += 2) {
+            values[i] = combine(values[i], values[i + 1]);
+        }
+        for (unsigned step : {1u, 2u}) {
+            auto partner = reg();
+            line("xor.b32 " + partner + ", " + lane_ + ", " + to_string(step));
+            for (unsigned i = 0; i < 8; i += 2) {
+                values[i] = combine(values[i], shuffle(values[i], partner, width));
+            }
+        }
+        auto top = combine(values[0], values[4]);
+        auto bottom = combine(values[2], values[6]);
+        for (unsigned i = 0; i < 8; ++i) {
+            values[i] = (i & 2) ? bottom : top;
+        }
+        if (role == Role::Right) {
+            values = swap_fragment_axes(values, width);
+        }
+        for (unsigned i = 0; i < 8; ++i) {
+            line("mov.b" + to_string(width) + " " + dst[i] + ", " + values[i]);
+        }
+    }
+
+    // A 16 x 16 multiply comprises two adjacent m16n8k16 instructions.
+    // Each reuses all four packed A registers. B, C and D advance by
+    // four lane elements when moving to the right eight columns.
+    void mma(const Value& pair, const Value& acc, const Value& result, TypeId input,
+             TypeId output) {
+        if (!half(input) || (output != mir::builtin(mir::Builtin::F32) &&
+                             (brain(input) || output != mir::builtin(mir::Builtin::F16)))) {
+            reject("unsupported CUDA matrix multiply element types");
+        }
+        auto a = fragment_words(pair.fields[0]), b = fragment_words(pair.fields[1]);
+        auto c = fragment_words(acc), d = fragment_words(result);
+        auto pack = [&](const Fragment& words) {
+            Fragment packed;
+            for (unsigned i = 0; i < 4; ++i) {
+                packed[i] = reg();
+                line("bfi.b32 " + packed[i] + ", " + words[2 * i + 1] + ", " + words[2 * i] +
+                     ", 16, 16");
+            }
+            return packed;
+        };
+        auto tuple = [](const Fragment& words, unsigned start, unsigned count) {
+            string value = "{";
+            for (unsigned i = 0; i < count; ++i) {
+                value += (i ? ", " : "") + words[start + i];
+            }
+            return value + "}";
+        };
+        auto left = tuple(pack(a), 0, 4);
+        auto right = pack(b);
+        Fragment accum = c, out = d;
+        if (half(output)) {
+            accum = pack(c);
+            for (unsigned i = 0; i < 4; ++i) {
+                out[i] = reg();
+            }
+        }
+        unsigned n = half(output) ? 2 : 4;
+        string ab = brain(input) ? ".bf16" : ".f16";
+        string cd = half(output) ? ".f16" : ".f32";
+        for (unsigned tile = 0; tile < 2; ++tile) {
+            line("mma.sync.aligned.m16n8k16.row.col" + cd + ab + ab + cd + " " +
+                 tuple(out, tile * n, n) + ", " + left + ", " + tuple(right, 2 * tile, 2) + ", " +
+                 tuple(accum, tile * n, n));
+        }
+        if (half(output)) {
+            for (unsigned i = 0; i < 4; ++i) {
+                line("and.b32 " + d[2 * i] + ", " + out[i] + ", 65535");
+                line("shr.u32 " + d[2 * i + 1] + ", " + out[i] + ", 16");
+            }
+        }
+    }
+    void matrix(const Frame& frame, const mir::Instruction& in, TypeId t) {
+        using enum cfg::RawOp;
+        TypeId u{in.target_type.value};
+        auto operand = [&](size_t i) -> const Value& { return frame.get(in.operands[i]); };
+        const auto& dst = frame.get(in.result);
+        if (in.raw == GpuMatrixMultiply) {
+            const auto& pair = types_.record(t);
+            auto input = fragment_element(pair.fields[0].type);
+            fragment_element(pair.fields[1].type);
+            return mma(operand(0), operand(1), dst, input, fragment_element(u));
+        }
+        auto element = fragment_element(t);
+        auto role = types_.record(t).matrix;
+        switch (in.raw) {
+        case GpuMatrixCoordinate: {
+            auto k = operation(frame, in);
+            if (k >= 8) {
+                reject("fragment coordinate exceeds the lane element count");
+            }
+            auto at = coordinates(fragment_axes(role), role, static_cast<unsigned>(k));
+            line("shl.b32 " + dst.reg + ", " + at.row + ", 16");
+            line("or.b32 " + dst.reg + ", " + dst.reg + ", " + at.column);
+            break;
+        }
+        case GpuMatrixLoad:
+        case GpuMatrixStore:
+            fragment_memory(frame, in, role, element);
+            break;
+        case GpuMatrixConvert: {
+            auto target = fragment_element(u);
+            auto values = fragment_words(operand(0));
+            if ((role == Role::Right) != (types_.record(u).matrix == Role::Right)) {
+                values = swap_fragment_axes(values, bits(scalar(element)));
+            }
+            auto words = fragment_words(dst);
+            for (unsigned i = 0; i < words.size(); ++i) {
+                cast(element, target, values[i], words[i], false);
+            }
+            break;
+        }
+        case GpuMatrixReduce:
+            reduce_rows(element, role, cfg::GpuMatrixReduceKind(operation(frame, in)),
+                        fragment_words(operand(1)), fragment_words(dst));
+            break;
+        default:
+            reject("unsupported matrix operation");
+        }
+    }
+
     void raw(const Frame& frame, const mir::Instruction& in) {
         auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
         const auto& dst = frame.get(in.result);
         TypeId element{in.element_type.value};
         using enum cfg::RawOp;
+        if (half(element) && in.raw >= FloatSqrt && in.raw <= FloatFromBits) {
+            return half_intrinsic(frame, in, element);
+        }
+        if (cfg::raw_matrix(in.raw)) {
+            return matrix(frame, in, element);
+        }
         switch (in.raw) {
+        case Size:
+        case Stride:
+        case Alignment: {
+            auto layout = layouts_.layout(element);
+            if (!layout) {
+                reject("operation needs a fixed element layout");
+            }
+            auto count = in.raw == Size        ? layout->size
+                         : in.raw == Alignment ? layout->alignment
+                                               : stride(element);
+            line("mov.u64 " + dst.reg + ", " + to_string(count));
+            break;
+        }
+        case Cast:
+        case CastConst:
+            copy(dst, frame.get(in.operands[0]));
+            break;
+        case GpuAligned: {
+            auto remainder = reg(64);
+            auto positive = compare("gt.s64", x(1), "0");
+            line("max.s64 " + remainder + ", " + x(1) + ", 1");
+            line("rem.u64 " + remainder + ", " + x(0) + ", " + remainder);
+            auto aligned = compare("eq.u64", remainder, "0");
+            line("and.pred " + aligned + ", " + aligned + ", " + positive);
+            line("selp.u32 " + dst.reg + ", 1, 0, " + aligned);
+            break;
+        }
         case Offset:
         case OffsetConst:
             line("mov.u64 " + dst.reg + ", " + offset(element, x(0), x(1)));
@@ -1096,6 +1647,9 @@ class Kernel {
             // Wait for all non-exited threads. A clipped or trapping thread
             // can leave the entry without visiting the next phase.
             line("barrier.sync 0");
+            break;
+        case SpanBase:
+            copy(dst, frame.get(in.operands[0]).fields[0]);
             break;
         case AnchoredReadSpan:
             copy(dst.fields[0], frame.get(in.operands[0]));
@@ -1214,7 +1768,9 @@ class Kernel {
             auto id = frame.type(in.result);
             if (types_[id].kind != TypeKind::String) {
                 auto type = scalar(id);
-                auto number = type[0] == 'f'
+                auto number = half(id) ? to_string(cfg::float_to_bits(
+                                             in.floating, cfg::float_format_of(types_, id)))
+                              : type[0] == 'f'
                                   ? literal(in.floating, type)
                                   : to_string(bits(type) == 64 ? in.integer : uint32_t(in.integer));
                 line("mov.b" + to_string(bits(type)) + " " + dst.reg + ", " + number);
@@ -1439,7 +1995,16 @@ class Kernel {
                     auto address = host_parameters_ == 1
                                        ? 0
                                        : layouts_.field_offsets(entry_.arguments)[p.argument];
-                    transfer(frame.locals[i + 2], p.host, "args", false, ".param", address);
+                    auto& local = frame.locals[i + 2];
+                    if (p.kind == mir::EntryParameter::Kind::BlockWrite) {
+                        // MatrixWrite has a nested span. The device receives
+                        // its pointer and length followed by the column count.
+                        auto& fields = local.fields;
+                        Value span{"", {fields[0], fields[1]}};
+                        transfer({"", {span, fields[2]}}, p.host, "args", false, ".param", address);
+                    } else {
+                        transfer(local, p.host, "args", false, ".param", address);
+                    }
                 }
                 sync_local(frame, LocalId{uint32_t(i + 2)}, true);
             }
@@ -1508,19 +2073,18 @@ class Kernel {
         }
         for (const auto& p : entry_.parameters) {
             using Kind = mir::EntryParameter::Kind;
-            if (p.kind == Kind::GroupWrite || p.kind == Kind::GroupAtomics) {
+            if (SharedStorage::supports(p)) {
                 group_storage(p);
                 continue;
             }
             ++host_parameters_;
             if (p.kind != Kind::Value && p.kind != Kind::ReadSpan && p.kind != Kind::GridWrite &&
-                p.kind != Kind::UnsafeGridWrite && p.kind != Kind::AtomicSpan) {
-                reject(
-                    "expected a value, ReadSpan, GridWrite, UnsafeGridWrite, AtomicSpan or group "
-                    "parameter");
+                p.kind != Kind::UnsafeGridWrite && p.kind != Kind::AtomicSpan &&
+                p.kind != Kind::BlockWrite && p.kind != Kind::Matrix) {
+                reject("unsupported kernel parameter '" + types_[p.device].name + "'");
             }
             if (p.kind != Kind::Value) {
-                validate_element(types_.span(p.host).element);
+                validate_element(types_.span(mir::kernel_span(types_, p)).element);
             }
         }
         auto layout = *layouts_.layout(entry_.arguments);
@@ -1554,6 +2118,9 @@ class Kernel {
         if (max_local_bytes_) {
             code_.bytes +=
                 "    .local .align 16 .b8 thread_data[" + to_string(max_local_bytes_) + "];\n";
+        }
+        if (halves_) {
+            code_.bytes += "    .reg .b16 %h<" + to_string(halves_) + ">;\n";
         }
         if (wide_) {
             code_.bytes += "    .reg .b64 %d<" + to_string(wide_) + ">;\n";

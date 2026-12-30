@@ -40,8 +40,8 @@ inline bool matrix_supports(const MatrixCapabilities& matrix, MatrixElement inpu
     }
     return false;
 }
-// Apple8 uses one element map for every role and type. NvidiaMma16 follows the
-// instruction fragment layout but has not been checked against hardware.
+// Apple8 uses one element map for every role and type. NvidiaMma16 combines
+// two m16n8k16 instructions. The right operand interchanges the lane axes.
 inline MatrixCoordinate matrix_coordinate(MatrixLayout layout, MatrixRole role, uint32_t lane,
                                           uint32_t k) {
     switch (layout) {

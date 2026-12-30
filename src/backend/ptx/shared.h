@@ -7,6 +7,11 @@ namespace yugo::ptx {
 // bytes at launch. Reflection and code generation must agree on padding.
 struct SharedStorage {
     uint32_t bytes = 0;
+    static bool supports(const mir::EntryParameter& p) {
+        using Kind = mir::EntryParameter::Kind;
+        return p.kind == Kind::GroupWrite || p.kind == Kind::GroupAtomics ||
+               p.kind == Kind::GroupTile;
+    }
     uint32_t dynamic_bytes() const {
         return bytes > 48 * 1024 ? bytes : 0;
     }

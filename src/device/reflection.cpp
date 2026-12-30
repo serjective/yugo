@@ -19,9 +19,8 @@ std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& progr
         ptx::SharedStorage storage;
         for (const auto& parameter : source.parameters) {
             hosts += parameter.argument != mir::EntryParameter::none;
-            using Kind = mir::EntryParameter::Kind;
             if (target && target->api == DeviceApi::Cuda &&
-                (parameter.kind == Kind::GroupWrite || parameter.kind == Kind::GroupAtomics)) {
+                ptx::SharedStorage::supports(parameter)) {
                 storage.append(module.types, layouts, parameter);
             }
         }

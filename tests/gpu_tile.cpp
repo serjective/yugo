@@ -47,7 +47,7 @@ TEST_CASE("fragments multiply, convert, reduce and mask exactly in the Apple sim
 }
 
 TEST_CASE("fragments run under the simulated sm_80 profile", "[tile][simulator]") {
-    // The NVIDIA layout is simulated but has not been validated on hardware.
+    // gpu_cuda.cpp runs the same programs against hardware with YUGO_TEST_CUDA=1.
     for (auto [input, accumulator] :
          {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"bf16", "f32"}}) {
         DYNAMIC_SECTION(input << " into " << accumulator) {

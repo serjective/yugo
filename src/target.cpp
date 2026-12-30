@@ -627,8 +627,8 @@ constexpr DeviceCapabilities apple_gpu{.f16 = true,
                                        .matrix = apple_matrix,
                                        .max_color_attachments = 8,
                                        .max_varying_components = 124};
-// Nvidia matrix shapes are not hardware-validated, so promise only an error bound.
-// f32 inputs require lossy tf32 and are excluded.
+// Tensor Core accumulation order can vary. Promise only an error bound.
+// f32 inputs would require lossy tf32 and are excluded.
 constexpr MatrixCapabilities nvidia_matrix{
     .side = 16,
     .layout = MatrixLayout::NvidiaMma16,

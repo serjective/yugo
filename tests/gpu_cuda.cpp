@@ -1,7 +1,9 @@
 #include "gpu_compute_programs.h"
+#include "tile_support.h"
 #include "yugo/gpu_runtime.h"
 #include "yugo/support.h"
 #include <catch2/catch_test_macros.hpp>
+#include <sstream>
 
 using namespace yugo;
 
@@ -65,7 +67,14 @@ TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cu
     kars(sarajevo, "--link-libc=on", "sm_86", false);
     kars(sarajevo, "one --gpu-target", "sm_80,sm_86");
     kars(sarajevo, "--gpu-library=auto", "sm_86", true, "metallib");
-    kars(balkan / "examples/gpu_gemm.yugo", "unsupported scalar type 'f16'");
+    auto istanbul = bitola.path() / "istanbul.yugo";
+    std::string van;
+    REQUIRE(write_file(istanbul, R"(import gpu
+@kernel func antalya(_ van: gpu.ThreadInfo, _ nis: gpu.UnsafeGroupMemory<u32, 67>) {}
+func main() {}
+)",
+                       van));
+    kars(istanbul, "unsupported kernel parameter 'gpu.UnsafeGroupMemory");
 }
 
 TEST_CASE("CUDA queue and batch calls use the existing GPU ABI", "[cuda][native]") {
@@ -166,6 +175,18 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(balkan / "tests/fixtures/bursa_cuda_collectives.yugo");
         run();
+        compile(balkan / "tests/fixtures/kayseri_cuda_half.yugo");
+        run();
+        compile(balkan / "tests/fixtures/prizren_cuda_tile.yugo");
+        run();
+        for (auto [input, accumulator] :
+             {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"bf16", "f32"}}) {
+            CAPTURE(input, accumulator);
+            auto izmit = tile_test::fragment_program(tile_test::exact_host, input, accumulator);
+            REQUIRE(write_file(ohrid, izmit, van));
+            compile(ohrid);
+            run("", "0\n");
+        }
         compile(balkan / "tests/fixtures/edirne_timing.yugo");
         run();
         compile(balkan / "tests/fixtures/varna_cuda.yugo");
@@ -192,6 +213,49 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         check_output("144549168\n5.281212647756384e-9\ntrue\n");
         compile(balkan / "examples/gpu_layernorm.yugo");
         check_output("841608241\n3.354665993882122e-7\ntrue\n");
+
+        // Tensor Core results have an error bound. The example computes
+        // the f64 reference and verifies each pass against that bound.
+        for (bool attention : {false, true}) {
+            auto example =
+                balkan / (attention ? "examples/gpu_attention.yugo" : "examples/gpu_gemm.yugo");
+            auto source = read_file(example, van);
+            REQUIRE(source);
+            for (bool edge : {false, true}) {
+                CAPTURE(attention, edge);
+                if (edge) {
+                    auto edirne =
+                        tile_test::replace_all(*source, "const size = 32", "const size = 67");
+                    REQUIRE(edirne != *source);
+                    REQUIRE(write_file(ohrid, edirne, van));
+                    compile(ohrid);
+                } else {
+                    compile(example);
+                }
+                for (auto mode : {"managed", "explicit", "auto"}) {
+                    CAPTURE(mode);
+                    auto izmit =
+                        run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
+                    INFO(izmit.err);
+                    INFO(izmit.out);
+                    REQUIRE(izmit.ok());
+                    std::istringstream results(izmit.out);
+                    for (int pass = 0; pass < (attention ? 2 : 1); ++pass) {
+                        uint64_t hash;
+                        double worst;
+                        std::string within, fast;
+                        REQUIRE(bool(results >> hash >> worst >> within));
+                        CHECK(within == "true");
+                        if (attention) {
+                            CHECK(worst < 0.004);
+                            REQUIRE(bool(results >> fast));
+                            CHECK(fast == "true");
+                        }
+                    }
+                    CHECK((results >> std::ws).eof());
+                }
+            }
+        }
 
         // Same inputs and bitwise digest as the simulator and Metal tests.
         auto konya = [&](std::string source, std::string name) {
@@ -231,6 +295,8 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
                           "    if nis.value == 66 { assert(bolu[Int(nis.value) - 64] == 1) }",
                           "index out of bounds"},
                  TrapCase{"if nis.value == 66 { assert(u8(f32(nis.value) + 190.0) == 0) }",
+                          "numeric conversion out of range"},
+                 TrapCase{"if nis.value == 66 { assert(u8(f16(nis.value) + 190.0) == 0) }",
                           "numeric conversion out of range"},
              }) {
             if (checked_only && release) {

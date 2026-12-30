@@ -6,8 +6,8 @@
 // Prints a hash of C's bits, the largest error against an f64 product on the CPU, and whether
 // every element is within its bound (f16 rounding plus f32 accumulation). Run natively, or
 // in the GPU simulator with `yugoc --interpret --steps 10000000 examples/gpu_gemm.yugo` (a
-// group's 128 threads take about 2.4 million steps); both print the same. Above 128 (change
-// `size`), it checks 256 sampled elements.
+// group's 128 threads take about 2.4 million steps). CUDA matrix accumulation can
+// change the hash. Above 128 (change `size`), it checks 256 sampled elements.
 import core
 import gpu
 import tile

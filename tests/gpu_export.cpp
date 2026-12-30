@@ -1,4 +1,5 @@
 #include "gpu_support.h"
+#include "tile_support.h"
 #include "yugo/device_backend.h"
 #include "yugo/driver.h"
 #include "yugo/json.h"
@@ -1200,6 +1201,73 @@ func edirne(_ t: gpu.ThreadInfo) { assert(t.global_index.value < 67) }
     }
 }
 
+TEST_CASE("CUDA preserves 16-bit storage and emits native half operations",
+          "[gpu-export][cuda][f16]") {
+    auto izmir = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
+                 "tests/fixtures/kayseri_cuda_half.yugo";
+    for (auto profile : {"sm_80", "sm_86", "sm_90"}) {
+        CAPTURE(profile);
+        auto ankara = drive({"--emit-ptx", izmir.string()}, profile);
+        INFO(ankara.err);
+        REQUIRE(ankara.code == 0);
+        for (auto van : {"ld.global.u16", "st.global.u16", "cvt.f32.f16", "cvt.rn.f16.f32",
+                         "cvt.rn.bf16.f32", "fma.rn.f16", "fma.rn.bf16"}) {
+            CAPTURE(van);
+            CHECK(ankara.out.find(van) != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("CUDA emits paired Tensor Core instructions and reflects tile dispatch requirements",
+          "[gpu-export][cuda][matrix]") {
+    TempDirectory bursa;
+    auto ohrid = bursa.path() / "ohrid.yugo";
+    std::string error;
+    for (auto [input, acc] :
+         {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"bf16", "f32"}}) {
+        CAPTURE(input, acc);
+        REQUIRE(write_file(ohrid, tile_test::fragment_program(tile_test::exact_host, input, acc),
+                           error));
+        auto izmir = drive({"--emit-ptx", "--profile=release", "-O2", ohrid.string()}, "sm_86");
+        INFO(izmir.err);
+        REQUIRE(izmir.code == 0);
+        auto op = std::string("mma.sync.aligned.m16n8k16.row.col.") + acc + "." + input + "." +
+                  input + "." + acc;
+        auto at = izmir.out.find(op);
+        REQUIRE(at != std::string::npos);
+        CHECK(izmir.out.find(op, at + op.size()) != std::string::npos);
+        CHECK(izmir.out.find(".tf32") == std::string::npos);
+    }
+    auto antalya = tile_test::fragment_program(tile_test::exact_host, "f32", "f32");
+    REQUIRE(write_file(ohrid, antalya, error));
+    auto trabzon = drive({"--emit-ptx", "--diagnostics=json", ohrid.string()}, "sm_86");
+    REQUIRE(trabzon.code == 1);
+    CHECK(trabzon.out.empty());
+    CHECK(trabzon.err.find("E0604") != std::string::npos);
+    CHECK(trabzon.err.find("does not multiply f32 fragments") != std::string::npos);
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    for (bool dynamic : {false, true}) {
+        auto path =
+            balkan / (dynamic ? "tests/fixtures/prizren_cuda_tile.yugo" : "examples/gpu_gemm.yugo");
+        auto kars = drive({"--emit-gpu-reflection", path.string()}, "sm_86");
+        INFO(kars.err);
+        REQUIRE(kars.code == 0);
+        auto parsed = json::parse(kars.out);
+        REQUIRE(parsed.value);
+        const auto& entry = parsed.value->find("entries")->items().at(0);
+        CHECK(entry.bool_field("fullSubgroups") == true);
+        CHECK(entry.integer_field("dynamicSharedBytes") == (dynamic ? 51200 : 0));
+        const auto& args = entry.find("arguments")->find("fields")->items();
+        REQUIRE(args.size() == (dynamic ? 2 : 6));
+        if (!dynamic) {
+            CHECK(args[2].string_field("kind") == "matrixView");
+            CHECK(args[2].string_field("access") == "write");
+            CHECK(args[2].integer_field("elementSize") == 2);
+            CHECK(args[2].integer_field("size") == 24);
+        }
+    }
+}
+
 TEST_CASE("CUDA refuses unsupported operations without publishing partial output",
           "[gpu-export][cuda][diagnostics]") {
     TempDirectory directory;
@@ -1212,9 +1280,7 @@ TEST_CASE("CUDA refuses unsupported operations without publishing partial output
     auto path = file.string();
     REQUIRE(write_file(file, R"(import gpu
 @kernel func mostar(_ t: gpu.ThreadInfo) {}
-@kernel func ohrid(_ t: gpu.ThreadInfo, _ out: gpu.GridWrite<f16>) {
-    out.write(t.global_index, 1.0)
-}
+@kernel func ohrid(_ t: gpu.ThreadInfo, _ out: gpu.UnsafeGroupMemory<u32, 67>) {}
 )",
                        error));
     CHECK(drive({"--check", path}, "cuda").code == 0);
@@ -1241,7 +1307,8 @@ TEST_CASE("CUDA refuses unsupported operations without publishing partial output
         CHECK(rejected.out.empty());
         CHECK(rejected.err.find("E0608") != std::string::npos);
         CHECK(rejected.err.find("ohrid.yugo") != std::string::npos);
-        CHECK(rejected.err.find("unsupported scalar type 'f16'") != std::string::npos);
+        CHECK(rejected.err.find("unsupported kernel parameter 'gpu.UnsafeGroupMemory") !=
+              std::string::npos);
         CHECK_FALSE(std::filesystem::exists(destination));
     }
 }

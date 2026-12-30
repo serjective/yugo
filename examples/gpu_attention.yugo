@@ -10,7 +10,7 @@
 // precise kernel, whether that is within its bound, and whether the fast-exp kernel stays
 // within its bound of the precise one, causal and not. Run natively, or in the GPU simulator
 // with `yugoc --interpret --steps 50000000 examples/gpu_attention.yugo` (about 14 million
-// steps); the precise kernel prints the same bits either way.
+// steps). CUDA matrix accumulation can change the hashes. Check the error bounds.
 import core
 import gpu
 import math
@@ -46,12 +46,11 @@ func izmir_attention<E: tile.ExpPolicy>(_ t: gpu.ThreadInfo, _ q: ReadSpan<f16>,
     let total = heads * length
     let (ti, _) = o.tile_position(t.subgroup_index)
     let query_row = first + ti * query_fragments * tile.side
-    // This subgroup's query rows, each fragment read once from Q. A block past Q's end reads
-    // the last whole block instead: its rows are masked below.
+    // Read each fragment once. The tail of Q is padded so a partial
+    // fragment keeps its first valid row. Extra rows are masked below.
     var qs = tile.RegisterTile<f16, tile.Left, query_fragments, d_fragments>.filled(0.0)
     const for i in 0..<query_fragments {
-        var r = base + query_row + i * tile.side
-        if r > total - tile.side { r = total - tile.side }
+        let r = base + query_row + i * tile.side
         const for j in 0..<d_fragments {
             let f = tile.Fragment<f16, tile.Left>.load(q, row: r, column: j * tile.side,
                 stride: head_dim)
@@ -134,7 +133,7 @@ func run<E: tile.ExpPolicy>(_ device: gpu.Device, _ q: ReadSpan<f16>, _ k: ReadS
 func istanbul() -> Result<Int, gpu.Error> {
     let device = gpu.Device.system()?
     let n = heads * size * head_dim
-    var q = device.buffer<f16>(count: n)?
+    var q = device.buffer<f16>(count: n + (padded - size) * head_dim)?
     var k = device.buffer<f16>(count: n)?
     var v = device.buffer<f16>(count: n)?
     var precise = device.buffer<f16>(count: heads * padded * head_dim)?
@@ -162,6 +161,7 @@ func istanbul() -> Result<Int, gpu.Error> {
             let expected = reference(q.read(), k.read(), v.read(), h, i, causal)
             for j in 0..<head_dim {
                 let x = (h * padded + i) * head_dim + j
+                assert(core.is_finite(r[x]) && core.is_finite(f[x]))
                 hash = (hash * 31 + u64(core.bit_pattern_f16(r[x]))) % 1000000007
                 let error = core.abs(f64(r[x]) - expected[j])
                 if error > worst { worst = error }
