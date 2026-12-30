@@ -13,7 +13,8 @@ func rms_grid<T: core.Floating, W: core.Floating,
         _ x: borrowing Matrix<T>,
         _ weight: ReadSpan<W>,
         _ out: borrowing MatrixWrite<Out>,
-        _ epsilon: f32
+        _ epsilon: f32,
+        wide_at: Int = rms_cached * rms_wide_threads
     ) -> (Int, Int) {
     const if T != f16 && T != bf16 && T != f32 {
         #error("RMSNorm input must be f16, bf16 or f32")
@@ -33,9 +34,9 @@ func rms_grid<T: core.Floating, W: core.Floating,
     if weight.count != x.columns {
         builtin.trap("RMSNorm needs one weight per column")
     }
-    // One subgroup reduces short rows in registers. Switch to eight when
-    // there is enough work to fill the register cache of every lane.
-    let wide = x.columns >= rms_cached * rms_wide_threads
+    // Forward switches when eight subgroups fill the cache. Backward can
+    // switch earlier to avoid reloading both values and gradients.
+    let wide = x.columns >= wide_at
     let threads = if wide { rms_wide_threads } else { target.gpu_simd_width }
     if x.columns > Int.max_value - threads || x.rows() > Int(u32.max_value) / threads {
         builtin.trap("RMSNorm exceeds the grid limits")
@@ -312,30 +313,23 @@ func rms_store<W: core.Floating, Out: core.Floating,
         _ divisor: f32,
         _ scale: f32
     ) {
-    let unit = if divisor == 1 { value } else { value / divisor }
     let at = start &+ c
-    rms_write(out, at, unit * scale * rms_read(weight, c))
+    rms_write(out, at, rms_unit(value, divisor, scale) * rms_read(weight, c))
     const if Saved != DiscardRmsSum {
         rms_write(sum, at, value)
     }
 }
 
-func rms_row<const Add: Bool, T: core.Floating, W: core.Floating, Out: core.Floating,
-    R: core.Floating, Saved: Copyable,
-    const Threads: Int>(
-        _ t: gpu.ThreadInfo,
-        _ x: ReadSpan<T>,
-        _ weight: ReadSpan<W>,
-        _ out: RowWrite<Out>,
-        _ residual: ReadSpan<R>,
-        _ sum: Saved,
-        _ epsilon: f32,
-        _ scratch: gpu.GroupWrite<f32, Threads>
-    ) {
-    var memory = consume scratch
-    let width = weight.count
-    let start = Int(t.group_index.value) &* width
-    let lane = Int(t.local_index.value)
+func rms_unit(_ x: f32, _ divisor: f32, _ scale: f32) -> f32 {
+    return (if divisor == 1 { x } else { x / divisor }) * scale
+}
+
+// Forward and backward share this scaled sum of squares for either group size.
+// Keep the two factors separate so very large inputs never need a tiny reciprocal.
+func rms_prepare<const Add: Bool, T: core.Floating, R: core.Floating, const Threads: Int, Memory>(
+    _ t: gpu.ThreadInfo, _ x: ReadSpan<T>, _ residual: ReadSpan<R>, _ width: Int,
+    _ start: Int, _ lane: Int, _ epsilon: f32, _ memory: inout Memory
+) -> ([f32; rms_cached], f32, f32) {
     // Retain the prefix in registers through the reduction. Only the tail
     // needs another load on the ordinary path.
     var cache: [f32; rms_cached] = [0.0; rms_cached]
@@ -381,7 +375,27 @@ func rms_row<const Add: Bool, T: core.Floating, W: core.Floating, Out: core.Floa
         total = sum_in_place(squares, &memory, t)
     }
     let scale = 1.0 / core.sqrt(total / f32(width) + (epsilon / divisor) / divisor)
-    c = lane
+    return (cache, divisor, scale)
+}
+
+func rms_row<const Add: Bool, T: core.Floating, W: core.Floating, Out: core.Floating,
+    R: core.Floating, Saved: Copyable,
+    const Threads: Int>(
+        _ t: gpu.ThreadInfo,
+        _ x: ReadSpan<T>,
+        _ weight: ReadSpan<W>,
+        _ out: RowWrite<Out>,
+        _ residual: ReadSpan<R>,
+        _ sum: Saved,
+        _ epsilon: f32,
+        _ scratch: gpu.GroupWrite<f32, Threads>
+    ) {
+    var memory = consume scratch
+    let width = weight.count
+    let start = Int(t.group_index.value) &* width
+    let (cache, divisor, scale) = rms_prepare<Add, T, R, Threads, _>(
+        t, x, residual, width, start, Int(t.local_index.value), epsilon, &memory)
+    var c = Int(t.local_index.value)
     const for j in 0..<rms_cached {
         if c < width {
             rms_store(out, sum, weight, start, c, cache[j], divisor, scale)

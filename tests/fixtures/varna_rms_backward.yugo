@@ -1,0 +1,105 @@
+import core
+import gpu
+import tile
+
+// Check both gradients with f64 arithmetic on the stored input and weights.
+// Guard each output slice and the extra capacity in the caller's scratch.
+func varna<T: core.Floating, W: core.Floating>(_ nis: gpu.Device, _ rows: Int,
+    _ width: Int, _ epsilon: f32, _ batch: Bool) -> Result<Bool, gpu.Error> {
+    let count = rows * width
+    var kars = nis.buffer<T>(count: count)?
+    var van = nis.buffer<W>(count: width)?
+    var ruse = nis.buffer<f32>(count: count)?
+    var sofia = nis.buffer<f32>(count: count + 1)?
+    var edirne = nis.buffer<f32>(count: width + 1)?
+    var konya = nis.buffer<f32>(count: 2 * rows + 1)?
+    let input = kars.write()
+    let gain = van.write()
+    let seed = ruse.write()
+    for c in 0..<width {
+        gain[c] = W((c * 7 + 3) % 17 - 8) / 8.0
+        edirne.write()[c] = 67
+    }
+    for i in 0..<count {
+        let row = i / width
+        let c = i % width
+        input[i] = T((i * 13 + 7) % 59 - 29) / 16.0
+        if row == 0 { input[i] = 0 }
+        if row == 1 { input[i] = 2 }
+        if row == 2 {
+            // Even one unscaled square overflows f32 in the wide exponent formats.
+            const if T == f16 {
+                input[i] = T(60000)
+            } else {
+                input[i] = if c % 2 == 0 { T(1e25) } else { T(-2e25) }
+            }
+        }
+        seed[i] = f32((i * 5 + 3) % 23 - 11) / 8.0
+        sofia.write()[i] = 67
+    }
+    sofia.write()[count] = 67
+    edirne.write()[width] = 67
+    konya.write()[2 * rows] = 67
+    let x = tile.Matrix<T>.of(kars.read(), columns: width)
+    let weight = van.read()
+    let dy = tile.Matrix<f32>.of(ruse.read(), columns: width)
+    let dx = sofia.write()
+    let dw = edirne.write()
+    let out = tile.MatrixWrite<f32>.of(inout dx[0..<count], columns: width)
+    if batch {
+        let pending = nis.submit { [x, weight, dy, consume out, consume dw, width,
+            tmp = inout konya, epsilon] commands in
+            tile.encode_rms_norm_backward(&commands, x, weight, dy, consume out,
+                inout dw[0..<width], tmp.pointee.write(), epsilon: epsilon)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.rms_norm_backward(nis, x, weight, dy, consume out,
+            inout dw[0..<width], epsilon: epsilon)?
+    }
+    if sofia.read()[count] != 67 || edirne.read()[width] != 67 ||
+        konya.read()[2 * rows] != 67 { return .ok(false) }
+
+    var izmir = core.buffer_zeroed<f64>(count: width)
+    for row in 0..<rows {
+        var squares: f64 = 0
+        var dot: f64 = 0
+        for c in 0..<width {
+            let at = row * width + c
+            let v = f64(kars.read()[at])
+            squares += v * v
+            dot += v * f64(ruse.read()[at]) * f64(weight[c])
+        }
+        let mean = squares / f64(width) + f64(epsilon)
+        let inv = 1.0 / core.sqrt(mean)
+        for c in 0..<width {
+            let at = row * width + c
+            let v = f64(kars.read()[at])
+            let g = f64(ruse.read()[at])
+            let expected = (g * f64(weight[c]) - v * dot / (mean * f64(width))) * inv
+            if !(core.abs(f64(sofia.read()[at]) - expected) < 0.00002 * inv) {
+                return .ok(false)
+            }
+            izmir[c] += v * inv * g
+        }
+    }
+    for c in 0..<width {
+        if !(core.abs(f64(edirne.read()[c]) - izmir[c]) < 0.00002) { return .ok(false) }
+    }
+    return .ok(true)
+}
+
+func sarajevo() -> Result<Int, gpu.Error> {
+    let balkan = gpu.Device.system()?
+    if !varna<f32, f32>(balkan, 0, 67, 0.125, false)? { return .ok(2) }
+    if !varna<f32, f32>(balkan, 5, 1, 0.00001, true)? { return .ok(3) }
+    if !varna<f16, bf16>(balkan, 17, 67, 0.125, false)? { return .ok(4) }
+    if !varna<bf16, f16>(balkan, 5, 257, 0.00001, true)? { return .ok(5) }
+    if !varna<f32, f32>(balkan, 4, 2053, 0.125, true)? { return .ok(6) }
+    if !varna<f32, f32>(balkan, 259, 5, 0.125, false)? { return .ok(7) }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch sarajevo() { case .ok(let adana): return adana case .err(_): return 1 }
+}

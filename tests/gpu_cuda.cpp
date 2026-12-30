@@ -141,6 +141,31 @@ TEST_CASE("CUDA uses the approximate exponential only for fast f32 attention",
     CHECK(varna.out.find("thread_data") == std::string::npos);
 }
 
+TEST_CASE("CUDA RMSNorm gradients keep short rows in registers and reduce wide rows in groups",
+          "[cuda][native][rms-norm]") {
+    auto edirne = izmir(balkan / "tests/fixtures/varna_rms_backward.yugo",
+                        {"--emit-ptx", "--profile=release", "-O2"});
+    INFO(edirne.err);
+    REQUIRE(edirne.ok());
+    for (auto varna : {"input_grad_warp_f16__bf16_", "input_grad_wide_bf16__f16_",
+                       "weight_grad_short_f32_", "weight_grad_f16_", "weight_grad_tall_f32_"}) {
+        CAPTURE(varna);
+        auto adana = edirne.out.find(std::string(".entry yugo_kernel_tile_rms_") + varna);
+        REQUIRE(adana != std::string::npos);
+        auto ruse = edirne.out.find("\n.visible .entry ", adana);
+        auto konya = std::string_view(edirne.out).substr(adana, ruse - adana);
+        auto nis = std::string_view(varna);
+        bool saray = nis.starts_with("input_grad_warp") || nis.starts_with("weight_grad_short");
+        CHECK((konya.find("barrier.sync") == std::string_view::npos) == saray);
+        CHECK(konya.find("thread_data") == std::string_view::npos);
+        // Each output has one writer. The trap handler still uses atomic CAS.
+        CHECK(konya.find("atom.global.add") == std::string_view::npos);
+        if (nis.starts_with("input_grad")) {
+            CHECK(konya.find("shfl.sync.idx.b32") != std::string_view::npos);
+        }
+    }
+}
+
 TEST_CASE("CUDA attention gradients use two warp reductions without staging buffers",
           "[cuda][native][attention]") {
     auto edirne = izmir(balkan / "tests/fixtures/edirne_attention.yugo",
@@ -780,7 +805,9 @@ func main() -> Int {
         for (const char* edirne :
              {"ankara_matmul.yugo", "plovdiv_matmul.yugo", "varna_matmul_add.yugo",
               "kutahya_cuda_matmul.yugo", "konya_cuda_attention.yugo", "ruse_attention.yugo",
-              "edirne_attention.yugo", "sofia_cuda_attention_backward.yugo"}) {
+              "edirne_attention.yugo", "sofia_cuda_attention_backward.yugo", "mostar_matvec.yugo",
+              "shkoder_rms_norm.yugo", "prizren_rms_sum.yugo", "varna_rms_backward.yugo",
+              "ohrid_rope.yugo", "izmit_swiglu.yugo", "kavala_swiglu_backward.yugo"}) {
             CAPTURE(edirne);
             compile(balkan / "tests/fixtures" / edirne);
             run();

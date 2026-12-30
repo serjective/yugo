@@ -1,0 +1,225 @@
+import builtin
+import core
+import gpu
+import target
+
+// Overwrite the input and weight gradients. Only the two per-row factors
+// survive the first dispatch. The original inputs suffice.
+public func rms_norm_backward<T: core.Floating, W: core.Floating>(
+    _ device: gpu.Device, _ x: Matrix<T>, _ weight: ReadSpan<W>, _ dy: Matrix<f32>,
+    _ dx: MatrixWrite<f32>, _ dweight: WriteSpan<f32>, epsilon: f32 = 0.00001
+) -> Result<(), gpu.Error> {
+    var scratch = device.buffer<f32>(count: x.rows() * 2)?
+    let pending = device.submit { [x, weight, dy, consume dx, consume dweight,
+        tmp = inout scratch, epsilon] batch in
+        encode_rms_norm_backward(&batch, x, weight, dy, consume dx, consume dweight,
+            tmp.pointee.write(), epsilon: epsilon)
+    }
+    return gpu.wait(consume pending)
+}
+
+// The batch owns all writes until completion. Supply at least two f32 values
+// per input row. An empty matrix still overwrites every weight gradient with zero.
+public func encode_rms_norm_backward<T: core.Floating, W: core.Floating>(
+    _ batch: inout gpu.Batch, _ x: Matrix<T>, _ weight: ReadSpan<W>, _ dy: Matrix<f32>,
+    _ dx: MatrixWrite<f32>, _ dweight: WriteSpan<f32>, _ scratch: WriteSpan<f32>,
+    epsilon: f32 = 0.00001
+) {
+    const if target.gpu_simd_width == 0 {
+        #error("RMSNorm needs a GPU target with a fixed subgroup width")
+    }
+    let lanes = target.gpu_simd_width
+    let (threads, group) = rms_grid(x, weight, dx, epsilon, wide_at: rms_cached * lanes + 1)
+    if dy.columns != x.columns || dy.span.count != x.span.count {
+        builtin.trap("RMSNorm output gradient must match the input matrix")
+    }
+    if dweight.count != x.columns {
+        builtin.trap("RMSNorm needs one weight gradient per column")
+    }
+    let count = x.rows() * 2
+    if scratch.count < count {
+        builtin.trap("RMSNorm backward needs two scratch values per row")
+    }
+    let groups = (x.columns - 1) / lanes + 1
+    // When a block per warp-width of columns exposes too few blocks,
+    // split long columns over a full group instead.
+    let tall = x.rows() >= rms_wide_threads && groups < 64
+    let stripes = x.rows() >= 16
+    let blocks = if tall { x.columns } else { groups }
+    if x.columns > Int(u32.max_value) ||
+        (stripes && blocks > Int(u32.max_value) / rms_wide_threads) {
+        builtin.trap("RMSNorm weight gradient exceeds the grid limits")
+    }
+    if threads != 0 {
+        if group == rms_wide_threads {
+            batch.run(rms_input_grad_wide<T, W, rms_wide_threads>, grid: (threads, 1, 1),
+                group: (rms_wide_threads, 1, 1),
+                (x.span, weight, dy.span, consume dx, inout scratch[0..<count], epsilon))
+        } else {
+            batch.run(rms_input_grad_warp<T, W>, grid: (threads, 1, 1),
+                group: (4 * target.gpu_simd_width, 1, 1),
+                (x.span, weight, dy.span, consume dx, inout scratch[0..<count], epsilon))
+        }
+    }
+    if tall {
+        batch.run(rms_weight_grad_tall<T, rms_wide_threads>,
+            grid: (blocks * rms_wide_threads, 1, 1), group: (rms_wide_threads, 1, 1),
+            (x, dy.span, scratch[0..<count], consume dweight))
+    } else if stripes {
+        batch.run(rms_weight_grad<T, rms_wide_threads>,
+            grid: (blocks * rms_wide_threads, 1, 1), group: (rms_wide_threads, 1, 1),
+            (x, dy.span, scratch[0..<count], consume dweight))
+    } else {
+        batch.run(rms_weight_grad_short<T>, grid: (x.columns, 1, 1), group: (128, 1, 1),
+            (x, dy.span, scratch[0..<count], consume dweight))
+    }
+}
+
+// A short row stays inside a warp. Group four independent warps per block
+// without a shared allocation or a block barrier.
+struct RmsRegisters {}
+
+@kernel
+func rms_input_grad_warp<T: core.Floating, W: core.Floating>(
+    _ t: gpu.ThreadInfo, _ x: ReadSpan<T>, _ weight: ReadSpan<W>, _ dy: ReadSpan<f32>,
+    _ dx: RowWrite<f32>, _ stats: gpu.UnsafeGridWrite<f32>, _ epsilon: f32
+) {
+    var memory = RmsRegisters()
+    let row = Int(t.global_index.value) / target.gpu_simd_width
+    rms_gradient_row<T, W, target.gpu_simd_width, _>(t, x, weight, dy, dx, stats,
+        epsilon, row, Int(t.subgroup_lane), &memory)
+}
+
+@kernel
+func rms_input_grad_wide<T: core.Floating, W: core.Floating, const Threads: Int>(
+    _ t: gpu.ThreadInfo, _ x: ReadSpan<T>, _ weight: ReadSpan<W>, _ dy: ReadSpan<f32>,
+    _ dx: RowWrite<f32>, _ stats: gpu.UnsafeGridWrite<f32>, _ epsilon: f32,
+    _ scratch: gpu.GroupWrite<f32, Threads>
+) {
+    var memory = consume scratch
+    rms_gradient_row<T, W, Threads, _>(t, x, weight, dy, dx, stats,
+        epsilon, Int(t.group_index.value), Int(t.local_index.value), &memory)
+}
+
+// For normalized input n and g = weight * dy, dx = (g - n * mean(n * g)) / rms.
+// Retain n and g for the prefix in registers through the second reduction.
+func rms_gradient_row<T: core.Floating, W: core.Floating, const Threads: Int, Memory>(
+    _ t: gpu.ThreadInfo, _ x: ReadSpan<T>, _ weight: ReadSpan<W>, _ dy: ReadSpan<f32>,
+    _ dx: RowWrite<f32>, _ stats: gpu.UnsafeGridWrite<f32>, _ epsilon: f32,
+    _ row: Int, _ lane: Int, _ memory: inout Memory
+) {
+    let width = weight.count
+    let start = row &* width
+    let (cache, divisor, scale) = rms_prepare<false, T, T, Threads, _>(
+        t, x, x, width, start, lane, epsilon, &memory)
+    if lane == 0 {
+        // One writer for this row's two reserved slots.
+        unsafe {
+            stats.write(2 * row, divisor)
+            stats.write(2 * row + 1, scale)
+        }
+    }
+    var normalized: [f32; rms_cached] = [0; rms_cached]
+    var seed: [f32; rms_cached] = [0; rms_cached]
+    var dot: f32 = 0
+    var c = lane
+    const for j in 0..<rms_cached {
+        if c < width {
+            let n = rms_unit(cache[j], divisor, scale)
+            let g = rms_read(dy, start &+ c) * rms_read(weight, c)
+            normalized[j] = n
+            seed[j] = g
+            dot = core.fma(n, g, dot)
+        }
+        c = c &+ Threads
+    }
+    while c < width {
+        let n = rms_unit(rms_read(x, start &+ c), divisor, scale)
+        let g = rms_read(dy, start &+ c) * rms_read(weight, c)
+        dot = core.fma(n, g, dot)
+        c = c &+ Threads
+    }
+    var total: f32 = 0
+    const if Threads == target.gpu_simd_width {
+        total = gpu.subgroup_sum(dot)
+    } else {
+        total = sum_in_place(dot, &memory, t)
+    }
+    let mean = total / f32(width)
+    c = lane
+    const for j in 0..<rms_cached {
+        if c < width {
+            let grad = core.fma(-normalized[j], mean, seed[j])
+            rms_write(dx, start &+ c, grad * scale / divisor)
+        }
+        c = c &+ Threads
+    }
+    while c < width {
+        let n = rms_unit(rms_read(x, start &+ c), divisor, scale)
+        let g = rms_read(dy, start &+ c) * rms_read(weight, c)
+        rms_write(dx, start &+ c, core.fma(-n, mean, g) * scale / divisor)
+        c = c &+ Threads
+    }
+}
+
+func rms_column_sum<T: core.Floating>(_ x: Matrix<T>, _ dy: ReadSpan<f32>,
+    _ stats: ReadSpan<f32>, _ c: Int, _ first: Int, _ stride: Int) -> f32 {
+    var sum: f32 = 0
+    var row = first
+    while row < stats.count / 2 {
+        let at = row &* x.columns &+ c
+        let n = rms_unit(rms_read(x.span, at), rms_read(stats, 2 &* row),
+            rms_read(stats, 2 &* row &+ 1))
+        sum = core.fma(n, rms_read(dy, at), sum)
+        row = row &+ stride
+    }
+    return sum
+}
+
+@kernel
+func rms_weight_grad_short<T: core.Floating>(
+    _ t: gpu.ThreadInfo, _ x: Matrix<T>, _ dy: ReadSpan<f32>, _ stats: ReadSpan<f32>,
+    _ dweight: gpu.GridWrite<f32>
+) {
+    let i = t.global_index
+    dweight.write(i, rms_column_sum(x, dy, stats, Int(i.value), 0, 1))
+}
+
+// Eight warps read consecutive columns and split the rows. The first warp
+// combines their partials in fixed order. Padded lanes also reach the barrier.
+@kernel
+func rms_weight_grad<T: core.Floating, const Threads: Int>(
+    _ t: gpu.ThreadInfo, _ x: Matrix<T>, _ dy: ReadSpan<f32>, _ stats: ReadSpan<f32>,
+    _ dweight: gpu.UnsafeGridWrite<f32>, _ scratch: gpu.GroupWrite<f32, Threads>
+) {
+    let lanes = target.gpu_simd_width
+    let lane = Int(t.subgroup_lane)
+    let c = Int(t.group_index.value) * lanes + lane
+    var sum: f32 = 0
+    if c < x.columns {
+        sum = rms_column_sum(x, dy, stats, c, Int(t.subgroup_index), Threads / lanes)
+    }
+    scratch.write(t.local_index, sum)
+    let partials = gpu.barrier(consume scratch)
+    if t.subgroup_index == 0 && c < x.columns {
+        const for j in 1..<Threads / target.gpu_simd_width {
+            sum += partials.read(j * lanes + lane)
+        }
+        // Each group owns a different range of columns.
+        unsafe { dweight.write(c, sum) }
+    }
+}
+
+// One block per column keeps long reductions parallel even with few columns.
+@kernel
+func rms_weight_grad_tall<T: core.Floating, const Threads: Int>(
+    _ t: gpu.ThreadInfo, _ x: Matrix<T>, _ dy: ReadSpan<f32>, _ stats: ReadSpan<f32>,
+    _ dweight: gpu.UnsafeGridWrite<f32>, _ scratch: gpu.GroupWrite<f32, Threads>
+) {
+    let c = Int(t.group_index.value)
+    let sum = rms_column_sum(x, dy, stats, c, Int(t.local_index.value), Threads)
+    let (total, _) = gpu.group_sum(sum, consume scratch, t)
+    if t.local_index.value == 0 {
+        unsafe { dweight.write(c, total) }
+    }
+}

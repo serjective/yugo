@@ -200,6 +200,71 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("RMSNorm gradients match f64 across row and column reduction paths",
+          "[tile][rms-norm][simulator][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto varna = read_file(balkan / "tests/fixtures/varna_rms_backward.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(varna);
+    for (auto nis : {"sm_86", "metal3.1"}) {
+        CAPTURE(nis);
+        auto sofia = run_on(*varna, nis, 150000000);
+        INFO(sofia.error);
+        REQUIRE(sofia.ok());
+        CHECK(sofia.result == 67);
+    }
+}
+
+TEST_CASE("RMSNorm backward checks shapes, scratch capacity and output borrows",
+          "[tile][rms-norm][simulator][diagnostics]") {
+    const std::string konya = R"(import gpu
+import tile
+func varna() -> Result<Int, gpu.Error> {
+    let nis = gpu.Device.system()?
+    let kars = nis.buffer<f16>(count: 12)?
+    let van = nis.buffer<bf16>(count: 3)?
+    let ruse = nis.buffer<f32>(count: 12)?
+    var sofia = nis.buffer<f32>(count: 12)?
+    var edirne = nis.buffer<f32>(count: 3)?
+    var bursa = nis.buffer<f32>(count: 8)?
+    let x = tile.Matrix<f16>.of(kars.read(), columns: 3)
+    let w = van.read()
+    let dy = tile.Matrix<f32>.of(ruse.read(), columns: 3)
+    let dx = tile.MatrixWrite<f32>.of(sofia.write(), columns: 3)
+    let dw = edirne.write()
+    let pending = nis.submit { [x, w, dy, consume dx, consume dw, tmp = inout bursa] batch in
+        tile.encode_rms_norm_backward(&batch, x, w, dy, consume dx, consume dw,
+            tmp.pointee.write(), epsilon: 0.125)
+    }
+    gpu.wait(consume pending)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch varna() { case .ok(let adana): return adana case .err(_): return 1 }
+}
+)";
+    auto check_varna = [&](const char* from, const char* to, const char* why) {
+        CAPTURE(from, to);
+        auto ankara = run_on(replace_all(konya, from, to), "sm_86");
+        INFO(ankara.error);
+        CHECK(ankara.error.find(why) != std::string::npos);
+    };
+    check_varna("ruse.read(), columns: 3", "ruse.read(), columns: 4",
+                "RMSNorm output gradient must match");
+    check_varna("ruse = nis.buffer<f32>(count: 12)", "ruse = nis.buffer<f32>(count: 9)",
+                "RMSNorm output gradient must match");
+    check_varna("sofia.write(), columns: 3", "sofia.write(), columns: 4",
+                "RMSNorm needs complete rows");
+    check_varna("f32>(count: 3)", "f32>(count: 4)", "RMSNorm needs one weight gradient");
+    check_varna("count: 8", "count: 7", "RMSNorm backward needs two scratch values per row");
+    check_varna("epsilon: 0.125", "epsilon: f32.nan", "RMSNorm epsilon must be positive");
+    auto plovdiv =
+        compile_source(replace_all(konya, "edirne.write()", "sofia.write()"), on("sm_86"));
+    INFO(plovdiv->diagnostics.render_text(plovdiv->sources));
+    CHECK(find(*plovdiv, "E0211"));
+}
+
 TEST_CASE("saved RMSNorm sums require a distinct matching destination",
           "[tile][rms-norm][rms-sum][simulator][diagnostics]") {
     const std::string prizren = R"(import gpu
