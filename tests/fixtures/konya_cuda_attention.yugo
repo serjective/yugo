@@ -76,6 +76,31 @@ func konya<T: core.Floating, const Head: Int>(_ izmir: gpu.Device, _ tokens: Int
     return .ok(result[tokens * width] == 67)
 }
 
+// exp(-18) rounds to zero in f16. Its contribution is visible after
+// multiplication by a large value, even with 15 other keys in the row.
+func kayseri(_ izmir: gpu.Device) -> Result<Bool, gpu.Error> {
+    var ankara = izmir.buffer<f16>(count: 256)?
+    var bursa = izmir.buffer<f16>(count: 256)?
+    var van = izmir.buffer<f16>(count: 256)?
+    var ruse = izmir.buffer<f32>(count: 256)?
+    for i in 0..<256 {
+        ankara.write()[i] = if i % 16 == 0 { 4 } else { 0 }
+        bursa.write()[i] = if i == 0 { -18 } else { 0 }
+        van.write()[i] = if i < 16 { 32768 } else { 0 }
+    }
+    let q = tile.Matrix<f16>.of(ankara.read(), columns: 16)
+    let k = tile.Matrix<f16>.of(bursa.read(), columns: 16)
+    let v = tile.Matrix<f16>.of(van.read(), columns: 16)
+    let out = tile.MatrixWrite<f32>.of(ruse.write(), columns: 16)
+    tile.attention<f16, 16, _>(izmir, q, k, v, consume out)?
+    let w = math.exp(f64(-18))
+    let expected = w * 32768.0 / (15.0 + w)
+    for i in 0..<256 {
+        if !(core.abs(f64(ruse.read()[i]) - expected) < 0.00000001) { return .ok(false) }
+    }
+    return .ok(true)
+}
+
 func skopje() -> Result<Int, gpu.Error> {
     let bursa = gpu.Device.system()?
     if !konya<f32, 8>(bursa, 5, 1, 1, true, false)? { return .ok(1) }
@@ -84,6 +109,9 @@ func skopje() -> Result<Int, gpu.Error> {
     if !konya<f32, 128>(bursa, 3, 3, 1, false, false)? { return .ok(4) }
     if !konya<f32, 8>(bursa, 35, 1, 1, false, false)? { return .ok(5) }
     if !konya<f16, 24>(bursa, 0, 2, 2, false, true)? { return .ok(6) }
+    if !konya<f16, 16>(bursa, 32, 4, 2, true, false)? { return .ok(7) }
+    if !konya<bf16, 48>(bursa, 32, 2, 2, false, true)? { return .ok(8) }
+    if !kayseri(bursa)? { return .ok(9) }
     return .ok(67)
 }
 

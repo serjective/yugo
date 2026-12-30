@@ -701,14 +701,14 @@ func main() -> Int {
     }
 }
 
-TEST_CASE("CUDA attention handles grouped heads and partial warps of features",
+TEST_CASE("CUDA attention matches f64 for grouped heads, full panels and partial warps",
           "[tile][attention][simulator][cuda]") {
     auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
     std::string izmir;
     auto konya = read_file(balkan / "tests/fixtures/konya_cuda_attention.yugo", izmir);
     INFO(izmir);
     REQUIRE(konya);
-    auto adana = run_on(*konya, "sm_86", 100000000);
+    auto adana = run_on(*konya, "sm_86", 200000000);
     INFO(adana.error);
     REQUIRE(adana.ok());
     CHECK(adana.result == 67);

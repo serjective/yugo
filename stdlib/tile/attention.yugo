@@ -36,7 +36,8 @@ func attention_grid<T: core.Floating, const Head: Int,
         builtin.trap("attention needs complete matching rows, whole heads and matching output")
     }
     const if target.gpu_is_cuda {
-        // A whole subgroup owns one query head, including the last token.
+        // One warp per query and head for scalar attention and gradients.
+        // The forward matrix kernel groups side consecutive queries per warp.
         let queries = q.span.count / Head
         if queries > Int(u32.max_value) / target.gpu_simd_width {
             builtin.trap("attention exceeds the grid limits")
@@ -61,41 +62,46 @@ func attention_grid<T: core.Floating, const Head: Int,
 // Full is used only when the host has checked the head widths and
 // every row block fits, including the last iteration of the reduction.
 func attention_load<T: core.Floating, Role, const R: Int, const C: Int, const Transposed: Bool,
-    const Full: Bool>(_ m: borrowing Matrix<T>, _ row: Int, _ column: Int) -> RegisterTile<T, Role,
+    const Full: Bool>(_ m: Matrix<T>, _ row: Int, _ column: Int) -> RegisterTile<T, Role,
     R, C> {
     var panel = RegisterTile<T, Role, R, C>.zeros()
-    let height = if Transposed { C * side } else { R * side }
-    let width = if Transposed { R * side } else { C * side }
-    if Full || (
-        row >= 0 && column >= 0 && row <= m.rows() - height && column <= m.columns - width
-    ) {
-        // Every fragment is in the validated rectangle.
-        unsafe {
-            let first = builtin.raw_offset_const<T>(
-                builtin.raw_span_base<T>(m.span),
-                row &* m.columns &+ column
-            )
+    const if !Full {
+        let height = if Transposed { C * side } else { R * side }
+        let width = if Transposed { R * side } else { C * side }
+        // Metal can misread bf16 panels even when they fit. Use lane loads
+        // for both orientations in forward and backward. CUDA uses Full.
+        var load_lanes = false
+        const if T == bf16 { load_lanes = true }
+        if load_lanes || row < 0 || column < 0 ||
+            row > m.rows() - height || column > m.columns - width {
+            let r = if Transposed { column } else { row }
+            let c = if Transposed { row } else { column }
             const for i in 0..<R {
                 const for j in 0..<C {
-                    let r = if Transposed { j * side } else { i * side }
-                    let c = if Transposed { i * side } else { j * side }
-                    let base = builtin.raw_offset_const<T>(first, r &* m.columns &+ c)
-                    panel.atoms[i][j] = builtin.raw_gpu_matrix_load<Fragment<T, Role>,
-                        T>(base, m.columns, Transposed)
+                    panel.atoms[i][j] = edge_fragment<Role, Transposed, T>(
+                        m,
+                        m.rows(),
+                        r + i * side,
+                        c + j * side
+                    )
                 }
             }
+            return panel
         }
-    } else {
-        let r = if Transposed { column } else { row }
-        let c = if Transposed { row } else { column }
+    }
+    // Every fragment is in the validated rectangle.
+    unsafe {
+        let first = builtin.raw_offset_const<T>(
+            builtin.raw_span_base<T>(m.span),
+            row &* m.columns &+ column
+        )
         const for i in 0..<R {
             const for j in 0..<C {
-                panel.atoms[i][j] = edge_fragment<Role, Transposed, T>(
-                    m,
-                    m.rows(),
-                    r + i * side,
-                    c + j * side
-                )
+                let r = if Transposed { j * side } else { i * side }
+                let c = if Transposed { i * side } else { j * side }
+                let base = builtin.raw_offset_const<T>(first, r &* m.columns &+ c)
+                panel.atoms[i][j] = builtin.raw_gpu_matrix_load<Fragment<T, Role>,
+                    T>(base, m.columns, Transposed)
             }
         }
     }
@@ -106,7 +112,7 @@ func attention_weights<T: core.Floating, const D: Int, const B: Int,
     const Full: Bool>(
         _ query: borrowing RegisterTile<T, Left, 1,
             D>,
-        _ k: borrowing Matrix<T>,
+        _ k: Matrix<T>,
         _ row: Int,
         _ start: Int,
         _ column: Int,
@@ -119,14 +125,11 @@ func attention_weights<T: core.Floating, const D: Int, const B: Int,
     mma(query, key, &scores)
     scores = scores.scale(scale)
     let negative = core.f32_from_bits(0xff800000)
-    if !Full && start + B * side > k.rows() {
-        scores = scores.mask_outside(
-            rows: k.rows(),
-            columns: k.rows(),
-            row: row,
-            column: start,
-            negative
-        )
+    const if !Full {
+        if start + B * side > k.rows() {
+            scores = scores.mask_outside(rows: k.rows(), columns: k.rows(), row: row,
+                column: start, negative)
+        }
     }
     if causal && start + B * side > row {
         scores = scores.mask_causal(query: row, key: start, negative)
@@ -134,8 +137,12 @@ func attention_weights<T: core.Floating, const D: Int, const B: Int,
     return state.update<B, FastExp>(scores)
 }
 
-// One subgroup owns eight query rows of one head for the entire reduction.
-// Keep the exponentials and the running numerator in f32 even for 16-bit inputs.
+// Weights lie in [0, 1]. Scaling by 2^15 preserves small f16 values in
+// both parts of a split weight without overflowing either operand.
+const cuda_weight_scale: f32 = 32768.0
+
+// One subgroup owns a panel of query rows for one head.
+// CUDA dispatches only complete panels to this kernel.
 @kernel
 func attention_kernel<T: core.Floating, Out: core.Floating, const D: Int,
     const B: Int>(
@@ -149,18 +156,32 @@ func attention_kernel<T: core.Floating, Out: core.Floating, const D: Int,
     ) {
     let (row, col) = out.block_origin(t.group_index)
     let kv = col / (D * side) / (q.columns / k.columns) * (D * side)
-    let query = attention_load<T, Left, 1, D, false, false>(q, row, col)
+    let query = attention_load<T, Left, 1, D, false, target.gpu_is_cuda>(q, row, col)
     var state = OnlineSoftmax<1>.start()
     var result = RegisterTile<f32, Accumulator, 1, D>.zeros()
-    let end = if causal { row + side } else { k.rows() }
+    let end = if causal { row + side } else { k.span.count / k.columns }
     var start = 0
     while start < end {
         let (p, prior) = attention_weights<T, D, B,
-            false>(query, k, row, start, kv, scale, causal, &state)
+            target.gpu_is_cuda>(query, k, row, start, kv, scale, causal, &state)
         result = result.multiply_rows(prior)
-        let value = attention_load<T, Right, B, D, false, false>(v, start, kv)
-        mma(p.convert<f32, Left>(), value.convert<f32, Right>(), &result)
+        let value = attention_load<T, Right, B, D, false, target.gpu_is_cuda>(v, start, kv)
+        const if target.gpu_is_cuda {
+            // Tensor Cores take narrow inputs. Accumulate the rounding residual
+            // separately so small weights still contribute to the f32 numerator.
+            var scaled = p
+            const if T == f16 { scaled = p.scale(cuda_weight_scale) }
+            let high = scaled.convert<T, Accumulator>()
+            let low = scaled.subtract(high.convert<f32, Accumulator>()).convert<T, Left>()
+            mma(high.convert<T, Left>(), value, &result)
+            mma(low, value, &result)
+        } else {
+            mma(p.convert<f32, Left>(), value.convert<f32, Right>(), &result)
+        }
         start += B * side
+    }
+    const if target.gpu_is_cuda && T == f16 {
+        result = result.scale(1.0 / cuda_weight_scale)
     }
     // Finish normalization in f32 before the destination converts each fragment.
     out.store_tile(state.finish(result), local: t.local_index, group: t.group_index)
@@ -184,6 +205,14 @@ public func encode_attention<T: core.Floating, const Head: Int,
     }
     let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
     const if target.gpu_is_cuda {
+        const if T != f32 && Head % side == 0 {
+            if q.rows() % side == 0 {
+                batch.run(attention_kernel<T, Out, Head / side, 1>,
+                    grid: (threads / side, 1, 1), group: (target.gpu_simd_width, 1, 1),
+                    (q, k, v, consume out, scale, causal))
+                return
+            }
+        }
         let MatrixWrite(span: dst, columns: _) = consume out
         batch.run(cuda_attention<T, Head, Out>, grid: (threads, 1, 1),
             group: (cuda_attention_threads, 1, 1), (q, k, v.span, consume dst, scale, causal))
@@ -206,6 +235,13 @@ public func attention<T: core.Floating, const Head: Int,
         let threads = attention_grid<T, Head, Out>(q, k, v, out)
         if threads == 0 { return .ok(()) }
         let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
+        const if T != f32 && Head % side == 0 {
+            if q.rows() % side == 0 {
+                return device.run(attention_kernel<T, Out, Head / side, 1>,
+                    grid: (threads / side, 1, 1), group: (target.gpu_simd_width, 1, 1),
+                    (q, k, v, consume out, scale, causal))
+            }
+        }
         let MatrixWrite(span: dst, columns: _) = consume out
         return device.run(cuda_attention<T, Head, Out>, grid: (threads, 1, 1),
             group: (cuda_attention_threads, 1, 1), (q, k, v.span, consume dst, scale, causal))

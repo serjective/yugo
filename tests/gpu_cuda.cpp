@@ -132,10 +132,21 @@ TEST_CASE("CUDA uses the approximate exponential only for fast f32 attention",
         auto end = sofia.out.find("\n.visible .entry ", start);
         CHECK((sofia.out.find("ex2.approx.f32", start) < end) == fast);
     }
+}
+
+TEST_CASE("CUDA attention emits Tensor Core products and the scalar fallback",
+          "[cuda][native][attention]") {
     auto varna = izmir(balkan / "tests/fixtures/konya_cuda_attention.yugo",
                        {"--emit-ptx", "--profile=release", "-O2"});
     INFO(varna.err);
     REQUIRE(varna.ok());
+    CHECK(varna.out.find("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32") != std::string::npos);
+    CHECK(varna.out.find("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32") !=
+          std::string::npos);
+    CHECK(varna.out.find("tile_cuda_attention_f16__24__f32_") != std::string::npos);
+    CHECK(varna.out.find("tile_cuda_attention_f32__128__f32_") != std::string::npos);
+    CHECK(varna.out.find("tile_attention_kernel_f32_") == std::string::npos);
+    CHECK(varna.out.find("barrier.sync") == std::string::npos);
     CHECK(varna.out.find("shfl.sync.idx.b32") != std::string::npos);
     CHECK(varna.out.find("ex2.approx.f32") != std::string::npos);
     CHECK(varna.out.find("thread_data") == std::string::npos);
