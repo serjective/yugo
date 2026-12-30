@@ -1,6 +1,6 @@
 // Train one causal attention head to predict the next token's features.
 // Compare FP32 and mixed FP16 from the same starting weights. Set wide to true
-// for a larger native benchmark. Time only the updates after the first one.
+// for a larger native benchmark. Set adamw to true to use AdamW instead of SGD.
 import core
 import gpu
 import math
@@ -8,6 +8,7 @@ import target
 import tile
 
 const wide = false
+const adamw = false
 const tokens = if wide { 128 } else { 17 }
 const steps = 5
 const features = if wide { 128 } else { 4 }
@@ -18,6 +19,13 @@ const groups = (outputs + group_size - 1) / group_size
 const block = features * head
 const parameters = 4 * block
 const rate: f32 = 0.5
+const adam_rate: f32 = if wide { 0.001 } else { 0.01 }
+const beta1: f32 = 0.9
+const beta2: f32 = 0.999
+// The wider mean loss gives smaller gradients. Dampen the effect of FP16
+// rounding on their adaptive updates without changing the error bounds.
+const adam_epsilon: f32 = if wide { 0.0001 } else { 0.000001 }
+const decay: f32 = 0.01
 
 // The short growth interval makes changes visible during five attempts.
 const initial_scale: f32 = 256.0
@@ -84,6 +92,19 @@ func ruse_check(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>, _ master: R
     gradient.write(i, dw)
 }
 
+func adjust_scale(_ current: LossScale, _ skip: Bool) -> LossScale {
+    var factor = current.factor
+    var streak = current.streak + 1
+    if skip {
+        factor = core.maximum(1.0, factor * 0.5)
+        streak = 0
+    } else if streak == growth_interval {
+        factor = core.minimum(max_scale, factor * 2.0)
+        streak = 0
+    }
+    return LossScale(factor: factor, streak: streak)
+}
+
 // Unscaling is complete before this dispatch, so only thread zero touches
 // the scale. No weight can change until every gradient has passed the check.
 @kernel
@@ -93,17 +114,7 @@ func izmir_mixed_sgd(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>,
     let i = t.global_index
     let skip = overflow[0] != 0
     if i.value == 0 {
-        let current = scale.read(i)
-        var factor = current.factor
-        var streak = current.streak + 1
-        if skip {
-            factor = core.maximum(1.0, factor * 0.5)
-            streak = 0
-        } else if streak == growth_interval {
-            factor = core.minimum(max_scale, factor * 2.0)
-            streak = 0
-        }
-        scale.write(i, LossScale(factor: factor, streak: streak))
+        scale.write(i, adjust_scale(scale.read(i), skip))
     }
     if skip {
         gradient.write(i, 0)
@@ -112,6 +123,81 @@ func izmir_mixed_sgd(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>,
     let next = master.read(i) - rate * gradient.read(i)
     master.write(i, next)
     working.write(i, f16(next))
+}
+
+// Bias corrections are 1 - beta^n after n accepted updates. Advancing by
+// recurrence avoids subtracting nearly equal powers or using device pow.
+struct AdamStep {
+    let count: u32
+    let first: f32
+    let second: f32
+}
+
+struct Moments {
+    let first: f32
+    let second: f32
+}
+
+struct Proposal {
+    let weight: f32
+    let moments: Moments
+}
+
+func advance(_ step: AdamStep) -> AdamStep {
+    return AdamStep(count: step.count + 1, first: beta1 * step.first + (1.0 - beta1),
+        second: beta2 * step.second + (1.0 - beta2))
+}
+
+// Propose the complete update in scratch. Even a finite gradient can overflow
+// its second moment. Weight decay is independent of the adaptive gradient.
+@kernel
+func ruse_adamw<T: core.Floating>(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>,
+    _ working: ReadSpan<T>, _ master: ReadSpan<f32>, _ moments: ReadSpan<Moments>,
+    _ step: ReadSpan<AdamStep>, _ scale: ReadSpan<LossScale>,
+    _ pending: gpu.GridWrite<Proposal>, _ overflow: gpu.AtomicSpan<u32>) {
+    let i = t.global_index
+    var g = gradient.read(i)
+    var w: f32 = 0
+    const if T == f16 {
+        w = master[i.value]
+        g /= scale[0].factor
+        gradient.write(i, g)
+    } else {
+        w = working[i.value]
+    }
+    let old = moments[i.value]
+    let first = beta1 * old.first + (1.0 - beta1) * g
+    let second = beta2 * old.second + (1.0 - beta2) * (g * g)
+    let correction = advance(step[0])
+    let variance = second / correction.second
+    let update = (first / correction.first) / (core.sqrt(variance) + adam_epsilon)
+    let next = w - adam_rate * (update + decay * w)
+    if !core.is_finite(g) || !core.is_finite(first) || !core.is_finite(variance) ||
+        !core.is_finite(T(next)) {
+        overflow.store(0, 1)
+    }
+    pending.write(i, Proposal(weight: next, moments: Moments(first: first, second: second)))
+}
+
+@kernel
+func izmir_adamw<T: core.Floating>(_ t: gpu.ThreadInfo, _ pending: ReadSpan<Proposal>,
+    _ overflow: ReadSpan<u32>, _ gradient: gpu.GridWrite<f32>, _ working: gpu.GridWrite<T>,
+    _ master: gpu.GridWrite<f32>, _ moments: gpu.GridWrite<Moments>,
+    _ step: gpu.GridWrite<AdamStep>, _ scale: gpu.GridWrite<LossScale>) {
+    let i = t.global_index
+    let skip = overflow[0] != 0
+    if i.value == 0 {
+        const if T == f16 { scale.write(i, adjust_scale(scale.read(i), skip)) }
+        if !skip { step.write(i, advance(step.read(i))) }
+    }
+    if skip {
+        gradient.write(i, 0)
+        return
+    }
+    let next = pending[i.value]
+    moments.write(i, next.moments)
+    const if T == f16 { master.write(i, next.weight) }
+    working.write(i, T(next.weight))
 }
 
 // Attention returns f32 derivatives. Convert all three together for Xᵀ dQ,
@@ -149,12 +235,23 @@ func qkv_gradients<T: core.Floating>(_ batch: inout gpu.Batch, _ x: tile.Matrix<
         inout dw[2 * block..<3 * block])
 }
 
+// Allocate these buffers once and reset the committed state for each run.
+// SGD has no persistent per-parameter state.
+struct AdamW {
+    var moments: gpu.DeviceBuffer<Moments>
+    var step: gpu.DeviceBuffer<AdamStep>
+    var proposals: gpu.DeviceBuffer<Proposal>
+}
+
+struct SGD {}
+
 // The f32 path updates weights directly. Only the f16 path uses a separate master.
-func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
+func train<T: core.Floating, State>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
     _ expected: ReadSpan<f32>, _ weights: inout gpu.DeviceBuffer<T>,
     _ master: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
     _ losses: inout gpu.DeviceBuffer<f32>, _ scale: inout gpu.DeviceBuffer<LossScale>,
-    _ overflow: inout gpu.DeviceBuffer<u32>) -> Result<Optional<f64>, gpu.Error> {
+    _ overflow: inout gpu.DeviceBuffer<u32>, _ optimizer: inout State
+) -> Result<Optional<f64>, gpu.Error> {
     const if steps < 2 {
         #error("training needs a warm-up update and at least one timed update")
     }
@@ -171,11 +268,20 @@ func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
     var dv = device.buffer<f32>(count: tokens * head)?
     var scratch = device.buffer<f32>(count: 3 * tokens)?
     var partials = device.buffer<f32>(count: groups)?
+    const if State == AdamW || T == f16 {
+        let flags = overflow.write()
+        for i in 0..<steps { flags[i] = 0 }
+    }
+    const if State == AdamW {
+        let state = optimizer.moments.write()
+        for i in 0..<parameters { state[i] = Moments(first: 0, second: 0) }
+        optimizer.step.write()[0] = AdamStep(count: 0, first: 0, second: 0)
+    }
     let pending = device.submit { [x, expected, w = inout weights, full = inout master,
         dw = inout gradients, loss = inout losses, q = inout q, k = inout k, v = inout v,
         c = inout context, y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq,
         dk = inout dk, dv = inout dv, scratch = inout scratch, sums = inout partials,
-        scale = inout scale, flags = inout overflow] batch in
+        scale = inout scale, flags = inout overflow, optimizer = inout optimizer] batch in
         for pass in 0..<steps + 1 {
             // The first update warms all kernels. The last pass only evaluates the model.
             if pass == 1 { batch.begin_timing() }
@@ -220,14 +326,30 @@ func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
             const if T == f32 {
                 qkv_gradients(&batch, x, dq.pointee.read(), dk.pointee.read(), dv.pointee.read(),
                     dw.pointee.write())
-                batch.run(izmir_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
-                    (dw.pointee.read(), w.pointee.write()))
             } else {
                 batch.run(bursa_pack, grid: (tokens * head, 1, 1), group: (128, 1, 1),
                     (dq.pointee.read(), dk.pointee.read(), dv.pointee.read(),
                         q.pointee.write(), k.pointee.write(), v.pointee.write()))
                 qkv_gradients(&batch, x, q.pointee.read(), k.pointee.read(), v.pointee.read(),
                     dw.pointee.write())
+            }
+            const if State == AdamW {
+                let log = flags.pointee.write()
+                batch.run(ruse_adamw<T>, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (dw.pointee.write(), w.pointee.read(), full.pointee.read(),
+                        optimizer.pointee.moments.read(), optimizer.pointee.step.read(),
+                        scale.pointee.read(), optimizer.pointee.proposals.write(),
+                        inout log[pass..<pass + 1]))
+                let history = flags.pointee.read()
+                batch.run(izmir_adamw<T>, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (optimizer.pointee.proposals.read(), history[pass..<pass + 1],
+                        dw.pointee.write(), w.pointee.write(), full.pointee.write(),
+                        optimizer.pointee.moments.write(), optimizer.pointee.step.write(),
+                        scale.pointee.write()))
+            } else const if T == f32 {
+                batch.run(izmir_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (dw.pointee.read(), w.pointee.write()))
+            } else {
                 let log = flags.pointee.write()
                 batch.run(ruse_check, grid: (parameters, 1, 1), group: (128, 1, 1),
                     (dw.pointee.write(), full.pointee.read(), scale.pointee.read(),
@@ -293,8 +415,8 @@ func initial(_ i: Int) -> f32 {
     return f32((17 * i + 3 * i * i + 5) % 67 - 33) / divisor
 }
 
-func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f32>,
-    _ gradients: ReadSpan<f32>, _ losses: ReadSpan<f32>) -> Bool {
+func verify<State>(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f32>,
+    _ gradients: ReadSpan<f32>, _ losses: ReadSpan<f32>, _ optimizer: borrowing State) -> Bool {
     var w = core.buffer_zeroed<f64>(count: parameters)
     for i in 0..<parameters { w[i] = f64(initial(i)) }
     const if wide {
@@ -307,8 +429,17 @@ func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f
             core.abs(f64(losses[steps]) - after) < 0.000001
     }
     var updated = core.buffer_zeroed<f64>(count: parameters)
+    let count = if adamw { parameters } else { 0 }
+    var first = core.buffer_zeroed<f64>(count: count)
+    var second = core.buffer_zeroed<f64>(count: count)
+    var power1: f64 = 1
+    var power2: f64 = 1
     let epsilon: f64 = 0.00001
     for pass in 0..<steps {
+        const if State == AdamW {
+            power1 *= f64(beta1)
+            power2 *= f64(beta2)
+        }
         let loss = cpu_loss(x, expected, w.span())
         if !(core.abs(f64(losses[pass]) - loss) < 0.000001) { return false }
         for i in 0..<parameters {
@@ -320,7 +451,21 @@ func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f
             let minus = cpu_loss(x, expected, w.span())
             w[i] = original
             let gradient = (plus - minus) / (2.0 * epsilon)
-            updated[i] = original - f64(rate) * gradient
+            const if State == AdamW {
+                first[i] = f64(beta1) * first[i] + (1.0 - f64(beta1)) * gradient
+                second[i] = f64(beta2) * second[i] + (1.0 - f64(beta2)) * gradient * gradient
+                let mean = first[i] / (1.0 - power1)
+                let rms = core.sqrt(second[i] / (1.0 - power2))
+                updated[i] = original * (1.0 - f64(adam_rate) * f64(decay)) -
+                    f64(adam_rate) * mean / (rms + f64(adam_epsilon))
+                if pass == steps - 1 {
+                    let actual = optimizer.moments.read()[i]
+                    if !(core.abs(f64(actual.first) - first[i]) < 1e-7 &&
+                        core.abs(f64(actual.second) - second[i]) < 1e-9) { return false }
+                }
+            } else {
+                updated[i] = original - f64(rate) * gradient
+            }
             if pass == steps - 1 && !(core.abs(f64(gradients[i]) - gradient) < 0.000001 &&
                 core.abs(f64(weights[i]) - updated[i]) < 0.000001) { return false }
         }
@@ -351,8 +496,7 @@ func max_error(_ a: ReadSpan<f32>, _ b: ReadSpan<f32>) -> f32 {
     return worst
 }
 
-func edirne() -> Result<Int, gpu.Error> {
-    let device = gpu.Device.system()?
+func compare<State>(_ device: gpu.Device, _ optimizer: inout State) -> Result<Int, gpu.Error> {
     var sequence = device.buffer<f32>(count: outputs + features)?
     var inputs = device.buffer<f16>(count: outputs)?
     var weights = device.buffer<f32>(count: parameters)?
@@ -365,8 +509,6 @@ func edirne() -> Result<Int, gpu.Error> {
     var scale = device.buffer<LossScale>(count: 1)?
     scale.write()[0] = LossScale(factor: initial_scale, streak: 0)
     var overflow = device.buffer<u32>(count: steps)?
-    let flags = overflow.write()
-    for i in 0..<steps { flags[i] = 0 }
     let data = sequence.write()
     for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
     let w = weights.write()
@@ -384,10 +526,16 @@ func edirne() -> Result<Int, gpu.Error> {
     let half = inputs.write()
     for i in 0..<outputs { half[i] = f16(x[i]) }
 
-    let baseline = train<f32>(device, x, expected, &weights, &master, &gradients, &losses,
-        &scale, &overflow)?
-    let mixed = train<f16>(device, inputs.read(), expected, &working, &master, &mixed_gradients,
-        &mixed_losses, &scale, &overflow)?
+    let baseline = train<f32, State>(device, x, expected, &weights, &master, &gradients, &losses,
+        &scale, &overflow, &optimizer)?
+    // Check the FP32 moments before reusing the optimizer for mixed training.
+    var ok = verify(x, expected, weights.read(), gradients.read(), losses.read(), optimizer)
+    const if State == AdamW {
+        if optimizer.step.read()[0].count != u32(steps) { ok = false }
+        print("AdamW")
+    }
+    let mixed = train<f16, State>(device, inputs.read(), expected, &working, &master,
+        &mixed_gradients, &mixed_losses, &scale, &overflow, &optimizer)?
     print("FP32")
     report(losses.read(), baseline)
     print("Mixed FP16")
@@ -397,7 +545,6 @@ func edirne() -> Result<Int, gpu.Error> {
     // same FP32 step, then advance the reference only on successful updates.
     let history = overflow.read()
     var accepted = 0
-    var ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
     var loss_error: f32 = 0
     for i in 0..<steps + 1 {
         let actual = mixed_losses.read()[i]
@@ -410,6 +557,11 @@ func edirne() -> Result<Int, gpu.Error> {
         } else if actual != mixed_losses.read()[i + 1] {
             ok = false
         }
+    }
+    const if State == AdamW {
+        print("Successful AdamW steps")
+        print(optimizer.step.read()[0].count)
+        if optimizer.step.read()[0].count != u32(accepted) { ok = false }
     }
     print("Next loss scale and skipped updates")
     print(scale.read()[0].factor)
@@ -439,6 +591,19 @@ func edirne() -> Result<Int, gpu.Error> {
     print("CPU check")
     print(ok)
     return .ok(if ok { 0 } else { 2 })
+}
+
+func edirne() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    const if adamw {
+        var state = AdamW(moments: device.buffer<Moments>(count: parameters)?,
+            step: device.buffer<AdamStep>(count: 1)?,
+            proposals: device.buffer<Proposal>(count: parameters)?)
+        return compare(device, &state)
+    } else {
+        var state = SGD()
+        return compare(device, &state)
+    }
 }
 
 func main() -> Int {

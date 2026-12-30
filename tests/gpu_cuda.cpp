@@ -190,6 +190,26 @@ TEST_CASE("CUDA attention training encodes the forward and backward passes in a 
     CHECK(sofia.out.find("_yugo_gpu_dispatch(") == std::string::npos);
 }
 
+TEST_CASE("CUDA training batches both AdamW kernels for each precision", "[cuda][native]") {
+    TempDirectory bitola;
+    auto ohrid = bitola.path() / "ohrid.yugo";
+    std::string van;
+    auto sofia = read_file(balkan / "examples/gpu_training.yugo", van);
+    REQUIRE(sofia);
+    auto konya = tile_test::replace_all(*sofia, "const adamw = false", "const adamw = true");
+    REQUIRE(write_file(ohrid, konya, van));
+    auto edirne = izmir(ohrid, {"--emit-llvm", "--profile=release", "-O2"});
+    INFO(edirne.err);
+    REQUIRE(edirne.ok());
+    for (auto varna : {"Main_ruse_adamw_f32_", "Main_izmir_adamw_f32_", "Main_ruse_adamw_f16_",
+                       "Main_izmir_adamw_f16_", "_yugo_gpu_wait_profiled("}) {
+        CAPTURE(varna);
+        CHECK(edirne.out.find(varna) != std::string::npos);
+    }
+    CHECK(edirne.out.find("_yugo_gpu_dispatch(") == std::string::npos);
+    CHECK(edirne.out.find("_yugo_gpu_encode(") != std::string::npos);
+}
+
 TEST_CASE("CUDA training uses Tensor Cores for both projection destinations",
           "[cuda][native][attention]") {
     auto sofia =
@@ -587,7 +607,7 @@ TEST_CASE("Portable GPU and tile tests accept all CUDA images", "[cuda][stdlib]"
 #if defined(__linux__) && defined(__x86_64__)
 namespace {
 void check_edirne_training(const std::filesystem::path& skopje, const std::array<double, 6>& konya,
-                           double izmir_limit) {
+                           double izmir_limit, bool konya_adamw = false) {
     for (auto mode : {"managed", "explicit", "auto"}) {
         CAPTURE(mode);
         auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
@@ -596,6 +616,10 @@ void check_edirne_training(const std::filesystem::path& skopje, const std::array
         REQUIRE(kotor.ok());
         std::istringstream saray(kotor.out);
         std::string sofia;
+        if (konya_adamw) {
+            REQUIRE(std::getline(saray, sofia));
+            CHECK(sofia == "AdamW");
+        }
         for (bool edirne_mixed : {false, true}) {
             CAPTURE(edirne_mixed);
             REQUIRE(std::getline(saray >> std::ws, sofia));
@@ -614,6 +638,13 @@ void check_edirne_training(const std::filesystem::path& skopje, const std::array
             CHECK(varna >= 0);
         }
         REQUIRE(std::getline(saray >> std::ws, sofia));
+        if (konya_adamw) {
+            CHECK(sofia == "Successful AdamW steps");
+            int ankara;
+            REQUIRE(bool(saray >> ankara));
+            CHECK(ankara == 5);
+            REQUIRE(std::getline(saray >> std::ws, sofia));
+        }
         CHECK(sofia == "Next loss scale and skipped updates");
         double sivas;
         int ruse;
@@ -809,6 +840,27 @@ func main() -> Int {
             skopje,
             {0.4641075376, 0.4632222436, 0.4623591143, 0.4615163108, 0.4606901539, 0.4598851075},
             1e-5);
+        REQUIRE(write_file(ohrid, tile_test::konya_adamw_program(*zvornik), van));
+        compile(ohrid);
+        run();
+        for (bool ankara_wide : {false, true}) {
+            CAPTURE(ankara_wide);
+            auto konya = tile_test::replace_all(ankara_wide ? genis : *zvornik,
+                                                "const adamw = false", "const adamw = true");
+            REQUIRE(write_file(ohrid, konya, van));
+            compile(ohrid);
+            if (ankara_wide) {
+                check_edirne_training(skopje,
+                                      {0.4641075376, 0.4604520830, 0.4570797386, 0.4539344892,
+                                       0.4509652522, 0.4481266335},
+                                      1e-5, true);
+            } else {
+                check_edirne_training(skopje,
+                                      {0.4913944037, 0.4779677165, 0.4657751567, 0.4547446038,
+                                       0.4448388679, 0.4359947354},
+                                      1e-4, true);
+            }
+        }
 
         // Tensor Core results have an error bound. The example computes
         // the f64 reference and verifies each pass against that bound.

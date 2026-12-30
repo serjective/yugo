@@ -66,6 +66,93 @@ func main() -> Int {
 }
 )";
 }
+inline std::string konya_adamw_program(const std::string& sofia) {
+    return replace_all(sofia, "func main()", "func skopje()") + R"(
+func meric() -> Result<Int, gpu.Error> {
+    let nis = gpu.Device.system()?
+    let count = 259
+    var ruse = nis.buffer<f32>(count: count)?
+    var kars = nis.buffer<f32>(count: count)?
+    var van = nis.buffer<f16>(count: count)?
+    var bursa = nis.buffer<Moments>(count: count)?
+    var konya = nis.buffer<Proposal>(count: count)?
+    var ankara = nis.buffer<AdamStep>(count: 1)?
+    var sivas = nis.buffer<LossScale>(count: 1)?
+    var edirne = nis.buffer<u32>(count: 1)?
+    for i in 0..<count {
+        kars.write()[i] = 1
+        van.write()[i] = 1
+        bursa.write()[i] = Moments(first: 0, second: 0)
+    }
+    ankara.write()[0] = AdamStep(count: 0, first: 0, second: 0)
+    sivas.write()[0] = LossScale(factor: 8, streak: 0)
+    // Start with decay alone. Reject two attempts after both moments become nonzero.
+    let adana: [f32; 6] = [0, 0.25, 0.5, 0.5, -0.125, 0]
+    let izmit: [f32; 6] = [8, 16, 8, 4, 4, 8]
+    var weight: f64 = 1
+    var first: f64 = 0
+    var second: f64 = 0
+    var power1: f64 = 1
+    var power2: f64 = 1
+    var accepted: u32 = 0
+    for pass in 0..<6 {
+        let old = kars.read()[0]
+        let previous = bursa.read()[0]
+        let time = ankara.read()[0]
+        let skip = pass == 2 || pass == 3
+        let scaled = sivas.read()[0].factor * adana[pass]
+        let dw = ruse.write()
+        for i in 0..<count { dw[i] = scaled }
+        // Only the final partial group sees the NaN or a finite value whose square overflows.
+        if pass == 2 { dw[count - 1] = core.f32_from_bits(0x7fc00067) }
+        if pass == 3 { dw[count - 1] = 1e25 }
+        edirne.write()[0] = 0
+        let pending = nis.submit { [count, g = inout ruse, m = inout kars, w = inout van,
+            s = inout sivas, f = inout edirne, a = inout ankara, b = inout bursa,
+            p = inout konya] batch in
+            batch.run(ruse_adamw<f16>, grid: (count, 1, 1), group: (128, 1, 1),
+                (g.pointee.write(), w.pointee.read(), m.pointee.read(), b.pointee.read(),
+                    a.pointee.read(), s.pointee.read(), p.pointee.write(), f.pointee.write()))
+            batch.run(izmir_adamw<f16>, grid: (count, 1, 1), group: (128, 1, 1),
+                (p.pointee.read(), f.pointee.read(), g.pointee.write(), w.pointee.write(),
+                    m.pointee.write(), b.pointee.write(), a.pointee.write(), s.pointee.write()))
+        }
+        gpu.wait(consume pending)?
+        if (edirne.read()[0] != 0) != skip || sivas.read()[0].factor != izmit[pass] {
+            return .ok(2)
+        }
+        let now = ankara.read()[0]
+        if skip {
+            if now.first != time.first || now.second != time.second { return .ok(3) }
+        } else {
+            accepted += 1
+            let g = f64(adana[pass])
+            first = 0.9 * first + 0.1 * g
+            second = 0.999 * second + 0.001 * g * g
+            power1 *= 0.9
+            power2 *= 0.999
+            let update = (first / (1.0 - power1)) / (core.sqrt(second / (1.0 - power2)) + 1e-6)
+            weight = weight * 0.9999 - 0.01 * update
+        }
+        if now.count != accepted { return .ok(4) }
+        for i in 0..<count {
+            let actual = bursa.read()[i]
+            let full = kars.read()[i]
+            if skip && (old != full || previous.first != actual.first ||
+                previous.second != actual.second || ruse.read()[i] != 0) { return .ok(5) }
+            if !(core.abs(f64(actual.first) - first) < 1e-7 &&
+                core.abs(f64(actual.second) - second) < 2e-9 &&
+                core.abs(f64(full) - weight) < 1e-6) { return .ok(6) }
+            if van.read()[i] != f16(full) { return .ok(7) }
+        }
+    }
+    return .ok(67)
+}
+func main() -> Int {
+    switch meric() { case .ok(let adana): return adana case .err(_): return 1 }
+}
+)";
+}
 inline const char* fragment_kernel = R"(import core
 import gpu
 import tile

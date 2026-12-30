@@ -1215,6 +1215,23 @@ TEST_CASE("mixed training skips invalid updates and accumulates sub-f16 weight c
     }
 }
 
+TEST_CASE("AdamW preserves moments and bias corrections across rejected updates",
+          "[tile][simulator][examples][attention]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto sofia = read_file(balkan / "examples/gpu_training.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(sofia);
+    auto konya = tile_test::konya_adamw_program(*sofia);
+    for (auto ruse : {"metal3.1", "sm_86"}) {
+        CAPTURE(ruse);
+        auto edirne = run_on(konya, ruse);
+        INFO(edirne.error);
+        REQUIRE(edirne.ok());
+        CHECK(edirne.result == 67);
+    }
+}
+
 TEST_CASE("training reuses buffers and reduces a partial final group",
           "[tile][simulator][examples][attention]") {
     auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
@@ -1242,14 +1259,23 @@ TEST_CASE("training reuses buffers and reduces a partial final group",
     auto sivas = replace_all(varna, "const initial_scale: f32 = 256.0",
                              "const initial_scale: f32 = 2097152.0");
     REQUIRE(sivas != varna);
-    auto edirne = run_on(sivas, "sm_86", 500000000);
-    INFO(edirne.error);
-    INFO(edirne.output);
-    REQUIRE(edirne.ok());
-    CHECK(edirne.result == 0);
-    CHECK(edirne.output.find("Next loss scale and skipped updates\n1048576.0\n1\n"
-                             "Maximum loss error at matching update counts") != std::string::npos);
-    CHECK(edirne.output.ends_with("CPU check\ntrue\n"));
+    for (bool konya_adamw : {false, true}) {
+        CAPTURE(konya_adamw);
+        auto ankara =
+            konya_adamw ? replace_all(sivas, "const adamw = false", "const adamw = true") : sivas;
+        auto edirne = run_on(ankara, "sm_86", 500000000);
+        INFO(edirne.error);
+        INFO(edirne.output);
+        REQUIRE(edirne.ok());
+        CHECK(edirne.result == 0);
+        if (konya_adamw) {
+            CHECK(edirne.output.find("Successful AdamW steps\n1\n") != std::string::npos);
+        }
+        CHECK(edirne.output.find("Next loss scale and skipped updates\n1048576.0\n1\n"
+                                 "Maximum loss error at matching update counts") !=
+              std::string::npos);
+        CHECK(edirne.output.ends_with("CPU check\ntrue\n"));
+    }
 }
 
 TEST_CASE("the tile examples check themselves in both simulator profiles",
