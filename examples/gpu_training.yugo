@@ -19,22 +19,28 @@ const block = features * head
 const parameters = 4 * block
 const rate: f32 = 0.5
 
-// Scale before rounding the seed to f16. All derivatives carry this factor
-// until the update, including the f32 gradients from attention.
-const loss_scale: f32 = 256.0
+// The short growth interval makes changes visible during five attempts.
+const initial_scale: f32 = 256.0
+const max_scale: f32 = 16777216.0
+const growth_interval: u32 = 2
+
+struct LossScale {
+    let factor: f32
+    let streak: u32
+}
 
 // Compute the MSE gradient and a partial sum of squared errors per group.
 // Padded lanes contribute zero and still participate in the group barriers.
 @kernel
 func sofia_mse<T: core.Floating>(_ t: gpu.ThreadInfo, _ prediction: ReadSpan<f32>,
-    _ expected: ReadSpan<f32>, _ dy: gpu.GridWrite<T>,
+    _ expected: ReadSpan<f32>, _ scale: ReadSpan<LossScale>, _ dy: gpu.GridWrite<T>,
     _ partials: gpu.UnsafeGridWrite<f32>, _ scratch: gpu.GroupWrite<f32, group_size>) {
     let i = t.global_index
     var error: f32 = 0
     if Int(i.value) < outputs {
         error = prediction[i.value] - expected[i.value]
         var seed = 2.0 * error / f32(outputs)
-        const if T == f16 { seed *= loss_scale }
+        const if T == f16 { seed *= scale[0].factor }
         dy.write(i, T(seed))
     }
     let (total, _) = gpu.group_sum(error * error, consume scratch, t)
@@ -63,15 +69,47 @@ func izmir_sgd(_ t: gpu.ThreadInfo, _ gradient: ReadSpan<f32>, _ weights: gpu.Gr
     weights.write(i, weights.read(i) - rate * gradient[i.value])
 }
 
-// The master retains updates smaller than a half-precision rounding step.
-// Refresh the projection copy and leave an unscaled gradient for validation.
+// Every attempt owns a fresh zero flag. Only failing lanes touch it. The
+// next dispatch sees all stores, even if the failure was in the last block.
+@kernel
+func ruse_check(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>, _ master: ReadSpan<f32>,
+    _ scale: ReadSpan<LossScale>, _ overflow: gpu.AtomicSpan<u32>) {
+    let i = t.global_index
+    let g = gradient.read(i)
+    let dw = g / scale[0].factor
+    let candidate = master[i.value] - rate * dw
+    if !core.is_finite(g) || !core.is_finite(f16(candidate)) {
+        overflow.store(0, 1)
+    }
+    gradient.write(i, dw)
+}
+
+// Unscaling is complete before this dispatch, so only thread zero touches
+// the scale. No weight can change until every gradient has passed the check.
 @kernel
 func izmir_mixed_sgd(_ t: gpu.ThreadInfo, _ gradient: gpu.GridWrite<f32>,
-    _ master: gpu.GridWrite<f32>, _ working: gpu.GridWrite<f16>) {
+    _ master: gpu.GridWrite<f32>, _ working: gpu.GridWrite<f16>,
+    _ overflow: ReadSpan<u32>, _ scale: gpu.GridWrite<LossScale>) {
     let i = t.global_index
-    let dw = gradient.read(i) / loss_scale
-    let next = master.read(i) - rate * dw
-    gradient.write(i, dw)
+    let skip = overflow[0] != 0
+    if i.value == 0 {
+        let current = scale.read(i)
+        var factor = current.factor
+        var streak = current.streak + 1
+        if skip {
+            factor = core.maximum(1.0, factor * 0.5)
+            streak = 0
+        } else if streak == growth_interval {
+            factor = core.minimum(max_scale, factor * 2.0)
+            streak = 0
+        }
+        scale.write(i, LossScale(factor: factor, streak: streak))
+    }
+    if skip {
+        gradient.write(i, 0)
+        return
+    }
+    let next = master.read(i) - rate * gradient.read(i)
     master.write(i, next)
     working.write(i, f16(next))
 }
@@ -115,7 +153,8 @@ func qkv_gradients<T: core.Floating>(_ batch: inout gpu.Batch, _ x: tile.Matrix<
 func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
     _ expected: ReadSpan<f32>, _ weights: inout gpu.DeviceBuffer<T>,
     _ master: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
-    _ losses: inout gpu.DeviceBuffer<f32>) -> Result<Optional<f64>, gpu.Error> {
+    _ losses: inout gpu.DeviceBuffer<f32>, _ scale: inout gpu.DeviceBuffer<LossScale>,
+    _ overflow: inout gpu.DeviceBuffer<u32>) -> Result<Optional<f64>, gpu.Error> {
     const if steps < 2 {
         #error("training needs a warm-up update and at least one timed update")
     }
@@ -135,7 +174,8 @@ func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
     let pending = device.submit { [x, expected, w = inout weights, full = inout master,
         dw = inout gradients, loss = inout losses, q = inout q, k = inout k, v = inout v,
         c = inout context, y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq,
-        dk = inout dk, dv = inout dv, scratch = inout scratch, sums = inout partials] batch in
+        dk = inout dk, dv = inout dv, scratch = inout scratch, sums = inout partials,
+        scale = inout scale, flags = inout overflow] batch in
         for pass in 0..<steps + 1 {
             // The first update warms all kernels. The last pass only evaluates the model.
             if pass == 1 { batch.begin_timing() }
@@ -158,7 +198,8 @@ func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
                 tile.MatrixWrite<f32>.of(y.pointee.write(), columns: features))
             let errors = loss.pointee.write()
             batch.run(sofia_mse<T>, grid: (groups * group_size, 1, 1), group: (group_size, 1, 1),
-                (y.pointee.read(), expected, dy.pointee.write(), sums.pointee.write()))
+                (y.pointee.read(), expected, scale.pointee.read(), dy.pointee.write(),
+                    sums.pointee.write()))
             let lanes = target.gpu_simd_width
             batch.run(varna_mean, grid: (lanes, 1, 1), group: (lanes, 1, 1),
                 (sums.pointee.read(), inout errors[pass..<pass + 1]))
@@ -187,8 +228,14 @@ func train<T: core.Floating>(_ device: gpu.Device, _ inputs: ReadSpan<T>,
                         q.pointee.write(), k.pointee.write(), v.pointee.write()))
                 qkv_gradients(&batch, x, q.pointee.read(), k.pointee.read(), v.pointee.read(),
                     dw.pointee.write())
+                let log = flags.pointee.write()
+                batch.run(ruse_check, grid: (parameters, 1, 1), group: (128, 1, 1),
+                    (dw.pointee.write(), full.pointee.read(), scale.pointee.read(),
+                        inout log[pass..<pass + 1]))
+                let history = flags.pointee.read()
                 batch.run(izmir_mixed_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
-                    (dw.pointee.write(), full.pointee.write(), w.pointee.write()))
+                    (dw.pointee.write(), full.pointee.write(), w.pointee.write(),
+                        history[pass..<pass + 1], scale.pointee.write()))
             }
         }
     }
@@ -315,6 +362,11 @@ func edirne() -> Result<Int, gpu.Error> {
     var mixed_gradients = device.buffer<f32>(count: parameters)?
     var losses = device.buffer<f32>(count: steps + 1)?
     var mixed_losses = device.buffer<f32>(count: steps + 1)?
+    var scale = device.buffer<LossScale>(count: 1)?
+    scale.write()[0] = LossScale(factor: initial_scale, streak: 0)
+    var overflow = device.buffer<u32>(count: steps)?
+    let flags = overflow.write()
+    for i in 0..<steps { flags[i] = 0 }
     let data = sequence.write()
     for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
     let w = weights.write()
@@ -332,33 +384,58 @@ func edirne() -> Result<Int, gpu.Error> {
     let half = inputs.write()
     for i in 0..<outputs { half[i] = f16(x[i]) }
 
-    let baseline = train<f32>(device, x, expected, &weights, &master, &gradients, &losses)?
+    let baseline = train<f32>(device, x, expected, &weights, &master, &gradients, &losses,
+        &scale, &overflow)?
     let mixed = train<f16>(device, inputs.read(), expected, &working, &master, &mixed_gradients,
-        &mixed_losses)?
+        &mixed_losses, &scale, &overflow)?
     print("FP32")
     report(losses.read(), baseline)
     print("Mixed FP16")
     report(mixed_losses.read(), mixed)
 
-    let loss_error = max_error(losses.read(), mixed_losses.read())
-    let gradient_error = max_error(gradients.read(), mixed_gradients.read())
-    let weight_error = max_error(weights.read(), master.read())
-    print("Maximum absolute errors in losses, last gradients and final weights")
-    print(loss_error)
-    print(gradient_error)
-    print(weight_error)
+    // A skipped attempt repeats the same prediction. Compare it with the
+    // same FP32 step, then advance the reference only on successful updates.
+    let history = overflow.read()
+    var accepted = 0
+    var ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
+    var loss_error: f32 = 0
+    for i in 0..<steps + 1 {
+        let actual = mixed_losses.read()[i]
+        let error = core.abs(actual - losses.read()[accepted])
+        if !core.is_finite(error) { ok = false }
+        loss_error = core.maximum(loss_error, error)
+        if i == steps { break }
+        if history[i] == 0 {
+            accepted += 1
+        } else if actual != mixed_losses.read()[i + 1] {
+            ok = false
+        }
+    }
+    print("Next loss scale and skipped updates")
+    print(scale.read()[0].factor)
+    print(steps - accepted)
+    let limit: f32 = if wide { 0.00001 } else { 0.0001 }
+    if accepted == steps {
+        let gradient_error = max_error(gradients.read(), mixed_gradients.read())
+        let weight_error = max_error(weights.read(), master.read())
+        print("Maximum absolute errors in losses, last gradients and final weights")
+        print(loss_error)
+        print(gradient_error)
+        print(weight_error)
+        ok = ok && gradient_error < limit && weight_error < limit
+    } else {
+        print("Maximum loss error at matching update counts")
+        print(loss_error)
+    }
     // Check the rounding of every copy and that the master retains extra precision.
     var retained = false
-    var ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
     for i in 0..<parameters {
         let full = master.read()[i]
         let rounded = working.read()[i]
         if rounded != f16(full) { ok = false }
         if f32(rounded) != full { retained = true }
     }
-    let limit: f32 = if wide { 0.00001 } else { 0.0001 }
-    ok = ok && retained && mixed_losses.read()[steps] < mixed_losses.read()[0] &&
-        loss_error < limit && gradient_error < limit && weight_error < limit
+    ok = ok && retained && loss_error < limit && mixed_losses.read()[steps] < mixed_losses.read()[0]
     print("CPU check")
     print(ok)
     return .ok(if ok { 0 } else { 2 })

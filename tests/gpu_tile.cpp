@@ -1198,40 +1198,21 @@ TEST_CASE("training needs a warm-up and a timed update", "[tile][examples][diagn
     CHECK(meric->message == "training needs a warm-up update and at least one timed update");
 }
 
-TEST_CASE("mixed training accumulates updates smaller than one f16 rounding step",
+TEST_CASE("mixed training skips invalid updates and accumulates sub-f16 weight changes",
           "[tile][simulator][examples][attention]") {
     auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
     std::string izmir;
     auto sofia = read_file(balkan / "examples/gpu_training.yugo", izmir);
     INFO(izmir);
     REQUIRE(sofia);
-    auto varna = replace_all(*sofia, "func main()", "func skopje()") + R"(
-func meric() -> Result<Int, gpu.Error> {
-    let nis = gpu.Device.system()?
-    var ruse = nis.buffer<f32>(count: 1)?
-    var kars = nis.buffer<f32>(count: 1)?
-    var van = nis.buffer<f16>(count: 1)?
-    kars.write()[0] = 1
-    van.write()[0] = 1
-    for i in 0..<4 {
-        ruse.write()[0] = loss_scale / 4096.0
-        nis.run(izmir_mixed_sgd, grid: (1, 1, 1), group: (1, 1, 1),
-            (ruse.write(), kars.write(), van.write()))?
-        if ruse.read()[0] != 1.0 / 4096.0 { return .ok(1) }
-        if kars.read()[0] != 1.0 - f32(i + 1) / 8192.0 { return .ok(2) }
-        if van.read()[0] != f16(kars.read()[0]) { return .ok(3) }
+    auto varna = tile_test::sivas_scale_program(*sofia);
+    for (auto ruse : {"metal3.1", "sm_86"}) {
+        CAPTURE(ruse);
+        auto edirne = run_on(varna, ruse);
+        INFO(edirne.error);
+        REQUIRE(edirne.ok());
+        CHECK(edirne.result == 67);
     }
-    if van.read()[0] == 1 { return .ok(4) }
-    return .ok(67)
-}
-func main() -> Int {
-    switch meric() { case .ok(let adana): return adana case .err(_): return 1 }
-}
-)";
-    auto edirne = run_on(varna, "sm_86");
-    INFO(edirne.error);
-    REQUIRE(edirne.ok());
-    CHECK(edirne.result == 67);
 }
 
 TEST_CASE("training reuses buffers and reduces a partial final group",
@@ -1253,10 +1234,22 @@ TEST_CASE("training reuses buffers and reduces a partial final group",
         CHECK(nis.result == 0);
         CHECK(nis.output.starts_with("FP32\n"));
         CHECK(nis.output.find("GPU timing unavailable\nMixed FP16\n") != std::string::npos);
-        CHECK(nis.output.find("GPU timing unavailable\nMaximum absolute errors") !=
-              std::string::npos);
+        CHECK(nis.output.find("GPU timing unavailable\nNext loss scale and skipped updates\n"
+                              "512.0\n0\nMaximum absolute errors") != std::string::npos);
         CHECK(nis.output.ends_with("CPU check\ntrue\n"));
     }
+    // Overflow the first seed and recover on the second attempt in the same batch.
+    auto sivas = replace_all(varna, "const initial_scale: f32 = 256.0",
+                             "const initial_scale: f32 = 2097152.0");
+    REQUIRE(sivas != varna);
+    auto edirne = run_on(sivas, "sm_86", 500000000);
+    INFO(edirne.error);
+    INFO(edirne.output);
+    REQUIRE(edirne.ok());
+    CHECK(edirne.result == 0);
+    CHECK(edirne.output.find("Next loss scale and skipped updates\n1048576.0\n1\n"
+                             "Maximum loss error at matching update counts") != std::string::npos);
+    CHECK(edirne.output.ends_with("CPU check\ntrue\n"));
 }
 
 TEST_CASE("the tile examples check themselves in both simulator profiles",

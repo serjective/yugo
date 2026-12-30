@@ -183,7 +183,7 @@ TEST_CASE("CUDA attention training encodes the forward and backward passes in a 
           "_yugo_gpu_timing_mark(", "_yugo_gpu_timing_range(", "tile_cuda_product_kernel_",
           "tile_cuda_attention_f32_", "tile_cuda_attention_query_grad_",
           "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_varna_mean", "Main_izmir_sgd",
-          "Main_izmir_mixed_sgd", "Main_bursa_pack"}) {
+          "Main_ruse_check", "Main_izmir_mixed_sgd", "Main_bursa_pack"}) {
         CAPTURE(varna);
         CHECK(sofia.out.find(varna) != std::string::npos);
     }
@@ -614,6 +614,13 @@ void check_edirne_training(const std::filesystem::path& skopje, const std::array
             CHECK(varna >= 0);
         }
         REQUIRE(std::getline(saray >> std::ws, sofia));
+        CHECK(sofia == "Next loss scale and skipped updates");
+        double sivas;
+        int ruse;
+        REQUIRE(bool(saray >> sivas >> ruse));
+        CHECK(sivas == 1024.0);
+        CHECK(ruse == 0);
+        REQUIRE(std::getline(saray >> std::ws, sofia));
         CHECK(sofia.starts_with("Maximum absolute errors"));
         for (auto nis : {"losses", "gradients", "weights"}) {
             CAPTURE(nis);
@@ -791,6 +798,9 @@ func main() -> Int {
             1e-4);
         auto zvornik = read_file(belgrade, van);
         REQUIRE(zvornik);
+        REQUIRE(write_file(ohrid, tile_test::sivas_scale_program(*zvornik), van));
+        compile(ohrid);
+        run();
         auto genis = tile_test::replace_all(*zvornik, "const wide = false", "const wide = true");
         REQUIRE(genis != *zvornik);
         REQUIRE(write_file(ohrid, genis, van));

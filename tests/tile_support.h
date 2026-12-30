@@ -9,6 +9,63 @@ inline std::string replace_all(std::string text, const std::string& from, const 
     }
     return text;
 }
+inline std::string sivas_scale_program(const std::string& sofia) {
+    return replace_all(sofia, "func main()", "func skopje()") + R"(
+func meric() -> Result<Int, gpu.Error> {
+    let nis = gpu.Device.system()?
+    let count = 259
+    var ruse = nis.buffer<f32>(count: count)?
+    var kars = nis.buffer<f32>(count: count)?
+    var van = nis.buffer<f16>(count: count)?
+    var sivas = nis.buffer<LossScale>(count: 1)?
+    var edirne = nis.buffer<u32>(count: 1)?
+    for i in 0..<count {
+        kars.write()[i] = 1
+        van.write()[i] = 1
+    }
+    sivas.write()[0] = LossScale(factor: 8, streak: 1)
+    let bursa: [f32; 9] = [4, 2, 1, 1, 1, 2, 2, 4, max_scale]
+    for pass in 0..<9 {
+        if pass == 8 { sivas.write()[0] = LossScale(factor: max_scale, streak: 1) }
+        let factor = sivas.read()[0].factor
+        edirne.write()[0] = 0
+        let dw = ruse.write()
+        for i in 0..<count { dw[i] = factor / 4096.0 }
+        // A single invalid value in the final partial group must veto every group.
+        if pass == 0 { dw[count - 1] = core.f32_from_bits(0x7fc00067) }
+        if pass == 1 { dw[count - 1] = core.f32_from_bits(0x7f800000) }
+        if pass == 2 { dw[count - 1] = core.f32_from_bits(0xff800000) }
+        if pass == 3 { dw[count - 1] = factor * 262144.0 }
+        let pending = nis.submit { [count, g = inout ruse, m = inout kars, w = inout van,
+            s = inout sivas, f = inout edirne] batch in
+            batch.run(ruse_check, grid: (count, 1, 1), group: (128, 1, 1),
+                (g.pointee.write(), m.pointee.read(), s.pointee.read(), f.pointee.write()))
+            batch.run(izmir_mixed_sgd, grid: (count, 1, 1), group: (128, 1, 1),
+                (g.pointee.write(), m.pointee.write(), w.pointee.write(),
+                    f.pointee.read(), s.pointee.write()))
+        }
+        gpu.wait(consume pending)?
+        let flag: u32 = if pass < 4 { 1 } else { 0 }
+        let streak: u32 = if pass == 4 || pass == 6 { 1 } else { 0 }
+        if edirne.read()[0] != flag { return .ok(2) }
+        if sivas.read()[0].factor != bursa[pass] { return .ok(3) }
+        if sivas.read()[0].streak != streak { return .ok(4) }
+        let gradient: f32 = if pass < 4 { 0 } else { 1.0 / 4096.0 }
+        let master: f32 = if pass < 4 { 1 } else { 1.0 - f32(pass - 3) / 8192.0 }
+        for i in 0..<count {
+            if ruse.read()[i] != gradient { return .ok(5) }
+            if kars.read()[i] != master { return .ok(6) }
+            if van.read()[i] != f16(master) { return .ok(7) }
+        }
+    }
+    if van.read()[0] == 1 { return .ok(8) }
+    return .ok(67)
+}
+func main() -> Int {
+    switch meric() { case .ok(let adana): return adana case .err(_): return 1 }
+}
+)";
+}
 inline const char* fragment_kernel = R"(import core
 import gpu
 import tile
