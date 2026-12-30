@@ -1,16 +1,19 @@
 // Train one causal attention head to predict the next token's four features.
-// The entire step, including a second forward pass, runs in one GPU submission.
-// Print the two mean squared errors and whether the CPU checks passed.
+// Reuse the same buffers for every update and the final evaluation. Time only
+// the warm updates on the GPU, then check the training run on the CPU.
 import core
 import gpu
 import math
 import target
 import tile
 
-const tokens = 8
+const tokens = 17
+const steps = 5
 const features = 4
 const head = 8
 const outputs = tokens * features
+const group_size = 64
+const groups = (outputs + group_size - 1) / group_size
 const block = features * head
 const parameters = 4 * block
 const rate: f32 = 0.5
@@ -18,18 +21,36 @@ const rate: f32 = 0.5
 typealias Matrix = tile.Matrix<f32>
 typealias Destination = tile.MatrixWrite<f32>
 
-// Exactly one subgroup covers the 32 predictions. Only its first lane stores the loss.
+// Compute the MSE gradient and a partial sum of squared errors per group.
+// Padded lanes contribute zero and still participate in the group barriers.
 @kernel
 func sofia_mse(_ t: gpu.ThreadInfo, _ prediction: ReadSpan<f32>, _ expected: ReadSpan<f32>,
-    _ dy: gpu.GridWrite<f32>, _ loss: gpu.GridWrite<f32>) {
-    const if outputs != target.gpu_simd_width {
-        #error("the training example needs one prediction per subgroup lane")
-    }
+    _ dy: gpu.GridWrite<f32>, _ partials: gpu.UnsafeGridWrite<f32>,
+    _ scratch: gpu.GroupWrite<f32, group_size>) {
     let i = t.global_index
-    let error = prediction[i.value] - expected[i.value]
-    dy.write(i, 2.0 * error / f32(outputs))
-    let total = gpu.subgroup_sum(error * error)
-    if i.value == 0 { loss.write(i, total / f32(outputs)) }
+    var error: f32 = 0
+    if Int(i.value) < outputs {
+        error = prediction[i.value] - expected[i.value]
+        dy.write(i, 2.0 * error / f32(outputs))
+    }
+    let (total, _) = gpu.group_sum(error * error, consume scratch, t)
+    if t.local_index.value == 0 {
+        // Each group owns one slot, written only by its first thread.
+        unsafe { partials.write(Int(t.group_index.value), total) }
+    }
+}
+
+// One subgroup reduces all partials. Divide once by the number of real predictions.
+@kernel
+func varna_mean(_ t: gpu.ThreadInfo, _ partials: ReadSpan<f32>, _ loss: gpu.GridWrite<f32>) {
+    var sum: f32 = 0
+    var i = Int(t.subgroup_lane)
+    while i < partials.count {
+        sum += partials[i]
+        i += Int(t.subgroup_size)
+    }
+    let total = gpu.subgroup_sum(sum)
+    if t.subgroup_lane == 0 { loss.write(t.global_index, total / f32(outputs)) }
 }
 
 @kernel
@@ -52,9 +73,12 @@ func weight_gradient(_ batch: inout gpu.Batch, _ x: Matrix, _ dy: Matrix,
     tile.encode_matmul(&batch, x, dy, consume dw, transpose_left: true)
 }
 
-func step(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f32>,
+func train(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f32>,
     _ weights: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
-    _ losses: inout gpu.DeviceBuffer<f32>) -> Result<(), gpu.Error> {
+    _ losses: inout gpu.DeviceBuffer<f32>) -> Result<Optional<f64>, gpu.Error> {
+    const if steps < 2 {
+        #error("training needs a warm-up update and at least one timed update")
+    }
     let x = Matrix.of(inputs, columns: features)
     var q = device.buffer<f32>(count: tokens * head)?
     var k = device.buffer<f32>(count: tokens * head)?
@@ -67,11 +91,15 @@ func step(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f3
     var dk = device.buffer<f32>(count: tokens * head)?
     var dv = device.buffer<f32>(count: tokens * head)?
     var scratch = device.buffer<f32>(count: 3 * tokens)?
+    var partials = device.buffer<f32>(count: groups)?
     let pending = device.submit { [x, expected, w = inout weights, dw = inout gradients,
         loss = inout losses, q = inout q, k = inout k, v = inout v, c = inout context,
         y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq, dk = inout dk,
-        dv = inout dv, scratch = inout scratch] batch in
-        for pass in 0..<2 {
+        dv = inout dv, scratch = inout scratch, sums = inout partials] batch in
+        for pass in 0..<steps + 1 {
+            // The first update warms all kernels. The last pass only evaluates the model.
+            if pass == 1 { batch.begin_timing() }
+            if pass == steps { batch.end_timing() }
             let params = w.pointee.read()
             tile.encode_matmul(&batch, x, projection(params, 0),
                 Destination.of(q.pointee.write(), columns: head))
@@ -89,9 +117,12 @@ func step(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f3
             tile.encode_matmul(&batch, attended, output,
                 Destination.of(y.pointee.write(), columns: features))
             let errors = loss.pointee.write()
-            batch.run(sofia_mse, grid: (outputs, 1, 1), group: (outputs, 1, 1),
-                (y.pointee.read(), expected, dy.pointee.write(), inout errors[pass..<pass + 1]))
-            if pass == 1 { break }
+            batch.run(sofia_mse, grid: (groups * group_size, 1, 1), group: (group_size, 1, 1),
+                (y.pointee.read(), expected, dy.pointee.write(), sums.pointee.write()))
+            let lanes = target.gpu_simd_width
+            batch.run(varna_mean, grid: (lanes, 1, 1), group: (lanes, 1, 1),
+                (sums.pointee.read(), inout errors[pass..<pass + 1]))
+            if pass == steps { break }
 
             // Backpropagate through the output projection before changing any weights.
             let seed = Matrix.of(dy.pointee.read(), columns: features)
@@ -114,7 +145,9 @@ func step(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f3
                 (dw.pointee.read(), w.pointee.write()))
         }
     }
-    return gpu.wait(consume pending)
+    let timing = gpu.wait_ranges(consume pending)?
+    guard case .some(let warm) = timing.ranges[0] else { return .ok(.none) }
+    return .ok(.some(warm.elapsed_seconds() * 1e6 / f64(steps - 1)))
 }
 
 // Independent scalar forward pass. Use f64 so small changes in loss resolve each derivative.
@@ -168,24 +201,27 @@ func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f
     var w = core.buffer_zeroed<f64>(count: parameters)
     var updated = core.buffer_zeroed<f64>(count: parameters)
     for i in 0..<parameters { w[i] = f64(initial(i)) }
-    let before = cpu_loss(x, expected, w.span())
     let epsilon: f64 = 0.00001
-    for i in 0..<parameters {
-        // Perturb one weight at a time and restore it before checking the next one.
-        let original = w[i]
-        w[i] = original + epsilon
-        let plus = cpu_loss(x, expected, w.span())
-        w[i] = original - epsilon
-        let minus = cpu_loss(x, expected, w.span())
-        w[i] = original
-        let gradient = (plus - minus) / (2.0 * epsilon)
-        updated[i] = original - f64(rate) * gradient
-        if !(core.abs(f64(gradients[i]) - gradient) < 0.000001 &&
-            core.abs(f64(weights[i]) - updated[i]) < 0.000001) { return false }
+    for pass in 0..<steps {
+        let loss = cpu_loss(x, expected, w.span())
+        if !(core.abs(f64(losses[pass]) - loss) < 0.000001) { return false }
+        for i in 0..<parameters {
+            // Perturb one weight at a time and restore it before checking the next one.
+            let original = w[i]
+            w[i] = original + epsilon
+            let plus = cpu_loss(x, expected, w.span())
+            w[i] = original - epsilon
+            let minus = cpu_loss(x, expected, w.span())
+            w[i] = original
+            let gradient = (plus - minus) / (2.0 * epsilon)
+            updated[i] = original - f64(rate) * gradient
+            if pass == steps - 1 && !(core.abs(f64(gradients[i]) - gradient) < 0.000001 &&
+                core.abs(f64(weights[i]) - updated[i]) < 0.000001) { return false }
+        }
+        for i in 0..<parameters { w[i] = updated[i] }
     }
-    let after = cpu_loss(x, expected, updated.span())
-    return losses[1] < losses[0] && core.abs(f64(losses[0]) - before) < 0.000001 &&
-        core.abs(f64(losses[1]) - after) < 0.000001
+    let after = cpu_loss(x, expected, w.span())
+    return losses[steps] < losses[0] && core.abs(f64(losses[steps]) - after) < 0.000001
 }
 
 func edirne() -> Result<Int, gpu.Error> {
@@ -193,7 +229,7 @@ func edirne() -> Result<Int, gpu.Error> {
     var sequence = device.buffer<f32>(count: outputs + features)?
     var weights = device.buffer<f32>(count: parameters)?
     var gradients = device.buffer<f32>(count: parameters)?
-    var losses = device.buffer<f32>(count: 2)?
+    var losses = device.buffer<f32>(count: steps + 1)?
     let data = sequence.write()
     for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
     let w = weights.write()
@@ -202,10 +238,17 @@ func edirne() -> Result<Int, gpu.Error> {
     let samples = sequence.read()
     let x = samples[0..<outputs]
     let expected = samples[features..<outputs + features]
-    step(device, x, expected, &weights, &gradients, &losses)?
+    let timing = train(device, x, expected, &weights, &gradients, &losses)?
+    print("Mean squared error before training and after each update")
+    for i in 0..<steps + 1 { print(losses.read()[i]) }
+    if let us = timing {
+        print("Mean GPU microseconds per warm update")
+        print(us)
+    } else {
+        print("GPU timing unavailable")
+    }
     let ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
-    print(losses.read()[0])
-    print(losses.read()[1])
+    print("CPU check")
     print(ok)
     return .ok(if ok { 0 } else { 2 })
 }

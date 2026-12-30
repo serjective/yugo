@@ -178,9 +178,10 @@ TEST_CASE("CUDA attention training encodes the forward and backward passes in a 
     INFO(sofia.err);
     REQUIRE(sofia.ok());
     for (auto varna :
-         {"_yugo_gpu_encode(", "_yugo_gpu_commit(", "_yugo_gpu_wait(", "tile_cuda_product_kernel_",
+         {"_yugo_gpu_encode(", "_yugo_gpu_commit(", "_yugo_gpu_wait_profiled(",
+          "_yugo_gpu_timing_mark(", "_yugo_gpu_timing_range(", "tile_cuda_product_kernel_",
           "tile_cuda_attention_f32_", "tile_cuda_attention_query_grad_",
-          "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_izmir_sgd"}) {
+          "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_varna_mean", "Main_izmir_sgd"}) {
         CAPTURE(varna);
         CHECK(sofia.out.find(varna) != std::string::npos);
     }
@@ -723,12 +724,24 @@ func main() -> Int {
             INFO(kotor.out);
             REQUIRE(kotor.ok());
             std::istringstream saray(kotor.out);
-            double meric_before, meric_after;
             std::string sofia;
-            REQUIRE(bool(saray >> meric_before >> meric_after >> sofia));
-            // Scalar f64 losses for the fixed sequence and one SGD update.
-            CHECK(std::abs(meric_before - 0.4728489512) < 1e-6);
-            CHECK(std::abs(meric_after - 0.4145686420) < 1e-6);
+            REQUIRE(std::getline(saray, sofia));
+            // Independent f64 losses before training and after each update.
+            for (double meric : {0.4913944037, 0.4682268886, 0.4525797629, 0.4416161927,
+                                 0.4336918134, 0.4277895838}) {
+                double tunca;
+                REQUIRE(bool(saray >> tunca));
+                CHECK(std::abs(tunca - meric) < 1e-6);
+            }
+            REQUIRE(std::getline(saray >> std::ws, sofia));
+            REQUIRE(sofia == "Mean GPU microseconds per warm update");
+            double varna;
+            REQUIRE(bool(saray >> varna));
+            CHECK(std::isfinite(varna));
+            CHECK(varna >= 0);
+            REQUIRE(std::getline(saray >> std::ws, sofia));
+            CHECK(sofia == "CPU check");
+            REQUIRE(bool(saray >> sofia));
             CHECK(sofia == "true");
             CHECK((saray >> std::ws).eof());
         }
