@@ -53,8 +53,14 @@ func matmul_shape<T: core.Floating,
     const if Out != f16 && Out != bf16 && Out != f32 {
         #error("matmul output must be f16, bf16 or f32")
     }
-    const if side != 8 || target.gpu_simd_width == 0 {
-        #error("matmul needs a GPU with 8 by 8 matrix fragments")
+    const if target.gpu_is_cuda {
+        const if side != 16 || target.gpu_simd_width != 32 {
+            #error("CUDA matmul needs 16 by 16 matrix fragments and 32-lane subgroups")
+        }
+    } else {
+        const if side != 8 || target.gpu_simd_width == 0 {
+            #error("matmul needs a GPU with 8 by 8 matrix fragments")
+        }
     }
     let m = if left { a.columns } else { a.rows() }
     let k = if left { a.rows() } else { a.columns }
@@ -64,7 +70,7 @@ func matmul_shape<T: core.Floating,
         out.columns != 0 || k != inner || n != out.columns || m != out.span.count / out.columns {
         builtin.trap("matmul needs complete rows and matching input and output dimensions")
     }
-    if k > Int.max_value - 32 {
+    if k > Int.max_value - 4 * side {
         builtin.trap("matmul exceeds the grid limits")
     }
     return (m, k, n)
@@ -72,6 +78,18 @@ func matmul_shape<T: core.Floating,
 
 // Specialize the launch at compile time. Plain products bind no extra buffers.
 struct PlainProduct {
+}
+
+func product_groups(_ m: Int, _ n: Int, _ block: Int, _ threads: Int) -> Int {
+    if m > Int.max_value - block || n > Int.max_value - block {
+        builtin.trap("matmul exceeds the grid limits")
+    }
+    // For positive n, this product is at most the validated m * n elements.
+    let groups = ((m + block - 1) / block) * ((n + block - 1) / block)
+    if groups > Int(u32.max_value) / threads {
+        builtin.trap("matmul exceeds the grid limits")
+    }
+    return groups
 }
 
 func encode_product<T: core.Floating, Out: core.Floating, Extra: ?Owned, const LeftT: Bool,
@@ -87,14 +105,7 @@ func encode_product<T: core.Floating, Out: core.Floating, Extra: ?Owned, const L
     ) {
     let block = G * F * side
     let threads = G * G * target.gpu_simd_width
-    if m > Int.max_value - block || n > Int.max_value - block {
-        builtin.trap("matmul exceeds the grid limits")
-    }
-    // For positive n, this product is at most the validated m * n elements.
-    let groups = ((m + block - 1) / block) * ((n + block - 1) / block)
-    if groups > Int(u32.max_value) / threads {
-        builtin.trap("matmul exceeds the grid limits")
-    }
+    let groups = product_groups(m, n, block, threads)
     let grid = (groups * threads, 1, 1)
     let group = (threads, 1, 1)
     if groups == 0 {
@@ -204,6 +215,25 @@ func encode_matmul_impl<T: core.Floating, Out: core.Floating,
             builtin.trap("matmul_add residual must match the output shape")
         }
     }
+    const if target.gpu_is_cuda {
+        let shape = CudaProduct(m: m, k: k, n: n, left: transpose_left, right: transpose_right)
+        const if T != f32 {
+            if m >= 64 && n >= 64 && k >= 128 {
+                encode_cuda_product<T, Out, Extra, 2>(&batch, a, b, consume out, extra, shape)
+                return
+            }
+        }
+        encode_cuda_product<T, Out, Extra, 1>(&batch, a, b, consume out, extra, shape)
+    } else {
+        encode_metal_product(&batch, a, b, consume out, extra, m, k, n, transpose_left, transpose_right)
+    }
+}
+
+func encode_metal_product<T: core.Floating, Out: core.Floating, Extra: ?Owned>(
+    _ batch: inout gpu.Batch, _ a: Matrix<T>, _ b: Matrix<T>, _ out: MatrixWrite<Out>,
+    _ extra: borrowing Extra, _ m: Int, _ k: Int, _ n: Int, _ transpose_left: Bool,
+    _ transpose_right: Bool
+) {
     if !transpose_left && !transpose_right {
         // Avoid padding narrow outputs such as a 48-wide attention head.
         // For wider outputs the saved edge work rarely offsets smaller blocks.

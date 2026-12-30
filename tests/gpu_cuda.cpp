@@ -535,6 +535,12 @@ func main() -> Int {
         run();
         compile(balkan / "tests/fixtures/prizren_cuda_tile.yugo");
         run();
+        for (const char* edirne : {"ankara_matmul.yugo", "plovdiv_matmul.yugo",
+                                   "varna_matmul_add.yugo", "kutahya_cuda_matmul.yugo"}) {
+            CAPTURE(edirne);
+            compile(balkan / "tests/fixtures" / edirne);
+            run();
+        }
         for (auto [input, accumulator] :
              {std::pair{"f16", "f32"}, std::pair{"f16", "f16"}, std::pair{"bf16", "f32"}}) {
             CAPTURE(input, accumulator);

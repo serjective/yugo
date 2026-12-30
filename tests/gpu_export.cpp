@@ -1085,6 +1085,24 @@ func main() {}
     CHECK(edirne.out.find(".v4.") == std::string::npos);
 }
 
+TEST_CASE("CUDA matmul stages padded panels and keeps full precision for f32 inputs",
+          "[gpu-export][cuda][panels]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "tests/fixtures";
+    auto ankara =
+        drive({"--emit-ptx", "--profile=release", "-O2", (balkan / "ankara_matmul.yugo").string()},
+              "sm_86");
+    INFO(ankara.err);
+    REQUIRE(ankara.code == 0);
+    for (const char* nis : {"group_data[5120]", "group_data[18432]", "ld.global.v4.u32",
+                            "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32",
+                            "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32", "fma.rn.f32"}) {
+        CAPTURE(nis);
+        CHECK(ankara.out.find(nis) != std::string::npos);
+    }
+    CHECK(ankara.out.find(".tf32") == std::string::npos);
+    CHECK(ankara.out.find("thread_data") == std::string::npos);
+}
+
 TEST_CASE("CUDA limits addressed arrays before expanding their elements",
           "[gpu-export][cuda][diagnostics]") {
     TempDirectory bitola;

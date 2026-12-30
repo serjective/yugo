@@ -290,6 +290,19 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("CUDA matmul preserves f32 inputs and runs the fused store for an empty dot product",
+          "[tile][panels][simulator][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto ruse = read_file(balkan / "tests/fixtures/kutahya_cuda_matmul.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(ruse);
+    auto adana = run_on(*ruse, "sm_86", 100000000);
+    INFO(adana.error);
+    REQUIRE(adana.ok());
+    CHECK(adana.result == 67);
+}
+
 TEST_CASE("matmul checks physical rows and logical dimensions before dispatch",
           "[tile][panels][simulator]") {
     const std::string source = R"(import gpu
@@ -315,6 +328,10 @@ func main() -> Int {
         auto* diagnostic = find(*compilation, "E0354");
         REQUIRE(diagnostic);
         CHECK(diagnostic->message == "matmul output must be f16, bf16 or f32");
+    }
+    SECTION("CUDA checks the logical reduction dimension before encoding") {
+        auto nis = run_on(replace_all(source, "count: 15", "count: 10"), "sm_86");
+        CHECK(nis.error.find("matmul needs complete rows") != std::string::npos);
     }
     for (const auto& change :
          {std::pair{"count: 12", "count: 13"}, std::pair{"count: 15", "count: 16"},
@@ -359,8 +376,11 @@ func main() -> Int {
         }
     }
     SECTION("bias has the reduction width") {
-        auto result = run_on(replace_all(varna, "count: 5", "count: 3"), "metal3.1");
-        CHECK(result.error.find("one bias value per output column") != std::string::npos);
+        for (auto izmir : {"metal3.1", "sm_86"}) {
+            CAPTURE(izmir);
+            auto result = run_on(replace_all(varna, "count: 5", "count: 3"), izmir);
+            CHECK(result.error.find("one bias value per output column") != std::string::npos);
+        }
     }
     SECTION("residual has the same element count but a different shape") {
         auto result = run_on(

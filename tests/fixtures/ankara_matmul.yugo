@@ -1,5 +1,6 @@
 import core
 import gpu
+import target
 import tile
 
 // Operands are stored in physical order. Use the logical indices only in
@@ -88,6 +89,12 @@ func bursa() -> Result<Int, gpu.Error> {
         }
         if !ankara<bf16>(device, 19, 35, 21, left, right, !left)? {
             return .ok(15)
+        }
+        const if target.gpu_is_cuda {
+            // Four 64-square output blocks and a third, short K panel.
+            if !ankara<f16>(device, 67, 131, 69, left, right, left)? {
+                return .ok(19 + layout)
+            }
         }
     }
     if !ankara<f32>(device, 0, 32, 32, false, false, false)? {

@@ -1,0 +1,49 @@
+import gpu
+import tile
+
+func kutahya() -> Result<Int, gpu.Error> {
+    let izmir = gpu.Device.system()?
+    var van = izmir.buffer<f32>(count: 2)?
+    var ruse = izmir.buffer<f32>(count: 2)?
+    var nis = izmir.buffer<f32>(count: 1)?
+    // Rounding either input to TF32 changes the small difference.
+    van.write()[0] = 1.00000095367431640625
+    van.write()[1] = -1
+    ruse.write()[0] = 1
+    ruse.write()[1] = 1.000000476837158203125
+    tile.matmul(izmir, tile.Matrix<f32>.of(van.read(), columns: 2),
+        tile.Matrix<f32>.of(ruse.read(), columns: 1),
+        tile.MatrixWrite<f32>.of(nis.write(), columns: 1))?
+    assert(nis.read()[0] == 0.000000476837158203125)
+
+    // The second panel contains one element per row. A stale first panel
+    // or an incorrectly transposed right operand changes this Gram matrix.
+    var konya = izmir.buffer<f16>(count: 66)?
+    var urfa = izmir.buffer<f32>(count: 4)?
+    let edirne = konya.write()
+    for i in 0..<33 {
+        edirne[i] = 1
+        edirne[33 + i] = if i == 32 { 3 } else { 2 }
+    }
+    let adana = tile.Matrix<f16>.of(konya.read(), columns: 33)
+    tile.matmul(izmir, adana, adana, tile.MatrixWrite<f32>.of(urfa.write(), columns: 2),
+        transpose_right: true)?
+    let izmit = urfa.read()
+    assert(izmit[0] == 33 && izmit[1] == 67 && izmit[2] == 67 && izmit[3] == 137)
+
+    // With an empty inner dimension the fused store must still run.
+    let kars = izmir.buffer<f16>(count: 0)?
+    let ankara = tile.Matrix<f16>.of(kars.read(), columns: 1)
+    var meric = izmir.buffer<f16>(count: 1)?
+    meric.write()[0] = 66
+    let drina = ruse.read()
+    tile.matmul_add(izmir, ankara, ankara, tile.MatrixWrite<f32>.of(nis.write(), columns: 1),
+        bias: meric.read(), residual: tile.Matrix<f32>.of(drina[0..<1], columns: 1),
+        transpose_left: true)?
+    assert(nis.read()[0] == 67)
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch kutahya() { case .ok(let sofia): return sofia case .err(_): return 1 }
+}

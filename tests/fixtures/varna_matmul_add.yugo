@@ -1,5 +1,6 @@
 import core
 import gpu
+import target
 import tile
 
 func varna<T: core.Floating, Out: core.Floating, B: core.Floating,
@@ -121,6 +122,11 @@ func sofia() -> Result<Int, gpu.Error> {
     }
     if !varna<f16, bf16, f16, f32>(device, 0, 32, 16, false, false, true)? {
         return .ok(7)
+    }
+    const if target.gpu_is_cuda {
+        if !varna<bf16, f16, f32, bf16>(device, 67, 129, 65, true, true, true)? {
+            return .ok(8)
+        }
     }
     return .ok(67)
 }

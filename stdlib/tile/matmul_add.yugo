@@ -117,9 +117,9 @@ func store_product_add<Out: core.Floating, B: core.Floating, R: core.Floating, c
     let col = c &+ sc &* (F * side)
     let rows = residual.rows()
     let columns = residual.columns
-    // As in product_sum, only the general 32 by 32 kernel can cross an edge.
+    // Only the specialized Metal paths require complete output blocks.
     // The host checked the bias length, residual shape and rounded grid bounds.
-    let full = G != 2 || F != 2
+    let full = side == 8 && (G != 2 || F != 2)
     // A lane owns the same coordinates in every accumulator fragment. Reuse
     // its column bias across rows and write each owned element exactly once.
     const for j in 0..<F {

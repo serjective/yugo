@@ -1,0 +1,162 @@
+import builtin
+import core
+import gpu
+import target
+
+// Host-validated logical dimensions. The panels are square, so either input
+// can be staged in physical order and transposed when the subgroup reads it.
+struct CudaProduct {
+    let m: Int
+    let k: Int
+    let n: Int
+    let left: Bool
+    let right: Bool
+}
+
+func encode_cuda_product<T: core.Floating, Out: core.Floating, Extra: ?Owned, const F: Int>(
+    _ batch: inout gpu.Batch, _ a: Matrix<T>, _ b: Matrix<T>, _ out: MatrixWrite<Out>,
+    _ extra: borrowing Extra, _ shape: CudaProduct
+) {
+    let threads = 4 * target.gpu_simd_width
+    let groups = product_groups(shape.m, shape.n, 2 * F * side, threads)
+    if groups == 0 { return }
+    let grid = (groups * threads, 1, 1)
+    let group = (threads, 1, 1)
+    const if Extra == PlainProduct {
+        batch.run(cuda_product_kernel<T, Out, F>, grid: grid, group: group,
+            (a, b, consume out, shape))
+    } else {
+        launch_cuda_add<T, Out, F, _, _>(&batch, a, b, consume out, shape,
+            extra.bias, extra.residual, grid, group)
+    }
+}
+
+func launch_cuda_add<T: core.Floating, Out: core.Floating, const F: Int,
+    B: core.Floating, R: core.Floating>(
+    _ batch: inout gpu.Batch, _ a: Matrix<T>, _ b: Matrix<T>, _ out: MatrixWrite<Out>,
+    _ shape: CudaProduct, _ bias: ReadSpan<B>, _ residual: Matrix<R>,
+    _ grid: (Int, Int, Int), _ group: (Int, Int, Int)
+) {
+    batch.run(cuda_add_kernel<T, Out, F, B, R>, grid: grid, group: group,
+        (a, b, consume out, shape, bias, residual))
+}
+
+@kernel
+func cuda_product_kernel<T: core.Floating, Out: core.Floating, const F: Int>(
+    _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>, _ out: BlockWrite<Out, 2, 2, F, F>,
+    _ shape: CudaProduct,
+    _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
+    _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
+) {
+    let (r, c) = out.block_origin(t.group_index)
+    let sum = cuda_product_sum<T, F>(t, a, b, shape, r, c, consume pa, consume pb)
+    out.store_tile(sum, local: t.local_index, group: t.group_index)
+}
+
+@kernel
+func cuda_add_kernel<T: core.Floating, Out: core.Floating, const F: Int,
+    B: core.Floating, R: core.Floating>(
+    _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>, _ out: BlockWrite<Out, 2, 2, F, F>,
+    _ shape: CudaProduct, _ bias: ReadSpan<B>, _ residual: Matrix<R>,
+    _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
+    _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
+) {
+    let (r, c) = out.block_origin(t.group_index)
+    let sum = cuda_product_sum<T, F>(t, a, b, shape, r, c, consume pa, consume pb)
+    store_product_add(sum, bias, residual, out, r, c, t.subgroup_index)
+}
+
+// Four subgroups each own F by F accumulator fragments. All threads finish
+// reading both panels before the next step reuses their storage.
+func cuda_product_sum<T: core.Floating, const F: Int>(
+    _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>,
+    _ shape: CudaProduct, _ r: Int, _ c: Int,
+    _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
+    _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
+) -> RegisterTile<f32, Accumulator, F, F> {
+    var ta = consume pa
+    var tb = consume pb
+    let rows_a = if shape.left { shape.k } else { shape.m }
+    let rows_b = if shape.right { shape.n } else { shape.k }
+    let row = Int(t.subgroup_index / 2) * F * side
+    let col = Int(t.subgroup_index % 2) * F * side
+    var sum = RegisterTile<f32, Accumulator, F, F>.zeros()
+    var p = 0
+    while p < shape.k {
+        let ar = if shape.left { p } else { r }
+        let ac = if shape.left { r } else { p }
+        let br = if shape.right { c } else { p }
+        let bc = if shape.right { p } else { c }
+        ta.copy(from: a.span, rows: rows_a, columns: a.columns, row: ar, column: ac,
+            local: t.local_index)
+        tb.copy(from: b.span, rows: rows_b, columns: b.columns, row: br, column: bc,
+            local: t.local_index)
+        let (ra, rb) = gpu.barrier_pair(consume ta, consume tb)
+        const if T == f32 {
+            cuda_f32_panel(ra, rb, shape, row, col, &sum.atoms[0][0])
+        } else {
+            const for step in 0..<2 * F {
+                let at = step * side
+                let xr = if shape.left { at } else { row }
+                let xc = if shape.left { row } else { at }
+                let yr = if shape.right { col } else { at }
+                let yc = if shape.right { at } else { col }
+                let x = RegisterTile<T, Left, F, 1>.load(ra, row: xr, column: xc,
+                    transposed: shape.left)
+                let y = RegisterTile<T, Right, 1, F>.load(rb, row: yr, column: yc,
+                    transposed: shape.right)
+                mma(x, y, &sum)
+            }
+        }
+        let (wa, wb) = gpu.barrier_pair(consume ra, consume rb)
+        ta = consume wa
+        tb = consume wb
+        p += 2 * F * side
+    }
+    return sum
+}
+
+// Keep all f32 input bits. The full-precision path uses one fragment per
+// subgroup and the same lane ownership and output conversion as the MMA path.
+func cuda_f32_panel(_ a: borrowing GroupTileRead<f32, 32, 32, 40>,
+    _ b: borrowing GroupTileRead<f32, 32, 32, 40>, _ shape: CudaProduct,
+    _ row: Int, _ col: Int, _ sum: inout Fragment<f32, Accumulator>) {
+    // In the NVIDIA 16 by 16 accumulator, each lane owns a pair of
+    // adjacent columns in each 8 by 8 quadrant. Reuse two row values and
+    // four column values for all eight multiply-adds at each K position.
+    var pos: u32 = 0
+    unsafe { pos = builtin.raw_gpu_matrix_coordinate<Fragment<f32, Accumulator>>(0) }
+    let i = row + Int(pos >> 16)
+    let j = col + Int(pos & 0xffff)
+    let ar = if shape.left { 1 } else { 40 }
+    let ac = if shape.left { 40 } else { 1 }
+    let br = if shape.right { 1 } else { 40 }
+    let bc = if shape.right { 40 } else { 1 }
+    for p in 0..<32 {
+        // The subgroup origin is 0 or 16, i and j stay within its first
+        // quadrant, and every offset is inside the 32 by 32 staged panel.
+        let x = i * ar + p * ac
+        let y = p * br + j * bc
+        unsafe {
+            let x0 = cuda_value(a.base, x)
+            let x1 = cuda_value(a.base, x + 8 * ar)
+            let y0 = cuda_value(b.base, y)
+            let y1 = cuda_value(b.base, y + bc)
+            let y2 = cuda_value(b.base, y + 8 * bc)
+            let y3 = cuda_value(b.base, y + 9 * bc)
+            sum.lanes[0] = core.fma(x0, y0, sum.lanes[0])
+            sum.lanes[1] = core.fma(x0, y1, sum.lanes[1])
+            sum.lanes[2] = core.fma(x1, y0, sum.lanes[2])
+            sum.lanes[3] = core.fma(x1, y1, sum.lanes[3])
+            sum.lanes[4] = core.fma(x0, y2, sum.lanes[4])
+            sum.lanes[5] = core.fma(x0, y3, sum.lanes[5])
+            sum.lanes[6] = core.fma(x1, y2, sum.lanes[6])
+            sum.lanes[7] = core.fma(x1, y3, sum.lanes[7])
+        }
+    }
+}
+
+unsafe func cuda_value(_ base: *mut f32, _ index: Int) -> f32 {
+    let at = builtin.raw_offset<f32>(base, index)
+    return builtin.raw_read_copy<f32>(builtin.raw_as_const<f32>(at))
+}
