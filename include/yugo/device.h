@@ -41,6 +41,9 @@ struct DeviceImage {
     std::vector<DeviceTrapSite> sites;
     std::vector<DeviceEntry> entries;
     DeviceTarget target;
+    // Hybrid CUDA profiles share one set of launch metadata between the cubin
+    // in bytes and the NUL-terminated PTX from which it was assembled.
+    std::string fallback_ptx;
 };
 // The primary image retains the single-target API. Additional images use the
 // same entry indices and host argument ABI, with their own code and trap sites.

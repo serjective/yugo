@@ -98,9 +98,17 @@ inline const YugoGpuLibrary* select_metal(const YugoGpuBundle* bundle, unsigned 
 }
 
 inline const YugoGpuLibrary* select_cuda(const YugoGpuBundle* bundle, unsigned supported) {
-    return select_image(bundle, supported, [supported](const YugoGpuLibrary& image) {
-        return cuda_image_rank(image, supported);
-    });
+    // Prefer native code regardless of packaging order. Use the best PTX
+    // profile only if no compatible binary is available on this device.
+    for (auto format : {YUGO_GPU_FORMAT_CUBIN, YUGO_GPU_FORMAT_PTX}) {
+        auto best = select_image(bundle, supported, [=](const YugoGpuLibrary& image) {
+            return image.format == format ? cuda_image_rank(image, supported) : 0;
+        });
+        if (best) {
+            return best;
+        }
+    }
+    return nullptr;
 }
 } // namespace yugo::gpu
 #endif

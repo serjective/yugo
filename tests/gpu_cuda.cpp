@@ -13,6 +13,14 @@ const std::filesystem::path balkan = YUGO_TEST_SOURCE;
 const auto sarajevo = balkan / "examples/gpu_saxpy.yugo";
 const auto edirne = balkan / "tests/fixtures/edirne_cuda.yugo";
 
+const char* izmit_library(bool hardware) {
+    if (hardware && process_environment("YUGO_TEST_CUDA_HYBRID") == "1") {
+        return "--gpu-library=hybrid";
+    }
+    return hardware && process_environment("YUGO_TEST_CUDA_CUBIN") == "1" ? "--gpu-library=cubin"
+                                                                          : "--gpu-library=auto";
+}
+
 ProcessResult izmir(const std::filesystem::path& konya, std::vector<std::string> bursa,
                     std::string trabzon = "sm_86", bool hosted = true,
                     const EnvironmentOverrides& environment = {}) {
@@ -94,6 +102,21 @@ TEST_CASE("CUDA binaries require a matching compute capability family", "[cuda][
     images[1].bytes = izmir;
     images[1].size = sizeof(izmir);
     CHECK(gpu::select_cuda(&bundle, 90) == &images[1]);
+    auto edirne_ptx = images[1];
+    edirne_ptx.language = "sm_86";
+    YugoGpuLibrary mixed[]{edirne_ptx, images[1], images[0], edirne(skopje, "sm_80")};
+    YugoGpuBundle trakya{YUGO_GPU_BUNDLE_VERSION, 4, mixed};
+    CHECK_FALSE(gpu::select_cuda(&trakya, 75));
+    CHECK(gpu::select_cuda(&trakya, 80) == &mixed[3]);
+    CHECK(gpu::select_cuda(&trakya, 86) == &mixed[2]);
+    CHECK(gpu::select_cuda(&trakya, 90) == &mixed[0]);
+    CHECK(gpu::select_cuda(&trakya, 100) == &mixed[0]);
+    --mixed[2].size;
+    CHECK(gpu::select_cuda(&trakya, 86) == &mixed[3]);
+    --mixed[3].size;
+    CHECK(gpu::select_cuda(&trakya, 86) == &mixed[0]);
+    --mixed[0].size;
+    CHECK(gpu::select_cuda(&trakya, 86) == &mixed[1]);
     --images[0].size;
     CHECK(gpu::select_cuda(&bundle, 86) == &images[1]);
     ++images[0].size;
@@ -109,7 +132,9 @@ TEST_CASE("CUDA assembly is explicit and preserves binary output", "[cuda][nativ
     TempDirectory bitola;
     auto varna = bitola.path() / "izmir ptxas";
     auto output = bitola.path() / "ankara.cubin";
-    EnvironmentOverrides env{{"YUGO_PTXAS", varna.string()}};
+    EnvironmentOverrides env{{"YUGO_PTXAS", varna.string()},
+                             {"YUGO_CACHE", (bitola.path() / "konya").string()},
+                             {"YUGO_INCREMENTAL", "on"}};
     std::string van;
     // A source build and a standalone PTX export never need the assembler.
     auto source = izmir(sarajevo, {"--emit-llvm"}, "sm_86", true, env);
@@ -125,6 +150,9 @@ TEST_CASE("CUDA assembly is explicit and preserves binary output", "[cuda][nativ
     CHECK(missing.err.find("E0307") != std::string::npos);
     CHECK(missing.err.find("YUGO_PTXAS") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(output));
+    auto kayseri = izmir(sarajevo, {"--emit-llvm", "--gpu-library=hybrid"}, "sm_86", true, env);
+    CHECK(kayseri.exit_code == 1);
+    CHECK(kayseri.err.find("E0307") != std::string::npos);
     REQUIRE(write_file(varna, R"(#!/bin/sh
 set -eu
 test "$2" = "--fmad=false"
@@ -162,6 +190,22 @@ esac
         CHECK(sofia.out.find(".visible .entry") == std::string::npos);
         CHECK(sofia.out.find("i32 " + std::to_string(YUGO_GPU_FORMAT_CUBIN) +
                              ", ptr @yugo.gpu.code") != std::string::npos);
+        auto adana = izmir(sarajevo, {"--emit-llvm", "--gpu-library=hybrid", "--time-passes"},
+                           profiles, true, env);
+        INFO(adana.err);
+        REQUIRE(adana.ok());
+        CHECK(adana.err.find("sm_86/cubin-cache-hit") != std::string::npos);
+        CHECK(adana.err.find("/ptxas:") == std::string::npos);
+        CHECK(adana.out.find(".target sm_86") != std::string::npos);
+        CHECK(adana.out.find(R"(\00", align 16)") != std::string::npos);
+        CHECK(adana.out.find("_yugo_gpu_bundle_dispatch") != std::string::npos);
+        for (auto format : {YUGO_GPU_FORMAT_PTX, YUGO_GPU_FORMAT_CUBIN}) {
+            auto marker = "i32 " + std::to_string(format) + ", ptr @yugo.gpu.code";
+            auto first = adana.out.find(marker);
+            REQUIRE(first != std::string::npos);
+            CHECK((adana.out.find(marker, first + 1) != std::string::npos) ==
+                  (std::string_view(profiles) == "sm_80,sm_86"));
+        }
     }
     auto nis = bitola.path() / "nis.o";
     auto pristina = izmir(sarajevo, {"-c", "--gpu-library=cubin", "-o", nis.string()},
@@ -170,6 +214,77 @@ esac
     CHECK(pristina.err.find("sm_90") != std::string::npos);
     CHECK(pristina.err.find("unsupported architecture") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(nis));
+}
+
+TEST_CASE("CUDA assembly cache checks inputs, assembler and stored bytes", "[cuda][cache]") {
+    TempDirectory bitola;
+    auto varna = bitola.path() / "varna";
+    auto belgrade = bitola.path() / "belgrade.cubin";
+    auto cache = bitola.path() / "edirne";
+    auto meric = bitola.path() / "meric.yugo";
+    std::string van;
+    std::string script = R"(#!/bin/sh
+set -eu
+printf 'x' >> "$0.calls"
+/bin/cp "$0.nis" "$4"
+)";
+    REQUIRE(write_file(varna, script, van));
+    std::filesystem::permissions(varna, std::filesystem::perms::owner_all);
+    REQUIRE(write_file(varna.string() + ".nis", bursa_cubin(86), van));
+    auto antalya = [&](int value) {
+        return write_file(meric,
+                          "import gpu\n@kernel func ruse(_ t: gpu.ThreadInfo, "
+                          "_ out: gpu.GridWrite<u32>) { out.write(t.global_index, " +
+                              std::to_string(value) + ") }\n",
+                          van);
+    };
+    auto assemble = [&](int calls, bool hit, bool incremental = true) {
+        auto konya =
+            izmir(meric,
+                  {"--emit-cubin", "-o", belgrade.string(), "--time-passes",
+                   incremental ? "--incremental=on" : "--incremental=off"},
+                  "sm_86", true, {{"YUGO_PTXAS", varna.string()}, {"YUGO_CACHE", cache.string()}});
+        INFO(konya.err);
+        REQUIRE(konya.ok());
+        CHECK((konya.err.find("sm_86/cubin-cache-hit") != std::string::npos) == hit);
+        CHECK(read_file(belgrade, van) == bursa_cubin(86));
+        CHECK(read_file(varna.string() + ".calls", van) == std::string(calls, 'x'));
+    };
+    REQUIRE(antalya(67));
+    assemble(1, false);
+    assemble(1, true);
+    assemble(2, false, false);
+    // Damage just the payload. The ELF header remains valid.
+    auto objects = cache / "v1" / "objects";
+    REQUIRE(std::filesystem::is_directory(objects));
+    unsigned damaged = 0;
+    for (const auto& file : std::filesystem::recursive_directory_iterator(objects)) {
+        if (file.is_regular_file()) {
+            auto bytes = read_file(file.path(), van);
+            REQUIRE(bytes);
+            REQUIRE(bytes->ends_with(bursa_cubin(86)));
+            bytes->back() ^= 1;
+            REQUIRE(write_file(file.path(), *bytes, van));
+            ++damaged;
+        }
+    }
+    REQUIRE(damaged == 1);
+    assemble(3, false);
+    assemble(3, true);
+    REQUIRE(antalya(68));
+    assemble(4, false);
+    REQUIRE(antalya(67));
+    assemble(4, true);
+    auto modified = std::filesystem::last_write_time(varna);
+    REQUIRE(write_file_atomic(varna, script, van));
+    std::filesystem::last_write_time(varna, modified);
+    assemble(5, false);
+    // The assembler must still be executable on a hit.
+    std::filesystem::permissions(varna, std::filesystem::perms::owner_read);
+    auto failed = izmir(meric, {"--emit-cubin", "-o", belgrade.string()}, "sm_86", true,
+                        {{"YUGO_PTXAS", varna.string()}, {"YUGO_CACHE", cache.string()}});
+    CHECK(failed.exit_code == 1);
+    CHECK(failed.err.find("E0307") != std::string::npos);
 }
 
 TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cuda][diagnostics]") {
@@ -194,6 +309,7 @@ TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cu
     kars(sarajevo, "--gpu-library=auto", "sm_86", true, "metallib");
     kars(sarajevo, "--link-libc=on", "sm_86", false, "cubin");
     kars(sarajevo, "needs a CUDA target", "vulkan1.3", true, "cubin");
+    kars(sarajevo, "needs a CUDA target", "vulkan1.3", true, "hybrid");
     auto istanbul = bitola.path() / "istanbul.yugo";
     std::string van;
     REQUIRE(write_file(istanbul, R"(import gpu
@@ -289,8 +405,8 @@ TEST_CASE("Portable GPU and tile tests accept all CUDA images", "[cuda][stdlib]"
                                       "-O0"};
         if (!hardware) {
             args.emplace_back("--check");
-        } else if (process_environment("YUGO_TEST_CUDA_CUBIN") == "1") {
-            args.emplace_back("--gpu-library=cubin");
+        } else {
+            args.emplace_back(izmit_library(hardware));
         }
         std::vector<std::string> paths;
         for (const auto& entry :
@@ -317,15 +433,14 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
     auto ohrid = bitola.path() / "ohrid.yugo";
     std::string van;
     bool hardware = process_environment("YUGO_TEST_CUDA") == "1";
-    bool cubin = hardware && process_environment("YUGO_TEST_CUDA_CUBIN") == "1";
     for (bool release : {false, true}) {
         CAPTURE(release);
         auto compile = [&](const auto& source, std::string profiles = "sm_86") {
-            auto ankara = izmir(source,
-                                {cubin ? "--gpu-library=cubin" : "--gpu-library=auto",
-                                 release ? "--profile=release" : "--profile=debug",
-                                 release ? "-O2" : "-O0", "-o", skopje.string()},
-                                profiles);
+            auto ankara =
+                izmir(source,
+                      {izmit_library(hardware), release ? "--profile=release" : "--profile=debug",
+                       release ? "-O2" : "-O0", "-o", skopje.string()},
+                      profiles);
             INFO(ankara.err);
             REQUIRE(ankara.ok());
         };

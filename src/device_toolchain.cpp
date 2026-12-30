@@ -6,25 +6,56 @@
 #include <chrono>
 #include <mutex>
 #include <sstream>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace yugo {
 std::filesystem::path cuda_assembler() {
+    std::filesystem::path name = "ptxas";
     if (auto path = process_environment("YUGO_PTXAS"); path && !path->empty()) {
-        return *path;
+        name = *path;
+        if (name.has_parent_path()) {
+            return name;
+        }
     }
     std::istringstream search(process_environment("PATH").value_or("/usr/bin:/bin"));
     for (std::string directory; std::getline(search, directory, ':');) {
         if (directory.empty()) {
             continue;
         }
-        auto path = std::filesystem::path(directory) / "ptxas";
+        auto path = std::filesystem::path(directory) / name;
         std::error_code error;
         if (std::filesystem::is_regular_file(path, error) && access(path.c_str(), X_OK) == 0) {
             return path;
         }
     }
     return {};
+}
+
+// Keep the executable fingerprint and the per-module cache in sync. Avoid
+// reading the entire assembler binary for every profile on every build.
+std::string cuda_assembler_identity(const std::filesystem::path& assembler) {
+    struct stat info{};
+    if (stat(assembler.c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
+        access(assembler.c_str(), X_OK) != 0) {
+        return {};
+    }
+    std::error_code ec;
+    auto path = std::filesystem::absolute(assembler, ec);
+    if (ec) {
+        return {};
+    }
+#ifdef __APPLE__
+    auto changed = info.st_ctimespec;
+    auto modified = info.st_mtimespec;
+#else
+    auto changed = info.st_ctim;
+    auto modified = info.st_mtim;
+#endif
+    return path.string() + "\n" + std::to_string(info.st_dev) + ":" + std::to_string(info.st_ino) +
+           ":" + std::to_string(info.st_size) + ":" + std::to_string(changed.tv_sec) + ":" +
+           std::to_string(changed.tv_nsec) + ":" + std::to_string(modified.tv_sec) + ":" +
+           std::to_string(modified.tv_nsec);
 }
 
 namespace {
@@ -225,8 +256,8 @@ std::filesystem::path installed(const std::string& compiler, std::string_view re
 }
 class Metal final : public DeviceToolchain {
   public:
-    bool finish(Compilation& c, GpuLibrary mode, const DeviceTarget& device,
-                DeviceCode& code) const override {
+    bool finish(Compilation& c, GpuLibrary mode, DeviceImage& code,
+                LibraryObjectCache*) const override {
         if (mode == GpuLibrary::Source) {
             return true;
         }
@@ -246,7 +277,7 @@ class Metal final : public DeviceToolchain {
             return true;
         }
         auto start = std::chrono::steady_clock::now();
-        auto compiled = metallib(c, code.bytes, device.name);
+        auto compiled = metallib(c, code.bytes, code.language);
         c.timings.push_back({"metallib", std::chrono::duration<double, std::milli>(
                                              std::chrono::steady_clock::now() - start)
                                              .count()});
@@ -281,7 +312,8 @@ class Metal final : public DeviceToolchain {
         return true;
     }
 };
-bool assemble_cuda(Compilation& c, const DeviceTarget& device, DeviceCode& code) {
+bool assemble_cuda(Compilation& c, GpuLibrary mode, DeviceImage& code, LibraryObjectCache* cache) {
+    const auto& device = code.target;
     auto fail = [&](std::string reason, std::string detail = {}) {
         std::vector<std::string> notes;
         if (!detail.empty()) {
@@ -302,6 +334,42 @@ bool assemble_cuda(Compilation& c, const DeviceTarget& device, DeviceCode& code)
     if (assembler.empty()) {
         return fail("was not found");
     }
+    auto start = std::chrono::steady_clock::now();
+    const std::string arch = "--gpu-name=" + device.name;
+    const std::string math = "--fmad=false";
+    auto valid = [&](std::string_view binary) {
+        return gpu::valid_cuda_image(YUGO_GPU_FORMAT_CUBIN, binary,
+                                     gpu::cuda_capability(device.name));
+    };
+    auto publish = [&](std::string binary) {
+        if (mode == GpuLibrary::Hybrid) {
+            code.fallback_ptx = std::move(code.bytes);
+            code.fallback_ptx.push_back('\0');
+        }
+        code.bytes = std::move(binary);
+        code.format = YUGO_GPU_FORMAT_CUBIN;
+    };
+    auto timing = [&](const char* phase) {
+        c.timings.push_back({device.name + phase, std::chrono::duration<double, std::milli>(
+                                                      std::chrono::steady_clock::now() - start)
+                                                      .count()});
+    };
+    // Only the assembled module is reusable. Reflection and trap locations
+    // come from this compilation even when the PTX is byte-for-byte identical.
+    std::string key;
+    auto identity = cache ? cuda_assembler_identity(assembler) : std::string();
+    if (!identity.empty()) {
+        Sha256 hash;
+        hash.update("yugo-cubin-1\n" + identity + "\n" + arch + "\n" + math + "\n");
+        hash.update(code.bytes);
+        key = hex_digest(hash.finish());
+        if (auto binary = cache->load(key); binary && valid(*binary)) {
+            check_cancelled(c.options.cancel);
+            publish(std::move(*binary));
+            timing("/cubin-cache-hit");
+            return true;
+        }
+    }
     TempDirectory temporary;
     auto source = temporary.path() / "kernels.ptx";
     auto output = temporary.path() / "kernels.cubin";
@@ -316,34 +384,31 @@ bool assemble_cuda(Compilation& c, const DeviceTarget& device, DeviceCode& code)
     options.cancelled = [&] {
         return c.options.cancel && c.options.cancel->load(std::memory_order_relaxed);
     };
-    auto start = std::chrono::steady_clock::now();
-    auto result = run_process({assembler.string(), "--gpu-name=" + device.name, "--fmad=false",
-                               "-o", output.string(), source.string()},
-                              options);
-    c.timings.push_back({device.name + "/ptxas", std::chrono::duration<double, std::milli>(
-                                                     std::chrono::steady_clock::now() - start)
-                                                     .count()});
+    auto result = run_process(
+        {assembler.string(), arch, math, "-o", output.string(), source.string()}, options);
+    timing("/ptxas");
     check_cancelled(c.options.cancel);
     if (!result.ok()) {
         return fail(result.timed_out ? "timed out" : "failed",
                     result.error + result.err + result.out);
     }
     auto binary = read_file(output, error, 256u << 20);
-    if (!binary ||
-        !gpu::valid_cuda_image(YUGO_GPU_FORMAT_CUBIN, *binary, gpu::cuda_capability(device.name))) {
+    if (!binary || !valid(*binary)) {
         return fail("did not produce a matching CUDA binary", error);
     }
-    code.bytes = std::move(*binary);
-    code.format = YUGO_GPU_FORMAT_CUBIN;
+    if (!key.empty() && cuda_assembler_identity(assembler) == identity) {
+        cache->store(key, *binary);
+    }
+    publish(std::move(*binary));
     return true;
 }
 
 class Cuda final : public DeviceToolchain {
   public:
-    bool finish(Compilation& c, GpuLibrary mode, const DeviceTarget& device,
-                DeviceCode& code) const override {
-        if (mode == GpuLibrary::Cubin) {
-            return assemble_cuda(c, device, code);
+    bool finish(Compilation& c, GpuLibrary mode, DeviceImage& code,
+                LibraryObjectCache* cache) const override {
+        if (assembles_cuda(mode)) {
+            return assemble_cuda(c, mode, code, cache);
         }
         // cuModuleLoadData reads a C string. Standalone exports remain plain text.
         code.bytes.push_back('\0');
@@ -392,7 +457,8 @@ bool validate_cuda_host(Compilation& c, GpuLibrary mode) {
         return false;
     }
     if (mode == GpuLibrary::Metallib) {
-        c.diagnostics.error("E0608", {}, "CUDA supports --gpu-library=auto, source or cubin");
+        c.diagnostics.error("E0608", {},
+                            "CUDA supports --gpu-library=auto, source, cubin or hybrid");
         return false;
     }
     return true;

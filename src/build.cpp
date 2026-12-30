@@ -83,13 +83,16 @@ static std::string unsupported_dispatch(const DeviceTarget& target) {
     return "native dispatch for " + target.name + " is unsupported; use " + flag +
            " for a host application or --interpret";
 }
-bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts) {
+bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifacts,
+                      LibraryObjectCache* device_cache) {
     artifacts = {};
     auto cuda =
         std::find_if(c.options.devices.begin(), c.options.devices.end(),
                      [](const DeviceTarget& target) { return target.api == DeviceApi::Cuda; });
-    if (mode == GpuLibrary::Cubin && cuda == c.options.devices.end()) {
-        c.diagnostics.error("E0608", {}, "--gpu-library=cubin needs a CUDA target such as sm_86");
+    if (assembles_cuda(mode) && cuda == c.options.devices.end()) {
+        std::string flag = mode == GpuLibrary::Hybrid ? "hybrid" : "cubin";
+        c.diagnostics.error("E0608", {},
+                            "--gpu-library=" + flag + " needs a CUDA target such as sm_86");
         return false;
     }
     if (cuda != c.options.devices.end() && (!c.module.entries.empty() || uses_gpu(c.module))) {
@@ -152,15 +155,15 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
             c.diagnostics.error("E0608", code.problem->span, std::move(message));
             return false;
         }
-        if (!toolchain->finish(c, mode, *profile, code)) {
-            return false;
-        }
         image.target = *profile;
         image.api = profile->api;
         image.language = profile->name;
         image.format = code.format;
         image.bytes = std::move(code.bytes);
         image.sites = std::move(code.sites);
+        if (!toolchain->finish(c, mode, image, device_cache)) {
+            return false;
+        }
         image.entries = device::reflect(module, *program);
         return true;
     };
@@ -458,7 +461,7 @@ BuildResult build_executable(Compilation& c, const BuildOptions& options, BuildP
         backend.entry_wrapper = false;
     }
     DeviceArtifacts artifacts;
-    if (!device_artifacts(c, options.gpu_library, artifacts)) {
+    if (!device_artifacts(c, options.gpu_library, artifacts, options.device_cache.get())) {
         return result;
     }
     std::vector<std::string> gpu_link;

@@ -123,10 +123,11 @@ Options:
                           output's or the input's file name)
   --emit-metallib         Write the GPU entries as a .metallib for host apps (-o x.metallib),
                           with their binding model beside it as JSON (x.json) and a C header (x.h)
-  --gpu-library=auto|source|metallib|cubin
+  --gpu-library=auto|source|metallib|cubin|hybrid
                           Metal auto uses the Metal toolchain if installed. CUDA auto embeds
-                          PTX. Use source for runtime compilation, metallib for precompiled
-                          Metal or cubin for CUDA machine code (requires NVIDIA ptxas).
+                          PTX. Use source for runtime compilation or metallib for precompiled
+                          Metal. CUDA cubin embeds machine code and hybrid adds fallback PTX.
+                          Both require NVIDIA ptxas and cache cubins unless --incremental=off.
                           Native CUDA requires x86_64-linux --link-libc=on and CUDA profiles only.
   --emit-llvm             Write LLVM IR (-o file or stdout)
   -S                      Write assembly (-o file or stdout)
@@ -565,9 +566,11 @@ bool parse_flag(std::span<const std::string> arguments, size_t& i, Options& opti
                 options.gpu_library = GpuLibrary::Metallib;
             } else if (*v == "cubin") {
                 options.gpu_library = GpuLibrary::Cubin;
+            } else if (*v == "hybrid") {
+                options.gpu_library = GpuLibrary::Hybrid;
             } else {
                 diagnostics.error("E0001", {},
-                                  "gpu-library must be auto, source, metallib or cubin");
+                                  "gpu-library must be auto, source, metallib, cubin or hybrid");
             }
         } else if (arg == "--emit-llvm") {
             options.action = Action::LLVM;
@@ -1272,6 +1275,13 @@ bool save_if_changed(const std::filesystem::path& path, std::string_view bytes,
     diagnostics.error("E0002", {}, error);
     return false;
 }
+bool needs_cuda_assembler(const Options& options) {
+    return options.action == Action::Cubin ||
+           (assembles_cuda(options.gpu_library) &&
+            (options.action == Action::Executable || options.action == Action::Run ||
+             options.action == Action::Object || options.action == Action::Assembly ||
+             options.action == Action::LLVM));
+}
 bool save_dependencies(const Compilation& c, const Options& options, const std::string& output,
                        const std::vector<std::filesystem::path>& runtimes,
                        Diagnostics& diagnostics) {
@@ -1279,12 +1289,7 @@ bool save_dependencies(const Compilation& c, const Options& options, const std::
     if (c.module.target.is_wasm() && options.action == Action::Executable) {
         link.linker = wasm_linker(options.linker);
     }
-    if (!c.module.entries.empty() &&
-        (options.action == Action::Cubin ||
-         (options.gpu_library == GpuLibrary::Cubin &&
-          (options.action == Action::Executable || options.action == Action::Run ||
-           options.action == Action::Object || options.action == Action::Assembly ||
-           options.action == Action::LLVM)))) {
+    if (!c.module.entries.empty() && needs_cuda_assembler(options)) {
         link.device_assembler = cuda_assembler().string();
     }
     for (const auto& runtime : runtimes) {
@@ -1724,8 +1729,12 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     add(target.cpu + "/" + std::to_string(target.cpu_features.bits) +
         (target.simd ? "" : "/no-simd"));
     add("gpu-library:" + std::to_string(int(build.gpu_library)));
-    if (build.gpu_library == GpuLibrary::Cubin && !c.module.entries.empty()) {
-        add_file(cuda_assembler());
+    if (assembles_cuda(build.gpu_library) && !c.module.entries.empty()) {
+        auto assembler = cuda_assembler_identity(cuda_assembler());
+        if (assembler.empty()) {
+            return {};
+        }
+        add(assembler);
     }
     add(std::to_string(int(c.options.profile)) + "/" +
         std::to_string(c.options.overflow_checks.value_or(c.options.profile == Profile::Debug)) +
@@ -2284,6 +2293,12 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         c.diagnostics.publish_warnings();
     }
     bool build_reuses_objects = false;
+    std::shared_ptr<LibraryObjectCache> device_cache;
+    if (incremental && needs_cuda_assembler(options) && !c.module.entries.empty()) {
+        // Identical PTX can reuse the same cubin across frontend-only and LLVM
+        // builds. The assembler and its flags are part of each module's key.
+        device_cache = unit_object_store(process_environment, sha256_hex("yugo-cuda"), build_cache);
+    }
     // Module-object reuse is validated on macOS only; other targets require opt-in.
     bool asked = options.incremental.value_or(false);
     bool supported = c.module.target.os == OperatingSystem::MacOS || asked ||
@@ -2292,6 +2307,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                                                         std::optional<std::string>{"off"});
     auto build_incrementally = [&](BuildOptions& build) {
         build.jobs = jobs;
+        build.device_cache = device_cache;
         build.backend.optimized_units = !whole_program;
         if (incremental && ((build.backend.optimization == 0 && supported) || asked ||
                             (!whole_program && supported))) {
@@ -2306,13 +2322,11 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         }
     };
     // After a build, so nothing it just stored or reused is removed mid-way.
-    auto prune_objects = [&] {
-        if (build_reuses_objects) {
+    auto finish = [&](int status) {
+        if (build_reuses_objects || device_cache) {
             prune_unit_objects(process_environment, unit_object_limit(process_environment),
                                build_cache);
         }
-    };
-    auto finish = [&](int status) {
         if (progress) {
             progress->clear();
         }
@@ -2638,7 +2652,6 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         auto status = timed("tests", [&] {
             return run_test_command(c, options.tests, options.test_list, options.json, out);
         });
-        prune_objects();
         return finish(status);
     }
     if (options.action == Action::Interpret) {
@@ -2784,7 +2797,6 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                 }
             }
         }
-        prune_objects();
         if (built.success && !options.explain_build.empty()) {
             std::string error;
             auto report =
@@ -2913,15 +2925,15 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
                     c.diagnostics.error("E0608", code.problem->span, code.problem->message);
                     return finish(1);
                 }
-                if (cubin && !device_toolchain(DeviceApi::Cuda)
-                                  ->finish(c, GpuLibrary::Cubin, *device, code)) {
-                    return finish(1);
-                }
                 artifacts.api = device->api;
                 artifacts.target = *device;
                 artifacts.language = device->name;
                 artifacts.bytes = std::move(code.bytes);
                 artifacts.sites = std::move(code.sites);
+                if (cubin && !device_toolchain(DeviceApi::Cuda)
+                                  ->finish(c, GpuLibrary::Cubin, artifacts, device_cache.get())) {
+                    return finish(1);
+                }
                 artifacts.entries = device::reflect(c.module, *c.device);
             } else if (vulkan) {
                 if (!timed("vulkan", [&] { return vulkan_artifacts(c, spirv, artifacts); })) {
@@ -2971,7 +2983,7 @@ static int execute_once(Options& options, std::vector<SourceInput> inputs, std::
         backend.max_frame = options.max_frame.value_or(0);
         backend.stack_report = !options.stack_usage.empty();
         DeviceArtifacts artifacts;
-        if (!device_artifacts(c, options.gpu_library, artifacts)) {
+        if (!device_artifacts(c, options.gpu_library, artifacts, device_cache.get())) {
             return finish(1);
         }
         if (!artifacts.target.name.empty()) {

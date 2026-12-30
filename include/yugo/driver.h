@@ -24,8 +24,9 @@ std::optional<std::string> module_of_file(const std::filesystem::path& file,
                                           const std::string& executable);
 // Native executable and standalone Wasm module construction. Objects are emitted and
 // linked in a private temporary directory, then the result is copied to output.
-enum class GpuLibrary { Auto, Source, Metallib, Cubin };
-bool device_artifacts(Compilation& compilation, GpuLibrary mode, DeviceArtifacts& artifacts);
+enum class GpuLibrary { Auto, Source, Metallib, Cubin, Hybrid };
+bool device_artifacts(Compilation& compilation, GpuLibrary mode, DeviceArtifacts& artifacts,
+                      LibraryObjectCache* device_cache = nullptr);
 bool uses_gpu(const mir::Module& module);
 struct BuildOptions {
     BackendOptions backend;
@@ -60,6 +61,8 @@ struct BuildOptions {
     bool emit_dll = false;
     // Select the Windows GUI subsystem for an executable. The Yugo main ABI stays the same.
     bool windows_gui = false;
+    // Optional store for assembled CUDA modules. Independent of host object reuse.
+    std::shared_ptr<LibraryObjectCache> device_cache = {};
 };
 struct BuildResult {
     bool success = false;

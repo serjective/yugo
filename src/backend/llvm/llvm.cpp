@@ -6411,6 +6411,7 @@ class Emitter {
             return false;
         }
         std::set<std::string> profiles;
+        size_t count = 1 + bundle.additional.size();
         auto valid = [&](const DeviceImage& image) {
             if (image.bytes.empty() || image.api != bundle.api || image.api != image.target.api ||
                 image.entries.size() != bundle.entries.size() ||
@@ -6420,6 +6421,13 @@ class Emitter {
             if (image.api == DeviceApi::Cuda &&
                 !gpu::valid_cuda_image(image.format, image.bytes,
                                        gpu::cuda_capability(image.language))) {
+                return false;
+            }
+            if (!image.fallback_ptx.empty() &&
+                (image.api != DeviceApi::Cuda || image.format != YUGO_GPU_FORMAT_CUBIN ||
+                 ++count > YUGO_GPU_MAX_IMAGES ||
+                 !gpu::valid_cuda_image(YUGO_GPU_FORMAT_PTX, image.fallback_ptx,
+                                        gpu::cuda_capability(image.language)))) {
                 return false;
             }
             for (size_t k = 0; k < image.entries.size(); ++k) {
@@ -6441,12 +6449,13 @@ class Emitter {
     }
     static bool needs_bundle(const DeviceArtifacts* device) {
         // Even one cubin needs format-aware discovery before the first allocation.
-        return device && (!device->additional.empty() || device->format == YUGO_GPU_FORMAT_CUBIN);
+        return device && (!device->additional.empty() || device->format == YUGO_GPU_FORMAT_CUBIN ||
+                          !device->fallback_ptx.empty());
     }
     bool bundled_device() const {
         return needs_bundle(device_);
     }
-    llvm::Constant* device_image(const DeviceImage& image) {
+    void append_device_images(const DeviceImage& image, std::vector<llvm::Constant*>& images) {
         auto i32 = builder_.getInt32Ty();
         auto i64 = builder_.getInt64Ty();
         auto ptr = builder_.getPtrTy();
@@ -6483,18 +6492,26 @@ class Emitter {
                 site_type, {constant_string(file), word(position.line), word(position.column),
                             constant_string(site.message)}));
         }
-        auto bytes = llvm::ConstantDataArray::get(
-            context_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(image.bytes.data()),
-                                              image.bytes.size()));
-        auto code =
-            new llvm::GlobalVariable(module_, bytes->getType(), true,
-                                     llvm::GlobalValue::PrivateLinkage, bytes, "yugo.gpu.code");
-        code->setAlignment(llvm::Align(16));
-        return llvm::ConstantStruct::get(
-            library_type, {word(YUGO_GPU_LIBRARY_VERSION), word(image.format), code,
-                           builder_.getInt64(image.bytes.size()), word(entries.size()),
-                           constant_array(entry_type, entries), word(sites.size()),
-                           constant_array(site_type, sites), constant_string(image.language)});
+        auto entry_table = constant_array(entry_type, entries);
+        auto site_table = constant_array(site_type, sites);
+        auto language = constant_string(image.language);
+        auto append = [&](uint32_t format, std::string_view data) {
+            auto bytes = llvm::ConstantDataArray::get(
+                context_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(data.data()),
+                                                  data.size()));
+            auto code =
+                new llvm::GlobalVariable(module_, bytes->getType(), true,
+                                         llvm::GlobalValue::PrivateLinkage, bytes, "yugo.gpu.code");
+            code->setAlignment(llvm::Align(16));
+            images.push_back(llvm::ConstantStruct::get(
+                library_type,
+                {word(YUGO_GPU_LIBRARY_VERSION), word(format), code, builder_.getInt64(data.size()),
+                 word(entries.size()), entry_table, word(sites.size()), site_table, language}));
+        };
+        append(image.format, image.bytes);
+        if (!image.fallback_ptx.empty()) {
+            append(YUGO_GPU_FORMAT_PTX, image.fallback_ptx);
+        }
     }
     llvm::Constant* device_library(SourceSpan span) {
         if (device_library_ || !device_) {
@@ -6506,11 +6523,12 @@ class Emitter {
             }
             return device_library_;
         }
-        auto library = device_image(*device_);
+        std::vector<llvm::Constant*> images;
+        append_device_images(*device_, images);
+        auto library = images.front();
         if (bundled_device()) {
-            std::vector<llvm::Constant*> images{library};
             for (const auto& image : device_->additional) {
-                images.push_back(device_image(image));
+                append_device_images(image, images);
             }
             // Mirrors YugoGpuBundle. The table owns per-image limits, resources and
             // trap sites. Kernel ordinals were checked before emitting host code.

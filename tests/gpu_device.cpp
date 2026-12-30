@@ -1041,7 +1041,12 @@ TEST_CASE("CUDA specializes PTX and simulator constants for every bundled profil
 #ifdef YUGO_HAS_LLVM
     BackendOptions backend{OutputKind::LLVM, 0, true};
     backend.device = &rumeli;
-    rumeli.additional[0].bytes.pop_back();
+    SECTION("reject unterminated PTX") {
+        rumeli.additional[0].bytes.pop_back();
+    }
+    SECTION("only cubins can carry fallback PTX") {
+        rumeli.additional[0].fallback_ptx = rumeli.additional[0].bytes;
+    }
     CHECK_FALSE(emit_llvm(bursa->module, bursa->sources, bursa->diagnostics, backend).success);
     CHECK(find(*bursa, "E0622"));
 #endif
