@@ -12,9 +12,9 @@ using mir::TypeKind;
 using std::string;
 using std::to_string;
 
-// Locals live in virtual registers. Aggregate leaves follow declaration order
-// here and MIR byte offsets at the kernel boundary. PTXAS allocates physical
-// registers after inlining and eliminates unused fields of ThreadInfo.
+// Most locals live in virtual registers. Leaves follow declaration order
+// here and MIR byte offsets in memory. Address-taken and dynamically indexed
+// roots have stable storage for their entire inlined invocation.
 struct Value {
     string reg;
     std::vector<Value> fields;
@@ -25,6 +25,10 @@ struct Frame {
     std::vector<Value> locals;
     std::unordered_map<uint32_t, const string*> literals;
     SourceSpan view_access{};
+    std::vector<std::optional<uint64_t>> constants;
+    // A nonempty entry is a generic PTX pointer to the authoritative value.
+    // Register trees for these locals are only used at instruction boundaries.
+    std::vector<string> addresses;
     TypeId type(LocalId id) const {
         return fn.locals[id.value].type;
     }
@@ -44,6 +48,7 @@ class Kernel {
     string body_;
     unsigned words_ = 0, wide_ = 0, predicates_ = 0, calls_ = 0;
     size_t work_ = 0;
+    uint64_t local_bytes_ = 0, max_local_bytes_ = 0;
     bool assertions_ = false;
     std::array<string, 3> position_;
 
@@ -71,7 +76,7 @@ class Kernel {
     }
     string scalar(TypeId id) const {
         auto kind = types_[id].kind;
-        if (kind == TypeKind::Pointer) {
+        if (kind == TypeKind::Pointer || kind == TypeKind::Reference) {
             return "u64";
         }
         if (kind == TypeKind::Bool || kind == TypeKind::Char) {
@@ -79,6 +84,9 @@ class Kernel {
         }
         if (kind == TypeKind::Float || kind == TypeKind::Integer) {
             auto n = types_.numeric(id);
+            if (kind == TypeKind::Integer && (n.bits == 8 || n.bits == 16)) {
+                return n.is_signed ? "s32" : "u32";
+            }
             if (n.bits == 32 || n.bits == 64) {
                 return (kind == TypeKind::Float ? "f"
                         : n.is_signed           ? "s"
@@ -87,6 +95,47 @@ class Kernel {
             }
         }
         reject("unsupported scalar type '" + types_[id].name + "'");
+    }
+    // PTX arithmetic uses at least 32 bits. Keep narrow integer registers
+    // sign- or zero-extended after every definition, including wrapping ops.
+    unsigned width(TypeId id) const {
+        return types_[id].kind == TypeKind::Integer ? types_.numeric(id).bits : bits(scalar(id));
+    }
+    string storage_type(TypeId id) const {
+        if (types_[id].kind == TypeKind::Bool) {
+            return "u8";
+        }
+        if (types_[id].kind == TypeKind::Integer) {
+            auto n = types_.numeric(id);
+            return (n.is_signed ? "s" : "u") + to_string(n.bits);
+        }
+        return scalar(id);
+    }
+    void narrow(TypeId id, const string& dst, bool checked = false) {
+        if (types_[id].kind != TypeKind::Integer || width(id) >= 32) {
+            return;
+        }
+        auto result = checked ? reg() : dst;
+        line("bfe." + scalar(id) + " " + result + ", " + dst + ", 0, " + to_string(width(id)));
+        if (checked) {
+            trap(compare("ne.u32", result, dst), "integer overflow");
+        }
+    }
+    void validate_element(TypeId id, unsigned depth = 0) {
+        charge();
+        if (depth > 64) {
+            reject("buffer element nesting exceeds 64 levels");
+        }
+        auto kind = types_[id].kind;
+        if (kind == TypeKind::Record || kind == TypeKind::Tuple) {
+            for (const auto& field : types_.record(id).fields) {
+                validate_element(field.type, depth + 1);
+            }
+        } else if (kind == TypeKind::Array) {
+            validate_element(types_.array(id).element, depth + 1);
+        } else {
+            scalar(id);
+        }
     }
     Value value(TypeId id, unsigned depth = 0) {
         charge();
@@ -108,11 +157,16 @@ class Kernel {
         case TypeKind::Span:
             v.fields = {{reg(64), {}}, {reg(64), {}}};
             break;
-        case TypeKind::Reference:
-            if (types_.pointer(id).writable) {
-                reject("mutable references are not supported");
+        case TypeKind::Array: {
+            auto array = types_.array(id);
+            if (array.count > 250000 - work_) {
+                reject("array exceeds the PTX expansion limit");
             }
-            return value(types_.pointer(id).element, depth + 1);
+            for (uint64_t i = 0; i < array.count; ++i) {
+                v.fields.push_back(value(array.element, depth + 1));
+            }
+            break;
+        }
         default:
             v.reg = reg(scalar(id).ends_with("64") ? 64 : 32);
         }
@@ -131,22 +185,42 @@ class Kernel {
             copy(dst.fields[i], src.fields[i]);
         }
     }
-    void parameter(const Value& v, TypeId id, uint64_t offset) {
-        auto load = [&](const string& type, const string& dst, uint64_t at) {
-            line("ld.param." + type + " " + dst + ", [args+" + to_string(at) + "]");
+    uint64_t stride(TypeId element) {
+        auto layout = *layouts_.layout(element);
+        return (layout.size + layout.alignment - 1) / layout.alignment * layout.alignment;
+    }
+
+    // Use a single layout walk for kernel parameters, buffer elements and
+    // per-thread memory. Do not copy padding into or out of user buffers.
+    void transfer(const Value& v, TypeId id, const string& base, bool store,
+                  const string& space = "", uint64_t offset = 0) {
+        charge();
+        auto leaf = [&](const string& type, const string& word, uint64_t at) {
+            auto address = "[" + base + (at ? "+" + to_string(at) : "") + "]";
+            if (store) {
+                line("st" + space + "." + type + " " + address + ", " + word);
+            } else {
+                line("ld" + space + "." + type + " " + word + ", " + address);
+            }
         };
         auto kind = types_[id].kind;
         if (kind == TypeKind::Record || kind == TypeKind::Tuple) {
             const auto& fields = types_.record(id).fields;
             const auto& offsets = layouts_.field_offsets(id);
             for (size_t i = 0; i < fields.size(); ++i) {
-                parameter(v.fields[i], fields[i].type, offset + offsets[i]);
+                transfer(v.fields[i], fields[i].type, base, store, space, offset + offsets[i]);
+            }
+        } else if (kind == TypeKind::Array) {
+            auto element = types_.array(id).element;
+            auto step = stride(element);
+            for (size_t i = 0; i < v.fields.size(); ++i) {
+                transfer(v.fields[i], element, base, store, space, offset + i * step);
             }
         } else if (kind == TypeKind::Span) {
-            load("u64", v.fields[0].reg, offset);
-            load("s64", v.fields[1].reg, offset + 8);
+            leaf("u64", v.fields[0].reg, offset);
+            leaf("s64", v.fields[1].reg, offset + 8);
         } else {
-            load(kind == TypeKind::Bool ? "u8" : scalar(id), v.reg, offset);
+            leaf(storage_type(id), v.reg, offset);
         }
     }
 
@@ -308,7 +382,7 @@ class Kernel {
         if (types_[to].kind == TypeKind::Char) {
             reject("conversion to Char is not supported");
         }
-        if (a == b) {
+        if (a == b && width(from) == width(to)) {
             line("mov." + a + " " + dst + ", " + x);
             return;
         }
@@ -319,7 +393,7 @@ class Kernel {
                 rounding = "rn.";
             }
         } else if (a[0] == 'f') {
-            auto high = std::ldexp(1.0, bits(b) - (b[0] == 's'));
+            auto high = std::ldexp(1.0, width(to) - (b[0] == 's'));
             auto low = b[0] == 's' ? -high : 0.0;
             auto truncated = reg(bits(a)), limit = reg(bits(a));
             line("cvt.rzi." + a + "." + a + " " + truncated + ", " + x);
@@ -332,15 +406,21 @@ class Kernel {
         } else if (checked) {
             if (a[0] == 's' && b[0] == 'u') {
                 trap(compare("lt." + a, x, "0"), error);
-            } else if (a[0] == 's' && bits(a) > bits(b)) {
-                trap(compare("lt." + a, x, "-2147483648"), error);
+            } else if (a[0] == 's' && width(from) > width(to)) {
+                auto low = "-" + to_string(uint64_t{1} << (width(to) - 1));
+                trap(compare("lt." + a, x, low), error);
             }
-            unsigned value_bits = bits(b) - (b[0] == 's');
-            if (bits(a) - (a[0] == 's') > value_bits) {
+            unsigned value_bits = width(to) - (b[0] == 's');
+            if (width(from) - (a[0] == 's') > value_bits) {
                 trap(compare("gt." + a, x, to_string((uint64_t{1} << value_bits) - 1)), error);
             }
         }
-        line("cvt." + rounding + b + "." + a + " " + dst + ", " + x);
+        if (a == b) {
+            line("mov." + a + " " + dst + ", " + x);
+        } else {
+            line("cvt." + rounding + b + "." + a + " " + dst + ", " + x);
+        }
+        narrow(to, dst);
     }
     void unary(const mir::Instruction& in, const string& type, const string& x, const string& dst) {
         auto size = to_string(bits(type));
@@ -359,8 +439,9 @@ class Kernel {
             line("neg.s" + size + " " + dst + ", " + x);
         }
     }
-    void binary(const mir::Instruction& in, const string& type, const string& a, const string& b,
+    void binary(const mir::Instruction& in, TypeId id, const string& a, const string& b,
                 const string& dst) {
+        auto type = scalar(id);
         using B = mir::Binary;
         auto op = in.binary;
         bool fp = type[0] == 'f';
@@ -396,7 +477,7 @@ class Kernel {
         case B::Remainder:
             trap(compare("eq." + type, b, "0"), "division by zero");
             if (sign) {
-                auto p = compare("eq." + type, a, to_string(uint64_t{1} << (bits(type) - 1)));
+                auto p = compare("eq." + type, a, "-" + to_string(uint64_t{1} << (width(id) - 1)));
                 auto q = compare("eq." + type, b, "-1");
                 line("and.pred " + p + ", " + p + ", " + q);
                 trap(p, "integer division overflow");
@@ -410,7 +491,7 @@ class Kernel {
             return emit("xor.b" + size);
         case B::ShiftLeft:
         case B::ShiftRight: {
-            trap(compare("ge.u" + size, b, size), "invalid shift count");
+            trap(compare("ge.u" + size, b, to_string(width(id))), "invalid shift count");
             auto count = b;
             if (bits(type) == 64) {
                 count = reg();
@@ -456,22 +537,63 @@ class Kernel {
         }
     }
 
-    string offset(TypeId element, const string& base, const string& index) {
-        auto layout = *layouts_.layout(element);
-        auto stride = (layout.size + layout.alignment - 1) / layout.alignment * layout.alignment;
+    void arithmetic(const Frame& frame, const mir::Instruction& in) {
+        bool one = in.op == mir::Op::Unary || in.op == mir::Op::LaneUnary;
+        bool lanes = in.op == mir::Op::LaneUnary || in.op == mir::Op::LaneBinary;
+        auto result = frame.type(in.result);
+        auto type = frame.type(in.operands[0]);
+        size_t count = 1;
+        if (lanes) {
+            auto array = types_.array(types_.record(result).fields[0].type);
+            type = array.element;
+            count = array.count;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            auto word = [&](LocalId id) -> const string& {
+                const auto& v = frame.get(id);
+                return lanes && frame.type(id) == result ? v.fields[0].fields[i].reg : v.reg;
+            };
+            const auto& dst = word(in.result);
+            const auto& x = word(in.operands[0]);
+            if (one) {
+                unary(in, scalar(type), x, dst);
+            } else {
+                binary(in, type, x, word(in.operands[1]), dst);
+            }
+            bool overflow =
+                one ? in.unary == mir::Unary::Negate : in.binary <= mir::Binary::Multiply;
+            narrow(lanes ? type : result, dst, in.checked && overflow);
+        }
+    }
+    string add(const string& base, uint64_t bytes) {
+        if (!bytes) {
+            return base;
+        }
         auto ptr = reg(64);
-        line("mul.lo.u64 " + ptr + ", " + index + ", " + to_string(stride));
+        line("add.u64 " + ptr + ", " + base + ", " + to_string(bytes));
+        return ptr;
+    }
+    string offset(TypeId element, const string& base, const string& index) {
+        auto ptr = reg(64);
+        line("mul.lo.u64 " + ptr + ", " + index + ", " + to_string(stride(element)));
         line("add.u64 " + ptr + ", " + ptr + ", " + base);
         return ptr;
     }
-    void memory(TypeId element, const string& address, const Value& v, bool store) {
-        auto type = types_[element].kind == TypeKind::Bool ? "u8" : scalar(element);
-        trap(compare("eq.u64", address, "0"), "null pointer");
-        if (store) {
-            line("st.global." + type + " [" + address + "], " + v.reg);
-        } else {
-            line("ld.global." + type + " " + v.reg + ", [" + address + "]");
+    string index64(const Frame& frame, LocalId id) {
+        auto index = frame.get(id).reg;
+        auto n = scalar(frame.type(id));
+        if (bits(n) == 64) {
+            return index;
         }
+        auto wide = reg(64);
+        line("cvt.u64." + n + " " + wide + ", " + index);
+        return wide;
+    }
+    // For a top-level pointer, inference can prove a global access. Generic
+    // addressing also handles a local span or an address passed across calls.
+    string space(const Frame& frame, LocalId id) {
+        const auto& spaces = frame.instance.spaces[id.value];
+        return !spaces.empty() && spaces.front() == device::Space::Device ? ".global" : "";
     }
     void place(const Frame& frame, const mir::Instruction& in) {
         auto root = in.place.base.local();
@@ -480,40 +602,81 @@ class Kernel {
         }
         const auto* src = &frame.get(root);
         auto type = frame.type(root);
+        auto address = frame.addresses[root.value];
+        string storage;
         bool store = in.op == mir::Op::Store;
         const auto& v = frame.get(store ? in.operands[0] : in.result);
         for (const auto& step : in.place.projections) {
             if (step.kind == mir::ProjectionKind::Field) {
-                src = &src->fields[step.field];
-                type = types_.record(type).fields[step.field].type;
-            } else if (step.kind == mir::ProjectionKind::Dereference &&
-                       types_[type].kind == TypeKind::Reference) {
-                type = types_.pointer(type).element;
-            } else if (step.kind == mir::ProjectionKind::SpanIndex &&
-                       &step == &in.place.projections.back()) {
-                auto index = frame.get(step.index).reg;
-                auto n = scalar(frame.type(step.index));
-                if (bits(n) != 64) {
-                    auto wide = reg(64);
-                    line("cvt.u64." + n + " " + wide + ", " + index);
-                    index = wide;
+                if (address.empty()) {
+                    src = &src->fields[step.field];
+                } else {
+                    address = add(address, layouts_.field_offsets(type)[step.field]);
                 }
-                trap(compare("ge.u64", index, src->fields[1].reg), "span index out of bounds");
-                auto element = types_.span(type).element;
-                memory(element, offset(element, src->fields[0].reg, index), v, store);
-                return;
+                type = types_.record(type).fields[step.field].type;
+            } else if (step.kind == mir::ProjectionKind::Index) {
+                auto array = types_.array(type);
+                auto constant = frame.constants[step.index.value];
+                if (constant && *constant >= array.count) {
+                    trap("", "index out of bounds");
+                    return;
+                }
+                if (constant && address.empty()) {
+                    src = &src->fields[*constant];
+                } else if (constant) {
+                    address = add(address, *constant * stride(array.element));
+                } else {
+                    auto index = index64(frame, step.index);
+                    if (!step.in_range) {
+                        trap(compare("ge.u64", index, to_string(array.count)),
+                             "index out of bounds");
+                    }
+                    address = offset(array.element, address, index);
+                }
+                type = array.element;
+            } else if (step.kind == mir::ProjectionKind::Dereference ||
+                       step.kind == mir::ProjectionKind::SpanIndex) {
+                // Load the descriptor before moving to its pointee's space.
+                Value descriptor;
+                if (!address.empty()) {
+                    descriptor = value(type);
+                    transfer(descriptor, type, address, false, storage);
+                    src = &descriptor;
+                }
+                storage = &step == &in.place.projections.front() && address.empty()
+                              ? space(frame, root)
+                              : "";
+                if (step.kind == mir::ProjectionKind::SpanIndex) {
+                    auto index = index64(frame, step.index);
+                    trap(compare("ge.u64", index, src->fields[1].reg), "span index out of bounds");
+                    type = types_.span(type).element;
+                    address = offset(type, src->fields[0].reg, index);
+                } else {
+                    address = src->reg;
+                    type = types_.pointer(type).element;
+                }
+                src = nullptr;
             } else {
-                reject("unsupported projection, use scalar buffer elements and record fields");
+                reject("unsupported projection");
             }
         }
-        if (in.op == mir::Op::SpanCount) {
-            copy(v, src->fields[1]);
+        if (in.op == mir::Op::Address) {
+            line("mov.u64 " + v.reg + ", " + address);
+        } else if (in.op == mir::Op::SpanCount) {
+            if (address.empty()) {
+                copy(v, src->fields[1]);
+            } else {
+                line("ld" + storage + ".s64 " + v.reg + ", [" + address + "+8]");
+            }
+        } else if (!address.empty()) {
+            transfer(v, type, address, store, storage);
         } else if (store) {
             copy(*src, v);
         } else {
             copy(v, *src);
         }
     }
+
     void byte_swap(unsigned width, const string& src, const string& dst) {
         auto swap_word = [&](const string& out, const string& word) {
             line("prmt.b32 " + out + ", " + word + ", 0, 0x0123");
@@ -561,38 +724,90 @@ class Kernel {
             copy(dst, frame.get(in.operands[0]));
             break;
         case ReadCopy:
-            memory(element, x(0), dst, false);
+            trap(compare("eq.u64", x(0), "0"), "null pointer");
+            transfer(dst, element, x(0), false, space(frame, in.operands[0]));
             break;
         case Replace:
         case Initialize:
-            memory(element, x(0), frame.get(in.operands[1]), true);
+            trap(compare("eq.u64", x(0), "0"), "null pointer");
+            transfer(frame.get(in.operands[1]), element, x(0), true, space(frame, in.operands[0]));
             break;
         case CountOnes:
         case LeadingZeros:
         case TrailingZeros: {
-            unsigned width = bits(scalar(element));
-            string size = ".b" + to_string(width);
+            auto word = bits(scalar(element));
+            auto n = width(element);
+            string size = ".b" + to_string(word);
             auto input = x(0);
-            if (in.raw == TrailingZeros) {
-                input = reg(width);
+            if (n < word && in.raw != TrailingZeros) {
+                input = reg();
+                line("and.b32 " + input + ", " + x(0) + ", " + to_string((1u << n) - 1));
+            } else if (in.raw == TrailingZeros) {
+                input = reg(word);
                 line("brev" + size + " " + input + ", " + x(0));
             }
             // Both popc and clz produce a 32-bit count, including on b64.
             auto count = reg();
             line((in.raw == CountOnes ? "popc" : "clz") + size + " " + count + ", " + input);
+            if (n < word && in.raw == LeadingZeros) {
+                line("sub.u32 " + count + ", " + count + ", " + to_string(word - n));
+            } else if (n < word && in.raw == TrailingZeros) {
+                line("min.u32 " + count + ", " + count + ", " + to_string(n));
+            }
             line("cvt.u64.u32 " + dst.reg + ", " + count);
             break;
         }
         case ReverseBits:
-            line("brev.b" + to_string(bits(scalar(element))) + " " + dst.reg + ", " + x(0));
+        case ByteSwap: {
+            auto word = bits(scalar(element));
+            if (in.raw == ReverseBits) {
+                line("brev.b" + to_string(word) + " " + dst.reg + ", " + x(0));
+            } else {
+                byte_swap(word, x(0), dst.reg);
+            }
+            if (width(element) < word) {
+                auto shift = scalar(element) == "s32" ? "shr.s32 " : "shr.u32 ";
+                line(shift + dst.reg + ", " + dst.reg + ", " + to_string(word - width(element)));
+            }
             break;
-        case ByteSwap:
-            byte_swap(bits(scalar(element)), x(0), dst.reg);
-            break;
+        }
         case RotateLeft:
-        case RotateRight:
-            rotate(bits(scalar(element)), in.raw == RotateLeft, x(0), x(1), dst.reg);
+        case RotateRight: {
+            auto input = x(0);
+            // Tiling the low bytes makes a wrapping 32-bit shift rotate
+            // each 8- or 16-bit copy independently.
+            if (width(element) < 32) {
+                input = reg();
+                auto pattern = width(element) == 8 ? "0x0000" : "0x1010";
+                line("prmt.b32 " + input + ", " + x(0) + ", 0, " + pattern);
+            }
+            rotate(bits(scalar(element)), in.raw == RotateLeft, input, x(1), dst.reg);
+            narrow(element, dst.reg);
             break;
+        }
+        case FloatBits:
+        case FloatFromBits: {
+            auto from = bits(scalar(frame.type(in.operands[0])));
+            auto to = bits(scalar(frame.type(in.result)));
+            auto op = from == to ? "mov.b64" : from == 32 ? "cvt.u64.u32" : "cvt.u32.u64";
+            line(string(op) + " " + dst.reg + ", " + x(0));
+            break;
+        }
+        case FloatCopySign:
+            line("copysign." + scalar(element) + " " + dst.reg + ", " + x(1) + ", " + x(0));
+            break;
+        case FloatFloor:
+        case FloatCeil:
+        case FloatTrunc:
+        case FloatRoundEven: {
+            auto rounding = in.raw == FloatFloor   ? "rmi"
+                            : in.raw == FloatCeil  ? "rpi"
+                            : in.raw == FloatTrunc ? "rzi"
+                                                   : "rni";
+            auto type = scalar(element);
+            line(string("cvt.") + rounding + "." + type + "." + type + " " + dst.reg + ", " + x(0));
+            break;
+        }
         case FloatFma:
             line("fma.rn." + scalar(element) + " " + dst.reg + ", " + x(0) + ", " + x(1) + ", " +
                  x(2));
@@ -621,6 +836,7 @@ class Kernel {
                                   ? literal(in.floating, type)
                                   : to_string(bits(type) == 64 ? in.integer : uint32_t(in.integer));
                 line("mov.b" + to_string(bits(type)) + " " + dst.reg + ", " + number);
+                narrow(id, dst.reg);
             }
             break;
         }
@@ -629,15 +845,31 @@ class Kernel {
         case Store:
         case SpanCount:
         case SpanReborrow:
+        case Address:
             place(frame, in);
             break;
-        case Address:
-            // Immutable helper borrows can be passed by value. A raw
-            // address would require addressable storage, not a register copy.
-            if (types_[frame.type(in.result)].kind != TypeKind::Reference) {
-                reject("raw addresses of local values are not supported");
+        case SpanFromArray: {
+            auto array = types_.pointer(frame.type(in.operands[0])).element;
+            line("mov.u64 " + dst.fields[0].reg + ", " + x(0));
+            line("mov.u64 " + dst.fields[1].reg + ", " + to_string(types_.array(array).count));
+            break;
+        }
+        case SpanSplit: {
+            const auto& view = frame.get(in.operands[0]).fields;
+            auto element = types_.span(frame.type(in.operands[0])).element;
+            const auto& left = dst.fields[0].fields;
+            const auto& right = dst.fields[1].fields;
+            trap(compare("gt.u64", x(1), view[1].reg), "span split index out of bounds");
+            copy(left[0], view[0]);
+            copy(left[1], frame.get(in.operands[1]));
+            line("mov.u64 " + right[0].reg + ", " + offset(element, view[0].reg, x(1)));
+            line("sub.u64 " + right[1].reg + ", " + view[1].reg + ", " + x(1));
+            break;
+        }
+        case ArrayRepeat:
+            for (const auto& element : dst.fields) {
+                copy(element, frame.get(in.operands[0]));
             }
-            place(frame, in);
             break;
         case SpanReadOnly:
             copy(dst, frame.get(in.operands[0]));
@@ -653,10 +885,10 @@ class Kernel {
             }
             break;
         case Unary:
-            unary(in, scalar(frame.type(in.operands[0])), x(0), dst.reg);
-            break;
         case Binary:
-            binary(in, scalar(frame.type(in.operands[0])), x(0), x(1), dst.reg);
+        case LaneUnary:
+        case LaneBinary:
+            arithmetic(frame, in);
             break;
         case Cast:
             cast(frame.type(in.operands[0]), frame.type(in.result), x(0), dst.reg, in.checked);
@@ -693,6 +925,43 @@ class Kernel {
         }
     }
 
+    // A projection is a register path until it reaches a pointer. Only the
+    // address of a root (or an embedded field/array) requires a local slot.
+    bool needs_address(const Frame& frame, const mir::Instruction& in) {
+        for (const auto& step : in.place.projections) {
+            if (step.kind == mir::ProjectionKind::Dereference ||
+                step.kind == mir::ProjectionKind::SpanIndex) {
+                return false;
+            }
+            if (step.kind == mir::ProjectionKind::Index && !frame.constants[step.index.value]) {
+                return true;
+            }
+        }
+        return in.op == mir::Op::Address;
+    }
+    void sync_local(const Frame& frame, LocalId id, bool store) {
+        if (id && !frame.addresses[id.value].empty()) {
+            transfer(frame.get(id), frame.type(id), frame.addresses[id.value], store);
+        }
+    }
+    string slot(TypeId type) {
+        auto layout = layouts_.layout(type);
+        constexpr uint64_t limit = 64 * 1024;
+        if (!layout || layout->alignment > 16) {
+            reject("addressed local needs a fixed layout with at most 16-byte alignment");
+        }
+        auto base = (local_bytes_ + layout->alignment - 1) & ~(uint64_t(layout->alignment) - 1);
+        auto size = std::max<uint64_t>(layout->size, 1);
+        if (size > limit - base) {
+            reject(
+                "local storage exceeds 64 KiB per thread; reduce the array size or use a buffer");
+        }
+        local_bytes_ = base + size;
+        auto address = reg(64);
+        line("cvta.local.u64 " + address + ", thread_data+" + to_string(base));
+        return address;
+    }
+
     // Inline only the prepared device instances. Each call has its own locals
     // and continuation, so a return in a helper never ends the kernel.
     void function(uint32_t index, const Frame* caller, const mir::Instruction* call,
@@ -706,7 +975,15 @@ class Kernel {
         const auto& instance = program_.instances[index];
         const auto& fn = module_.functions[instance.function.value];
         at_ = fn.span;
-        Frame frame{instance, fn, {}, {}};
+        Frame frame{instance,
+                    fn,
+                    {},
+                    {},
+                    {},
+                    device::constant_locals(fn),
+                    std::vector<string>(fn.locals.size())};
+        auto saved_bytes = local_bytes_;
+        std::vector<bool> addressed(fn.locals.size());
         // GridWrite checks live in the standard library. Report the particular
         // inlined read/write in the kernel, just as for a direct span subscript.
         if (call && (fn.name.starts_with("gpu.GridWrite.") ||
@@ -715,6 +992,9 @@ class Kernel {
         }
         for (const auto& block : fn.blocks) {
             for (const auto& def : block.instructions) {
+                if (auto root = def.place.base.local(); root && needs_address(frame, def)) {
+                    addressed[root.value] = true;
+                }
                 if (def.op == mir::Op::Constant &&
                     types_[frame.type(def.result)].kind == TypeKind::String) {
                     frame.literals.emplace(def.result.value, &module_.constant_text(def));
@@ -725,24 +1005,32 @@ class Kernel {
         frame.locals.emplace_back();
         for (size_t i = 1; i < fn.locals.size(); ++i) {
             const auto& local = fn.locals[i];
-            if (local.convention == mir::Convention::Inout ||
-                local.convention == mir::Convention::Out) {
-                reject("mutable helper parameters are not supported");
+            at_ = local.span.file ? local.span : fn.span;
+            if (caller && local.parameter && local.convention != mir::Convention::Owned) {
+                frame.addresses[i] = caller->get(call->operands[i - 1]).reg;
+            } else if (addressed[i]) {
+                frame.addresses[i] = slot(local.type);
             }
             frame.locals.push_back(value(local.type));
         }
+        at_ = fn.span;
         if (caller) {
             for (size_t i = 0; i < call->operands.size(); ++i) {
-                copy(frame.locals[i + 1], caller->get(call->operands[i]));
+                if (fn.locals[i + 1].convention == mir::Convention::Owned) {
+                    copy(frame.locals[i + 1], caller->get(call->operands[i]));
+                    sync_local(frame, LocalId{uint32_t(i + 1)}, true);
+                }
             }
         } else {
             thread_info(frame.locals[1]);
+            sync_local(frame, LocalId{1}, true);
             for (size_t i = 0; i < entry_.parameters.size(); ++i) {
                 const auto& p = entry_.parameters[i];
                 auto address = entry_.parameters.size() == 1
                                    ? 0
                                    : layouts_.field_offsets(entry_.arguments)[p.argument];
-                parameter(frame.locals[i + 2], p.host, address);
+                transfer(frame.locals[i + 2], p.host, "args", false, ".param", address);
+                sync_local(frame, LocalId{uint32_t(i + 2)}, true);
             }
         }
         auto prefix = "F" + to_string(calls_) + "_";
@@ -751,10 +1039,22 @@ class Kernel {
             const auto& block = fn.blocks[b];
             body_ += prefix + to_string(b) + ":\n";
             for (size_t i = 0; i < block.instructions.size(); ++i) {
-                instruction(frame, block.instructions[i], (uint64_t(b) << 32) | i, depth);
+                const auto& in = block.instructions[i];
+                for (auto id : in.operands) {
+                    sync_local(frame, id, false);
+                }
+                for (const auto& step : in.place.projections) {
+                    sync_local(frame, step.index, false);
+                }
+                instruction(frame, in, (uint64_t(b) << 32) | i, depth);
+                sync_local(frame, in.result, true);
+                for (auto id : in.outputs) {
+                    sync_local(frame, id, true);
+                }
             }
             const auto& end = block.terminator;
             at_ = end.span;
+            sync_local(frame, end.value, false);
             using enum mir::TermKind;
             switch (end.kind) {
             case Jump:
@@ -779,6 +1079,9 @@ class Kernel {
             }
         }
         body_ += next + ":\n";
+        // Inlined calls cannot return references to their own local storage.
+        max_local_bytes_ = std::max(max_local_bytes_, local_bytes_);
+        local_bytes_ = saved_bytes;
     }
 
   public:
@@ -798,7 +1101,7 @@ class Kernel {
                 reject("expected a value, ReadSpan, GridWrite or UnsafeGridWrite parameter");
             }
             if (p.kind != Kind::Value) {
-                scalar(types_.span(p.host).element);
+                validate_element(types_.span(p.host).element);
             }
         }
         auto layout = *layouts_.layout(entry_.arguments);
@@ -821,6 +1124,10 @@ class Kernel {
                        "    .reg .b32 %site;\n"
                        "    .reg .b32 %r<" +
                        to_string(words_) + ">;\n";
+        if (max_local_bytes_) {
+            code_.bytes +=
+                "    .local .align 16 .b8 thread_data[" + to_string(max_local_bytes_) + "];\n";
+        }
         if (wide_) {
             code_.bytes += "    .reg .b64 %d<" + to_string(wide_) + ">;\n";
         }

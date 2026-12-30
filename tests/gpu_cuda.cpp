@@ -154,30 +154,52 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(balkan / "tests/fixtures/samsun_cuda_bits.yugo");
         run();
+        compile(balkan / "tests/fixtures/mostar_cuda_arrays.yugo");
+        run();
+        compile(balkan / "tests/fixtures/ohrid_cuda_column.yugo");
+        run();
         compile(balkan / "tests/fixtures/edirne_timing.yugo");
         run();
         compile(balkan / "tests/fixtures/varna_cuda.yugo");
         run();
+        auto check_output = [&](std::string_view expected) {
+            for (auto mode : {"managed", "explicit", "auto"}) {
+                CAPTURE(mode);
+                auto kotor =
+                    run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
+                INFO(kotor.err);
+                REQUIRE(kotor.ok());
+                CHECK(kotor.out == expected);
+            }
+        };
+        compile(balkan / "examples/gpu_color.yugo");
+        check_output("11787818344288641653\ntrue\n0\n");
 #if YUGO_TEST_CUDA_ASYNC
         compile(balkan / "tests/fixtures/izmir_cuda_async.yugo");
         run();
         compile(balkan / "examples/gpu_pipeline.yugo");
-        for (auto mode : {"managed", "explicit", "auto"}) {
-            CAPTURE(mode);
-            auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
-            INFO(kotor.err);
-            REQUIRE(kotor.ok());
-            CHECK(kotor.out == "16422.5\n99845.0\n128.0\n");
-        }
+        check_output("16422.5\n99845.0\n128.0\n");
 #endif
-        for (bool bounds : {true, false}) {
-            CAPTURE(bounds);
+        struct TrapCase {
+            const char* body;
+            const char* message;
+        };
+        for (auto [body, message] : {
+                 TrapCase{"tunca.write(nis, 67)", "span index out of bounds"},
+                 TrapCase{"assert(nis.value != 66)", "left: 66, right: 66"},
+                 TrapCase{"let bolu: [u32; 2] = [1, 2]\n"
+                          "    if nis.value == 66 { assert(bolu[Int(nis.value) - 64] == 1) }",
+                          "index out of bounds"},
+                 TrapCase{"if nis.value == 66 { assert(u8(f32(nis.value) + 190.0) == 0) }",
+                          "numeric conversion out of range"},
+             }) {
+            CAPTURE(message);
             std::string meric = R"(import gpu
 @kernel
 func plovdiv(_ trakya: gpu.ThreadInfo, _ tunca: gpu.GridWrite<u32>) {
     let nis = trakya.global_index
 )";
-            meric += bounds ? "    tunca.write(nis, 67)\n" : "    assert(nis.value != 66)\n";
+            meric += std::string("    ") + body + "\n";
             meric += R"(}
 func mostar() -> Result<Int, gpu.Error> {
     let vardar = gpu.Device.system()?
@@ -191,7 +213,7 @@ func main() -> Int {
 )";
             REQUIRE(write_file(ohrid, meric, van));
             compile(ohrid);
-            run(bounds ? "span index out of bounds" : "left: 66, right: 66");
+            run(message);
         }
         // The second dispatch traps at a lower thread index. Recording order
         // must win on a profiled wait as well as on implicit completion at drop.

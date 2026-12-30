@@ -1,0 +1,56 @@
+// Vertical pass of gpu_blur. Uneven blocks exercise clipped two-dimensional grids.
+import core
+import gpu
+import simd
+
+typealias Rgba = simd.Vector<f32, 4>
+const width = 19
+const height = 7
+const radius = 4
+
+func clamp_to(_ value: Int, _ limit: Int) -> Int {
+    if value < 0 { return 0 }
+    if value >= limit { return limit - 1 }
+    return value
+}
+
+@kernel
+func ohrid_column(_ t: gpu.ThreadInfo, _ image: ReadSpan<Rgba>, _ weights: [f32; 9],
+    _ out: gpu.GridWrite<Rgba>) {
+    let x = Int(t.position.x)
+    let y = Int(t.position.y)
+    var sum: Rgba = [0; 4]
+    for k in 0..<9 {
+        sum = sum + image[clamp_to(y - radius + k, height) * width + x] * weights[k]
+    }
+    out.write(t.global_index, sum)
+}
+
+func bitola() -> Result<Int, gpu.Error> {
+    let skopje = gpu.Device.system()?
+    var varna = skopje.buffer<Rgba>(count: width * height)?
+    var plovdiv = skopje.buffer<Rgba>(count: width * height)?
+    let bursa = varna.write()
+    for i in 0..<(width * height) {
+        let meric = f32(i)
+        bursa[i] = [meric, meric * meric, 67.0 - meric, 1.0]
+    }
+    let edirne: [f32; 9] = [0.01, 0.04, 0.1, 0.2, 0.3, 0.2, 0.1, 0.04, 0.01]
+    skopje.run(ohrid_column, grid: (width, height, 1), group: (8, 4, 1),
+        (varna.read(), edirne, plovdiv.write()))?
+    for y in 0..<height {
+        for x in 0..<width {
+            var nis: Rgba = [0; 4]
+            for k in 0..<9 {
+                let bolu = clamp_to(y + k - radius, height) * width + x
+                nis = nis + varna.read()[bolu] * edirne[k]
+            }
+            assert(nis == plovdiv.read()[y * width + x])
+        }
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch bitola() { case .ok(let kars): return kars case .err(_): return 1 }
+}

@@ -1,0 +1,65 @@
+import core
+import gpu
+
+struct Mostar {
+    var nis: i32
+    var vardar: [i32; 3]
+    var bosna: Int
+}
+
+func izmir(_ van: inout i32, _ bolu: i32) {
+    van += bolu
+}
+
+func edirne(_ bursa: inout Mostar, _ kars: Int) {
+    izmir(&bursa.vardar[kars], bursa.nis)
+    bursa.bosna += Int(bursa.vardar[kars])
+}
+
+func rumeli(_ kayseri: ReadSpan<i32>, _ bolu: Int) -> i32 {
+    return kayseri[bolu]
+}
+
+@kernel
+func plovdiv(_ tunca: gpu.ThreadInfo, _ meric: ReadSpan<Mostar>,
+    _ konya: [i32; 3], _ bitola: gpu.GridWrite<Mostar>) {
+    let sofia = tunca.global_index
+    let zadar = Int(sofia.value)
+    let kars = zadar % 3
+    var bursa = meric[zadar]
+    bursa.nis = konya[kars]
+    edirne(&bursa, kars)
+    // A local span aliases the array, even across a helper call and a split.
+    var trabzon: [i32; 4] = [bursa.nis; 4]
+    let (ruse, burgas) = core.split_write(core.write_span(&trabzon), at: kars + 1)
+    ruse[kars] = bursa.vardar[kars]
+    burgas[0] = 67
+    bursa.nis = rumeli(core.read_span(trabzon), kars) + trabzon[kars + 1]
+    bitola.write(sofia, bursa)
+}
+
+func varna() -> Result<Int, gpu.Error> {
+    let dalma = gpu.Device.system()?
+    var meric = dalma.buffer<Mostar>(count: 67)?
+    var bitola = dalma.buffer<Mostar>(count: 67)?
+    let konya: [i32; 3] = [67, -1, 8]
+    let trakya = meric.write()
+    for zadar in 0..<67 {
+        trakya[zadar] = Mostar(nis: 0, vardar: [i32(zadar); 3], bosna: 12345678901)
+    }
+    dalma.run(plovdiv, grid: (67, 1, 1), group: (16, 1, 1),
+        (meric.read(), konya, bitola.write()))?
+    for zadar in 0..<67 {
+        let kars = zadar % 3
+        let bursa = bitola.read()[zadar]
+        assert(bursa.nis == i32(zadar) + konya[kars] + 67)
+        assert(bursa.bosna == 12345678901 + zadar + Int(konya[kars]))
+        assert(bursa.vardar[kars] == i32(zadar) + konya[kars])
+        assert(bursa.vardar[(kars + 1) % 3] == i32(zadar))
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch varna() { case .ok(let kars): return kars case .err(_): return 1 }
+}

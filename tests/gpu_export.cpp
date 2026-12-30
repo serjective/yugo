@@ -927,6 +927,46 @@ func varna_color(_ t: gpu.FragmentInfo, _ vertex: Varna,
     CHECK(dis.out.find("OpCapability Int16") == std::string::npos);
 }
 
+TEST_CASE("CUDA exports aggregate buffers, addressable helpers and vector math",
+          "[gpu-export][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    auto mostar = drive(
+        {"--emit-ptx", (balkan / "tests/fixtures/mostar_cuda_arrays.yugo").string()}, "sm_86");
+    INFO(mostar.err);
+    REQUIRE(mostar.code == 0);
+    CHECK(mostar.out.find("cvta.local.u64") != std::string::npos);
+    CHECK(mostar.out.find("ld.global.s64") != std::string::npos);
+    CHECK(mostar.out.find("st.global.s32") != std::string::npos);
+    auto izmir = drive({"--emit-ptx", (balkan / "examples/gpu_color.yugo").string()}, "sm_86");
+    INFO(izmir.err);
+    REQUIRE(izmir.code == 0);
+    CHECK(izmir.out.find("ld.global.u8") != std::string::npos);
+    CHECK(izmir.out.find("st.global.u8") != std::string::npos);
+    CHECK(izmir.out.find("cvt.rmi.f32.f32") != std::string::npos);
+}
+
+TEST_CASE("CUDA limits addressed arrays before expanding their elements",
+          "[gpu-export][cuda][diagnostics]") {
+    TempDirectory bitola;
+    auto prizren = bitola.path() / "prizren.yugo";
+    std::string van;
+    REQUIRE(write_file(prizren, R"(import gpu
+@kernel
+func prizren(_ tunca: gpu.ThreadInfo, _ nis: gpu.GridWrite<u32>) {
+    let meric: [u32; 17000] = [67; 17000]
+    nis.write(tunca.global_index, meric[Int(tunca.global_index.value)])
+}
+func main() {}
+)",
+                       van));
+    auto nis = drive({"--emit-ptx", "--diagnostics=json", prizren.string()}, "sm_86");
+    CHECK(nis.code == 1);
+    CHECK(nis.out.empty());
+    CHECK(nis.err.find("E0608") != std::string::npos);
+    CHECK(nis.err.find("64 KiB per thread") != std::string::npos);
+    CHECK(nis.err.find("prizren.yugo") != std::string::npos);
+}
+
 TEST_CASE("CUDA uses integer bit instructions at both register widths", "[gpu-export][cuda]") {
     auto samsun = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
                   "tests/fixtures/samsun_cuda_bits.yugo";
