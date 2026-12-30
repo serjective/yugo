@@ -1,6 +1,7 @@
 #ifndef YUGO_GPU_PROFILES_H
 #define YUGO_GPU_PROFILES_H
 #include "yugo/gpu_runtime.h"
+#include <string>
 #include <string_view>
 
 namespace yugo::gpu {
@@ -45,6 +46,29 @@ inline bool valid_cuda_image(uint32_t format, std::string_view bytes, int capabi
     // ptxas may place the program header table after the section headers.
     auto programs = read(56, 2);
     return !programs || (read(54, 2) == 56 && fits(read(32, 8), programs, 56));
+}
+
+// Indexed PTX consists of one common prefix followed by independent kernels
+// in reflection order. Keep trap ordinals relative to the full image.
+inline bool cuda_ptx_unit(const YugoGpuLibrary& image, uint32_t index, std::string& unit) {
+    if (image.format != YUGO_GPU_FORMAT_PTX || !image.bytes || !image.size ||
+        image.size > SIZE_MAX || !image.entries || index >= image.entry_count) {
+        return false;
+    }
+    auto offset = [&](uint32_t i) { return image.entries[i].flags >> YUGO_GPU_ENTRY_PTX_SHIFT; };
+    size_t prefix = offset(0);
+    size_t start = offset(index);
+    size_t end = index + 1 < image.entry_count ? offset(index + 1) : image.size - 1;
+    if (!prefix || start < prefix || (index && start <= offset(index - 1)) || start >= end ||
+        end >= image.size || image.bytes[image.size - 1]) {
+        return false;
+    }
+    auto* bytes = reinterpret_cast<const char*>(image.bytes);
+    unit.clear();
+    unit.reserve(prefix + (end - start));
+    unit.append(bytes, prefix);
+    unit.append(bytes + start, end - start);
+    return true;
 }
 
 inline unsigned cuda_image_rank(const YugoGpuLibrary& image, unsigned supported) {

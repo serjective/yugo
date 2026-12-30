@@ -13,6 +13,8 @@ struct DeviceCode {
     std::vector<DeviceTrapSite> sites;
     // Backends with one translation unit per entry use program order.
     std::vector<std::string> units = {};
+    // Each PTX entry is self-contained after the common module prefix.
+    std::vector<uint32_t> ptx_offsets = {};
     std::optional<Label> problem = {};
 };
 class DeviceBackend {

@@ -165,6 +165,12 @@ bool device_artifacts(Compilation& c, GpuLibrary mode, DeviceArtifacts& artifact
             return false;
         }
         image.entries = device::reflect(module, *program);
+        if (image.entries.size() > 1 && code.ptx_offsets.size() == image.entries.size() &&
+            (image.format == YUGO_GPU_FORMAT_PTX || !image.fallback_ptx.empty())) {
+            for (size_t i = 0; i < image.entries.size(); ++i) {
+                image.entries[i].ptx_offset = code.ptx_offsets[i];
+            }
+        }
         return true;
     };
     DeviceArtifacts result;

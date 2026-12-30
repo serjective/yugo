@@ -1,6 +1,7 @@
 import builtin
 import core
 import gpu
+import target
 
 // The bias is shared by all rows. Both additions precede the output conversion.
 public func matmul_add<T: core.Floating, Out: core.Floating, B: core.Floating,
@@ -14,27 +15,24 @@ public func matmul_add<T: core.Floating, Out: core.Floating, B: core.Floating,
         transpose_left: Bool = false,
         transpose_right: Bool = false
     ) -> Result<(), gpu.Error> {
-    let pending = device.submit { [
-        a,
-        b,
-        consume out,
-        bias,
-        residual,
-        transpose_left,
-        transpose_right
-    ] batch in
-        encode_matmul_add(
-            &batch,
-            a,
-            b,
-            consume out,
-            bias: bias,
-            residual: residual,
-            transpose_left: transpose_left,
-            transpose_right: transpose_right
-        )
+    const if target.gpu_is_cuda {
+        let shape = matmul_add_shape(a, b, out, bias, residual, transpose_left, transpose_right)
+        let (threads, large) = cuda_product_grid<T>(shape)
+        var kernel = cuda_add_kernel<T, Out, 1, B, R>
+        const if T != f32 {
+            if large { kernel = cuda_add_kernel<T, Out, 2, B, R> }
+        }
+        if threads == 0 { return .ok(()) }
+        return device.run(kernel, grid: (threads, 1, 1), group: (cuda_product_threads, 1, 1),
+            (a, b, consume out, shape, bias, residual))
+    } else {
+        let pending = device.submit { [a, b, consume out, bias, residual, transpose_left,
+            transpose_right] batch in
+            encode_matmul_add(&batch, a, b, consume out, bias: bias, residual: residual,
+                transpose_left: transpose_left, transpose_right: transpose_right)
+        }
+        return gpu.wait(consume pending)
     }
-    return gpu.wait(consume pending)
 }
 
 public func encode_matmul_add<T: core.Floating, Out: core.Floating, B: core.Floating,
@@ -48,14 +46,41 @@ public func encode_matmul_add<T: core.Floating, Out: core.Floating, B: core.Floa
         transpose_left: Bool = false,
         transpose_right: Bool = false
     ) {
+    let shape = matmul_add_shape(a, b, out, bias, residual, transpose_left, transpose_right)
+    const if target.gpu_is_cuda {
+        let (threads, large) = cuda_product_grid<T>(shape)
+        var kernel = cuda_add_kernel<T, Out, 1, B, R>
+        const if T != f32 {
+            if large { kernel = cuda_add_kernel<T, Out, 2, B, R> }
+        }
+        if threads == 0 { return }
+        batch.run(kernel, grid: (threads, 1, 1), group: (cuda_product_threads, 1, 1),
+            (a, b, consume out, shape, bias, residual))
+    } else {
+        let extra = ProductAdd<B, R>(bias: bias, residual: residual)
+        encode_metal_product(&batch, a, b, consume out, extra, shape.m, shape.k, shape.n,
+            shape.left, shape.right)
+    }
+}
+
+func matmul_add_shape<T: core.Floating, Out: core.Floating, B: core.Floating, R: core.Floating>(
+    _ a: borrowing Matrix<T>, _ b: borrowing Matrix<T>, _ out: borrowing MatrixWrite<Out>,
+    _ bias: ReadSpan<B>, _ residual: Matrix<R>, _ left: Bool, _ right: Bool
+) -> ProductShape {
     const if B != f16 && B != bf16 && B != f32 {
         #error("matmul_add bias must be f16, bf16 or f32")
     }
     const if R != f16 && R != bf16 && R != f32 {
         #error("matmul_add residual must be f16, bf16 or f32")
     }
-    let extra = ProductAdd<B, R>(bias: bias, residual: residual)
-    encode_matmul_impl(&batch, a, b, consume out, extra, transpose_left, transpose_right)
+    let shape = matmul_shape(a, b, out, left, right)
+    if bias.count != shape.n {
+        builtin.trap("matmul_add needs one bias value per output column")
+    }
+    if residual.columns != shape.n || residual.span.count != out.span.count {
+        builtin.trap("matmul_add residual must match the output shape")
+    }
+    return shape
 }
 
 scoped struct ProductAdd<B: core.Floating, R: core.Floating> {

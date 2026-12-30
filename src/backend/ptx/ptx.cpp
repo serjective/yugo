@@ -2239,9 +2239,18 @@ class Kernel {
             reject("argument block exceeds 4064 bytes or 16-byte alignment");
         }
         if (shared_.dynamic_bytes() && !declared_dynamic) {
-            code_.bytes += "\n.extern .shared .align 16 .b8 dynamic_group_data[];\n";
+            // Keep all declarations in the common prefix even if the first
+            // kernel that needs dynamic storage comes late in the module.
+            constexpr std::string_view declaration =
+                "\n.extern .shared .align 16 .b8 dynamic_group_data[];\n";
+            auto& offsets = code_.ptx_offsets;
+            code_.bytes.insert(offsets.empty() ? code_.bytes.size() : offsets.front(), declaration);
+            for (auto& offset : offsets) {
+                offset += static_cast<uint32_t>(declaration.size());
+            }
             declared_dynamic = true;
         }
+        code_.ptx_offsets.push_back(static_cast<uint32_t>(code_.bytes.size()));
         auto start = code_.sites.size();
         function(program_.entries[k], nullptr, nullptr, 0);
         line("bra done");

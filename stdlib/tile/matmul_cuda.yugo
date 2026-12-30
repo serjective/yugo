@@ -3,48 +3,21 @@ import core
 import gpu
 import target
 
-// Host-validated logical dimensions. The panels are square, so either input
-// can be staged in physical order and transposed when the subgroup reads it.
-struct CudaProduct {
-    let m: Int
-    let k: Int
-    let n: Int
-    let left: Bool
-    let right: Bool
-}
+const cuda_product_threads = 4 * target.gpu_simd_width
 
-func encode_cuda_product<T: core.Floating, Out: core.Floating, Extra: ?Owned, const F: Int>(
-    _ batch: inout gpu.Batch, _ a: Matrix<T>, _ b: Matrix<T>, _ out: MatrixWrite<Out>,
-    _ extra: borrowing Extra, _ shape: CudaProduct
-) {
-    let threads = 4 * target.gpu_simd_width
-    let groups = product_groups(shape.m, shape.n, 2 * F * side, threads)
-    if groups == 0 { return }
-    let grid = (groups * threads, 1, 1)
-    let group = (threads, 1, 1)
-    const if Extra == PlainProduct {
-        batch.run(cuda_product_kernel<T, Out, F>, grid: grid, group: group,
-            (a, b, consume out, shape))
-    } else {
-        launch_cuda_add<T, Out, F, _, _>(&batch, a, b, consume out, shape,
-            extra.bias, extra.residual, grid, group)
-    }
-}
-
-func launch_cuda_add<T: core.Floating, Out: core.Floating, const F: Int,
-    B: core.Floating, R: core.Floating>(
-    _ batch: inout gpu.Batch, _ a: Matrix<T>, _ b: Matrix<T>, _ out: MatrixWrite<Out>,
-    _ shape: CudaProduct, _ bias: ReadSpan<B>, _ residual: Matrix<R>,
-    _ grid: (Int, Int, Int), _ group: (Int, Int, Int)
-) {
-    batch.run(cuda_add_kernel<T, Out, F, B, R>, grid: grid, group: group,
-        (a, b, consume out, shape, bias, residual))
+// The host has checked the physical and logical dimensions. Both blocking
+// and batched calls use the same grid and fragment count.
+func cuda_product_grid<T: core.Floating>(_ shape: ProductShape) -> (Int, Bool) {
+    var large = false
+    const if T != f32 { large = shape.m >= 64 && shape.n >= 64 && shape.k >= 128 }
+    let block = if large { 4 * side } else { 2 * side }
+    return (product_groups(shape.m, shape.n, block, cuda_product_threads) * cuda_product_threads, large)
 }
 
 @kernel
 func cuda_product_kernel<T: core.Floating, Out: core.Floating, const F: Int>(
     _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>, _ out: BlockWrite<Out, 2, 2, F, F>,
-    _ shape: CudaProduct,
+    _ shape: ProductShape,
     _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
     _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
 ) {
@@ -57,7 +30,7 @@ func cuda_product_kernel<T: core.Floating, Out: core.Floating, const F: Int>(
 func cuda_add_kernel<T: core.Floating, Out: core.Floating, const F: Int,
     B: core.Floating, R: core.Floating>(
     _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>, _ out: BlockWrite<Out, 2, 2, F, F>,
-    _ shape: CudaProduct, _ bias: ReadSpan<B>, _ residual: Matrix<R>,
+    _ shape: ProductShape, _ bias: ReadSpan<B>, _ residual: Matrix<R>,
     _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
     _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
 ) {
@@ -70,7 +43,7 @@ func cuda_add_kernel<T: core.Floating, Out: core.Floating, const F: Int,
 // reading both panels before the next step reuses their storage.
 func cuda_product_sum<T: core.Floating, const F: Int>(
     _ t: gpu.ThreadInfo, _ a: Matrix<T>, _ b: Matrix<T>,
-    _ shape: CudaProduct, _ r: Int, _ c: Int,
+    _ shape: ProductShape, _ r: Int, _ c: Int,
     _ pa: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>,
     _ pb: GroupTile<T, 2 * F * side, 2 * F * side, 2 * F * side + 8>
 ) -> RegisterTile<f32, Accumulator, F, F> {
@@ -119,7 +92,7 @@ func cuda_product_sum<T: core.Floating, const F: Int>(
 // Keep all f32 input bits. The full-precision path uses one fragment per
 // subgroup and the same lane ownership and output conversion as the MMA path.
 func cuda_f32_panel(_ a: borrowing GroupTileRead<f32, 32, 32, 40>,
-    _ b: borrowing GroupTileRead<f32, 32, 32, 40>, _ shape: CudaProduct,
+    _ b: borrowing GroupTileRead<f32, 32, 32, 40>, _ shape: ProductShape,
     _ row: Int, _ col: Int, _ sum: inout Fragment<f32, Accumulator>) {
     // In the NVIDIA 16 by 16 accumulator, each lane owns a pair of
     // adjacent columns in each 8 by 8 quadrant. Reuse two row values and

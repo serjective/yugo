@@ -50,6 +50,82 @@ std::string bursa_cubin(unsigned char capability) {
 }
 } // namespace
 
+TEST_CASE("CUDA indexes independent kernels after the shared PTX declarations", "[cuda][native]") {
+    TempDirectory bitola;
+    auto meric = bitola.path() / "meric.yugo";
+    std::string van;
+    REQUIRE(write_file(meric, R"(import gpu
+@kernel
+func kars(_ van: gpu.ThreadInfo) {}
+@kernel
+func ruse(_ nis: gpu.ThreadInfo, _ edirne: gpu.GroupWrite<u32, 16384>) {
+    edirne.write(nis.local_index, 67)
+}
+func sofia() -> Result<Int, gpu.Error> {
+    let izmir = gpu.Device.system()?
+    izmir.run(ruse, grid: (1, 1, 1), group: (1, 1, 1), ())?
+    izmir.run(kars, grid: (1, 1, 1), group: (1, 1, 1), ())?
+    return .ok(67)
+}
+func main() -> Int {
+    switch sofia() { case .ok(let kotor): return kotor case .err(_): return 1 }
+}
+)",
+                       van));
+    auto ankara = izmir(meric, {"--emit-ptx"});
+    INFO(ankara.err);
+    REQUIRE(ankara.ok());
+    auto& nis = ankara.out;
+    auto kars = nis.find("\n.visible .entry ");
+    REQUIRE(kars != std::string::npos);
+    auto ruse = nis.find("\n.visible .entry ", kars + 1);
+    REQUIRE(ruse != std::string::npos);
+    CHECK(nis.find(".extern .shared") < kars);
+    YugoGpuEntry ohrid[2]{};
+    ohrid[0].flags = static_cast<uint32_t>(kars) << YUGO_GPU_ENTRY_PTX_SHIFT;
+    ohrid[1].flags = static_cast<uint32_t>(ruse) << YUGO_GPU_ENTRY_PTX_SHIFT;
+    auto istanbul = izmir(meric, {"--emit-llvm"});
+    INFO(istanbul.err);
+    REQUIRE(istanbul.ok());
+    for (auto& varna : ohrid) {
+        CHECK(istanbul.out.find("i32 " + std::to_string(varna.flags) + ", i32 ") !=
+              std::string::npos);
+    }
+    YugoGpuLibrary plovdiv{YUGO_GPU_LIBRARY_VERSION,
+                           YUGO_GPU_FORMAT_PTX,
+                           reinterpret_cast<const uint8_t*>(nis.c_str()),
+                           nis.size() + 1,
+                           2,
+                           ohrid,
+                           0,
+                           nullptr,
+                           "sm_86"};
+    std::string skopje;
+    ohrid[0].flags |= YUGO_GPU_ENTRY_FULL_SUBGROUPS;
+    REQUIRE(gpu::cuda_ptx_unit(plovdiv, 1, skopje));
+    CHECK(skopje == nis.substr(0, kars) + nis.substr(ruse));
+    REQUIRE(gpu::cuda_ptx_unit(plovdiv, 0, skopje));
+    CHECK(skopje == nis.substr(0, ruse));
+    CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 2, skopje));
+    ohrid[1].flags = ohrid[0].flags;
+    CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 0, skopje));
+    CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 1, skopje));
+    ohrid[1].flags = UINT32_MAX;
+    CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 1, skopje));
+    ohrid[0].flags = 0;
+    CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 0, skopje));
+}
+
+TEST_CASE("CUDA blocking matrix products use direct dispatch", "[cuda][native]") {
+    auto adana = izmir(balkan / "tests/fixtures/kutahya_cuda_matmul.yugo",
+                       {"--emit-llvm", "--profile=release", "-O2"});
+    INFO(adana.err);
+    REQUIRE(adana.ok());
+    CHECK(adana.out.find("_yugo_gpu_dispatch(") != std::string::npos);
+    CHECK(adana.out.find("_yugo_gpu_commit(") == std::string::npos);
+    CHECK(adana.out.find("_yugo_gpu_encode(") == std::string::npos);
+}
+
 TEST_CASE("CUDA embeds terminated PTX and the synchronous launch ABI", "[cuda][native]") {
     auto antalya = izmir(sarajevo, {"--emit-llvm", "--profile=debug", "-O0"});
     INFO(antalya.err);

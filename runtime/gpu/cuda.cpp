@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -49,9 +50,13 @@ struct Kernel {
     int max_threads;
     unsigned dynamic_shared_bytes = 0;
 };
+struct CachedKernel {
+    Module module = nullptr; // Owned only for individually compiled PTX entries.
+    Kernel kernel{};
+};
 struct Image {
     Module module = nullptr;
-    std::map<uint32_t, Kernel> kernels;
+    std::map<uint32_t, CachedKernel> kernels;
 };
 
 // A queue keeps one idle set of trap records and timing events. Multiple
@@ -200,6 +205,11 @@ struct State {
                         api.cuEventDestroy_v2(epoch);
                     }
                     for (const auto& [library, image] : images) {
+                        for (const auto& [index, cached] : image.kernels) {
+                            if (cached.module) {
+                                api.cuModuleUnload(cached.module);
+                            }
+                        }
                         if (image.module) {
                             api.cuModuleUnload(image.module);
                         }
@@ -241,22 +251,32 @@ int status(int result) {
 
 int lookup(State& s, const YugoGpuLibrary* library, uint32_t index, Kernel& kernel) {
     auto& image = s.images[library];
-    if (!image.module) {
+    auto& cached = image.kernels[index];
+    if (cached.kernel.function) {
+        kernel = cached.kernel;
+        return YUGO_GPU_SUCCESS;
+    }
+    bool indexed = library->format == YUGO_GPU_FORMAT_PTX &&
+                   (library->entries[0].flags >> YUGO_GPU_ENTRY_PTX_SHIFT);
+    auto& module = indexed ? cached.module : image.module;
+    if (!module) {
         // The descriptor is immutable. Validate the container only on a cache miss.
         if (!yugo::gpu::cuda_image_rank(*library, s.capability)) {
             return YUGO_GPU_UNAVAILABLE;
         }
-        if (int error = s.api.cuModuleLoadData(&image.module, library->bytes)) {
+        std::string unit;
+        if (indexed && !yugo::gpu::cuda_ptx_unit(*library, index, unit)) {
+            return YUGO_GPU_UNAVAILABLE;
+        }
+        const void* data = indexed ? static_cast<const void*>(unit.c_str()) : library->bytes;
+        Module loaded = nullptr;
+        if (int error = s.api.cuModuleLoadData(&loaded, data)) {
             return status(error);
         }
+        module = loaded;
     }
-    auto found = image.kernels.find(index);
-    if (found != image.kernels.end()) {
-        kernel = found->second;
-        return YUGO_GPU_SUCCESS;
-    }
-    if (int error = s.api.cuModuleGetFunction(&kernel.function, image.module,
-                                              library->entries[index].name)) {
+    if (int error =
+            s.api.cuModuleGetFunction(&kernel.function, module, library->entries[index].name)) {
         return status(error);
     }
     kernel.dynamic_shared_bytes = library->entries[index].dynamic_shared_bytes;
@@ -275,7 +295,7 @@ int lookup(State& s, const YugoGpuLibrary* library, uint32_t index, Kernel& kern
     if (s.api.cuFuncGetAttribute(&kernel.max_threads, function_max_threads, kernel.function)) {
         return YUGO_GPU_EXECUTION_FAILED;
     }
-    image.kernels.emplace(index, kernel);
+    cached.kernel = kernel;
     return YUGO_GPU_SUCCESS;
 }
 

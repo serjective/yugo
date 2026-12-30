@@ -31,7 +31,10 @@ typedef struct {
     uint32_t flags;
     uint32_t dynamic_shared_bytes; // CUDA only. Zero for statically allocated group memory.
 } YugoGpuEntry;
-enum { YUGO_GPU_ENTRY_FULL_SUBGROUPS = 1 };
+// The high 28 bits of flags hold the byte offset of an independent PTX entry.
+// Zero keeps whole-module loading. Older runtimes ignore the upper bits.
+// A hybrid image shares this table with its cubin, which ignores the offsets.
+enum { YUGO_GPU_ENTRY_FULL_SUBGROUPS = 1, YUGO_GPU_ENTRY_PTX_SHIFT = 4 };
 typedef struct {
     const char* file;
     uint32_t line, column;

@@ -6481,7 +6481,8 @@ class Emitter {
                              word(entry.argument_alignment), word(resources.size()),
                              constant_array(resource_type, resources),
                              word(std::min<uint64_t>(entry.group_capacity, UINT32_MAX)),
-                             word(entry.full_subgroups ? YUGO_GPU_ENTRY_FULL_SUBGROUPS : 0),
+                             word((entry.full_subgroups ? YUGO_GPU_ENTRY_FULL_SUBGROUPS : 0) |
+                                  (entry.ptx_offset << YUGO_GPU_ENTRY_PTX_SHIFT)),
                              word(entry.dynamic_shared_bytes)}));
         }
         std::vector<llvm::Constant*> sites;

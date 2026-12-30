@@ -39,6 +39,15 @@ func product_kernel<T: core.Floating, Out: core.Floating, const LeftT: Bool, con
     out.store_tile(sum, local: t.local_index, group: t.group_index)
 }
 
+// Host-validated dimensions and physical input orientations.
+struct ProductShape {
+    let m: Int
+    let k: Int
+    let n: Int
+    let left: Bool
+    let right: Bool
+}
+
 func matmul_shape<T: core.Floating,
     Out: core.Floating>(
         _ a: borrowing Matrix<T>,
@@ -46,7 +55,7 @@ func matmul_shape<T: core.Floating,
         _ out: borrowing MatrixWrite<Out>,
         _ left: Bool,
         _ right: Bool
-    ) -> (Int, Int, Int) {
+    ) -> ProductShape {
     const if T != f16 && T != bf16 && T != f32 {
         #error("matmul inputs must be f16, bf16 or f32")
     }
@@ -73,7 +82,7 @@ func matmul_shape<T: core.Floating,
     if k > Int.max_value - 4 * side {
         builtin.trap("matmul exceeds the grid limits")
     }
-    return (m, k, n)
+    return ProductShape(m: m, k: k, n: n, left: left, right: right)
 }
 
 // Specialize the launch at compile time. Plain products bind no extra buffers.
@@ -162,20 +171,26 @@ public func matmul<T: core.Floating,
         transpose_left: Bool = false,
         transpose_right: Bool = false
     ) -> Result<(), gpu.Error> {
-    let pending = device.submit { [a, b, consume out, transpose_left, transpose_right] batch in
-        encode_matmul(
-            &batch,
-            a,
-            b,
-            consume out,
-            transpose_left: transpose_left,
-            transpose_right: transpose_right
-        )
+    const if target.gpu_is_cuda {
+        let shape = matmul_shape(a, b, out, transpose_left, transpose_right)
+        let (threads, large) = cuda_product_grid<T>(shape)
+        var kernel = cuda_product_kernel<T, Out, 1>
+        const if T != f32 {
+            if large { kernel = cuda_product_kernel<T, Out, 2> }
+        }
+        if threads == 0 { return .ok(()) }
+        return device.run(kernel, grid: (threads, 1, 1), group: (cuda_product_threads, 1, 1),
+            (a, b, consume out, shape))
+    } else {
+        let pending = device.submit { [a, b, consume out, transpose_left,
+            transpose_right] batch in
+            encode_matmul(&batch, a, b, consume out,
+                transpose_left: transpose_left, transpose_right: transpose_right)
+        }
+        return gpu.wait(consume pending)
     }
-    return gpu.wait(consume pending)
 }
 
-// Add the product to a batch without submitting it or allocating scratch.
 public func encode_matmul<T: core.Floating,
     Out: core.Floating>(
         _ batch: inout gpu.Batch,
@@ -185,47 +200,20 @@ public func encode_matmul<T: core.Floating,
         transpose_left: Bool = false,
         transpose_right: Bool = false
     ) {
-    encode_matmul_impl(
-        &batch,
-        a,
-        b,
-        consume out,
-        PlainProduct(),
-        transpose_left,
-        transpose_right
-    )
-}
-
-func encode_matmul_impl<T: core.Floating, Out: core.Floating,
-    Extra: ?Owned>(
-        _ batch: inout gpu.Batch,
-        _ a: Matrix<T>,
-        _ b: Matrix<T>,
-        _ out: MatrixWrite<Out>,
-        _ extra: borrowing Extra,
-        _ transpose_left: Bool,
-        _ transpose_right: Bool
-    ) {
-    let (m, k, n) = matmul_shape(a, b, out, transpose_left, transpose_right)
-    const if Extra != PlainProduct {
-        if extra.bias.count != n {
-            builtin.trap("matmul_add needs one bias value per output column")
-        }
-        if extra.residual.columns != n || extra.residual.span.count != out.span.count {
-            builtin.trap("matmul_add residual must match the output shape")
-        }
-    }
+    let shape = matmul_shape(a, b, out, transpose_left, transpose_right)
     const if target.gpu_is_cuda {
-        let shape = CudaProduct(m: m, k: k, n: n, left: transpose_left, right: transpose_right)
+        let (threads, large) = cuda_product_grid<T>(shape)
+        var kernel = cuda_product_kernel<T, Out, 1>
         const if T != f32 {
-            if m >= 64 && n >= 64 && k >= 128 {
-                encode_cuda_product<T, Out, Extra, 2>(&batch, a, b, consume out, extra, shape)
-                return
-            }
+            if large { kernel = cuda_product_kernel<T, Out, 2> }
         }
-        encode_cuda_product<T, Out, Extra, 1>(&batch, a, b, consume out, extra, shape)
+        if threads == 0 { return }
+        batch.run(kernel, grid: (threads, 1, 1), group: (cuda_product_threads, 1, 1),
+            (a, b, consume out, shape))
     } else {
-        encode_metal_product(&batch, a, b, consume out, extra, m, k, n, transpose_left, transpose_right)
+        let extra = PlainProduct()
+        encode_metal_product(&batch, a, b, consume out, extra, shape.m, shape.k, shape.n,
+            shape.left, shape.right)
     }
 }
 
