@@ -196,9 +196,6 @@ public func encode_attention_backward<T: core.Floating,
         _ scratch: WriteSpan<f32>,
         causal: Bool = false
     ) {
-    const if target.gpu_is_cuda {
-        #error("attention backward is unavailable on CUDA")
-    }
     let threads = attention_grid<T, Head, f32>(q, k, v, dq)
     if dy.columns != q.columns || dy.span.count != q.span.count || dk.columns != k.columns ||
         dk.span.count != k.span.count || dv.columns != k.columns || dv.span.count != k.span.count {
@@ -210,44 +207,23 @@ public func encode_attention_backward<T: core.Floating,
     if threads == 0 {
         return
     }
-    // On Metal the full-panel bf16 kernels can produce incorrect gradients
-    // even with aligned inputs (16 tokens, head width 16). Use the checked
-    // loads in both passes. They still load complete fragments directly.
-    const if T != bf16 {
-        // A full panel covers the query pass's 16 keys and the KV pass's
-        // 8 queries. Both loops start on block boundaries.
-        if q.rows() % 16 == 0 {
-            encode_gradients<T, Head,
-                true>(
-                    &batch,
-                    q,
-                    k,
-                    v,
-                    dy,
-                    consume dq,
-                    consume dk,
-                    consume dv,
-                    consume scratch,
-                    causal,
-                    threads
-                )
-            return
+    const if target.gpu_is_cuda {
+        encode_cuda_gradients<T, Head>(&batch, q, k, v, dy, consume dq, consume dk, consume dv,
+            consume scratch, causal, threads)
+    } else {
+        // On Metal the full-panel bf16 kernels can produce incorrect gradients
+        // even with aligned inputs. Keep checked loads in both bf16 passes.
+        const if T != bf16 {
+            // The query pass covers 16 keys and the KV pass covers 8 queries.
+            if q.rows() % 16 == 0 {
+                encode_gradients<T, Head, true>(&batch, q, k, v, dy, consume dq, consume dk,
+                    consume dv, consume scratch, causal, threads)
+                return
+            }
         }
+        encode_gradients<T, Head, false>(&batch, q, k, v, dy, consume dq, consume dk,
+            consume dv, consume scratch, causal, threads)
     }
-    encode_gradients<T, Head,
-        false>(
-            &batch,
-            q,
-            k,
-            v,
-            dy,
-            consume dq,
-            consume dk,
-            consume dv,
-            consume scratch,
-            causal,
-            threads
-        )
 }
 
 func encode_gradients<T: core.Floating, const Head: Int,

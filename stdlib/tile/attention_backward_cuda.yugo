@@ -1,0 +1,177 @@
+import core
+import gpu
+import math
+
+func encode_cuda_gradients<T: core.Floating, const Head: Int>(
+    _ batch: inout gpu.Batch, _ q: Matrix<T>, _ k: Matrix<T>, _ v: Matrix<T>,
+    _ dy: Matrix<f32>, _ dq: MatrixWrite<f32>, _ dk: MatrixWrite<f32>, _ dv: MatrixWrite<f32>,
+    _ scratch: WriteSpan<f32>, _ causal: Bool, _ threads: Int
+) {
+    let MatrixWrite(span: query, columns: _) = consume dq
+    let MatrixWrite(span: key, columns: _) = consume dk
+    let MatrixWrite(span: value, columns: _) = consume dv
+    let scale: f32 = 1.0 / core.sqrt(f32(Head))
+    let group = (cuda_attention_threads, 1, 1)
+    let count = q.span.count / Head * 3
+    batch.run(cuda_attention_query_grad<T, Head>, grid: (threads, 1, 1), group: group,
+        (q, k, v.span, dy.span, consume query, inout scratch[0..<count], scale, causal))
+    let kv_threads = threads / (q.columns / k.columns)
+    batch.run(cuda_attention_kv_grad<T, Head>, grid: (kv_threads, 1, 1), group: group,
+        (q, k, v.span, dy.span, scratch[0..<count], consume key, consume value, scale, causal))
+}
+
+// dQ = scale * cov(K, dP), where dP = dot(dY, V). Subtracting a constant
+// from K or dP preserves this covariance. Center both at the first token to
+// avoid subtracting large, nearly equal moments. Scores still use the original
+// keys, so the online normalization matches the forward pass.
+@kernel
+func cuda_attention_query_grad<T: core.Floating, const Head: Int>(
+    _ t: gpu.ThreadInfo, _ q: Matrix<T>, _ k: Matrix<T>, _ v: ReadSpan<T>, _ dy: ReadSpan<f32>,
+    _ dq: gpu.UnsafeGridWrite<f32>, _ stats: gpu.UnsafeGridWrite<f32>,
+    _ scale: f32, _ causal: Bool
+) {
+    let index = Int(t.group_index.value) * cuda_attention_warps + Int(t.subgroup_index)
+    let lane = Int(t.subgroup_lane)
+    let base = index * Head
+    let row = base / q.columns
+    let head = (base % q.columns) / Head
+    let column = head / (q.columns / k.columns) * Head
+    let end = if causal { row + 1 } else { k.span.count / k.columns }
+    var query: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var seed: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var first_key: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var first_value: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var keys: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var weighted: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head {
+            query[i] = f32(q.span[base + d])
+            seed[i] = dy[base + d]
+            first_key[i] = f32(k.span[column + d])
+            first_value[i] = f32(v[column + d])
+        }
+    }
+    let factor = scale * log2_e
+    var peak = core.f32_from_bits(0xff800000)
+    var total: f32 = 0
+    var delta: f32 = 0
+    for token in 0..<end {
+        let at = token * k.columns + column
+        var key: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+        var dot: f32 = 0
+        var product: f32 = 0
+        const for i in 0..<(Head + 31) / 32 {
+            let d = lane + 32 * i
+            if d < Head {
+                let x = f32(k.span[at + d])
+                let y = f32(v[at + d])
+                key[i] = x - first_key[i]
+                dot = core.fma(query[i], x, dot)
+                product = core.fma(seed[i], y - first_value[i], product)
+            }
+        }
+        let score = gpu.subgroup_sum(dot) * factor
+        let dp = gpu.subgroup_sum(product)
+        let (next_peak, next_total, prior, weight) = cuda_softmax_step(score, peak, total)
+        peak = next_peak
+        total = next_total
+        let p_dp = weight * dp
+        delta = core.fma(delta, prior, p_dp)
+        const for i in 0..<(Head + 31) / 32 {
+            keys[i] = core.fma(weight, key[i], keys[i] * prior)
+            weighted[i] = core.fma(p_dp, key[i], weighted[i] * prior)
+        }
+    }
+    let inverse = 1.0 / total
+    let mean = delta * inverse
+    // Only lane zero writes statistics. Each other store belongs to one
+    // (query, feature) pair, even when the last lane group is incomplete.
+    if lane == 0 {
+        unsafe {
+            stats.write(index * 3, peak)
+            stats.write(index * 3 + 1, inverse)
+            stats.write(index * 3 + 2, mean)
+        }
+    }
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head {
+            let grad = (weighted[i] - keys[i] * mean) * (inverse * scale)
+            unsafe { dq.write(base + d, grad) }
+        }
+    }
+}
+
+// Each warp owns one key/value head at one token. Visit just the queries
+// that can attend to it, including every head sharing these keys and values.
+@kernel
+func cuda_attention_kv_grad<T: core.Floating, const Head: Int>(
+    _ t: gpu.ThreadInfo, _ q: Matrix<T>, _ k: Matrix<T>, _ v: ReadSpan<T>, _ dy: ReadSpan<f32>,
+    _ stats: ReadSpan<f32>, _ dk: gpu.UnsafeGridWrite<f32>, _ dv: gpu.UnsafeGridWrite<f32>,
+    _ scale: f32, _ causal: Bool
+) {
+    let index = Int(t.group_index.value) * cuda_attention_warps + Int(t.subgroup_index)
+    let lane = Int(t.subgroup_lane)
+    let base = index * Head
+    let repeats = q.columns / k.columns
+    let column = base % k.columns
+    let first = column / Head * repeats
+    let start = if causal { base / k.columns } else { 0 }
+    let heads = q.columns / Head
+    let rows = q.span.count / q.columns
+    var key: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var value: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var keys: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var values: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head {
+            key[i] = f32(k.span[base + d])
+            // Reconstruct the same centered dP as the query pass. The
+            // offset cancels in dP - mean, leaving the softmax derivative.
+            value[i] = f32(v[base + d]) - f32(v[column + d])
+        }
+    }
+    let factor = scale * log2_e
+    for row in start..<rows {
+        for head in first..<first + repeats {
+            let query = row * heads + head
+            let at = query * Head
+            let peak = stats[query * 3]
+            let inverse = stats[query * 3 + 1]
+            let mean = stats[query * 3 + 2]
+            var x: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+            var seed: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+            var dot: f32 = 0
+            var product: f32 = 0
+            const for i in 0..<(Head + 31) / 32 {
+                let d = lane + 32 * i
+                if d < Head {
+                    x[i] = f32(q.span[at + d])
+                    seed[i] = dy[at + d]
+                    dot = core.fma(x[i], key[i], dot)
+                    product = core.fma(seed[i], value[i], product)
+                }
+            }
+            let score = gpu.subgroup_sum(dot) * factor
+            let dp = gpu.subgroup_sum(product)
+            let p = math.fast_exp2(score - peak) * inverse
+            let ds = p * (dp - mean) * scale
+            const for i in 0..<(Head + 31) / 32 {
+                keys[i] = core.fma(ds, x[i], keys[i])
+                values[i] = core.fma(p, seed[i], values[i])
+            }
+        }
+    }
+    // Disjoint warp and lane ownership makes both stores race-free.
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head {
+            unsafe {
+                dk.write(base + d, keys[i])
+                dv.write(base + d, values[i])
+            }
+        }
+    }
+}

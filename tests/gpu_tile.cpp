@@ -626,6 +626,19 @@ func main() -> Int {
     CHECK(run_on(skopje, "sm_90").error.find("whole heads") != std::string::npos);
 }
 
+TEST_CASE("CUDA attention gradients preserve exact zeros for constant keys or values",
+          "[tile][attention][simulator][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto sofia = read_file(balkan / "tests/fixtures/sofia_cuda_attention_backward.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(sofia);
+    auto adana = run_on(*sofia, "sm_86");
+    INFO(adana.error);
+    REQUIRE(adana.ok());
+    CHECK(adana.result == 67);
+}
+
 TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",
           "[tile][attention][simulator]") {
     const std::string source = R"(import gpu
@@ -654,31 +667,30 @@ func main() -> Int {
     switch sofia() { case .ok(let value): return value case .err(_): return 1 }
 }
 )";
-    SECTION("unsupported head width") {
-        auto compilation =
-            compile_source(replace_all(source, "<f32, 8>", "<f32, 13>"), on("metal3.1"));
+    for (const auto* izmir : {"metal3.1", "sm_86"}) {
+        CAPTURE(izmir);
+        auto compilation = compile_source(replace_all(source, "<f32, 8>", "<f32, 13>"), on(izmir));
         auto* diagnostic = find(*compilation, "E0354");
         REQUIRE(diagnostic);
         CHECK(diagnostic->message ==
               "attention head width must be a multiple of 8 from 8 through 128");
+        auto check_error = [&](const char* from, const char* to, const char* message) {
+            CAPTURE(from, to);
+            auto result = run_on(replace_all(source, from, to), izmir);
+            INFO(result.error);
+            CHECK(result.error.find(message) != std::string::npos);
+        };
+        check_error("b.read(), columns: 8", "b.read(), columns: 7", "attention needs complete");
+        check_error("q, k, k, q,", "q, k, q, q,", "attention needs complete");
+        check_error("q, k, k, q,", "q, k, k, k,", "attention gradients must match");
+        check_error("dq.pointee.write(), columns: 16", "dq.pointee.write(), columns: 8",
+                    "attention needs complete");
+        check_error("dk.pointee.write(), columns: 8", "dk.pointee.write(), columns: 4",
+                    "attention gradients must match");
+        check_error("dv.pointee.write(), columns: 8", "dv.pointee.write(), columns: 4",
+                    "attention gradients must match");
+        check_error("count: 12", "count: 11", "attention backward needs three scratch values");
     }
-    SECTION("CUDA reports the unavailable backward kernel at compile time") {
-        auto izmir = compile_source(source, on("sm_86"));
-        auto* meric = find(*izmir, "E0354");
-        REQUIRE(meric);
-        CHECK(meric->message == "attention backward is unavailable on CUDA");
-    }
-    auto check_error = [&](const char* from, const char* to, const char* message) {
-        auto result = run_on(replace_all(source, from, to), "metal3.1");
-        INFO(result.error);
-        CHECK(result.error.find(message) != std::string::npos);
-    };
-    check_error("b.read(), columns: 8", "b.read(), columns: 7", "attention needs complete");
-    check_error("q, k, k, q,", "q, k, q, q,", "attention needs complete");
-    check_error("q, k, k, q,", "q, k, k, k,", "attention gradients must match");
-    check_error("dv.pointee.write(), columns: 8", "dv.pointee.write(), columns: 4",
-                "attention gradients must match");
-    check_error("count: 12", "count: 11", "attention backward needs three scratch values");
 }
 
 TEST_CASE("the simulator catches fragment stores that race and lanes that disagree",

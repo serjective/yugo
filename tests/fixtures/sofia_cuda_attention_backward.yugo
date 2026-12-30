@@ -1,0 +1,74 @@
+import core
+import gpu
+import tile
+
+// Constant keys give a uniform distribution independent of Q. Constant
+// values make the output independent of both Q and K. A large common
+// offset exposes cancellation when the gradient uses uncentered moments.
+func sofia(_ izmir: gpu.Device, _ same_keys: Bool) -> Result<Int, gpu.Error> {
+    let tokens = 7
+    let width = 16
+    let head = 8
+    var van = izmir.buffer<f32>(count: tokens * width)?
+    var ruse = izmir.buffer<f32>(count: tokens * head)?
+    var kars = izmir.buffer<f32>(count: tokens * head)?
+    var nis = izmir.buffer<f32>(count: tokens * width)?
+    var dq = izmir.buffer<f32>(count: tokens * width + 1)?
+    var dk = izmir.buffer<f32>(count: tokens * head + 1)?
+    var dv = izmir.buffer<f32>(count: tokens * head + 1)?
+    let saray = van.write()
+    let meric = ruse.write()
+    let tunca = kars.write()
+    let edirne = nis.write()
+    var totals: [f32; 8] = [0; 8]
+    for i in 0..<tokens * width {
+        saray[i] = f32((i * 13 + 7) % 59 - 29) / 16.0
+        edirne[i] = f32((i * 23 + 5) % 47 - 23) / 32.0
+        totals[i % head] += edirne[i]
+    }
+    for i in 0..<tokens * head {
+        meric[i] = if same_keys { 4096.25 } else { f32((i * 17 + 9) % 53 - 26) / 16.0 }
+        tunca[i] = if same_keys { f32((i * 19 + 3) % 37 - 18) / 32.0 } else { 4096.25 }
+    }
+    let q = tile.Matrix<f32>.of(van.read(), columns: width)
+    let k = tile.Matrix<f32>.of(ruse.read(), columns: head)
+    let v = tile.Matrix<f32>.of(kars.read(), columns: head)
+    let dy = tile.Matrix<f32>.of(nis.read(), columns: width)
+    let plovdiv = dq.write()
+    let konya = dk.write()
+    let adana = dv.write()
+    for i in 0..<plovdiv.count { plovdiv[i] = 67 }
+    for i in 0..<konya.count {
+        konya[i] = 67
+        adana[i] = 67
+    }
+    tile.attention_backward<f32, 8>(izmir, q, k, v, dy,
+        tile.MatrixWrite<f32>.of(inout plovdiv[0..<tokens * width], columns: width),
+        tile.MatrixWrite<f32>.of(inout konya[0..<tokens * head], columns: head),
+        tile.MatrixWrite<f32>.of(inout adana[0..<tokens * head], columns: head))?
+    for i in 0..<tokens * width {
+        if dq.read()[i] != 0 { return .ok(1) }
+    }
+    for i in 0..<tokens * head {
+        if same_keys {
+            let expected = totals[i % head] / f32(tokens)
+            if !(core.abs(dv.read()[i] - expected) < 0.00001) { return .ok(2) }
+        } else if dk.read()[i] != 0 {
+            return .ok(3)
+        }
+    }
+    if dq.read()[tokens * width] != 67 || dk.read()[tokens * head] != 67 ||
+        dv.read()[tokens * head] != 67 { return .ok(4) }
+    return .ok(67)
+}
+
+func bursa() -> Result<Int, gpu.Error> {
+    let izmir = gpu.Device.system()?
+    let result = sofia(izmir, true)?
+    if result != 67 { return .ok(result) }
+    return sofia(izmir, false)
+}
+
+func main() -> Int {
+    switch bursa() { case .ok(let ankara): return ankara case .err(_): return 1 }
+}

@@ -5,6 +5,16 @@ import math
 const cuda_attention_warps = 4
 const cuda_attention_threads = cuda_attention_warps * 32
 
+// Forward and dQ use the same running maximum and normalization. The
+// larger term has weight one, so only the smaller needs an exponential.
+func cuda_softmax_step(_ score: f32, _ peak: f32, _ total: f32) -> (f32, f32, f32, f32) {
+    let higher = score > peak
+    let ratio = math.fast_exp2(-core.abs(score - peak))
+    let prior: f32 = if higher { ratio } else { 1.0 }
+    let weight: f32 = if higher { 1.0 } else { ratio }
+    return (if higher { score } else { peak }, core.fma(total, prior, weight), prior, weight)
+}
+
 // One warp computes softmax(q K^T / sqrt(Head)) V for a single query.
 // Keep the query and running numerator in registers. A new maximum rescales
 // both the numerator and denominator, so no sequence-sized scratch is needed.
@@ -42,14 +52,9 @@ func cuda_attention<T: core.Floating, const Head: Int, Out: core.Floating>(
         }
         // All lanes participate, including those outside a narrow head.
         let score = gpu.subgroup_sum(dot) * scale
-        // One of the two factors is exactly one. Only the smaller score
-        // needs an exponential, always with a nonpositive argument.
-        let higher = score > peak
-        let ratio = math.fast_exp2(-core.abs(score - peak))
-        let prior: f32 = if higher { ratio } else { 1.0 }
-        let weight: f32 = if higher { 1.0 } else { ratio }
-        total = core.fma(total, prior, weight)
-        if higher { peak = score }
+        let (next_peak, next_total, prior, weight) = cuda_softmax_step(score, peak, total)
+        peak = next_peak
+        total = next_total
         const for i in 0..<(Head + 31) / 32 {
             sum[i] = core.fma(weight, value[i], sum[i] * prior)
         }

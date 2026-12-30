@@ -1,6 +1,7 @@
 import core
 import gpu
 import math
+import target
 import tile
 
 // Independent scalar softmax and derivatives. Accumulate shared heads
@@ -181,6 +182,14 @@ func edirne<T: core.Floating,
 
 func bosphorus() -> Result<Int, gpu.Error> {
     let device = gpu.Device.system()?
+    const if target.gpu_is_cuda {
+        // Cover partial warps, four features per lane, multiple KV heads
+        // and a single-token sequence with zero score gradients.
+        if edirne<f16, 24>(device, 7, 4, 2, false, true)? != 67 { return .ok(71) }
+        if edirne<bf16, 128>(device, 5, 3, 1, true, false)? != 67 { return .ok(72) }
+        if edirne<f32, 8>(device, 1, 2, 2, false, false)? != 67 { return .ok(73) }
+        if edirne<f32, 8>(device, 0, 2, 2, true, true)? != 67 { return .ok(74) }
+    }
     let a = edirne<f32, 48>(device, 35, 2, 2, true, true)?
     if a != 67 {
         return .ok(a)
