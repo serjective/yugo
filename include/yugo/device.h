@@ -31,6 +31,7 @@ struct DeviceEntry {
     bool full_subgroups = false;
     cfg::EntryStage stage = cfg::EntryStage::Compute;
     std::vector<uint32_t> outputs; // Component count of each fragment color.
+    uint32_t dynamic_shared_bytes = 0; // CUDA launch allocation, excluding static shared memory.
 };
 struct DeviceImage {
     DeviceApi api = DeviceApi::Metal;

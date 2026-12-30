@@ -945,13 +945,14 @@ TEST_CASE("CUDA allocates group scratch separately from host parameters", "[gpu-
     REQUIRE(parsed.value);
     const auto& entry = parsed.value->find("entries")->items().at(0);
     CHECK(entry.integer_field("groupCapacity") == 64);
+    CHECK(entry.integer_field("dynamicSharedBytes") == 0);
     auto args = entry.find("arguments");
     REQUIRE(args);
     CHECK(args->integer_field("size") == 16);
     CHECK(args->find("fields")->items().size() == 1);
 }
 
-TEST_CASE("CUDA distinguishes target capacity from the static allocation limit",
+TEST_CASE("CUDA exports dynamic shared bytes within the selected target capacity",
           "[gpu-export][cuda][diagnostics]") {
     TempDirectory bitola;
     auto edirne = bitola.path() / "edirne.yugo";
@@ -970,10 +971,51 @@ func main() {}
     CHECK(nis.err.find("E0604") != std::string::npos);
     CHECK(nis.err.find("101376") != std::string::npos);
     auto kars = drive({"--emit-ptx", "--diagnostics=json", edirne.string()}, "sm_80");
-    CHECK(kars.code == 1);
-    CHECK(kars.out.empty());
-    CHECK(kars.err.find("E0608") != std::string::npos);
-    CHECK(kars.err.find("48 KiB") != std::string::npos);
+    INFO(kars.err);
+    REQUIRE(kars.code == 0);
+    CHECK(kars.out.find(".extern .shared .align 16 .b8 dynamic_group_data[]") != std::string::npos);
+    auto burgas = drive({"--emit-gpu-reflection", edirne.string()}, "sm_80");
+    REQUIRE(burgas.code == 0);
+    auto parsed = json::parse(burgas.out);
+    REQUIRE(parsed.value);
+    const auto& entry = parsed.value->find("entries")->items().at(0);
+    CHECK(entry.integer_field("dynamicSharedBytes") == 102400);
+    auto izmir = bitola.path() / "izmir.h";
+    REQUIRE(drive({"--emit-gpu-header", edirne.string(), "-o", izmir.string()}, "sm_80").code == 0);
+    auto text = read_file(izmir, van);
+    REQUIRE(text);
+    CHECK(text->find("_DYNAMIC_SHARED_BYTES 102400") != std::string::npos);
+}
+
+TEST_CASE("CUDA exports masked collectives and scoped atomics at both profiles",
+          "[gpu-export][cuda]") {
+    auto edirne = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() /
+                  "tests/fixtures/bursa_cuda_collectives.yugo";
+    for (bool release : {false, true}) {
+        CAPTURE(release);
+        auto kars = drive({"--emit-ptx", release ? "--profile=release" : "--profile=debug",
+                           release ? "-O2" : "-O0", edirne.string()},
+                          "sm_86");
+        INFO(kars.err);
+        REQUIRE(kars.code == 0);
+        for (auto nis :
+             {"vote.sync.ballot.b32", "shfl.sync.idx.b32", "atom.relaxed.cta.shared.add.f32",
+              "atom.relaxed.cta.shared.add.u64", "atom.relaxed.gpu.global.min.s64",
+              "atom.relaxed.gpu.global.cas.b64", "atom.relaxed.gpu.global.cas.b32",
+              "dynamic_group_data+101360", ".shared .align 16 .b8 group_data[16]"}) {
+            CAPTURE(nis);
+            CHECK(kars.out.find(nis) != std::string::npos);
+        }
+        CHECK((kars.out.find("redux.sync.add.u32") != std::string::npos) == release);
+    }
+    auto van = drive({"--emit-gpu-reflection", edirne.string()}, "sm_86");
+    REQUIRE(van.code == 0);
+    auto parsed = json::parse(van.out);
+    REQUIRE(parsed.value);
+    auto& entries = parsed.value->find("entries")->items();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[0].integer_field("dynamicSharedBytes") == 101376);
+    CHECK(entries[1].integer_field("dynamicSharedBytes") == 0);
 }
 
 TEST_CASE("CUDA exports aggregate buffers, addressable helpers and vector math",

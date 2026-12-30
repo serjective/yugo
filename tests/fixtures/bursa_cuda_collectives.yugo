@@ -1,0 +1,96 @@
+import core
+import gpu
+
+// Exactly 99 KiB across two arrays. The last group clips in x, y and z.
+@kernel
+func bursa(_ meric: gpu.ThreadInfo, _ sivas: gpu.GridWrite<u32>,
+           _ balikesir: gpu.GroupWrite<u32, 25340>, _ van: gpu.GroupAtomics<u64, 2>) {
+    let nis = meric.local_index
+    let izmir = meric.subgroup_lane
+    let ankara = nis.count - meric.subgroup_index * 32
+    let kars: u32 = if ankara < 32 { ankara } else { 32 }
+    assert(izmir == nis.value % 32)
+    let edirne = gpu.subgroup_sum(izmir)
+    assert(edirne == kars * (kars - 1) / 2)
+    let bolu = gpu.subgroup_ballot(izmir < kars)
+    assert(bolu == (u64(1) << u64(kars)) - 1)
+    let samsun = gpu.subgroup_shuffle_down(izmir, 4294967295)
+    assert(samsun == izmir)
+    let sofia = gpu.subgroup_inclusive_sum(izmir)
+    assert(sofia == izmir * (izmir + 1) / 2)
+    // Lanes zero and two exceed i32 before lane one cancels the excess.
+    let rakija: i32 = if izmir == 0 { 2147483647 } else if izmir == 1 { -1 }
+                      else if izmir == 2 { 1 } else { 0 }
+    let burgas = gpu.subgroup_sum(rakija)
+    assert(burgas == 2147483647)
+    let trabzon = gpu.subgroup_max(if izmir == 0 { core.f32_from_bits(0x7fc00067) } else { 1.0 })
+    assert(core.bit_pattern32(trabzon) == 0x7fc00000)
+    assert(core.maximum_number(trabzon, f32(67.0)) == 67.0)
+    assert(core.bit_pattern32(core.minimum_number(trabzon, trabzon)) == 0x7fc00000)
+    let plovdiv = gpu.subgroup_min(if izmir == 0 { -f32(0.0) } else { f32(0.0) })
+    assert(core.bit_pattern32(plovdiv) == 0x80000000)
+
+    assert(balikesir.read(nis) == 0)
+    balikesir.write(nis, nis.value + 67)
+    let _ = van.fetch_add(1, 4294967297)
+    let (bitola, kotor) = gpu.barrier_pair(consume balikesir, consume van)
+    assert(bitola.read(25339) == 0)
+    assert(kotor.read(0) == 0)
+    assert(kotor.read(1) == u64(nis.count) * 4294967297)
+    sivas.write(meric.global_index, bitola.read(Int(nis.value)))
+}
+
+// Mix static and dynamic allocations in the same image. Exercise signed
+// 64-bit updates, subnormal addition and bitwise compare/exchange of zero.
+@kernel
+func canakkale(_ tunca: gpu.ThreadInfo, _ ruse: gpu.AtomicSpan<i64>,
+               _ corlu: gpu.AtomicSpan<f32>, _ bitlis: gpu.GroupAtomics<f32, 1>) {
+    let _ = bitlis.fetch_subtract(0, -core.f32_from_bits(1))
+    let _ = ruse.fetch_min(0, -4294967296 - i64(tunca.global_index.value))
+    let _ = corlu.fetch_add(0, core.f32_from_bits(1))
+    if tunca.global_index.value == 0 {
+        corlu.store(1, -0.0)
+        switch corlu.compare_exchange(1, expected: 0.0, desired: 1.0) {
+        case .ok(_): assert(false)
+        case .err(let varna): assert(core.bit_pattern32(varna) == 0x80000000)
+        }
+        ruse.store(2, 4294967297)
+        switch ruse.compare_exchange(2, expected: 4294967297, desired: 67) {
+        case .err(_): assert(false)
+        case .ok(let kayseri): assert(kayseri == 4294967297)
+        }
+    }
+    let konya = gpu.barrier(consume bitlis)
+    if tunca.local_index.value == 0 {
+        let _ = ruse.fetch_subtract(1, i64(core.bit_pattern32(konya.read(0))))
+    }
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let sarajevo = gpu.Device.system()?
+    var adana = sarajevo.buffer<u32>(count: 13 * 7 * 3)?
+    var budva = sarajevo.buffer<i64>(count: 3)?
+    var antalya = sarajevo.buffer<f32>(count: 2)?
+    sarajevo.run(bursa, grid: (13, 7, 3), group: (8, 4, 2), adana.write())?
+    for z in 0..<3 {
+        for y in 0..<7 {
+            for x in 0..<13 {
+                let naissus = if x < 8 { 8 } else { 5 }
+                let edirne = if y < 4 { 4 } else { 3 }
+                let trakia = ((z % 2) * edirne + y % 4) * naissus + x % 8
+                assert(adana.read()[(z * 7 + y) * 13 + x] == u32(trakia + 67))
+            }
+        }
+    }
+    sarajevo.run(canakkale, grid: (67, 1, 1), group: (64, 1, 1),
+                 (budva.write(), antalya.write()))?
+    assert(budva.read()[0] == -4294967362)
+    assert(budva.read()[1] == -67)
+    assert(budva.read()[2] == 67)
+    assert(core.bit_pattern32(antalya.read()[0]) == 67)
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch skopje() { case .ok(let beograd): return beograd case .err(_): return 1 }
+}

@@ -363,9 +363,14 @@ bool Collector::kernel_parameter(sem::TypeId type, SourceSpan where, const Label
     };
     auto later = [&](sem::TypeId t) { return deferred && t && sem_.types.symbolic(t); };
     auto plain = [&](sem::TypeId t) { return later(t) || device_plain(t); };
+    auto target = c_.module.device_target();
+    bool wide = target && target->api == DeviceApi::Cuda && target->capabilities.int64_atomics;
+    std::string_view atomic_types = wide ? "i32, u32, i64, u64 or f32" : "i32, u32 or f32";
     auto atomic = [&](sem::TypeId t) {
         return later(t) || t == sem::builtin(mir::Builtin::I32) ||
-               t == sem::builtin(mir::Builtin::U32) || t == sem::builtin(mir::Builtin::F32);
+               t == sem::builtin(mir::Builtin::U32) || t == sem::builtin(mir::Builtin::F32) ||
+               (wide &&
+                (t == sem::builtin(mir::Builtin::I64) || t == sem::builtin(mir::Builtin::U64)));
     };
     const auto& t = sem_.types[type];
     auto spelled = "'" + t.name + "'";
@@ -415,10 +420,9 @@ bool Collector::kernel_parameter(sem::TypeId type, SourceSpan where, const Label
         }
         if (named("gpu.AtomicSpan") && !atomic(element)) {
             return invalid("E0600",
-                           "gpu.AtomicSpan elements are i32, u32 or f32, not '" + element_name +
-                               "'",
-                           {"GPU atomics operate on 32-bit integers and, where the GPU target has "
-                            "them, f32"});
+                           "gpu.AtomicSpan elements are " + std::string(atomic_types) + ", not '" +
+                               element_name + "'",
+                           {"use an atomic element type supported by the selected GPU target"});
         }
         mapped.kind = named("gpu.GridWrite")    ? sem::EntryParameter::Kind::GridWrite
                       : named("gpu.AtomicSpan") ? sem::EntryParameter::Kind::AtomicSpan
@@ -528,8 +532,8 @@ bool Collector::kernel_parameter(sem::TypeId type, SourceSpan where, const Label
                            "group memory elements must be plain data, not '" + element_name + "'");
         }
         if (named("gpu.GroupAtomics") && !atomic(element)) {
-            return invalid("E0600", "gpu.GroupAtomics elements are i32, u32 or f32, not '" +
-                                        element_name + "'");
+            return invalid("E0600", "gpu.GroupAtomics elements are " + std::string(atomic_types) +
+                                        ", not '" + element_name + "'");
         }
         const auto& size = t.arguments[1].size;
         if ((size.parameter && !deferred) || (!size.parameter && size.value < 1)) {

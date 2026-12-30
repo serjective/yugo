@@ -29,6 +29,7 @@ typedef struct {
     // (0: the device's limit). Larger groups are YUGO_GPU_INVALID_GRID.
     uint32_t group_capacity;
     uint32_t flags;
+    uint32_t dynamic_shared_bytes; // CUDA only. Zero for statically allocated group memory.
 } YugoGpuEntry;
 enum { YUGO_GPU_ENTRY_FULL_SUBGROUPS = 1 };
 typedef struct {
@@ -36,7 +37,7 @@ typedef struct {
     uint32_t line, column;
     const char* message;
 } YugoGpuTrapSite;
-enum { YUGO_GPU_LIBRARY_VERSION = 6 };
+enum { YUGO_GPU_LIBRARY_VERSION = 7 };
 enum { YUGO_GPU_FORMAT_SOURCE = 0, YUGO_GPU_FORMAT_METALLIB = 1, YUGO_GPU_FORMAT_PTX = 2 };
 // One compilation's device code. PTX includes its terminating NUL in size.
 typedef struct {

@@ -283,6 +283,9 @@ std::string reflection_json(const mir::Module& module, const DeviceArtifacts& ar
         entry.set("arguments", std::move(args));
         if (source.stage == cfg::EntryStage::Compute) {
             entry.set("groupCapacity", reflected.group_capacity);
+            if (cuda) {
+                entry.set("dynamicSharedBytes", reflected.dynamic_shared_bytes);
+            }
             entry.set("fullSubgroups", reflected.full_subgroups);
             if (source.group_threads) {
                 entry.set("groupThreads", source.group_threads);
@@ -411,6 +414,10 @@ std::string reflection_header(const mir::Module& module, const DeviceArtifacts& 
                             << field.parameter->argument << "\n";
                 }
             }
+        }
+        if (cuda) {
+            entries << "#define " << base << "_DYNAMIC_SHARED_BYTES "
+                    << reflected.dynamic_shared_bytes << "\n";
         }
         if (source.group_threads) {
             entries << "// A group program: dispatch groups of exactly " << source.group_threads

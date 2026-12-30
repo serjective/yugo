@@ -1,5 +1,5 @@
 // The first two subgroups have 32 lanes, the last has three.
-// Run on Metal or use --interpret for the portable fallback.
+// Run on Metal or CUDA, or use --interpret for the portable fallback.
 import core
 import gpu
 import metal

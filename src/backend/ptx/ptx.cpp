@@ -1,4 +1,5 @@
 #include "ptx.h"
+#include "shared.h"
 #include "yugo/cfg/raw.h"
 #include <array>
 #include <bit>
@@ -24,7 +25,7 @@ struct Frame {
     const mir::Function& fn;
     std::vector<Value> locals;
     std::unordered_map<uint32_t, const string*> literals;
-    SourceSpan view_access{};
+    SourceSpan access_site{};
     std::vector<std::optional<uint64_t>> constants;
     // A nonempty entry is a generic PTX pointer to the authoritative value.
     // Register trees for these locals are only used at instruction boundaries.
@@ -36,6 +37,34 @@ struct Frame {
         return locals[id.value];
     }
 };
+
+// Callees precede callers. Only kernels reaching a collective need physical
+// warp lanes to match the dense logical lanes of a clipped block.
+std::vector<bool> subgroup_users(const mir::Module& module, const device::Program& program) {
+    std::vector<bool> users;
+    for (const auto& instance : program.instances) {
+        bool used = false;
+        for (const auto& [site, callee] : instance.callees) {
+            if (callee < users.size() && users[callee]) {
+                used = true;
+                break;
+            }
+        }
+        if (!used && instance.function.value < module.functions.size()) {
+            for (const auto& block : module.functions[instance.function.value].blocks) {
+                for (const auto& in : block.instructions) {
+                    if (in.op == mir::Op::Raw && (in.raw == cfg::RawOp::GpuSubgroup ||
+                                                  in.raw == cfg::RawOp::GpuSubgroupBallot)) {
+                        used = true;
+                        break;
+                    }
+                }
+            }
+        }
+        users.push_back(used);
+    }
+    return users;
+}
 
 class Kernel {
     const mir::Module& module_;
@@ -49,11 +78,14 @@ class Kernel {
     unsigned words_ = 0, wide_ = 0, predicates_ = 0, calls_ = 0;
     size_t work_ = 0;
     uint64_t local_bytes_ = 0, max_local_bytes_ = 0;
-    uint64_t shared_bytes_ = 0;
+    SharedStorage shared_;
     std::vector<uint64_t> shared_offsets_;
     size_t host_parameters_ = 0;
     bool assertions_ = false;
     std::array<string, 3> position_;
+    bool subgroups_ = false;
+    string lane_, present_, mask_;
+    unsigned retries_ = 0;
 
     [[noreturn]] void reject(const string& reason) const {
         throw Label{at_, "CUDA export of '" + entry_.name + "': " + reason};
@@ -157,6 +189,14 @@ class Kernel {
                 v.fields.push_back(value(field.type, depth + 1));
             }
             break;
+        case TypeKind::Enum:
+            // A register-local Result (e.g. compare_exchange) carries its
+            // variant index followed by a separate tree for each payload.
+            v.fields.push_back({reg(), {}});
+            for (const auto& variant : types_.enumeration(id).variants) {
+                v.fields.push_back(variant.payload ? value(variant.payload, depth + 1) : Value{});
+            }
+            break;
         case TypeKind::Span:
             v.fields = {{reg(64), {}}, {reg(64), {}}};
             break;
@@ -231,29 +271,24 @@ class Kernel {
         const auto& fields = types_.record(p.device).fields;
         auto element = types_.pointer(fields[0].type).element;
         validate_element(element);
-        auto bytes = stride(element);
-        // Static CUDA shared memory is limited to 48 KiB. Larger launches
-        // require explicit opt-in and dynamic storage in the host ABI.
-        constexpr uint64_t limit = 48 * 1024;
-        if (!p.count || !bytes || layouts_.layout(element)->alignment > 16) {
+        shared_offsets_.push_back(shared_.bytes);
+        if (!shared_.append(types_, layouts_, p)) {
             reject("group storage needs a nonzero size and at most 16-byte alignment");
         }
-        if (p.count > (limit - shared_bytes_) / bytes) {
-            reject("static CUDA group memory exceeds 48 KiB; reduce the GroupWrite capacity");
-        }
-        shared_offsets_.push_back(shared_bytes_);
-        shared_bytes_ += (p.count * bytes + 15) & ~uint64_t{15};
+    }
+    string shared_name() const {
+        return shared_.dynamic_bytes() ? "dynamic_group_data" : "group_data";
     }
 
     // The simulator initializes every slot, including slots beyond a clipped
     // group's live extent. Stripe the whole slab over the dense live indices.
     void clear_group(const string& local, const string& count) {
         auto offset = reg(), base = reg(), address = reg(), step = reg();
-        line("mov.u32 " + base + ", group_data");
+        line("mov.u32 " + base + ", " + shared_name());
         line("shl.b32 " + offset + ", " + local + ", 2");
         line("shl.b32 " + step + ", " + count + ", 2");
         body_ += "group_clear:\n";
-        line("@" + compare("ge.u32", offset, to_string(shared_bytes_)) + " bra group_ready");
+        line("@" + compare("ge.u32", offset, to_string(shared_.bytes)) + " bra group_ready");
         line("add.u32 " + address + ", " + base + ", " + offset);
         line("st.shared.u32 [" + address + "], 0");
         line("add.u32 " + offset + ", " + offset + ", " + step);
@@ -266,7 +301,7 @@ class Kernel {
     // padded threads, then compute dense local indices using clipped extents.
     void thread_info(const Value& info) {
         using Triple = std::array<string, 3>;
-        Triple tid, block, grid, group, extent, blocks;
+        Triple tid, block, grid, group, extent, blocks, origin;
         for (unsigned i = 0; i < 3; ++i) {
             string axis(1, "xyz"[i]);
             auto special = [&](const string& name) {
@@ -280,15 +315,15 @@ class Kernel {
             blocks[i] = special("nctaid");
             grid[i] = reg();
             line("ld.param.u32 " + grid[i] + ", [grid_" + axis + "]");
-            auto start = reg();
+            auto start = origin[i] = reg();
             line("mul.lo.u32 " + start + ", " + block[i] + ", " + group[i]);
             line("@" + compare("ge.u32", start, grid[i]) + " bra done");
             extent[i] = reg();
             line("sub.u32 " + extent[i] + ", " + grid[i] + ", " + start);
             line("min.u32 " + extent[i] + ", " + extent[i] + ", " + group[i]);
-            line("@" + compare("ge.u32", tid[i], extent[i]) + " bra done");
-            position_[i] = reg();
-            line("add.u32 " + position_[i] + ", " + start + ", " + tid[i]);
+            if (!subgroups_) {
+                line("@" + compare("ge.u32", tid[i], extent[i]) + " bra done");
+            }
         }
         auto linear = [&](const Triple& xyz, const Triple& size) {
             auto x = reg();
@@ -296,11 +331,40 @@ class Kernel {
             line("mad.lo.u32 " + x + ", " + size[0] + ", " + x + ", " + xyz[0]);
             return x;
         };
-        auto local = linear(tid, extent);
+        auto local = linear(tid, subgroups_ ? group : extent);
         auto count = reg();
         line("mul.lo.u32 " + count + ", " + extent[0] + ", " + extent[1]);
         line("mul.lo.u32 " + count + ", " + count + ", " + extent[2]);
-        if (shared_bytes_) {
+        if (subgroups_) {
+            // Keep the first count physical threads. Unflatten only when a
+            // clipped row or plane could leave holes in a hardware warp.
+            line("@" + compare("ge.u32", local, count) + " bra done");
+            line("@" + compare("eq.u32", count, extent[0]) + " bra mapped");
+            auto row = compare("eq.u32", extent[0], group[0]);
+            auto plane = compare("eq.u32", extent[1], group[1]);
+            line("and.pred " + row + ", " + row + ", " + plane);
+            line("@" + row + " bra mapped");
+            auto q = reg();
+            line("rem.u32 " + tid[0] + ", " + local + ", " + extent[0]);
+            line("div.u32 " + q + ", " + local + ", " + extent[0]);
+            line("rem.u32 " + tid[1] + ", " + q + ", " + extent[1]);
+            line("div.u32 " + tid[2] + ", " + q + ", " + extent[1]);
+            body_ += "mapped:\n";
+            lane_ = reg();
+            present_ = reg();
+            mask_ = reg();
+            line("and.b32 " + lane_ + ", " + local + ", 31");
+            line("sub.u32 " + q + ", " + local + ", " + lane_);
+            line("sub.u32 " + q + ", " + count + ", " + q);
+            line("min.u32 " + present_ + ", " + q + ", 32");
+            line("sub.u32 " + q + ", 32, " + present_);
+            line("shr.u32 " + mask_ + ", 0xffffffff, " + q);
+        }
+        for (unsigned i = 0; i < 3; ++i) {
+            position_[i] = reg();
+            line("add.u32 " + position_[i] + ", " + origin[i] + ", " + tid[i]);
+        }
+        if (shared_.bytes) {
             clear_group(local, count);
         }
         for (size_t i = 0; i < std::size(cfg::thread_info); ++i) {
@@ -750,6 +814,256 @@ class Kernel {
         line("shr.u64 " + b + ", " + src + ", " + (left ? inverse : shift));
         line("or.b64 " + dst + ", " + a + ", " + b);
     }
+    void extrema(const string& dst, const string& a, const string& b, const string& type,
+                 bool maximum, bool number) {
+        // PTX prefers the numeric argument. Yugo canonicalizes the NaN when
+        // either input is NaN (both for the Number variants).
+        auto nan = compare("nan." + type, a, number ? a : b);
+        if (number) {
+            auto other = compare("nan." + type, b, b);
+            line("and.pred " + nan + ", " + nan + ", " + other);
+        }
+        line(string(maximum ? "max." : "min.") + type + " " + dst + ", " + a + ", " + b);
+        line("@" + nan + " mov.b" + to_string(bits(type)) + " " + dst +
+             (type == "f32" ? ", 0x7fc00000" : ", 0x7ff8000000000000"));
+    }
+
+    uint64_t operation(const Frame& frame, const mir::Instruction& in) {
+        auto kind = frame.constants[in.operands[0].value];
+        if (!kind) {
+            reject("expected a constant GPU operation");
+        }
+        return *kind;
+    }
+
+    // Never request an absent source. Every live lane participates, even
+    // when its result is ignored or it will report an invalid lane.
+    string shuffle(const string& value, const string& index, unsigned width = 32) {
+        auto word = [&](const string& x) {
+            auto result = reg();
+            line("shfl.sync.idx.b32 " + result + ", " + x + ", " + index + ", 31, " + mask_);
+            return result;
+        };
+        if (width == 32) {
+            return word(value);
+        }
+        auto low = reg(), high = reg(), result = reg(64);
+        line("mov.b64 {" + low + ", " + high + "}, " + value);
+        auto a = word(low), b = word(high);
+        line("mov.b64 " + result + ", {" + a + ", " + b + "}");
+        return result;
+    }
+
+    void permute(cfg::GpuSubgroupKind kind, const string& dst, const string& src,
+                 const string& amount) {
+        using enum cfg::GpuSubgroupKind;
+        if (kind == BroadcastFirst) {
+            line("mov.b32 " + dst + ", " + shuffle(src, "0"));
+            return;
+        }
+        auto index = reg();
+        string outside;
+        if (kind == ShuffleDown) {
+            // Compare the distance before adding to handle large u32 offsets.
+            auto remaining = reg();
+            line("sub.u32 " + remaining + ", " + present_ + ", " + lane_);
+            outside = compare("ge.u32", amount, remaining);
+            line("add.u32 " + index + ", " + lane_ + ", " + amount);
+        } else if (kind == ShuffleUp) {
+            outside = compare("gt.u32", amount, lane_);
+            line("sub.u32 " + index + ", " + lane_ + ", " + amount);
+        } else {
+            if (kind == ShuffleXor) {
+                line("xor.b32 " + index + ", " + lane_ + ", " + amount);
+            } else {
+                line("mov.u32 " + index + ", " + amount);
+            }
+            outside = compare("ge.u32", index, present_);
+        }
+        line("selp.u32 " + index + ", " + lane_ + ", " + index + ", " + outside);
+        line("mov.b32 " + dst + ", " + shuffle(src, index));
+        if (kind == Broadcast || kind == Shuffle) {
+            trap(outside, "subgroup lane out of range");
+        }
+    }
+
+    void subgroup(const Frame& frame, const mir::Instruction& in, TypeId element) {
+        using enum cfg::GpuSubgroupKind;
+        const auto& dst = frame.get(in.result).reg;
+        auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
+        if (in.raw == cfg::RawOp::GpuSubgroupBallot) {
+            auto result = reg();
+            auto p = compare("ne.u32", x(0), "0");
+            line("vote.sync.ballot.b32 " + result + ", " + p + ", " + mask_);
+            line("cvt.u64.u32 " + dst + ", " + result);
+            return;
+        }
+        auto kind = cfg::GpuSubgroupKind(operation(frame, in));
+        auto type = scalar(element);
+        bool scan = kind == InclusiveSum || kind == ExclusiveSum;
+        bool floating = type == "f32";
+        bool checked = !floating && (scan || kind == Sum) && module_.overflow_checked;
+        if (kind >= Broadcast && kind <= ShuffleXor) {
+            permute(kind, dst, x(1), x(2));
+            return;
+        }
+        if (!scan && !floating && !checked) {
+            string op = kind == Sum   ? "add." + type
+                        : kind == Min ? "min." + type
+                        : kind == Max ? "max." + type
+                        : kind == And ? "and.b32"
+                        : kind == Or  ? "or.b32"
+                                      : "xor.b32";
+            line("redux.sync." + op + " " + dst + ", " + x(1) + ", " + mask_);
+            return;
+        }
+
+        // A checked sum tests the final result, not intermediate tree nodes.
+        // Even 32 maximal inputs fit in a pair of registers.
+        auto width = checked ? 64 : 32;
+        auto acc = reg(width);
+        string extend = type == "s32" ? "cvt.s64.s32 " : "cvt.u64.u32 ";
+        line((checked ? extend : "mov.b32 ") + acc + ", " + x(1));
+        string add = floating ? "add.rn.f32 " : checked ? "add.u64 " : "add.u32 ";
+        if (scan) {
+            for (unsigned step = 1; step <= 16; step *= 2) {
+                auto index = reg();
+                line("sub.u32 " + index + ", " + lane_ + ", " + to_string(step));
+                auto valid = compare("ge.u32", lane_, to_string(step));
+                line("selp.u32 " + index + ", " + index + ", 0, " + valid);
+                auto other = shuffle(acc, index, width);
+                line("@" + valid + " " + add + acc + ", " + acc + ", " + other);
+            }
+            if (kind == ExclusiveSum) {
+                auto index = reg();
+                line("sub.s32 " + index + ", " + lane_ + ", 1");
+                line("max.s32 " + index + ", " + index + ", 0");
+                auto previous = shuffle(acc, index, width);
+                auto first = compare("eq.u32", lane_, "0");
+                line("selp.b" + to_string(width) + " " + acc + ", 0, " + previous + ", " + first);
+            }
+        } else {
+            // The interpreter uses a descending XOR butterfly. Missing
+            // partners contribute -0.0 to f32 sums, preserving signed zero.
+            for (unsigned step = 16; step; step /= 2) {
+                auto index = reg();
+                line("xor.b32 " + index + ", " + lane_ + ", " + to_string(step));
+                auto absent = compare("ge.u32", index, present_);
+                line("selp.u32 " + index + ", " + lane_ + ", " + index + ", " + absent);
+                auto other = shuffle(acc, index, width);
+                if (kind == Sum) {
+                    line("@" + absent + " mov.b" + to_string(width) + " " + other +
+                         (floating ? ", 0x80000000" : ", 0"));
+                    line(add + acc + ", " + acc + ", " + other);
+                } else {
+                    extrema(acc, acc, other, type, kind == Max, false);
+                }
+            }
+            // Only lane zero is guaranteed to have seen all partial subtrees.
+            auto full = compare("eq.u32", present_, "32");
+            auto first = shuffle(acc, "0", width);
+            line("selp.b" + to_string(width) + " " + acc + ", " + acc + ", " + first + ", " + full);
+        }
+        if (checked) {
+            line("cvt.u32.u64 " + dst + ", " + acc);
+            auto roundtrip = reg(64);
+            line(extend + roundtrip + ", " + dst);
+            trap(compare("ne.u64", roundtrip, acc), "integer overflow");
+        } else {
+            line("mov.b32 " + dst + ", " + acc);
+        }
+    }
+
+    void atomic(const Frame& frame, const mir::Instruction& in, TypeId element) {
+        using enum cfg::RawOp;
+        using Kind = cfg::GpuAtomicKind;
+        auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
+        const auto& dst = frame.get(in.result);
+        size_t pointer = in.raw == GpuAtomic ? 1 : 0;
+        auto address = x(pointer);
+        auto& spaces = frame.instance.spaces[in.operands[pointer].value];
+        if (spaces.empty() || spaces.front() == device::Space::Thread) {
+            reject("expected a buffer or group pointer for an atomic access");
+        }
+        string scope = ".relaxed.gpu.global";
+        bool shared = spaces.front() == device::Space::Group;
+        if (shared) {
+            scope = ".relaxed.cta.shared";
+            auto local = reg(64);
+            line("cvta.to.shared.u64 " + local + ", " + address);
+            address = local;
+        } else {
+            trap(compare("eq.u64", address, "0"), "null pointer");
+        }
+        address = "[" + address + "]";
+        auto type = scalar(element);
+        auto width = to_string(bits(type));
+        auto word = ".b" + width + " ";
+        auto cas = "atom" + scope + ".cas" + word;
+        if (in.raw == GpuAtomicLoad) {
+            line("ld" + scope + word + dst.reg + ", " + address);
+            return;
+        }
+        if (in.raw == GpuAtomicStore) {
+            line("st" + scope + word + address + ", " + x(1));
+            return;
+        }
+        if (in.raw == GpuAtomicCompareExchange) {
+            const auto& old = dst.fields[0].reg;
+            line(cas + old + ", " + address + ", " + x(1) + ", " + x(2));
+            auto same = compare("eq.u" + width, old, x(1));
+            line("selp.u32 " + dst.fields[1].reg + ", 1, 0, " + same);
+            return;
+        }
+        auto kind = Kind(operation(frame, in));
+        auto operand = x(2);
+        string op;
+        switch (kind) {
+        case Kind::Add:
+        case Kind::Subtract:
+            if (type == "f32" && !shared) {
+                // Global atom.add.f32 flushes subnormals. Do the arithmetic
+                // with normal Yugo rounding, retrying on any bitwise change.
+                auto retry = "retry_" + to_string(retries_++);
+                auto current = reg(), next = reg();
+                line("ld" + scope + word + current + ", " + address);
+                body_ += retry + ":\n";
+                line("mov.b32 " + dst.reg + ", " + current);
+                line(string(kind == Kind::Add ? "add" : "sub") + ".rn.f32 " + next + ", " +
+                     dst.reg + ", " + operand);
+                line(cas + current + ", " + address + ", " + dst.reg + ", " + next);
+                line("@" + compare("ne.u32", current, dst.reg) + " bra " + retry);
+                return;
+            }
+            // Shared add preserves f32 subnormals. Atomic integer arithmetic
+            // wraps even in checked builds.
+            if (kind == Kind::Subtract) {
+                operand = reg(bits(type));
+                auto negate = type == "f32" ? "neg.f32" : "neg.s" + width;
+                line(negate + " " + operand + ", " + x(2));
+            }
+            op = type == "f32" ? ".add.f32 " : ".add.u" + width + " ";
+            break;
+        case Kind::Min:
+        case Kind::Max:
+            op = string(kind == Kind::Min ? ".min." : ".max.") + type + " ";
+            break;
+        case Kind::And:
+            op = ".and" + word;
+            break;
+        case Kind::Or:
+            op = ".or" + word;
+            break;
+        case Kind::Xor:
+            op = ".xor" + word;
+            break;
+        case Kind::Exchange:
+            op = ".exch" + word;
+            break;
+        }
+        line("atom" + scope + op + dst.reg + ", " + address + ", " + operand);
+    }
+
     void raw(const Frame& frame, const mir::Instruction& in) {
         auto x = [&](size_t i) { return frame.get(in.operands[i]).reg; };
         const auto& dst = frame.get(in.result);
@@ -759,6 +1073,24 @@ class Kernel {
         case Offset:
         case OffsetConst:
             line("mov.u64 " + dst.reg + ", " + offset(element, x(0), x(1)));
+            break;
+        case FloatMinimum:
+        case FloatMaximum:
+        case FloatMinimumNumber:
+        case FloatMaximumNumber:
+            extrema(dst.reg, x(0), x(1), scalar(element),
+                    in.raw == FloatMaximum || in.raw == FloatMaximumNumber,
+                    in.raw == FloatMinimumNumber || in.raw == FloatMaximumNumber);
+            break;
+        case GpuAtomic:
+        case GpuAtomicLoad:
+        case GpuAtomicStore:
+        case GpuAtomicCompareExchange:
+            atomic(frame, in, element);
+            break;
+        case GpuSubgroup:
+        case GpuSubgroupBallot:
+            subgroup(frame, in, element);
             break;
         case GpuBarrier:
             // Wait for all non-exited threads. A clipped or trapping thread
@@ -890,6 +1222,23 @@ class Kernel {
             }
             break;
         }
+        case Variant: {
+            line("mov.u32 " + dst.fields[0].reg + ", " + to_string(in.variant));
+            auto& payload = dst.fields[in.variant + 1];
+            for (size_t i = 0; i < in.operands.size(); ++i) {
+                copy(payload.fields[i], frame.get(in.operands[i]));
+            }
+            break;
+        }
+        case Tag: {
+            const auto& tag = frame.get(in.operands[0]).fields[0].reg;
+            line(string(bits(scalar(frame.type(in.result))) == 64 ? "cvt.u64.u32 " : "mov.u32 ") +
+                 dst.reg + ", " + tag);
+            break;
+        }
+        case ExtractPayload:
+            copy(dst, frame.get(in.operands[0]).fields[in.variant + 1]);
+            break;
         case Load:
         case Move:
         case Store:
@@ -956,8 +1305,8 @@ class Kernel {
             if (literal == frame.literals.end()) {
                 reject("expected a literal device trap message");
             }
-            if (frame.view_access.file) {
-                at_ = frame.view_access;
+            if (frame.access_site.file) {
+                at_ = frame.access_site;
             }
             trap("", *literal->second);
             break;
@@ -966,6 +1315,9 @@ class Kernel {
             assertion(frame, in);
             break;
         case Raw:
+            if (frame.access_site.file) {
+                at_ = frame.access_site;
+            }
             raw(frame, in);
             break;
         case Drop:
@@ -1034,11 +1386,14 @@ class Kernel {
                     std::vector<string>(fn.locals.size())};
         auto saved_bytes = local_bytes_;
         std::vector<bool> addressed(fn.locals.size());
-        // GridWrite checks live in the standard library. Report the particular
-        // inlined read/write in the kernel, just as for a direct span subscript.
-        if (call && (fn.name.starts_with("gpu.GridWrite.") ||
-                     fn.name.starts_with("gpu.UnsafeGridWrite."))) {
-            frame.view_access = call->span;
+        // Keep the user's call site even through nested standard library
+        // checks such as AtomicSpan.fetch_add -> AtomicSpan.slot.
+        if (call &&
+            (fn.name.starts_with("gpu.subgroup_") || fn.name.starts_with("gpu.GridWrite.") ||
+             fn.name.starts_with("gpu.AtomicSpan.") || fn.name.starts_with("gpu.GroupAtomics.") ||
+             fn.name.starts_with("gpu.GroupWrite.") || fn.name.starts_with("gpu.GroupRead.") ||
+             fn.name.starts_with("gpu.UnsafeGridWrite."))) {
+            frame.access_site = caller->access_site.file ? caller->access_site : call->span;
         }
         for (const auto& block : fn.blocks) {
             for (const auto& def : block.instructions) {
@@ -1078,8 +1433,8 @@ class Kernel {
             for (size_t i = 0; i < entry_.parameters.size(); ++i) {
                 const auto& p = entry_.parameters[i];
                 if (p.group()) {
-                    line("cvta.shared.u64 " + frame.locals[i + 2].fields[0].reg + ", group_data+" +
-                         to_string(shared_offsets_[shared++]));
+                    line("cvta.shared.u64 " + frame.locals[i + 2].fields[0].reg + ", " +
+                         shared_name() + "+" + to_string(shared_offsets_[shared++]));
                 } else {
                     auto address = host_parameters_ == 1
                                        ? 0
@@ -1146,21 +1501,23 @@ class Kernel {
         : module_(module), types_(module.types), program_(program), entry_(entry),
           layouts_(layouts), code_(code), at_(entry.span) {}
 
-    void emit(size_t k) {
+    void emit(size_t k, bool& declared_dynamic, bool subgroups) {
+        subgroups_ = subgroups;
         if (entry_.stage != cfg::EntryStage::Compute || entry_.group_threads) {
             reject("only per-thread compute kernels are supported");
         }
         for (const auto& p : entry_.parameters) {
             using Kind = mir::EntryParameter::Kind;
-            if (p.kind == Kind::GroupWrite) {
+            if (p.kind == Kind::GroupWrite || p.kind == Kind::GroupAtomics) {
                 group_storage(p);
                 continue;
             }
             ++host_parameters_;
             if (p.kind != Kind::Value && p.kind != Kind::ReadSpan && p.kind != Kind::GridWrite &&
-                p.kind != Kind::UnsafeGridWrite) {
-                reject("expected a value, ReadSpan, GridWrite, UnsafeGridWrite or GroupWrite "
-                       "parameter");
+                p.kind != Kind::UnsafeGridWrite && p.kind != Kind::AtomicSpan) {
+                reject(
+                    "expected a value, ReadSpan, GridWrite, UnsafeGridWrite, AtomicSpan or group "
+                    "parameter");
             }
             if (p.kind != Kind::Value) {
                 validate_element(types_.span(p.host).element);
@@ -1169,6 +1526,10 @@ class Kernel {
         auto layout = *layouts_.layout(entry_.arguments);
         if (layout.size > 4064 || layout.alignment > 16) {
             reject("argument block exceeds 4064 bytes or 16-byte alignment");
+        }
+        if (shared_.dynamic_bytes() && !declared_dynamic) {
+            code_.bytes += "\n.extern .shared .align 16 .b8 dynamic_group_data[];\n";
+            declared_dynamic = true;
         }
         auto start = code_.sites.size();
         function(program_.entries[k], nullptr, nullptr, 0);
@@ -1186,9 +1547,9 @@ class Kernel {
                        "    .reg .b32 %site;\n"
                        "    .reg .b32 %r<" +
                        to_string(words_) + ">;\n";
-        if (shared_bytes_) {
+        if (shared_.bytes && !shared_.dynamic_bytes()) {
             code_.bytes +=
-                "    .shared .align 16 .b8 group_data[" + to_string(shared_bytes_) + "];\n";
+                "    .shared .align 16 .b8 group_data[" + to_string(shared_.bytes) + "];\n";
         }
         if (max_local_bytes_) {
             code_.bytes +=
@@ -1235,6 +1596,8 @@ class PtxBackend final : public DeviceBackend {
         code.bytes =
             string(".version ") + version + "\n.target " + target->name + "\n.address_size 64\n";
         mir::LayoutTable layouts(module.types, module.target);
+        bool declared_dynamic = false;
+        auto subgroups = subgroup_users(module, program);
         try {
             for (size_t k = 0; k < module.entries.size(); ++k) {
                 auto root = program.entries[k];
@@ -1243,7 +1606,8 @@ class PtxBackend final : public DeviceBackend {
                     throw Label{module.entries[k].span,
                                 "PTX kernel does not match the device program"};
                 }
-                Kernel(module, program, module.entries[k], layouts, code).emit(k);
+                Kernel(module, program, module.entries[k], layouts, code)
+                    .emit(k, declared_dynamic, subgroups[root]);
                 if (code.bytes.size() > 128 * 1024 * 1024) {
                     throw Label{module.entries[k].span, "PTX module exceeds 128 MiB"};
                 }

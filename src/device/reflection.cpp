@@ -1,9 +1,11 @@
+#include "../backend/ptx/shared.h"
 #include "yugo/device.h"
 #include <algorithm>
 
 namespace yugo::device {
 std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& program) {
     mir::LayoutTable layouts(module.types, module.target);
+    const auto* target = module.device_target();
     std::vector<DeviceEntry> entries;
     for (size_t k = 0; k < module.entries.size(); ++k) {
         const auto& source = module.entries[k];
@@ -14,9 +16,16 @@ std::vector<DeviceEntry> reflect(const mir::Module& module, const Program& progr
         entry.argument_size = static_cast<uint32_t>(layout.size);
         entry.argument_alignment = static_cast<uint32_t>(layout.alignment);
         size_t hosts = 0;
+        ptx::SharedStorage storage;
         for (const auto& parameter : source.parameters) {
             hosts += parameter.argument != mir::EntryParameter::none;
+            using Kind = mir::EntryParameter::Kind;
+            if (target && target->api == DeviceApi::Cuda &&
+                (parameter.kind == Kind::GroupWrite || parameter.kind == Kind::GroupAtomics)) {
+                storage.append(module.types, layouts, parameter);
+            }
         }
+        entry.dynamic_shared_bytes = storage.dynamic_bytes();
         for (const auto& parameter : source.parameters) {
             if (parameter.kind == mir::EntryParameter::Kind::Value ||
                 parameter.argument == mir::EntryParameter::none) {

@@ -50,6 +50,7 @@ struct Buffer {
 struct Kernel {
     Function function;
     int max_threads;
+    unsigned dynamic_shared_bytes = 0;
 };
 struct Image {
     Module module = nullptr;
@@ -132,6 +133,7 @@ struct State {
     Event epoch = nullptr;
     int capability = 0;
     int max_threads = 0, max_block[3]{}, max_grid[3]{};
+    int max_shared_optin = 0;
     bool managed = false;
     std::map<uintptr_t, std::shared_ptr<Buffer>> buffers;
     // Descriptors and their entry tables are immutable globals in the executable.
@@ -160,6 +162,7 @@ struct State {
                 continue;
             }
             max_threads = attribute(MaxThreads);
+            max_shared_optin = attribute(MaxSharedMemoryPerBlockOptin);
             for (int axis = 0; axis < 3; ++axis) {
                 max_block[axis] = attribute(MaxBlockX + axis);
                 max_grid[axis] = attribute(MaxGridX + axis);
@@ -237,6 +240,19 @@ int lookup(State& s, const YugoGpuLibrary* library, uint32_t index, Kernel& kern
     if (int error = s.api.cuModuleGetFunction(&kernel.function, image.module,
                                               library->entries[index].name)) {
         return status(error);
+    }
+    kernel.dynamic_shared_bytes = library->entries[index].dynamic_shared_bytes;
+    if (kernel.dynamic_shared_bytes) {
+        // The device actually loading the PTX may have a smaller limit than
+        // the target profile. Opt in once, before caching this function.
+        if (s.max_shared_optin <= 0 ||
+            kernel.dynamic_shared_bytes > static_cast<unsigned>(s.max_shared_optin)) {
+            return YUGO_GPU_UNAVAILABLE;
+        }
+        if (int error = s.api.cuFuncSetAttribute(kernel.function, function_max_dynamic_shared,
+                                                 static_cast<int>(kernel.dynamic_shared_bytes))) {
+            return status(error);
+        }
     }
     if (s.api.cuFuncGetAttribute(&kernel.max_threads, function_max_threads, kernel.function)) {
         return YUGO_GPU_EXECUTION_FAILED;
@@ -584,9 +600,9 @@ int enqueue(Batch& batch, bool asynchronous) {
                           &launch.grid[2]};
         auto* b = launch.blocks;
         auto* g = launch.group;
-        if (int error =
-                api.cuLaunchKernel(command.kernel.function, b[0], b[1], b[2], g[0], g[1], g[2], 0,
-                                   stream, params + command.bytes.empty(), nullptr)) {
+        if (int error = api.cuLaunchKernel(command.kernel.function, b[0], b[1], b[2], g[0], g[1],
+                                           g[2], command.kernel.dynamic_shared_bytes, stream,
+                                           params + command.bytes.empty(), nullptr)) {
             return error;
         }
         if (sample && sample->limit == i + 1) {

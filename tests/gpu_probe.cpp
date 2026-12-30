@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
     YugoGpuResource view{0, 4, 1};
     std::vector<YugoGpuEntry> kernels;
     for (auto name : names) {
-        kernels.push_back({name, 16, 8, 1, &view, 0, 0});
+        kernels.push_back({name, 16, 8, 1, &view, 0, 0, 0});
     }
     YugoGpuTrapSite site{"probe.yugo", 1, 1, "probe trap"};
     YugoGpuLibrary library{YUGO_GPU_LIBRARY_VERSION, YUGO_GPU_FORMAT_SOURCE,

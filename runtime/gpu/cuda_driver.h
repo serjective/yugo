@@ -24,8 +24,10 @@ enum Attribute {
     CapabilityMinor = 76,
     ManagedMemory = 83,
     ConcurrentManagedAccess = 89,
+    MaxSharedMemoryPerBlockOptin = 97,
 };
 constexpr int function_max_threads = 0;
+constexpr int function_max_dynamic_shared = 8;
 constexpr unsigned attach_global = 1;
 constexpr unsigned stream_nonblocking = 1;
 constexpr unsigned event_disable_timing = 2;
@@ -61,6 +63,7 @@ struct Driver {
     int (*cuModuleUnload)(Module);
     int (*cuModuleGetFunction)(Function*, Module, const char*);
     int (*cuFuncGetAttribute)(int*, int, Function);
+    int (*cuFuncSetAttribute)(Function, int, int);
     int (*cuLaunchKernel)(Function, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                           unsigned, Stream, void**, void**);
 
@@ -101,6 +104,7 @@ struct Driver {
         YUGO_CUDA_LOAD(cuModuleUnload)
         YUGO_CUDA_LOAD(cuModuleGetFunction)
         YUGO_CUDA_LOAD(cuFuncGetAttribute)
+        YUGO_CUDA_LOAD(cuFuncSetAttribute)
         YUGO_CUDA_LOAD(cuLaunchKernel)
 #undef YUGO_CUDA_LOAD
         cuMemAllocManaged =

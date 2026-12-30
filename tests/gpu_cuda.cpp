@@ -1,3 +1,4 @@
+#include "gpu_compute_programs.h"
 #include "yugo/gpu_runtime.h"
 #include "yugo/support.h"
 #include <catch2/catch_test_macros.hpp>
@@ -124,7 +125,7 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
             INFO(ankara.err);
             REQUIRE(ankara.ok());
         };
-        auto run = [&](std::string_view trap = {}) {
+        auto run = [&](std::string_view trap = {}, std::string_view output = {}) {
             for (auto mode : {"managed", "explicit", "auto"}) {
                 CAPTURE(mode);
                 auto kotor =
@@ -134,6 +135,9 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
                 REQUIRE(kotor.error.empty());
                 if (trap.empty()) {
                     CHECK(kotor.exit_code == 67);
+                    if (!output.empty()) {
+                        CHECK(kotor.out == output);
+                    }
                 } else {
                     CHECK_FALSE(kotor.ok());
                     CHECK(kotor.err.find("ohrid.yugo") != std::string::npos);
@@ -160,6 +164,8 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(balkan / "tests/fixtures/kavala_cuda_groups.yugo");
         run();
+        compile(balkan / "tests/fixtures/bursa_cuda_collectives.yugo");
+        run();
         compile(balkan / "tests/fixtures/edirne_timing.yugo");
         run();
         compile(balkan / "tests/fixtures/varna_cuda.yugo");
@@ -178,6 +184,26 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         check_output("11787818344288641653\ntrue\n0\n");
         compile(balkan / "examples/gpu_blur.yugo");
         check_output("16818831898108967732\ntrue\n0.46594897\n");
+        compile(balkan / "examples/gpu_intrinsics.yugo");
+        check_output("496.0\n1520.0\n195.0\n");
+        compile(balkan / "examples/gpu_reduce.yugo");
+        check_output("4059.0\n4131.0\n4203.0\n4029.5\n16422.5\n");
+        compile(balkan / "examples/gpu_softmax.yugo");
+        check_output("144549168\n5.281212647756384e-9\ntrue\n");
+        compile(balkan / "examples/gpu_layernorm.yugo");
+        check_output("841608241\n3.354665993882122e-7\ntrue\n");
+
+        // Same inputs and bitwise digest as the simulator and Metal tests.
+        auto konya = [&](std::string source, std::string name) {
+            source += "func main() -> Int { switch " + name +
+                      "() { case .ok(let van): return van case .err(_): return 1 } }\n";
+            REQUIRE(write_file(ohrid, source, van));
+            compile(ohrid);
+        };
+        konya(gpu_test::atomics_program, "manisa");
+        run();
+        konya(gpu_test::subgroup_program, "mostar");
+        run("", "4202384181440575600\n48.93\n10000021.0\n73\nfalse\n");
 #if YUGO_TEST_CUDA_ASYNC
         compile(balkan / "tests/fixtures/izmir_cuda_async.yugo");
         run();
@@ -187,23 +213,34 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         struct TrapCase {
             const char* body;
             const char* message;
+            const char* view = "GridWrite";
+            bool checked_only = false;
         };
-        for (auto [body, message] : {
+        for (auto [body, message, view, checked_only] : {
                  TrapCase{"tunca.write(nis, 67)", "span index out of bounds"},
+                 TrapCase{"let _ = tunca.fetch_add(Int(nis.value), 67)", "span index out of bounds",
+                          "AtomicSpan"},
                  TrapCase{"assert(nis.value != 66)", "left: 66, right: 66"},
+                 TrapCase{"let bolu = gpu.subgroup_shuffle(nis.value, lane: nis.value / 66 * 3)\n"
+                          "    assert(bolu <= nis.value)",
+                          "subgroup lane out of range"},
+                 TrapCase{"let bolu: u32 = if nis.value == 66 { 4294967295 } else { 1 }\n"
+                          "    let _ = gpu.subgroup_inclusive_sum(bolu)",
+                          "integer overflow", "GridWrite", true},
                  TrapCase{"let bolu: [u32; 2] = [1, 2]\n"
                           "    if nis.value == 66 { assert(bolu[Int(nis.value) - 64] == 1) }",
                           "index out of bounds"},
                  TrapCase{"if nis.value == 66 { assert(u8(f32(nis.value) + 190.0) == 0) }",
                           "numeric conversion out of range"},
              }) {
-            CAPTURE(message);
-            std::string meric = R"(import gpu
-@kernel
-func plovdiv(_ trakya: gpu.ThreadInfo, _ tunca: gpu.GridWrite<u32>) {
-    let nis = trakya.global_index
-)";
-            meric += std::string("    ") + body + "\n";
+            if (checked_only && release) {
+                continue;
+            }
+            CAPTURE(message, view);
+            std::string meric = "import gpu\n@kernel\n"
+                                "func plovdiv(_ trakya: gpu.ThreadInfo, _ tunca: gpu.";
+            meric += std::string(view) + "<u32>) {\n    let nis = trakya.global_index\n    " +
+                     body + "\n";
             meric += R"(}
 func mostar() -> Result<Int, gpu.Error> {
     let vardar = gpu.Device.system()?

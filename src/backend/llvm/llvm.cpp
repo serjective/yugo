@@ -6439,7 +6439,7 @@ class Emitter {
         auto i64 = builder_.getInt64Ty();
         auto ptr = builder_.getPtrTy();
         auto resource_type = llvm::StructType::get(context_, {i32, i32, i32});
-        auto entry_type = llvm::StructType::get(context_, {ptr, i32, i32, i32, ptr, i32, i32});
+        auto entry_type = llvm::StructType::get(context_, {ptr, i32, i32, i32, ptr, i32, i32, i32});
         auto site_type = llvm::StructType::get(context_, {ptr, i32, i32, ptr});
         auto library_type =
             llvm::StructType::get(context_, {i32, i32, ptr, i64, i32, ptr, i32, ptr, ptr});
@@ -6460,7 +6460,8 @@ class Emitter {
                              word(entry.argument_alignment), word(resources.size()),
                              constant_array(resource_type, resources),
                              word(std::min<uint64_t>(entry.group_capacity, UINT32_MAX)),
-                             word(entry.full_subgroups ? YUGO_GPU_ENTRY_FULL_SUBGROUPS : 0)}));
+                             word(entry.full_subgroups ? YUGO_GPU_ENTRY_FULL_SUBGROUPS : 0),
+                             word(entry.dynamic_shared_bytes)}));
         }
         std::vector<llvm::Constant*> sites;
         for (const auto& site : image.sites) {

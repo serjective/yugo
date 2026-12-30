@@ -54,6 +54,10 @@ class Cuda:
     def launch(self, module, entry, args, grid, block):
         kernel = c.c_void_p()
         self.call("cuModuleGetFunction", c.byref(kernel), module, entry["symbols"]["cuda"].encode())
+        shared = entry.get("dynamicSharedBytes", 0)
+        if shared:
+            # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+            self.call("cuFuncSetAttribute", kernel, 8, shared)
         record = (c.c_uint32 * 10)()
         address = self.upload(record)
         # The driver copies each parameter from the corresponding host address.
@@ -62,7 +66,7 @@ class Cuda:
             params.insert(0, args)
         pointers = (c.c_void_p * len(params))(*(c.addressof(p) for p in params))
         blocks = [(n + b - 1) // b for n, b in zip(grid, block)]
-        self.call("cuLaunchKernel", kernel, *blocks, *block, 0, None, pointers, None)
+        self.call("cuLaunchKernel", kernel, *blocks, *block, shared, None, pointers, None)
         self.call("cuCtxSynchronize")
         self.download(record, address)
         return tuple(record)

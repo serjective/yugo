@@ -526,6 +526,10 @@ class Layer {
         if (types[element].kind == TypeKind::Integer) {
             auto bits = types.numeric(element).bits;
             if (bits == 64) {
+                if (target_ && target_->api == DeviceApi::Cuda &&
+                    target_->capabilities.int64_atomics) {
+                    return;
+                }
                 report("E0604",
                        target_ && !target_->capabilities.int64_atomics
                            ? "64-bit atomics are not available on " + target_name
