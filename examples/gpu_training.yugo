@@ -1,0 +1,215 @@
+// Train one causal attention head to predict the next token's four features.
+// The entire step, including a second forward pass, runs in one GPU submission.
+// Print the two mean squared errors and whether the CPU checks passed.
+import core
+import gpu
+import math
+import target
+import tile
+
+const tokens = 8
+const features = 4
+const head = 8
+const outputs = tokens * features
+const block = features * head
+const parameters = 4 * block
+const rate: f32 = 0.5
+
+typealias Matrix = tile.Matrix<f32>
+typealias Destination = tile.MatrixWrite<f32>
+
+// Exactly one subgroup covers the 32 predictions. Only its first lane stores the loss.
+@kernel
+func sofia_mse(_ t: gpu.ThreadInfo, _ prediction: ReadSpan<f32>, _ expected: ReadSpan<f32>,
+    _ dy: gpu.GridWrite<f32>, _ loss: gpu.GridWrite<f32>) {
+    const if outputs != target.gpu_simd_width {
+        #error("the training example needs one prediction per subgroup lane")
+    }
+    let i = t.global_index
+    let error = prediction[i.value] - expected[i.value]
+    dy.write(i, 2.0 * error / f32(outputs))
+    let total = gpu.subgroup_sum(error * error)
+    if i.value == 0 { loss.write(i, total / f32(outputs)) }
+}
+
+@kernel
+func izmir_sgd(_ t: gpu.ThreadInfo, _ gradient: ReadSpan<f32>, _ weights: gpu.GridWrite<f32>) {
+    let i = t.global_index
+    weights.write(i, weights.read(i) - rate * gradient[i.value])
+}
+
+// Weight blocks 0, 1 and 2 map features to Q, K and V. Block 3 maps back to features.
+func projection(_ w: ReadSpan<f32>, _ index: Int) -> Matrix from w {
+    let columns = if index == 3 { features } else { head }
+    return Matrix.of(w[index * block..<(index + 1) * block], columns: columns)
+}
+
+// For Y = X W the weight gradient is Xᵀ dY. Store it beside the other three gradients.
+func weight_gradient(_ batch: inout gpu.Batch, _ x: Matrix, _ dy: Matrix,
+    _ gradients: WriteSpan<f32>, _ index: Int) {
+    let dw = Destination.of(inout gradients[index * block..<(index + 1) * block],
+        columns: dy.column_count())
+    tile.encode_matmul(&batch, x, dy, consume dw, transpose_left: true)
+}
+
+func step(_ device: gpu.Device, _ inputs: ReadSpan<f32>, _ expected: ReadSpan<f32>,
+    _ weights: inout gpu.DeviceBuffer<f32>, _ gradients: inout gpu.DeviceBuffer<f32>,
+    _ losses: inout gpu.DeviceBuffer<f32>) -> Result<(), gpu.Error> {
+    let x = Matrix.of(inputs, columns: features)
+    var q = device.buffer<f32>(count: tokens * head)?
+    var k = device.buffer<f32>(count: tokens * head)?
+    var v = device.buffer<f32>(count: tokens * head)?
+    var context = device.buffer<f32>(count: tokens * head)?
+    var prediction = device.buffer<f32>(count: outputs)?
+    var dy = device.buffer<f32>(count: outputs)?
+    var dc = device.buffer<f32>(count: tokens * head)?
+    var dq = device.buffer<f32>(count: tokens * head)?
+    var dk = device.buffer<f32>(count: tokens * head)?
+    var dv = device.buffer<f32>(count: tokens * head)?
+    var scratch = device.buffer<f32>(count: 3 * tokens)?
+    let pending = device.submit { [x, expected, w = inout weights, dw = inout gradients,
+        loss = inout losses, q = inout q, k = inout k, v = inout v, c = inout context,
+        y = inout prediction, dy = inout dy, dc = inout dc, dq = inout dq, dk = inout dk,
+        dv = inout dv, scratch = inout scratch] batch in
+        for pass in 0..<2 {
+            let params = w.pointee.read()
+            tile.encode_matmul(&batch, x, projection(params, 0),
+                Destination.of(q.pointee.write(), columns: head))
+            tile.encode_matmul(&batch, x, projection(params, 1),
+                Destination.of(k.pointee.write(), columns: head))
+            tile.encode_matmul(&batch, x, projection(params, 2),
+                Destination.of(v.pointee.write(), columns: head))
+            let query = Matrix.of(q.pointee.read(), columns: head)
+            let key = Matrix.of(k.pointee.read(), columns: head)
+            let value = Matrix.of(v.pointee.read(), columns: head)
+            tile.encode_attention<f32, head, f32>(&batch, query, key, value,
+                Destination.of(c.pointee.write(), columns: head), causal: true)
+            let attended = Matrix.of(c.pointee.read(), columns: head)
+            let output = projection(params, 3)
+            tile.encode_matmul(&batch, attended, output,
+                Destination.of(y.pointee.write(), columns: features))
+            let errors = loss.pointee.write()
+            batch.run(sofia_mse, grid: (outputs, 1, 1), group: (outputs, 1, 1),
+                (y.pointee.read(), expected, dy.pointee.write(), inout errors[pass..<pass + 1]))
+            if pass == 1 { break }
+
+            // Backpropagate through the output projection before changing any weights.
+            let seed = Matrix.of(dy.pointee.read(), columns: features)
+            weight_gradient(&batch, attended, seed, dw.pointee.write(), 3)
+            tile.encode_matmul(&batch, seed, output,
+                Destination.of(dc.pointee.write(), columns: head), transpose_right: true)
+            tile.encode_attention_backward<f32, head>(&batch, query, key, value,
+                Matrix.of(dc.pointee.read(), columns: head),
+                Destination.of(dq.pointee.write(), columns: head),
+                Destination.of(dk.pointee.write(), columns: head),
+                Destination.of(dv.pointee.write(), columns: head), scratch.pointee.write(),
+                causal: true)
+            weight_gradient(&batch, x, Matrix.of(dq.pointee.read(), columns: head),
+                dw.pointee.write(), 0)
+            weight_gradient(&batch, x, Matrix.of(dk.pointee.read(), columns: head),
+                dw.pointee.write(), 1)
+            weight_gradient(&batch, x, Matrix.of(dv.pointee.read(), columns: head),
+                dw.pointee.write(), 2)
+            batch.run(izmir_sgd, grid: (parameters, 1, 1), group: (128, 1, 1),
+                (dw.pointee.read(), w.pointee.write()))
+        }
+    }
+    return gpu.wait(consume pending)
+}
+
+// Independent scalar forward pass. Use f64 so small changes in loss resolve each derivative.
+func cpu_loss(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ w: ReadSpan<f64>) -> f64 {
+    var q: [f64; tokens * head] = [0; tokens * head]
+    var k: [f64; tokens * head] = [0; tokens * head]
+    var v: [f64; tokens * head] = [0; tokens * head]
+    var total: f64 = 0
+    for row in 0..<tokens {
+        let start = row * head
+        for j in 0..<features {
+            let input = f64(x[row * features + j])
+            for d in 0..<head {
+                let at = j * head + d
+                q[start + d] += input * w[at]
+                k[start + d] += input * w[block + at]
+                v[start + d] += input * w[2 * block + at]
+            }
+        }
+        var scores: [f64; tokens] = [0; tokens]
+        var peak: f64 = 0
+        for token in 0..<row + 1 {
+            var dot: f64 = 0
+            for d in 0..<head { dot += q[start + d] * k[token * head + d] }
+            scores[token] = dot / core.sqrt(f64(head))
+            if token == 0 || scores[token] > peak { peak = scores[token] }
+        }
+        var sum: f64 = 0
+        var context: [f64; head] = [0; head]
+        for token in 0..<row + 1 {
+            let weight = math.exp(scores[token] - peak)
+            sum += weight
+            for d in 0..<head { context[d] += weight * v[token * head + d] }
+        }
+        for j in 0..<features {
+            var prediction: f64 = 0
+            for d in 0..<head {
+                prediction += (context[d] / sum) * w[3 * block + d * features + j]
+            }
+            let error = prediction - f64(expected[row * features + j])
+            total += error * error
+        }
+    }
+    return total / f64(outputs)
+}
+
+func initial(_ i: Int) -> f32 { return f32((17 * i + 3 * i * i + 5) % 67 - 33) / 64.0 }
+
+func verify(_ x: ReadSpan<f32>, _ expected: ReadSpan<f32>, _ weights: ReadSpan<f32>,
+    _ gradients: ReadSpan<f32>, _ losses: ReadSpan<f32>) -> Bool {
+    var w = core.buffer_zeroed<f64>(count: parameters)
+    var updated = core.buffer_zeroed<f64>(count: parameters)
+    for i in 0..<parameters { w[i] = f64(initial(i)) }
+    let before = cpu_loss(x, expected, w.span())
+    let epsilon: f64 = 0.00001
+    for i in 0..<parameters {
+        // Perturb one weight at a time and restore it before checking the next one.
+        let original = w[i]
+        w[i] = original + epsilon
+        let plus = cpu_loss(x, expected, w.span())
+        w[i] = original - epsilon
+        let minus = cpu_loss(x, expected, w.span())
+        w[i] = original
+        let gradient = (plus - minus) / (2.0 * epsilon)
+        updated[i] = original - f64(rate) * gradient
+        if !(core.abs(f64(gradients[i]) - gradient) < 0.000001 &&
+            core.abs(f64(weights[i]) - updated[i]) < 0.000001) { return false }
+    }
+    let after = cpu_loss(x, expected, updated.span())
+    return losses[1] < losses[0] && core.abs(f64(losses[0]) - before) < 0.000001 &&
+        core.abs(f64(losses[1]) - after) < 0.000001
+}
+
+func edirne() -> Result<Int, gpu.Error> {
+    let device = gpu.Device.system()?
+    var sequence = device.buffer<f32>(count: outputs + features)?
+    var weights = device.buffer<f32>(count: parameters)?
+    var gradients = device.buffer<f32>(count: parameters)?
+    var losses = device.buffer<f32>(count: 2)?
+    let data = sequence.write()
+    for i in 0..<data.count { data[i] = f32((3 * i * i + 7 * i + 11) % 37 - 18) / 16.0 }
+    let w = weights.write()
+    for i in 0..<parameters { w[i] = initial(i) }
+    // Shift by one token. The causal mask keeps each target out of its query's history.
+    let samples = sequence.read()
+    let x = samples[0..<outputs]
+    let expected = samples[features..<outputs + features]
+    step(device, x, expected, &weights, &gradients, &losses)?
+    let ok = verify(x, expected, weights.read(), gradients.read(), losses.read())
+    print(losses.read()[0])
+    print(losses.read()[1])
+    print(ok)
+    return .ok(if ok { 0 } else { 2 })
+}
+
+func main() -> Int {
+    switch edirne() { case .ok(let code): return code case .err(_): return 1 }
+}

@@ -4,6 +4,7 @@
 #include "yugo/support.h"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <sstream>
 
 using namespace yugo;
@@ -168,6 +169,22 @@ TEST_CASE("CUDA blocking matrix products use direct dispatch", "[cuda][native]")
     CHECK(adana.out.find("_yugo_gpu_dispatch(") != std::string::npos);
     CHECK(adana.out.find("_yugo_gpu_commit(") == std::string::npos);
     CHECK(adana.out.find("_yugo_gpu_encode(") == std::string::npos);
+}
+
+TEST_CASE("CUDA attention training encodes the forward and backward passes in a batch",
+          "[cuda][native][attention]") {
+    auto sofia =
+        izmir(balkan / "examples/gpu_training.yugo", {"--emit-llvm", "--profile=release", "-O2"});
+    INFO(sofia.err);
+    REQUIRE(sofia.ok());
+    for (auto varna :
+         {"_yugo_gpu_encode(", "_yugo_gpu_commit(", "_yugo_gpu_wait(", "tile_cuda_product_kernel_",
+          "tile_cuda_attention_f32_", "tile_cuda_attention_query_grad_",
+          "tile_cuda_attention_kv_grad_", "Main_sofia_mse", "Main_izmir_sgd"}) {
+        CAPTURE(varna);
+        CHECK(sofia.out.find(varna) != std::string::npos);
+    }
+    CHECK(sofia.out.find("_yugo_gpu_dispatch(") == std::string::npos);
 }
 
 TEST_CASE("CUDA embeds terminated PTX and the synchronous launch ABI", "[cuda][native]") {
@@ -697,6 +714,24 @@ func main() -> Int {
         check_output("144549168\n5.281212647756384e-9\ntrue\n");
         compile(balkan / "examples/gpu_layernorm.yugo");
         check_output("841608241\n3.354665993882122e-7\ntrue\n");
+
+        compile(balkan / "examples/gpu_training.yugo");
+        for (auto mode : {"managed", "explicit", "auto"}) {
+            CAPTURE(mode);
+            auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
+            INFO(kotor.err);
+            INFO(kotor.out);
+            REQUIRE(kotor.ok());
+            std::istringstream saray(kotor.out);
+            double meric_before, meric_after;
+            std::string sofia;
+            REQUIRE(bool(saray >> meric_before >> meric_after >> sofia));
+            // Scalar f64 losses for the fixed sequence and one SGD update.
+            CHECK(std::abs(meric_before - 0.4728489512) < 1e-6);
+            CHECK(std::abs(meric_after - 0.4145686420) < 1e-6);
+            CHECK(sofia == "true");
+            CHECK((saray >> std::ws).eof());
+        }
 
         // Tensor Core results have an error bound. The example computes
         // the f64 reference and verifies each pass against that bound.

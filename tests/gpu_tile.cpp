@@ -1185,11 +1185,24 @@ TEST_CASE("16-bit subgroup operations and group extremes keep their rules",
     }
 }
 
+TEST_CASE("the training loss must fit exactly one subgroup", "[tile][examples][diagnostics]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto sofia = read_file(balkan / "examples/gpu_training.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(sofia);
+    auto varna =
+        compile_source(replace_all(*sofia, "const tokens = 8", "const tokens = 9"), on("sm_86"));
+    auto* meric = find(*varna, "E0354");
+    REQUIRE(meric);
+    CHECK(meric->message == "the training example needs one prediction per subgroup lane");
+}
+
 TEST_CASE("the tile examples check themselves in both simulator profiles",
           "[tile][simulator][examples]") {
     auto root = std::filesystem::path(YUGO_TEST_STDLIB).parent_path() / "examples";
-    for (const char* name :
-         {"gpu_gemm.yugo", "gpu_attention.yugo", "gpu_softmax.yugo", "gpu_layernorm.yugo"}) {
+    for (const char* name : {"gpu_gemm.yugo", "gpu_attention.yugo", "gpu_softmax.yugo",
+                             "gpu_layernorm.yugo", "gpu_training.yugo"}) {
         for (const char* device : {"metal3.1", "sm_80"}) {
             DYNAMIC_SECTION(name << " on " << device) {
                 std::string error;
