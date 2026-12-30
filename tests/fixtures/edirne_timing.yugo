@@ -59,7 +59,7 @@ func vardar() -> Result<Int, gpu.Error> {
     let b = gpu.wait_profiled(consume second)?
     assert(ys.read()[66] == 3.0)
 
-    // The simulator returns no timing for either submission. Metal supplies both.
+    // The simulator returns no timing for either submission. Metal and CUDA can supply both.
     guard case .some(let earlier) = a else {
         assert(core.is_none(b))
         return .ok(0)

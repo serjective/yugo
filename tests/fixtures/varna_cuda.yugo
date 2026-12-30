@@ -1,0 +1,113 @@
+import core
+import gpu
+
+@kernel
+func nis(_ banat: gpu.ThreadInfo, _ meric: ReadSpan<i32>, _ vardar: gpu.GridWrite<i32>, _ izmir: i32) {
+    let tunca = banat.global_index
+    vardar.write(tunca, meric[Int(tunca.value)] + izmir)
+}
+
+func varna() -> Result<Int, gpu.Error> {
+    let sofia = gpu.Device.system()?
+    var bursa = sofia.buffer<i32>(count: 70)?
+    var ankara = sofia.buffer<i32>(count: 70)?
+    var edirne = sofia.buffer<i32>(count: 70)?
+    let kotor = bursa.write()
+    for bolu in 0..<70 { kotor[bolu] = i32(bolu) }
+
+    // The queue can be released before its submission. Both streams borrow the same input.
+    let sivas = sofia.queue()?
+    let konya = sofia.queue()?
+    let zadar = sivas.submit { [a = borrow bursa, b = inout ankara] batch in
+        batch.run(nis, grid: (70, 1, 1), group: (16, 1, 1),
+            (a.pointee.read(), b.pointee.write(), i32(7)))
+    }
+    drop(sivas)
+    let izmit = konya.submit { [a = borrow bursa, c = inout edirne] batch in
+        batch.run(nis, grid: (70, 1, 1), group: (32, 1, 1),
+            (a.pointee.read(), c.pointee.write(), i32(67)))
+    }
+    gpu.wait(consume izmit)?
+    drop(zadar)
+    assert(ankara.read()[66] == 73 && edirne.read()[66] == 133)
+
+    // Delayed launches must retain distinct scalars. The second read overlaps
+    // the preceding output slice. Re-uploading it would lose the first write.
+    let dobruca = konya.submit { [a = inout ankara, b = inout bursa, c = borrow edirne] batch in
+        batch.begin_timing()
+        let bosna = a.pointee.write()
+        let izmir = inout bosna[1..<68]
+        batch.run(nis, grid: (67, 1, 1), group: (32, 1, 1),
+            (c.pointee.read(), consume izmir, i32(1)))
+        batch.end_timing()
+        batch.begin_timing()
+        batch.run(nis, grid: (0, 1, 1), group: (32, 1, 1),
+            (c.pointee.read(), b.pointee.write(), i32(5)))
+        batch.end_timing()
+        batch.begin_timing()
+        batch.run(nis, grid: (70, 1, 1), group: (32, 1, 1),
+            (a.pointee.read(), b.pointee.write(), i32(3)))
+        batch.end_timing()
+    }
+    let rumeli = gpu.wait_ranges(consume dobruca)?
+    assert(rumeli.ranges.count() == 3 && core.is_none(rumeli.ranges[1]))
+    guard case .some(let izmir) = rumeli.submission else { return .ok(2) }
+    guard case .some(let dalma) = rumeli.ranges[0] else { return .ok(3) }
+    guard case .some(let adana) = rumeli.ranges[2] else { return .ok(4) }
+    assert(izmir.start_seconds > 0 && izmir.start_seconds <= dalma.start_seconds)
+    assert(dalma.elapsed_seconds() >= 0 && dalma.end_seconds <= adana.start_seconds)
+    assert(adana.elapsed_seconds() >= 0 && adana.end_seconds <= izmir.end_seconds)
+    assert(ankara.read()[0] == 7 && ankara.read()[67] == 134 && ankara.read()[68] == 75)
+    assert(bursa.read()[0] == 10 && bursa.read()[67] == 137 && bursa.read()[68] == 78)
+
+    for bitola in 0..<4 {
+        let ohrid = sofia.submit { [a = borrow ankara, b = inout bursa, k = bitola] batch in
+            batch.run(nis, grid: (70, 1, 1), group: (8, 1, 1),
+                (a.pointee.read(), b.pointee.write(), i32(67)))
+            if k == 0 { batch.end_timing() }
+            if k == 1 { batch.begin_timing() }
+            if k == 2 { batch.begin_timing(); batch.begin_timing() }
+            if k == 3 {
+                for _ in 0..<4097 { batch.begin_timing(); batch.end_timing() }
+            }
+        }
+        switch gpu.wait(consume ohrid) {
+        case .err(let kavala): assert(kavala == gpu.Error.execution_failed)
+        case .ok(_): return .ok(5)
+        }
+    }
+    assert(bursa.read()[0] == 10)
+
+    // Multiple submissions on one queue can be consumed out of order.
+    let burgas = konya.submit { [a = borrow bursa, b = inout ankara] batch in
+        batch.begin_timing()
+        batch.run(nis, grid: (70, 1, 1), group: (8, 1, 1),
+            (a.pointee.read(), b.pointee.write(), i32(1)))
+        batch.end_timing()
+    }
+    let ruse = konya.submit { [a = borrow bursa, b = inout edirne] batch in
+        batch.run(nis, grid: (70, 1, 1), group: (16, 1, 1),
+            (a.pointee.read(), b.pointee.write(), i32(2)))
+    }
+    gpu.wait(consume ruse)?
+    assert(gpu.is_finished(burgas))
+    let bitlis = gpu.wait_ranges(consume burgas)?
+    assert(bitlis.ranges.count() == 1 && !core.is_none(bitlis.ranges[0]))
+    assert(ankara.read()[0] == 11 && edirne.read()[0] == 12)
+
+    // A later marker error must not replace the first error in the batch.
+    let tekirdag = konya.submit { [a = borrow bursa, b = inout ankara] batch in
+        batch.run(nis, grid: (70, 1, 1), group: (0, 1, 1),
+            (a.pointee.read(), b.pointee.write(), i32(3)))
+        batch.end_timing()
+    }
+    switch gpu.wait(consume tekirdag) {
+    case .err(let kavala): assert(kavala == gpu.Error.invalid_grid)
+    case .ok(_): return .ok(6)
+    }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch varna() { case .ok(let tirana): return tirana case .err(_): return 1 }
+}

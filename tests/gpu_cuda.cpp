@@ -64,8 +64,17 @@ TEST_CASE("CUDA rejects unsupported native requests before writing output", "[cu
     kars(sarajevo, "--link-libc=on", "sm_86", false);
     kars(sarajevo, "one --gpu-target", "sm_80,sm_86");
     kars(sarajevo, "--gpu-library=auto", "sm_86", true, "metallib");
-    kars(balkan / "examples/gpu_bundle.yugo", "Device.run");
     kars(balkan / "examples/gpu_gemm.yugo", "unsupported scalar type 'f16'");
+}
+
+TEST_CASE("CUDA queue and batch calls use the existing GPU ABI", "[cuda][native]") {
+    auto mostar = izmir(balkan / "examples/gpu_bundle.yugo", {"--emit-llvm"});
+    INFO(mostar.err);
+    REQUIRE(mostar.ok());
+    for (auto nis : {"begin", "encode", "commit", "wait", "pending_release"}) {
+        CHECK(mostar.out.find(std::string("_yugo_gpu_") + nis + "(") != std::string::npos);
+    }
+    TempDirectory bitola;
     auto bosna = bitola.path() / "bosna.yugo";
     std::string van;
     REQUIRE(write_file(bosna, R"(import gpu
@@ -79,7 +88,25 @@ func main() -> Int {
 }
 )",
                        van));
-    kars(bosna, "Device.run");
+    auto herceg = izmir(bosna, {"--emit-llvm"});
+    INFO(herceg.err);
+    REQUIRE(herceg.ok());
+    CHECK(herceg.out.find("_yugo_gpu_queue(") != std::string::npos);
+    CHECK(herceg.out.find("_yugo_gpu_queue_release(") != std::string::npos);
+    auto vardar = izmir(balkan / "tests/fixtures/varna_cuda.yugo", {"--emit-llvm"});
+    INFO(vardar.err);
+    REQUIRE(vardar.ok());
+    for (auto nis : {"timing_mark", "wait_profiled", "timing_count", "timing_range"}) {
+        CHECK(vardar.out.find(std::string("_yugo_gpu_") + nis + "(") != std::string::npos);
+    }
+#if YUGO_TEST_CUDA_ASYNC
+    auto sofia = izmir(balkan / "examples/gpu_pipeline.yugo", {"--emit-llvm"});
+    INFO(sofia.err);
+    REQUIRE(sofia.ok());
+    for (auto nis : {"finished", "watch", "next_completion"}) {
+        CHECK(sofia.out.find(std::string("_yugo_gpu_") + nis + "(") != std::string::npos);
+    }
+#endif
 }
 
 #if defined(__linux__) && defined(__x86_64__)
@@ -125,6 +152,22 @@ TEST_CASE("CUDA works without a visible device and runs on opted-in hardware", "
         run();
         compile(sarajevo);
         run();
+        compile(balkan / "tests/fixtures/edirne_timing.yugo");
+        run();
+        compile(balkan / "tests/fixtures/varna_cuda.yugo");
+        run();
+#if YUGO_TEST_CUDA_ASYNC
+        compile(balkan / "tests/fixtures/izmir_cuda_async.yugo");
+        run();
+        compile(balkan / "examples/gpu_pipeline.yugo");
+        for (auto mode : {"managed", "explicit", "auto"}) {
+            CAPTURE(mode);
+            auto kotor = run_process({skopje.string()}, 60, 65536, {{"YUGO_CUDA_MEMORY", mode}});
+            INFO(kotor.err);
+            REQUIRE(kotor.ok());
+            CHECK(kotor.out == "16422.5\n99845.0\n128.0\n");
+        }
+#endif
         for (bool bounds : {true, false}) {
             CAPTURE(bounds);
             std::string meric = R"(import gpu
@@ -147,6 +190,34 @@ func main() -> Int {
             REQUIRE(write_file(ohrid, meric, van));
             compile(ohrid);
             run(bounds ? "span index out of bounds" : "left: 66, right: 66");
+        }
+        // The second dispatch traps at a lower thread index. Recording order
+        // must win on a profiled wait as well as on implicit completion at drop.
+        for (bool drop : {false, true}) {
+            CAPTURE(drop);
+            std::string meric = R"(import gpu
+@kernel
+func plovdiv(_ trakya: gpu.ThreadInfo, _ nis: u32) {
+    assert(trakya.global_index.value != nis)
+}
+func mostar() -> Result<Int, gpu.Error> {
+    let vardar = gpu.Device.system()?
+    let izmir = vardar.submit { [] tunca in
+        tunca.run(plovdiv, grid: (67, 1, 1), group: (32, 1, 1), u32(66))
+        tunca.run(plovdiv, grid: (67, 1, 1), group: (16, 1, 1), u32(13))
+    }
+    print(67)
+)";
+            meric += drop ? "    drop(izmir)\n" : "    let _ = gpu.wait_ranges(consume izmir)?\n";
+            meric += R"(    return .ok(0)
+}
+func main() -> Int {
+    switch mostar() { case .ok(let edirne): return edirne case .err(_): return 1 }
+}
+)";
+            REQUIRE(write_file(ohrid, meric, van));
+            compile(ohrid);
+            run("left: 66, right: 66");
         }
     }
 }

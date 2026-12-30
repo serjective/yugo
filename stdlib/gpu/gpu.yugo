@@ -703,8 +703,8 @@ public func wait(_ pending: Pending) -> Result<(), Error> {
     return .err(error(code))
 }
 
-// GPU execution of one submission, in seconds on Metal's monotonic host clock.
-// These are not wall-clock timestamps. Subtract endpoints from the same clock.
+// GPU execution in seconds on Metal's host clock or CUDA's event clock.
+// Subtract endpoints from the same submission to measure elapsed time.
 public struct SubmissionTiming {
     public let start_seconds: f64
     public let end_seconds: f64

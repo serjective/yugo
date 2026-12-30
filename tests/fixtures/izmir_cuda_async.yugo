@@ -1,0 +1,50 @@
+import core
+import gpu
+import task
+
+func tunca(_ meric: u32, _ bolu: u32) -> u32 {
+    var sivas = meric
+    var k: u32 = 0
+    while k < bolu {
+        sivas = sivas &* 1664525 &+ 1013904223
+        k += 1
+    }
+    return sivas
+}
+
+@kernel
+func edirne(_ nis: gpu.ThreadInfo, _ meric: u32, _ bolu: u32, _ van: gpu.GridWrite<u32>) {
+    let adana = nis.global_index
+    van.write(adana, tunca(meric + adana.value, bolu))
+}
+
+// Alternate quick completions and longer waits, reusing one queue per task.
+async func izmir(_ sofia: gpu.Device, _ kotor: u32) -> Result<Int, gpu.Error> {
+    let karaman = sofia.queue()?
+    var bursa = sofia.buffer<u32>(count: 68)?
+    for i in 0..<16 {
+        let meric = kotor + u32(i)
+        var bolu: u32 = 8
+        if i % 2 == 0 { bolu = 200000 }
+        let bosna = karaman.submit { [a = meric, b = bolu, c = inout bursa] batch in
+            batch.run(edirne, grid: (68, 1, 1), group: (64, 1, 1), (a, b, c.pointee.write()))
+        }
+        (await gpu.finished(consume bosna))?
+        assert(bursa.read()[67] == tunca(meric + 67, bolu))
+    }
+    return .ok(67)
+}
+
+func vardar(_ zadar: Optional<Result<Int, gpu.Error>>) -> Int {
+    guard case .some(let ankara) = zadar else { return 1 }
+    switch ankara { case .ok(let kars): return kars case .err(_): return 2 }
+}
+
+func main() -> Int {
+    guard case .ok(let sofia) = gpu.Device.system() else { return 3 }
+    let plovdiv = task.executor(threads: 2)
+    let ohrid = plovdiv.spawn(izmir(sofia, 67))
+    let bitola = plovdiv.spawn(izmir(sofia, 1000))
+    assert(vardar(task.block_on(consume ohrid)) == 67)
+    return vardar(task.block_on(consume bitola))
+}

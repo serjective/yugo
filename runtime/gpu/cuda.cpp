@@ -1,15 +1,19 @@
-// Synchronous CUDA runtime for hosted Linux. One context, stream and trap record per
-// process. The mutex protects the caches and keeps every referenced allocation alive
-// from argument validation through completion and copy-back.
+// Hosted Linux CUDA. Encoding captures arguments and retains resources without
+// launching work. Commit submits a whole validated batch to one stream. The state
+// lock serializes cache access and submission, never normal waits or callbacks.
 #include "cuda_driver.h"
 #include "trap.h"
+#include "yugo/detail/gpu_timing.h"
 #include <algorithm>
-#include <array>
 #include <bit>
+#include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace {
 using namespace yugo::cuda;
@@ -19,11 +23,30 @@ int capability_for(std::string_view profile) {
     return profile == "sm_80" ? 80 : profile == "sm_86" ? 86 : profile == "sm_90" ? 90 : 0;
 }
 
+// GPU resources are destroyed with the primary context current. Removing a
+// buffer from the address registry closes it to new submissions. Already
+// encoded views keep both the host storage and the device allocation alive.
 struct Buffer {
-    Address allocation;
-    Address base;
-    size_t size;
+    Driver& api;
+    Address allocation = 0, base = 0;
+    void* pinned = nullptr;
+    size_t size = 0;
+    Event last_use = nullptr;
+
+    explicit Buffer(Driver& driver) : api(driver) {}
+    ~Buffer() {
+        if (last_use) {
+            api.cuEventDestroy_v2(last_use);
+        }
+        if (allocation) {
+            api.cuMemFree_v2(allocation);
+        }
+        if (pinned) {
+            api.cuMemFreeHost(pinned);
+        }
+    }
 };
+
 struct Kernel {
     Function function;
     int max_threads;
@@ -32,18 +55,85 @@ struct Image {
     Module module = nullptr;
     std::map<uint32_t, Kernel> kernels;
 };
+
+// A queue keeps one idle set of trap records and timing events. Multiple
+// outstanding submissions always own distinct sets, even on the same queue.
+struct Scratch {
+    Driver& api;
+    Address records = 0;
+    void* host = nullptr;
+    size_t capacity = 0;
+    std::vector<Event> events;
+
+    explicit Scratch(Driver& driver) : api(driver) {}
+    ~Scratch() {
+        for (auto event : events) {
+            api.cuEventDestroy_v2(event);
+        }
+        if (records) {
+            api.cuMemFree_v2(records);
+        }
+        if (host) {
+            api.cuMemFreeHost(host);
+        }
+    }
+    int allocate(size_t count) {
+        size_t bytes = count * sizeof(YugoGpuTrapRecord);
+        if (int error = api.cuMemAlloc_v2(&records, bytes)) {
+            return error;
+        }
+        if (int error = api.cuMemAllocHost_v2(&host, bytes)) {
+            return error;
+        }
+        capacity = count;
+        return 0;
+    }
+    bool timers(size_t count) {
+        events.reserve(count);
+        while (events.size() < count) {
+            Event event;
+            if (api.cuEventCreate(&event, 0)) {
+                return false;
+            }
+            events.push_back(event);
+        }
+        return true;
+    }
+};
+struct Queue {
+    Driver& api;
+    Stream stream = nullptr;
+    std::unique_ptr<Scratch> spare;
+
+    explicit Queue(Driver& driver) : api(driver) {}
+    ~Queue() {
+        if (stream) {
+            api.cuStreamDestroy_v2(stream);
+        }
+    }
+};
+using QueueHandle = std::shared_ptr<Queue>;
+QueueHandle create_queue(Driver& api) try {
+    auto queue = std::make_shared<Queue>(api);
+    if (api.cuStreamCreate(&queue->stream, stream_nonblocking)) {
+        return {};
+    }
+    return queue;
+} catch (const std::bad_alloc&) {
+    return {};
+}
 struct State {
     std::mutex lock;
     Driver api{};
     void* handle = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
     Device device{};
     Context context = nullptr;
-    Stream stream = nullptr;
-    Address record = 0;
+    QueueHandle primary;
+    Event epoch = nullptr;
     int capability = 0;
     int max_threads = 0, max_block[3]{}, max_grid[3]{};
     bool managed = false;
-    std::map<uintptr_t, Buffer> buffers;
+    std::map<uintptr_t, std::shared_ptr<Buffer>> buffers;
     // Descriptors and their entry tables are immutable globals in the executable.
     std::map<const YugoGpuLibrary*, Image> images;
 
@@ -79,39 +169,40 @@ struct State {
             }
             {
                 Current current(api, context);
-                // Legacy synchronous host copies are ordered with this blocking stream.
-                if (current.active && !api.cuStreamCreate(&stream, 0)) {
-                    if (!api.cuMemAlloc_v2(&record, sizeof(YugoGpuTrapRecord))) {
+                if (current.active) {
+                    primary = create_queue(api);
+                    if (primary) {
+                        // One event clock shared by all queues. Timing is optional.
+                        if (!api.cuEventCreate(&epoch, 0) &&
+                            (api.cuEventRecord(epoch, primary->stream) ||
+                             api.cuStreamSynchronize(primary->stream))) {
+                            api.cuEventDestroy_v2(epoch);
+                            epoch = nullptr;
+                        }
                         return;
                     }
-                    api.cuStreamDestroy_v2(stream);
                 }
             }
             api.cuDevicePrimaryCtxRelease_v2(device);
             context = nullptr;
         }
     }
-    void release(uintptr_t host, const Buffer& buffer) {
-        api.cuMemFree_v2(buffer.allocation);
-        if (!managed) {
-            std::free(reinterpret_cast<void*>(host));
-        }
-    }
     ~State() {
         if (context) {
             {
                 Current current(api, context);
+                // Release all owners before dlclose, even after context loss.
+                buffers.clear();
+                primary.reset();
                 if (current.active) {
-                    for (const auto& [host, buffer] : buffers) {
-                        release(host, buffer);
+                    if (epoch) {
+                        api.cuEventDestroy_v2(epoch);
                     }
                     for (const auto& [library, image] : images) {
                         if (image.module) {
                             api.cuModuleUnload(image.module);
                         }
                     }
-                    api.cuMemFree_v2(record);
-                    api.cuStreamDestroy_v2(stream);
                 }
             }
             api.cuDevicePrimaryCtxRelease_v2(device);
@@ -190,21 +281,92 @@ bool dimensions(const State& s, const YugoGpuEntry& entry, const int64_t grid[3]
            (!(entry.flags & YUGO_GPU_ENTRY_FULL_SUBGROUPS) || launch.group_size % 32 == 0);
 }
 
-// Bound host scratch space by the same parameter limit as the PTX emitter.
 constexpr size_t max_arguments = 4064;
 struct Range {
     uintptr_t host;
     Address device;
     size_t size;
     bool writable;
+    std::shared_ptr<Buffer> owner;
 };
-struct Arguments {
-    alignas(16) uint8_t bytes[max_arguments];
-    std::array<Range, max_arguments / 16> ranges;
-    size_t count = 0;
+struct Command {
+    const YugoGpuLibrary* library;
+    Launch launch;
+    Kernel kernel;
+    std::vector<uint8_t> bytes;
+};
+struct Interval {
+    size_t first, limit;
+    size_t event = 0;
+};
+struct Notice {
+    uint64_t serial;
+    Notice* next = nullptr;
+};
+struct Completions {
+    std::mutex lock;
+    std::condition_variable changed;
+    uint64_t serial = 0;
+    Notice* head = nullptr;
+    Notice* tail = nullptr;
 };
 
-int prepare(const State& s, const YugoGpuEntry& entry, const void* arguments, Arguments& args) {
+Completions& completions() {
+    // The stdlib's detached completion service can be asleep in next_completion
+    // at process exit. Its condition variable must outlive static destructors.
+    static auto* service = new Completions;
+    return *service;
+}
+
+struct Batch {
+    QueueHandle queue;
+    std::vector<Command> commands;
+    std::vector<Range> ranges;
+    yugo::gpu::TimingRanges markers;
+    std::vector<Interval> intervals;
+    std::unique_ptr<Scratch> scratch;
+    bool committed = false, timed = false, settled = false;
+    int result = YUGO_GPU_SUCCESS;
+    // Only the completion lock protects these fields after submission.
+    std::condition_variable ready;
+    bool done = false;
+    Notice* notice = nullptr;
+
+    explicit Batch(QueueHandle on) : queue(std::move(on)) {
+        if (!queue) {
+            result = YUGO_GPU_UNAVAILABLE;
+        }
+    }
+};
+
+// No allocation, CUDA calls or submission lock in the stream callback. Publish
+// the result before waking any waiter. A notice also survives an abandoned future.
+void finish(Batch& batch, int error) {
+    auto& service = completions();
+    std::lock_guard guard(service.lock);
+    if (error && !batch.result) {
+        batch.result = status(error);
+    }
+    batch.done = true;
+    // A Pending has a single consuming waiter. Leave other queues asleep.
+    batch.ready.notify_one();
+    if (auto* notice = batch.notice) {
+        if (service.tail) {
+            service.tail->next = notice;
+        } else {
+            service.head = notice;
+        }
+        service.tail = notice;
+        batch.notice = nullptr;
+        service.changed.notify_one();
+    }
+}
+void completed(Stream, int error, void* opaque) {
+    finish(*static_cast<Batch*>(opaque), error);
+}
+
+int prepare(const State& s, const YugoGpuEntry& entry, const void* arguments, Command& command,
+            std::vector<Range>& ranges) {
     if (entry.argument_size > max_arguments || !std::has_single_bit(entry.argument_alignment) ||
         entry.argument_alignment > 16 || (entry.argument_size && !arguments) ||
         entry.resource_count > entry.argument_size / 16 ||
@@ -212,14 +374,16 @@ int prepare(const State& s, const YugoGpuEntry& entry, const void* arguments, Ar
         return YUGO_GPU_EXECUTION_FAILED;
     }
     if (entry.argument_size) {
-        std::memcpy(args.bytes, arguments, entry.argument_size);
+        auto* bytes = static_cast<const uint8_t*>(arguments);
+        command.bytes.assign(bytes, bytes + entry.argument_size);
     }
+    size_t first = ranges.size();
     for (uint32_t i = 0; i < entry.resource_count; ++i) {
         const auto& view = entry.resources[i];
         if (!view.element_size || view.offset > entry.argument_size - 16) {
             return YUGO_GPU_EXECUTION_FAILED;
         }
-        auto* slot = args.bytes + view.offset;
+        auto* slot = command.bytes.data() + view.offset;
         uintptr_t host;
         uint64_t count;
         std::memcpy(&host, slot, 8);
@@ -233,38 +397,33 @@ int prepare(const State& s, const YugoGpuEntry& entry, const void* arguments, Ar
             const auto& [base, buffer] = *std::prev(next);
             auto offset = host - base;
             size_t size = count * view.element_size;
-            if (offset >= buffer.size || size > buffer.size - offset) {
+            if (offset >= buffer->size || size > buffer->size - offset) {
                 return YUGO_GPU_NOT_DEVICE_MEMORY;
             }
-            address = buffer.base + offset;
-            args.ranges[args.count++] = {host, address, size, view.writable != 0};
+            address = buffer->base + offset;
+            ranges.push_back({host, address, size, view.writable != 0, buffer});
         }
         std::memcpy(slot, &address, 8);
     }
-
-    // Merge overlapping read-only slices. A write must be disjoint from every
-    // other view, even when two arguments are offsets into the same device buffer.
-    std::sort(args.ranges.begin(), args.ranges.begin() + args.count,
+    // Aliasing is checked within a command. Successive commands may reuse
+    // the exact same views, including writes followed by dependent reads.
+    std::sort(ranges.begin() + first, ranges.end(),
               [](const Range& a, const Range& b) { return a.host < b.host; });
-    size_t n = 0;
-    for (size_t i = 0; i < args.count; ++i) {
-        auto& current = args.ranges[i];
-        if (n && current.host - args.ranges[n - 1].host < args.ranges[n - 1].size) {
-            auto& previous = args.ranges[n - 1];
-            if (previous.writable || current.writable) {
-                return YUGO_GPU_NOT_DEVICE_MEMORY;
-            }
-            previous.size = std::max(previous.size, current.host - previous.host + current.size);
-        } else {
-            args.ranges[n++] = current;
+    uintptr_t end = 0;
+    bool writable = false;
+    for (size_t i = first; i < ranges.size(); ++i) {
+        const auto& range = ranges[i];
+        if (range.host < end && (range.writable || writable)) {
+            return YUGO_GPU_NOT_DEVICE_MEMORY;
         }
+        end = std::max(end, range.host + range.size);
+        writable = range.writable;
     }
-    args.count = n;
     return YUGO_GPU_SUCCESS;
 }
 
-int dispatch(State& s, const YugoGpuLibrary* library, uint32_t index, const int64_t grid[3],
-             const int64_t group[3], const void* arguments, YugoGpuTrapRecord& trap) {
+int encode(Batch& batch, const YugoGpuLibrary* library, uint32_t index, const int64_t grid[3],
+           const int64_t group[3], const void* arguments) {
     if (!library || library->version != YUGO_GPU_LIBRARY_VERSION ||
         library->format != YUGO_GPU_FORMAT_PTX || !library->language || !library->entries ||
         !library->bytes || !library->size || library->bytes[library->size - 1] != 0 ||
@@ -272,72 +431,296 @@ int dispatch(State& s, const YugoGpuLibrary* library, uint32_t index, const int6
         (library->site_count && !library->sites) || !grid || !group) {
         return YUGO_GPU_EXECUTION_FAILED;
     }
+    auto& s = state();
     int required = capability_for(library->language);
     if (!required || required > s.capability) {
         return YUGO_GPU_UNAVAILABLE;
     }
     const auto& entry = library->entries[index];
-    Launch launch;
-    if (!dimensions(s, entry, grid, group, launch)) {
+    Command command{};
+    command.library = library;
+    if (!dimensions(s, entry, grid, group, command.launch)) {
         return YUGO_GPU_INVALID_GRID;
     }
-    Arguments args;
-    if (auto error = prepare(s, entry, arguments, args)) {
-        return error;
-    }
-    Kernel kernel;
-    if (auto error = lookup(s, library, index, kernel)) {
-        return error;
-    }
-    if (launch.group_size > static_cast<unsigned>(kernel.max_threads)) {
-        return YUGO_GPU_INVALID_GRID;
-    }
-    if (launch.empty) {
-        return YUGO_GPU_SUCCESS;
-    }
-    if (!s.managed) {
-        // Even GridWrite may read its own previous values. The host can edit any
-        // byte between calls, so all referenced slices must be uploaded each time.
-        for (size_t i = 0; i < args.count; ++i) {
-            const auto& range = args.ranges[i];
-            if (int error = s.api.cuMemcpyHtoD_v2(range.device, reinterpret_cast<void*>(range.host),
-                                                  range.size)) {
-                return status(error);
-            }
+    size_t first = batch.ranges.size();
+    {
+        std::lock_guard guard(s.lock);
+        Current current(s.api, s.context);
+        if (!current.active) {
+            return YUGO_GPU_UNAVAILABLE;
+        }
+        if (auto error = prepare(s, entry, arguments, command, batch.ranges)) {
+            return error;
+        }
+        if (auto error = lookup(s, library, index, command.kernel)) {
+            return error;
+        }
+        if (command.launch.group_size > static_cast<unsigned>(command.kernel.max_threads)) {
+            return YUGO_GPU_INVALID_GRID;
+        }
+        if (command.launch.empty) {
+            batch.ranges.resize(first);
+            return YUGO_GPU_SUCCESS;
         }
     }
-    void* params[] = {args.bytes, &s.record, &launch.grid[0], &launch.grid[1], &launch.grid[2]};
-    if (int error = s.api.cuMemsetD8Async(s.record, 0, sizeof trap, s.stream)) {
-        return status(error);
+    batch.commands.push_back(std::move(command));
+    return YUGO_GPU_SUCCESS;
+}
+
+// The host cannot change these views while the submission holds their loans.
+// Upload the union once (including GridWrite's initial values), keep dependent
+// results on the GPU, then copy only the union of writable slices back.
+int transfer(Batch& batch, bool upload) {
+    auto& api = batch.queue->api;
+    auto stream = batch.queue->stream;
+    const auto& ranges = batch.ranges;
+    for (size_t i = 0; i < ranges.size();) {
+        const auto& first = ranges[i++];
+        if (!upload && !first.writable) {
+            continue;
+        }
+        size_t bytes = first.size;
+        while (i < ranges.size() && ranges[i].owner == first.owner &&
+               ranges[i].host - first.host <= bytes) {
+            const auto& next = ranges[i++];
+            if (upload || next.writable) {
+                bytes = std::max(bytes, next.host - first.host + next.size);
+            }
+        }
+        auto* host = reinterpret_cast<void*>(first.host);
+        int error = upload ? api.cuMemcpyHtoDAsync_v2(first.device, host, bytes, stream)
+                           : api.cuMemcpyDtoHAsync_v2(host, first.device, bytes, stream);
+        if (error) {
+            return error;
+        }
     }
-    auto* b = launch.blocks;
-    auto* g = launch.group;
-    int launched = s.api.cuLaunchKernel(kernel.function, b[0], b[1], b[2], g[0], g[1], g[2], 0,
-                                        s.stream, params + (entry.argument_size == 0), nullptr);
-    int waited = s.api.cuStreamSynchronize(s.stream);
-    if (launched || waited) {
-        return status(launched ? launched : waited);
+    return 0;
+}
+
+// Two queues may legally borrow the same input. Even a read-only view needs
+// a device write for its upload. Order that write after all prior GPU reads
+// of this allocation without blocking the host or unrelated queues.
+int fence(Batch& batch, bool before) {
+    auto& api = batch.queue->api;
+    auto stream = batch.queue->stream;
+    Buffer* previous = nullptr;
+    for (const auto& range : batch.ranges) {
+        Buffer* buffer = range.owner.get();
+        if (buffer == previous) {
+            continue;
+        }
+        previous = buffer;
+        int error = before ? api.cuStreamWaitEvent(stream, buffer->last_use, 0)
+                           : api.cuEventRecord(buffer->last_use, stream);
+        if (error) {
+            return error;
+        }
     }
-    if (int error = s.api.cuMemcpyDtoH_v2(&trap, s.record, sizeof trap)) {
-        return status(error);
+    return 0;
+}
+
+// Allocate everything before the first command is enqueued. Empty timing ranges
+// keep their ordinals without allocating events or touching the stream.
+int setup(Batch& batch, bool profile) {
+    auto& queue = *batch.queue;
+    size_t count = batch.commands.size();
+    if (queue.spare && queue.spare->capacity >= count) {
+        batch.scratch = std::move(queue.spare);
+    } else {
+        batch.scratch = std::make_unique<Scratch>(queue.api);
+        if (int error = batch.scratch->allocate(count)) {
+            return status(error);
+        }
     }
-    if (trap.state) {
-        // The caller reports traps after popping the context and dropping the lock.
-        return trap.state == 1 ? YUGO_GPU_SUCCESS : YUGO_GPU_EXECUTION_FAILED;
+    if (profile && state().epoch) {
+        size_t events = 2;
+        for (auto& interval : batch.intervals) {
+            if (interval.first != interval.limit) {
+                interval.event = events;
+                events += 2;
+            }
+        }
+        batch.timed = batch.scratch->timers(events);
+    }
+    return YUGO_GPU_SUCCESS;
+}
+
+int enqueue(Batch& batch, bool asynchronous) {
+    auto& s = state();
+    auto& api = s.api;
+    auto stream = batch.queue->stream;
+    auto& scratch = *batch.scratch;
+    auto bytes = batch.commands.size() * sizeof(YugoGpuTrapRecord);
+    if (!s.managed) {
+        if (int error = fence(batch, true)) {
+            return error;
+        }
+        if (int error = transfer(batch, true)) {
+            return error;
+        }
+    }
+    if (int error = api.cuMemsetD8Async(scratch.records, 0, bytes, stream)) {
+        return error;
+    }
+    auto stamp = [&](size_t event) {
+        if (batch.timed && api.cuEventRecord(scratch.events[event], stream)) {
+            batch.timed = false;
+        }
+    };
+    stamp(0);
+    size_t interval = 0;
+    for (size_t i = 0; i < batch.commands.size(); ++i) {
+        while (interval < batch.intervals.size() && !batch.intervals[interval].event) {
+            ++interval;
+        }
+        auto* sample = interval < batch.intervals.size() ? &batch.intervals[interval] : nullptr;
+        if (sample && sample->first == i) {
+            stamp(sample->event);
+        }
+        auto& command = batch.commands[i];
+        auto& launch = command.launch;
+        Address record = scratch.records + i * sizeof(YugoGpuTrapRecord);
+        void* params[] = {command.bytes.data(), &record, &launch.grid[0], &launch.grid[1],
+                          &launch.grid[2]};
+        auto* b = launch.blocks;
+        auto* g = launch.group;
+        if (int error =
+                api.cuLaunchKernel(command.kernel.function, b[0], b[1], b[2], g[0], g[1], g[2], 0,
+                                   stream, params + command.bytes.empty(), nullptr)) {
+            return error;
+        }
+        if (sample && sample->limit == i + 1) {
+            stamp(sample->event + 1);
+            ++interval;
+        }
+    }
+    stamp(1);
+    if (int error = api.cuMemcpyDtoHAsync_v2(scratch.host, scratch.records, bytes, stream)) {
+        return error;
     }
     if (!s.managed) {
-        for (size_t i = 0; i < args.count; ++i) {
-            const auto& range = args.ranges[i];
-            if (range.writable) {
-                if (int error = s.api.cuMemcpyDtoH_v2(reinterpret_cast<void*>(range.host),
-                                                      range.device, range.size)) {
-                    return status(error);
-                }
-            }
+        if (int error = transfer(batch, false)) {
+            return error;
+        }
+        if (int error = fence(batch, false)) {
+            return error;
+        }
+    }
+    // A stream callback receives driver errors too, so a failed launch cannot
+    // strand a registered waker. It only touches the completion service.
+    return asynchronous ? api.cuStreamAddCallback(stream, completed, &batch, 0) : 0;
+}
+
+void commit(Batch& batch, bool asynchronous) try {
+    if (batch.committed) {
+        return;
+    }
+    batch.committed = true;
+    if (!batch.result && batch.markers.active) {
+        batch.result = YUGO_GPU_EXECUTION_FAILED;
+    }
+    if (batch.result || batch.commands.empty()) {
+        finish(batch, 0);
+        return;
+    }
+    auto& s = state();
+    if (!s.managed && batch.commands.size() > 1) {
+        std::sort(batch.ranges.begin(), batch.ranges.end(),
+                  [](const Range& a, const Range& b) { return a.host < b.host; });
+    }
+    Current current(s.api, s.context);
+    if (!current.active) {
+        batch.result = YUGO_GPU_UNAVAILABLE;
+        finish(batch, 0);
+        return;
+    }
+    auto stream = batch.queue->stream;
+    {
+        std::lock_guard guard(s.lock);
+        batch.result = setup(batch, asynchronous);
+        if (batch.result) {
+            finish(batch, 0);
+            return;
+        }
+        if (int error = enqueue(batch, asynchronous)) {
+            // A partial submission must drain before another queue can upload
+            // into these buffers, even if recording the final fence failed.
+            s.api.cuStreamSynchronize(stream);
+            finish(batch, error);
+            return;
+        }
+    }
+    if (!asynchronous) {
+        finish(batch, s.api.cuStreamSynchronize(stream));
+    }
+} catch (const std::bad_alloc&) {
+    batch.result = YUGO_GPU_OUT_OF_MEMORY;
+    finish(batch, 0);
+}
+
+int settle(Batch& batch) {
+    if (batch.settled) {
+        return batch.result;
+    }
+    {
+        auto& service = completions();
+        std::unique_lock guard(service.lock);
+        batch.ready.wait(guard, [&] { return batch.done; });
+    }
+    batch.settled = true;
+    if (batch.result || !batch.scratch) {
+        return batch.result;
+    }
+    // A separate record per dispatch preserves the first failing command,
+    // independently of which thread won the atomic within each kernel.
+    auto* records = static_cast<const uint8_t*>(batch.scratch->host);
+    for (size_t i = 0; i < batch.commands.size(); ++i) {
+        YugoGpuTrapRecord record;
+        std::memcpy(&record, records + i * sizeof(record), sizeof(record));
+        if (record.state == 1) {
+            return batch.result = yugo::gpu::report_trap(batch.commands[i].library, record);
+        }
+        if (record.state) {
+            return batch.result = YUGO_GPU_EXECUTION_FAILED;
         }
     }
     return YUGO_GPU_SUCCESS;
 }
+
+YugoGpuTiming timing(const Batch& batch, size_t first) {
+    if (!batch.timed || !batch.settled || batch.result) {
+        return {};
+    }
+    auto& s = state();
+    Current current(s.api, s.context);
+    const auto& events = batch.scratch->events;
+    float origin, start, end;
+    // Event elapsed time is binary32 milliseconds. Measure short intervals
+    // relative to this submission so their resolution survives long uptimes.
+    if (!current.active || s.api.cuEventElapsedTime(&origin, s.epoch, events[0]) ||
+        s.api.cuEventElapsedTime(&start, events[0], events[first]) ||
+        s.api.cuEventElapsedTime(&end, events[0], events[first + 1]) || !std::isfinite(origin) ||
+        !std::isfinite(start) || !std::isfinite(end) || origin < 0 || start < 0 || end < start) {
+        return {};
+    }
+    // Zero is the ABI sentinel for missing measurements.
+    double base = 1.0 + double(origin) * 1e-3;
+    return {base + double(start) * 1e-3, base + double(end) * 1e-3};
+}
+
+void recycle(Batch& batch) {
+    if (batch.scratch) {
+        std::lock_guard guard(state().lock);
+        auto& spare = batch.queue->spare;
+        if (!spare || spare->capacity < batch.scratch->capacity) {
+            spare.swap(batch.scratch);
+        }
+    }
+}
+
+// The ABI requires a non-null pending handle even if allocation fails. Never
+// mutate this shared sentinel or hand it to a driver callback.
+Batch exhausted(nullptr);
 } // namespace
 
 extern "C" int32_t _yugo_gpu_available() {
@@ -353,70 +736,215 @@ extern "C" int32_t _yugo_gpu_cuda_available(const char* profile) {
     return s.context && s.capability >= required;
 }
 
-extern "C" void* _yugo_gpu_allocate(uint64_t size, uint64_t alignment) {
+extern "C" void* _yugo_gpu_allocate(uint64_t size, uint64_t alignment) try {
     if (!size || size > INT64_MAX || !std::has_single_bit(alignment) || alignment > 4096) {
         return nullptr;
     }
     auto& s = state();
-    std::lock_guard guard(s.lock);
     Current current(s.api, s.context);
     if (!current.active) {
         return nullptr;
     }
-    // Preserve the original allocation for cuMemFree even for over-aligned views.
     size_t bytes = size + alignment - 1;
-    Address raw;
-    if (s.managed ? s.api.cuMemAllocManaged(&raw, bytes, attach_global)
-                  : s.api.cuMemAlloc_v2(&raw, bytes)) {
-        return nullptr;
+    auto buffer = std::make_shared<Buffer>(s.api);
+    buffer->size = size;
+    if (s.managed) {
+        if (s.api.cuMemAllocManaged(&buffer->allocation, bytes, attach_global)) {
+            return nullptr;
+        }
+    } else {
+        // Pinned host storage is required for asynchronous transfers. Retain
+        // the original addresses even when alignment requires an interior view.
+        if (s.api.cuMemAlloc_v2(&buffer->allocation, bytes) ||
+            s.api.cuMemAllocHost_v2(&buffer->pinned, bytes) ||
+            s.api.cuEventCreate(&buffer->last_use, event_disable_timing)) {
+            return nullptr;
+        }
     }
-    Address base = (raw + alignment - 1) & ~(alignment - 1);
-    void* host = reinterpret_cast<void*>(base);
-    if (!s.managed && posix_memalign(&host, std::max<size_t>(alignment, sizeof(void*)), size)) {
-        s.api.cuMemFree_v2(raw);
-        return nullptr;
-    }
-    std::memset(host, 0, size);
-    Buffer buffer{raw, base, size};
-    auto address = reinterpret_cast<uintptr_t>(host);
-    try {
-        s.buffers.emplace(address, buffer);
-    } catch (const std::bad_alloc&) {
-        s.release(address, buffer);
-        return nullptr;
-    }
-    return host;
+    auto align = [alignment](uintptr_t base) { return (base + alignment - 1) & ~(alignment - 1); };
+    buffer->base = align(buffer->allocation);
+    auto host = s.managed ? buffer->base : align(reinterpret_cast<uintptr_t>(buffer->pinned));
+    auto* pointer = reinterpret_cast<void*>(host);
+    std::memset(pointer, 0, size);
+    std::lock_guard guard(s.lock);
+    s.buffers.emplace(host, std::move(buffer));
+    return pointer;
+} catch (const std::bad_alloc&) {
+    return nullptr;
 }
 
 extern "C" void _yugo_gpu_release(void* pointer, uint64_t, uint64_t) {
     auto& s = state();
-    std::lock_guard guard(s.lock);
-    auto found = s.buffers.find(reinterpret_cast<uintptr_t>(pointer));
-    if (found != s.buffers.end()) {
-        Current current(s.api, s.context);
-        if (current.active) {
-            s.release(found->first, found->second);
-            s.buffers.erase(found);
+    Current current(s.api, s.context);
+    if (current.active) {
+        std::lock_guard guard(s.lock);
+        s.buffers.erase(reinterpret_cast<uintptr_t>(pointer));
+    }
+}
+
+extern "C" void* _yugo_gpu_queue() try {
+    auto& s = state();
+    Current current(s.api, s.context);
+    if (current.active) {
+        if (auto queue = create_queue(s.api)) {
+            return new QueueHandle(std::move(queue));
         }
     }
+    return nullptr;
+} catch (const std::bad_alloc&) {
+    return nullptr;
+}
+
+extern "C" void _yugo_gpu_queue_release(void* queue) {
+    auto& s = state();
+    Current current(s.api, s.context);
+    delete static_cast<QueueHandle*>(queue);
+}
+
+extern "C" void* _yugo_gpu_begin(void* queue) try {
+    completions();
+    return new Batch(queue ? *static_cast<QueueHandle*>(queue) : state().primary);
+} catch (const std::bad_alloc&) {
+    return &exhausted;
+}
+
+extern "C" int32_t _yugo_gpu_encode(void* opaque, const YugoGpuLibrary* library, uint32_t kernel,
+                                    const int64_t grid[3], const int64_t group[3],
+                                    const void* arguments) {
+    if (opaque == &exhausted) {
+        return YUGO_GPU_OUT_OF_MEMORY;
+    }
+    auto& batch = *static_cast<Batch*>(opaque);
+    if (batch.committed) {
+        _yugo_rt_trap("<gpu>", 0, 0, "GPU batch encoded after its submission");
+    }
+    if (!batch.result) {
+        try {
+            batch.result = encode(batch, library, kernel, grid, group, arguments);
+        } catch (const std::bad_alloc&) {
+            batch.result = YUGO_GPU_OUT_OF_MEMORY;
+        }
+    }
+    return batch.result;
+}
+
+extern "C" void _yugo_gpu_timing_mark(void* opaque, uint32_t begin) {
+    auto& batch = *static_cast<Batch*>(opaque);
+    if (batch.committed) {
+        _yugo_rt_trap("<gpu>", 0, 0, "GPU timing marker after submission");
+    }
+    if (batch.result) {
+        return;
+    }
+    if (!batch.markers.mark(begin != 0)) {
+        batch.result = YUGO_GPU_EXECUTION_FAILED;
+    } else if (begin) {
+        try {
+            batch.intervals.push_back({batch.commands.size(), 0});
+        } catch (const std::bad_alloc&) {
+            batch.result = YUGO_GPU_OUT_OF_MEMORY;
+        }
+    } else {
+        batch.intervals.back().limit = batch.commands.size();
+    }
+}
+
+extern "C" void _yugo_gpu_commit(void* opaque) {
+    if (opaque != &exhausted) {
+        commit(*static_cast<Batch*>(opaque), true);
+    }
+}
+
+extern "C" int32_t _yugo_gpu_wait(void* opaque) try {
+    return opaque == &exhausted ? YUGO_GPU_OUT_OF_MEMORY : settle(*static_cast<Batch*>(opaque));
+} catch (const std::bad_alloc&) {
+    return YUGO_GPU_OUT_OF_MEMORY;
+}
+
+extern "C" int32_t _yugo_gpu_wait_profiled(void* opaque, YugoGpuTiming* result) {
+    int error = _yugo_gpu_wait(opaque);
+    *result = error ? YugoGpuTiming{} : timing(*static_cast<Batch*>(opaque), 0);
+    return error;
+}
+
+extern "C" uint32_t _yugo_gpu_timing_count(void* opaque) {
+    return static_cast<Batch*>(opaque)->markers.count;
+}
+
+extern "C" int32_t _yugo_gpu_timing_range(void* opaque, uint32_t index, YugoGpuTiming* result) {
+    const auto& batch = *static_cast<Batch*>(opaque);
+    *result = {};
+    if (!batch.settled || index >= batch.intervals.size()) {
+        return YUGO_GPU_EXECUTION_FAILED;
+    }
+    if (size_t first = batch.intervals[index].event) {
+        *result = timing(batch, first);
+    }
+    return batch.result;
+}
+
+extern "C" int32_t _yugo_gpu_finished(void* opaque) {
+    if (opaque == &exhausted) {
+        return 1;
+    }
+    std::lock_guard guard(completions().lock);
+    return static_cast<Batch*>(opaque)->done;
+}
+
+extern "C" uint64_t _yugo_gpu_watch(void* opaque) {
+    if (opaque == &exhausted) {
+        return 0;
+    }
+    auto& batch = *static_cast<Batch*>(opaque);
+    auto& service = completions();
+    std::lock_guard guard(service.lock);
+    if (batch.done) {
+        return 0;
+    }
+    if (!batch.notice) {
+        batch.notice = new (std::nothrow) Notice{++service.serial};
+    }
+    // With no notification storage, the caller falls back to a blocking wait.
+    return batch.notice ? batch.notice->serial : 0;
+}
+
+extern "C" uint64_t _yugo_gpu_next_completion() {
+    auto& service = completions();
+    std::unique_lock guard(service.lock);
+    service.changed.wait(guard, [&] { return service.head; });
+    std::unique_ptr<Notice> notice(service.head);
+    service.head = notice->next;
+    if (!service.head) {
+        service.tail = nullptr;
+    }
+    return notice->serial;
+}
+
+extern "C" void _yugo_gpu_pending_release(void* opaque) {
+    if (opaque == &exhausted) {
+        return;
+    }
+    _yugo_gpu_wait(opaque);
+    auto& s = state();
+    Current current(s.api, s.context);
+    std::unique_ptr<Batch> batch(static_cast<Batch*>(opaque));
+    recycle(*batch);
 }
 
 extern "C" int32_t _yugo_gpu_dispatch(const YugoGpuLibrary* library, uint32_t kernel,
                                       const int64_t grid[3], const int64_t group[3],
                                       const void* arguments) try {
     auto& s = state();
-    YugoGpuTrapRecord trap{};
-    {
-        std::lock_guard guard(s.lock);
-        Current current(s.api, s.context);
-        if (!current.active) {
-            return YUGO_GPU_UNAVAILABLE;
-        }
-        if (auto error = dispatch(s, library, kernel, grid, group, arguments, trap)) {
-            return error;
-        }
+    Current current(s.api, s.context);
+    if (!current.active) {
+        return YUGO_GPU_UNAVAILABLE;
     }
-    return trap.state ? yugo::gpu::report_trap(library, trap) : YUGO_GPU_SUCCESS;
+    Batch batch(s.primary);
+    _yugo_gpu_encode(&batch, library, kernel, grid, group, arguments);
+    commit(batch, false);
+    auto result = settle(batch);
+    recycle(batch);
+    return result;
 } catch (const std::bad_alloc&) {
     return YUGO_GPU_OUT_OF_MEMORY;
 }

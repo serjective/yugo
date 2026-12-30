@@ -80,6 +80,7 @@ if(YUGO_ENABLE_LLVM)
     add_executable(yugo_cuda_tests gpu_cuda.cpp)
     target_link_libraries(yugo_cuda_tests PRIVATE yugo_support Catch2::Catch2WithMain yugo_options)
     target_compile_definitions(yugo_cuda_tests PRIVATE CATCH_CONFIG_NO_COUNTER
+        YUGO_TEST_CUDA_ASYNC=$<BOOL:${YUGO_ENABLE_USER_ASYNC}>
         YUGO_TEST_COMPILER="$<TARGET_FILE:yugoc>" YUGO_TEST_SOURCE="${PROJECT_SOURCE_DIR}")
     add_dependencies(yugo_cuda_tests yugoc)
     add_test(NAME yugo_cuda_tests COMMAND yugo_cuda_tests)

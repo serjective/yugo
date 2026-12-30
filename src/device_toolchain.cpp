@@ -315,27 +315,6 @@ bool validate_cuda_host(Compilation& c, GpuLibrary mode) {
         c.diagnostics.error("E0608", {}, "CUDA embeds PTX; use --gpu-library=auto or source");
         return false;
     }
-    // The imported GPU module defines queues even for purely synchronous programs.
-    auto reach = mir::environment_reach(c.module);
-    for (uint32_t f = 1; f < reach.reached.size(); ++f) {
-        if (!reach.reached[f]) {
-            continue;
-        }
-        for (const auto& block : c.module.functions[f].blocks) {
-            for (const auto& in : block.instructions) {
-                using enum cfg::RawOp;
-                if (in.op == mir::Op::GpuSubmit || in.op == mir::Op::GpuHandle ||
-                    (in.op == mir::Op::Raw &&
-                     ((in.raw >= GpuEncode && in.raw <= GpuNextCompletion) ||
-                      (in.raw >= GpuWaitProfiled && in.raw <= GpuTimingRange)))) {
-                    c.diagnostics.error("E0608", reach.call[f].file ? reach.call[f] : in.span,
-                                        "native CUDA queues and batches are unsupported; "
-                                        "use Device.run or --interpret");
-                    return false;
-                }
-            }
-        }
-    }
     return true;
 }
 
