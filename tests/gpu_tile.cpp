@@ -578,6 +578,54 @@ func main() -> Int {
     }
 }
 
+TEST_CASE("CUDA attention handles grouped heads and partial warps of features",
+          "[tile][attention][simulator][cuda]") {
+    auto balkan = std::filesystem::path(YUGO_TEST_STDLIB).parent_path();
+    std::string izmir;
+    auto konya = read_file(balkan / "tests/fixtures/konya_cuda_attention.yugo", izmir);
+    INFO(izmir);
+    REQUIRE(konya);
+    auto adana = run_on(*konya, "sm_86", 100000000);
+    INFO(adana.error);
+    REQUIRE(adana.ok());
+    CHECK(adana.result == 67);
+}
+
+TEST_CASE("CUDA attention validates complete rows and shared heads", "[tile][attention][cuda]") {
+    const std::string sofia = R"(import gpu
+import tile
+func izmit() -> Result<Int, gpu.Error> {
+    let ruse = gpu.Device.system()?
+    let meric = ruse.buffer<f32>(count: 48)?
+    let van = ruse.buffer<f32>(count: 16)?
+    var nis = ruse.buffer<f32>(count: 48)?
+    let q = tile.Matrix<f32>.of(meric.read(), columns: 24)
+    let k = tile.Matrix<f32>.of(van.read(), columns: 8)
+    let y = tile.MatrixWrite<f32>.of(nis.write(), columns: 24)
+    tile.attention<f32, 8, _>(ruse, q, k, k, consume y)?
+    return .ok(67)
+}
+func main() -> Int {
+    switch izmit() { case .ok(let kars): return kars case .err(_): return 1 }
+}
+)";
+    auto bitola = compile_source(replace_all(sofia, "<f32, 8, _>", "<f32, 13, _>"), on("sm_80"));
+    auto* ohrid = find(*bitola, "E0354");
+    REQUIRE(ohrid);
+    CHECK(ohrid->message == "attention head width must be a multiple of 8 from 8 through 128");
+    for (const auto& [edirne, varna] :
+         {std::pair{"count: 16", "count: 15"}, std::pair{"count: 16", "count: 8"},
+          std::pair{"q, k, k,", "q, k, q,"},
+          std::pair{"nis.write(), columns: 24", "nis.write(), columns: 8"}}) {
+        CAPTURE(edirne, varna);
+        auto belgrade = run_on(replace_all(sofia, edirne, varna), "sm_86");
+        CHECK(belgrade.error.find("attention needs complete matching rows") != std::string::npos);
+    }
+    auto skopje = replace_all(replace_all(sofia, "count: 16", "count: 32"),
+                              "van.read(), columns: 8", "van.read(), columns: 16");
+    CHECK(run_on(skopje, "sm_90").error.find("whole heads") != std::string::npos);
+}
+
 TEST_CASE("attention validates head widths, layouts and backward workspace before dispatch",
           "[tile][attention][simulator]") {
     const std::string source = R"(import gpu
@@ -613,6 +661,12 @@ func main() -> Int {
         REQUIRE(diagnostic);
         CHECK(diagnostic->message ==
               "attention head width must be a multiple of 8 from 8 through 128");
+    }
+    SECTION("CUDA reports the unavailable backward kernel at compile time") {
+        auto izmir = compile_source(source, on("sm_86"));
+        auto* meric = find(*izmir, "E0354");
+        REQUIRE(meric);
+        CHECK(meric->message == "attention backward is unavailable on CUDA");
     }
     auto check_error = [&](const char* from, const char* to, const char* message) {
         auto result = run_on(replace_all(source, from, to), "metal3.1");

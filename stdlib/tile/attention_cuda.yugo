@@ -1,0 +1,65 @@
+import core
+import gpu
+import math
+
+const cuda_attention_warps = 4
+const cuda_attention_threads = cuda_attention_warps * 32
+
+// One warp computes softmax(q K^T / sqrt(Head)) V for a single query.
+// Keep the query and running numerator in registers. A new maximum rescales
+// both the numerator and denominator, so no sequence-sized scratch is needed.
+@kernel
+func cuda_attention<T: core.Floating, const Head: Int, Out: core.Floating>(
+    _ t: gpu.ThreadInfo, _ q: Matrix<T>, _ k: Matrix<T>, _ v: ReadSpan<T>,
+    _ out: gpu.UnsafeGridWrite<Out>, _ scale: f32, _ causal: Bool
+) {
+    let index = Int(t.group_index.value) * cuda_attention_warps + Int(t.subgroup_index)
+    let lane = Int(t.subgroup_lane)
+    let base = index * Head
+    let row = base / q.columns
+    let head = (base % q.columns) / Head
+    let column = head / (q.columns / k.columns) * Head
+    let end = if causal { row + 1 } else { k.span.count / k.columns }
+    var query: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    var sum: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head { query[i] = f32(q.span[base + d]) }
+    }
+    var peak = core.f32_from_bits(0xff800000)
+    var total: f32 = 0
+    for token in 0..<end {
+        let at = token * k.columns + column
+        var dot: f32 = 0
+        // Read V alongside K before the warp reduction and exponential.
+        var value: [f32; (Head + 31) / 32] = [0; (Head + 31) / 32]
+        const for i in 0..<(Head + 31) / 32 {
+            let d = lane + 32 * i
+            if d < Head {
+                value[i] = f32(v[at + d])
+                dot = core.fma(query[i], f32(k.span[at + d]), dot)
+            }
+        }
+        // All lanes participate, including those outside a narrow head.
+        let score = gpu.subgroup_sum(dot) * scale
+        // One of the two factors is exactly one. Only the smaller score
+        // needs an exponential, always with a nonpositive argument.
+        let higher = score > peak
+        let ratio = math.fast_exp2(-core.abs(score - peak))
+        let prior: f32 = if higher { ratio } else { 1.0 }
+        let weight: f32 = if higher { 1.0 } else { ratio }
+        total = core.fma(total, prior, weight)
+        if higher { peak = score }
+        const for i in 0..<(Head + 31) / 32 {
+            sum[i] = core.fma(weight, value[i], sum[i] * prior)
+        }
+    }
+    // The validated output has the shape of Q. Each warp owns a distinct
+    // head and each lane owns disjoint columns within that head.
+    const for i in 0..<(Head + 31) / 32 {
+        let d = lane + 32 * i
+        if d < Head {
+            unsafe { out.write(base + d, Out(sum[i] / total)) }
+        }
+    }
+}

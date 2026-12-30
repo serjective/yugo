@@ -116,6 +116,29 @@ func main() -> Int {
     CHECK_FALSE(gpu::cuda_ptx_unit(plovdiv, 0, skopje));
 }
 
+TEST_CASE("CUDA uses the approximate exponential only for fast f32 attention",
+          "[cuda][native][attention]") {
+    auto sofia =
+        izmir(balkan / "examples/gpu_attention.yugo", {"--emit-ptx", "--profile=release", "-O2"});
+    INFO(sofia.err);
+    REQUIRE(sofia.ok());
+    for (const auto& [edirne, fast] :
+         {std::pair{"_tile_PreciseExp_(", false}, std::pair{"_tile_FastExp_(", true}}) {
+        CAPTURE(edirne);
+        auto start = sofia.out.find(edirne);
+        REQUIRE(start != std::string::npos);
+        auto end = sofia.out.find("\n.visible .entry ", start);
+        CHECK((sofia.out.find("ex2.approx.f32", start) < end) == fast);
+    }
+    auto varna = izmir(balkan / "tests/fixtures/konya_cuda_attention.yugo",
+                       {"--emit-ptx", "--profile=release", "-O2"});
+    INFO(varna.err);
+    REQUIRE(varna.ok());
+    CHECK(varna.out.find("shfl.sync.idx.b32") != std::string::npos);
+    CHECK(varna.out.find("ex2.approx.f32") != std::string::npos);
+    CHECK(varna.out.find("thread_data") == std::string::npos);
+}
+
 TEST_CASE("CUDA blocking matrix products use direct dispatch", "[cuda][native]") {
     auto adana = izmir(balkan / "tests/fixtures/kutahya_cuda_matmul.yugo",
                        {"--emit-llvm", "--profile=release", "-O2"});
@@ -611,8 +634,9 @@ func main() -> Int {
         run();
         compile(balkan / "tests/fixtures/prizren_cuda_tile.yugo");
         run();
-        for (const char* edirne : {"ankara_matmul.yugo", "plovdiv_matmul.yugo",
-                                   "varna_matmul_add.yugo", "kutahya_cuda_matmul.yugo"}) {
+        for (const char* edirne :
+             {"ankara_matmul.yugo", "plovdiv_matmul.yugo", "varna_matmul_add.yugo",
+              "kutahya_cuda_matmul.yugo", "konya_cuda_attention.yugo", "ruse_attention.yugo"}) {
             CAPTURE(edirne);
             compile(balkan / "tests/fixtures" / edirne);
             run();

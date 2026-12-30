@@ -1,0 +1,92 @@
+import core
+import gpu
+import math
+import tile
+
+// A scalar f64 reference for grouped attention. Keys with increasing
+// magnitude force repeated changes of the running softmax maximum.
+func konya<T: core.Floating, const Head: Int>(_ izmir: gpu.Device, _ tokens: Int,
+    _ heads: Int, _ shared: Int, _ causal: Bool, _ batch: Bool) -> Result<Bool, gpu.Error> {
+    let width = heads * Head
+    let kv = width / shared
+    var van = izmir.buffer<T>(count: tokens * width)?
+    var ruse = izmir.buffer<T>(count: tokens * kv)?
+    var kars = izmir.buffer<T>(count: tokens * kv)?
+    var nis = izmir.buffer<f32>(count: tokens * width + 1)?
+    let adana = van.write()
+    let meric = ruse.write()
+    let tunca = kars.write()
+    for i in 0..<tokens * width {
+        adana[i] = T((i * 13 + 7) % 59 - 27) / 16.0
+    }
+    for i in 0..<tokens * kv {
+        meric[i] = T((i * 17 + 9) % 53 - 26 + 3 * (i / kv)) / 16.0
+        tunca[i] = T((i * 19 + 3) % 37 - 18) / 32.0
+    }
+    let q = tile.Matrix<T>.of(van.read(), columns: width)
+    let k = tile.Matrix<T>.of(ruse.read(), columns: kv)
+    let v = tile.Matrix<T>.of(kars.read(), columns: kv)
+    let dst = nis.write()
+    dst[tokens * width] = 67
+    let out = tile.MatrixWrite<f32>.of(inout dst[0..<tokens * width], columns: width)
+    if batch {
+        let pending = izmir.submit { [q, k, v, consume out, causal] commands in
+            tile.encode_attention<T, Head, _>(&commands, q, k, v, consume out, causal: causal)
+        }
+        gpu.wait(consume pending)?
+    } else {
+        tile.attention<T, Head, _>(izmir, q, k, v, consume out, causal: causal)?
+    }
+    let result = nis.read()
+    let saray = van.read()
+    let sofia = ruse.read()
+    let edirne = kars.read()
+    let scale = 1.0 / core.sqrt(f64(Head))
+    for row in 0..<tokens {
+        let end = if causal { row + 1 } else { tokens }
+        for head in 0..<heads {
+            let base = row * width + head * Head
+            let col = (head / shared) * Head
+            var scores: [f64; 35] = [0; 35]
+            var highest: f64 = -1000000.0
+            for j in 0..<end {
+                var dot: f64 = 0
+                for d in 0..<Head {
+                    dot += f64(saray[base + d]) * f64(sofia[j * kv + col + d])
+                }
+                scores[j] = dot * scale
+                highest = core.maximum(highest, scores[j])
+            }
+            var total: f64 = 0
+            for j in 0..<end {
+                scores[j] = math.exp(scores[j] - highest)
+                total += scores[j]
+            }
+            for d in 0..<Head {
+                var expected: f64 = 0
+                for j in 0..<end {
+                    expected += scores[j] * f64(edirne[j * kv + col + d])
+                }
+                if !(core.abs(f64(result[base + d]) - expected / total) < 0.00001) {
+                    return .ok(false)
+                }
+            }
+        }
+    }
+    return .ok(result[tokens * width] == 67)
+}
+
+func skopje() -> Result<Int, gpu.Error> {
+    let bursa = gpu.Device.system()?
+    if !konya<f32, 8>(bursa, 5, 1, 1, true, false)? { return .ok(1) }
+    if !konya<f16, 24>(bursa, 7, 4, 2, false, true)? { return .ok(2) }
+    if !konya<bf16, 48>(bursa, 9, 2, 2, true, true)? { return .ok(3) }
+    if !konya<f32, 128>(bursa, 3, 3, 1, false, false)? { return .ok(4) }
+    if !konya<f32, 8>(bursa, 35, 1, 1, false, false)? { return .ok(5) }
+    if !konya<f16, 24>(bursa, 0, 2, 2, false, true)? { return .ok(6) }
+    return .ok(67)
+}
+
+func main() -> Int {
+    switch skopje() { case .ok(let sarajevo): return sarajevo case .err(_): return 1 }
+}

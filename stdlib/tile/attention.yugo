@@ -18,8 +18,14 @@ func attention_grid<T: core.Floating, const Head: Int,
     const if Out != f16 && Out != bf16 && Out != f32 {
         #error("attention output must be f16, bf16 or f32")
     }
-    const if side != 8 || target.gpu_simd_width == 0 {
-        #error("attention needs a GPU with 8 by 8 matrix fragments")
+    const if target.gpu_is_cuda {
+        const if target.gpu_simd_width != 32 {
+            #error("CUDA attention needs 32-lane subgroups")
+        }
+    } else {
+        const if side != 8 || target.gpu_simd_width == 0 {
+            #error("attention needs a GPU with 8 by 8 matrix fragments")
+        }
     }
     const if Head < 8 || Head > 128 || Head % 8 != 0 {
         #error("attention head width must be a multiple of 8 from 8 through 128")
@@ -28,6 +34,14 @@ func attention_grid<T: core.Floating, const Head: Int,
         k.columns % Head != 0 || q.columns % k.columns != 0 || v.columns != k.columns ||
         v.span.count != k.span.count || out.columns != q.columns || out.span.count != q.span.count {
         builtin.trap("attention needs complete matching rows, whole heads and matching output")
+    }
+    const if target.gpu_is_cuda {
+        // A whole subgroup owns one query head, including the last token.
+        let queries = q.span.count / Head
+        if queries > Int(u32.max_value) / target.gpu_simd_width {
+            builtin.trap("attention exceeds the grid limits")
+        }
+        return queries * target.gpu_simd_width
     }
     // Leave room for the largest key panel and the rounded block origins.
     if q.rows() > Int.max_value - 32 || q.columns > Int.max_value - Head {
@@ -169,13 +183,14 @@ public func encode_attention<T: core.Floating, const Head: Int,
         return
     }
     let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
-    batch.run(
-        attention_kernel<T, Out, Head / 8,
-            4>,
-        grid: (threads, 1, 1),
-        group: (target.gpu_simd_width, 1, 1),
-        (q, k, v, consume out, scale, causal)
-    )
+    const if target.gpu_is_cuda {
+        let MatrixWrite(span: dst, columns: _) = consume out
+        batch.run(cuda_attention<T, Head, Out>, grid: (threads, 1, 1),
+            group: (cuda_attention_threads, 1, 1), (q, k, v.span, consume dst, scale, causal))
+    } else {
+        batch.run(attention_kernel<T, Out, Head / 8, 4>, grid: (threads, 1, 1),
+            group: (target.gpu_simd_width, 1, 1), (q, k, v, consume out, scale, causal))
+    }
 }
 
 public func attention<T: core.Floating, const Head: Int,
@@ -187,8 +202,17 @@ public func attention<T: core.Floating, const Head: Int,
         _ out: MatrixWrite<Out>,
         causal: Bool = false
     ) -> Result<(), gpu.Error> {
-    let pending = device.submit { [q, k, v, consume out, causal] batch in
-        encode_attention<T, Head, Out>(&batch, q, k, v, consume out, causal: causal)
+    const if target.gpu_is_cuda {
+        let threads = attention_grid<T, Head, Out>(q, k, v, out)
+        if threads == 0 { return .ok(()) }
+        let scale = (1.0 / core.sqrt(f32(Head))) * log2_e
+        let MatrixWrite(span: dst, columns: _) = consume out
+        return device.run(cuda_attention<T, Head, Out>, grid: (threads, 1, 1),
+            group: (cuda_attention_threads, 1, 1), (q, k, v.span, consume dst, scale, causal))
+    } else {
+        let pending = device.submit { [q, k, v, consume out, causal] batch in
+            encode_attention<T, Head, Out>(&batch, q, k, v, consume out, causal: causal)
+        }
+        return gpu.wait(consume pending)
     }
-    return gpu.wait(consume pending)
 }

@@ -15,6 +15,10 @@ using mir::TypeKind;
 using std::string;
 using std::to_string;
 
+bool native_exp2(cfg::DeviceBuiltin builtin, cfg::FloatFormat format) {
+    return builtin == cfg::DeviceBuiltin::FastExp2 && format == cfg::FloatFormat::Binary32;
+}
+
 // Most locals live in virtual registers. Leaves follow declaration order
 // here and MIR byte offsets in memory. Roots needing a real pointer have
 // stable storage for their entire inlined invocation.
@@ -2001,6 +2005,15 @@ class Kernel {
         case Call: {
             auto callee = frame.instance.callees.find(key);
             if (callee == frame.instance.callees.end()) {
+                // The device pass omits native leaves from the call graph.
+                if (in.callee && in.callee.value < module_.functions.size() &&
+                    in.operands.size() == 1 && in.result &&
+                    frame.type(in.result) == mir::builtin(mir::Builtin::F32) &&
+                    native_exp2(module_.functions[in.callee.value].device_builtin,
+                                cfg::FloatFormat::Binary32)) {
+                    line("ex2.approx.f32 " + dst.reg + ", " + x(0));
+                    break;
+                }
                 reject("unsupported device call");
             }
             function(callee->second, &frame, &in, depth + 1);
@@ -2297,8 +2310,8 @@ class PtxBackend final : public DeviceBackend {
     std::string_view language() const override {
         return "ptx";
     }
-    bool native_builtin(cfg::DeviceBuiltin, cfg::FloatFormat) const override {
-        return false;
+    bool native_builtin(cfg::DeviceBuiltin builtin, cfg::FloatFormat format) const override {
+        return native_exp2(builtin, format);
     }
     DeviceCode emit(const mir::Module& module, const device::Program& program,
                     const Sources&) const override {

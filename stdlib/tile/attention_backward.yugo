@@ -196,6 +196,9 @@ public func encode_attention_backward<T: core.Floating,
         _ scratch: WriteSpan<f32>,
         causal: Bool = false
     ) {
+    const if target.gpu_is_cuda {
+        #error("attention backward is unavailable on CUDA")
+    }
     let threads = attention_grid<T, Head, f32>(q, k, v, dq)
     if dy.columns != q.columns || dy.span.count != q.span.count || dk.columns != k.columns ||
         dk.span.count != k.span.count || dv.columns != k.columns || dv.span.count != k.span.count {
