@@ -707,12 +707,14 @@ class Resolver {
                 node.root = *effective;
             }
             std::string problem;
-            auto listed = list_sources(node.root, problem, !node.build_script);
-            if (!listed && node.build_script) {
+            SourceSpan where;
+            auto listed =
+                list_sources(node.root, problem, !node.build_script, visit.manifest.layout, &where);
+            if (!listed && node.build_script && !visit.manifest.layout.recursive) {
                 listed = PackageSources{{ModuleFiles{}}, {}};
             }
             if (!listed) {
-                error("E0521", {},
+                error("E0521", where,
                       "the package '" + node.name + "' " + node.version.text() +
                           " has an invalid layout: " + problem);
                 return std::nullopt;

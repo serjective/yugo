@@ -16,9 +16,18 @@ struct ProjectState {
     std::unique_ptr<project::ModuleResolver> resolver;
     std::vector<std::filesystem::path> inputs;
     std::string input_stamp;
+    std::map<std::filesystem::path, std::filesystem::file_time_type> source_times;
     std::map<std::filesystem::path, std::string> patched_checkouts;
     std::map<std::string, std::map<uint32_t, ForeignSourceLocation>> origins;
 };
+auto source_time(const std::filesystem::path& path) {
+    std::error_code ec;
+    return std::filesystem::last_write_time(path, ec);
+}
+bool sources_current(const ProjectState& state) {
+    return std::all_of(state.source_times.begin(), state.source_times.end(),
+                       [](const auto& entry) { return source_time(entry.first) == entry.second; });
+}
 std::string input_stamp(const std::vector<std::filesystem::path>& dependencies) {
     std::string result;
     for (const auto& path : dependencies) {
@@ -96,7 +105,7 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
     if (!local || !project::apply_local_replacements(*manifest, local->replacements, diagnostics)) {
         return problem("L0103", diagnostics.render_text(sources));
     }
-    auto listed = project::list_sources(root, error, !manifest->build.script);
+    auto listed = project::list_sources(root, error, !manifest->build.script, manifest->layout);
     if (!listed) {
         return problem("L0103", error);
     }
@@ -189,6 +198,15 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
     state->inputs.push_back(root / "yugo.local.toml");
     for (const auto& package : state->graph.packages) {
         state->inputs.push_back(package.root / "yugo.toml");
+        if (!package.sources.recursive()) {
+            continue;
+        }
+        for (const auto& module : package.sources.modules) {
+            for (const auto& listing : module.directories) {
+                setup.source_directories.emplace_back(listing.path);
+                state->source_times.emplace(listing.path, source_time(listing.path));
+            }
+        }
     }
     for (const auto& dependency : manifest->dependencies) {
         for (const auto& patch : dependency.patches) {
@@ -244,7 +262,40 @@ ProjectSetup prepare_project(const std::filesystem::path& root, bool tests,
         return resolver->resolve(scope, name, test_file);
     };
     setup.load = [resolver](std::string_view key) { return resolver->load(key); };
+    const auto& package = state->graph.packages.front();
+    if (package.sources.recursive()) {
+        auto& imports = setup.project_modules.emplace();
+        if (tests) {
+            imports.names.push_back(package.name);
+        } else {
+            for (const auto& module : package.sources.modules) {
+                if (!module.name.empty()) {
+                    imports.names.push_back(module.name);
+                }
+            }
+            setup.source_owner =
+                [state](const std::filesystem::path& file) -> std::optional<std::string> {
+                const auto& root = state->graph.packages.front();
+                if (auto owner = root.sources.owner(file)) {
+                    return *owner ? root.sources.modules[*owner].name : root.key;
+                }
+                return {};
+            };
+        }
+        for (const auto& edge : package.dependencies) {
+            imports.names.push_back(edge.first);
+        }
+        for (const auto& edge : package.dev_dependencies) {
+            (tests ? imports.names : imports.test_only).push_back(edge.first);
+        }
+    }
     setup.root = resolver->root_files();
+    // Cached root inputs carry text. Imported files are read afresh by load().
+    if (package.sources.recursive()) {
+        for (const auto& file : setup.root.files) {
+            state->source_times.emplace(file.name, source_time(file.name));
+        }
+    }
     setup.state = state;
     return setup;
 }
@@ -307,7 +358,7 @@ ProjectLocator project_locator(StandardLoader standard, std::string compiler) {
         if (found != memo->setups.end() && found->second.first == stamp) {
             auto state = std::static_pointer_cast<ProjectState>(found->second.second.state);
             if (state && state->input_stamp == input_stamp(state->inputs) &&
-                checkouts_current(*state)) {
+                sources_current(*state) && checkouts_current(*state)) {
                 return found->second.second;
             }
         }

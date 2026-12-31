@@ -976,3 +976,44 @@ TEST_CASE("an artifact's directory token expands for index zero", "[build]") {
     auto result = execute(plan, context);
     CHECK(read(result.artifacts.at("where").front()) == "ohrid.txt\n");
 }
+
+TEST_CASE("directory dependencies distinguish recursive and direct membership",
+          "[build][recursive-layout]") {
+    TempDirectory skopje;
+    auto root = std::filesystem::canonical(skopje.path());
+    auto directory = root / "han";
+    write(directory / "izmir.yugo", "\n");
+    std::string error;
+    auto record = [&](int version, std::string children) {
+        return build::read_dependency_record(
+            "{\"kind\":\"yugo.dependencies\",\"schemaVersion\":" + std::to_string(version) +
+                ",\"directories\":[{\"path\":" + json_quote(directory.string()) +
+                ",\"members\":[\"izmir.yugo\"]" + children + "}]}",
+            error);
+    };
+    auto direct = record(1, "");
+    auto recursive = record(2, ",\"children\":[]");
+    REQUIRE(direct);
+    REQUIRE(recursive);
+    REQUIRE(direct->size() == 1);
+    REQUIRE(recursive->size() == 1);
+    auto current = [&](const build::RecordedInput& input) {
+        return build::input_hash(input.input, error) == input.value;
+    };
+    CHECK(current(direct->front()));
+    CHECK(current(recursive->front()));
+    write(directory / "firat.bin", "67");
+    write(directory / ".cache/edirne.yugo", "\n");
+    CHECK(current(recursive->front()));
+    std::filesystem::create_directory(directory / "avlu");
+    CHECK(current(direct->front()));
+    CHECK_FALSE(current(recursive->front()));
+    auto with_child = record(2, ",\"children\":[\"avlu\"]");
+    REQUIRE(with_child);
+    CHECK(current(with_child->front()));
+    write(directory / "oda.test.yugo", "\n");
+    CHECK_FALSE(current(with_child->front()));
+    CHECK_FALSE(record(1, ",\"children\":[]"));
+    CHECK_FALSE(record(2, ",\"children\":[67]"));
+    CHECK_FALSE(record(3, ""));
+}

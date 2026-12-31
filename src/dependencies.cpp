@@ -137,7 +137,22 @@ Dependencies collect_dependencies(const Compilation& c, const LinkInputs& link, 
     std::vector<std::string> absent;
     for (const auto& source : c.source_modules) {
         const auto& origin = source.origin;
-        if (!origin.directory.empty()) {
+        if (!origin.layout_manifest.empty()) {
+            result.recursive = true;
+            auto path = normal_path(origin.layout_manifest);
+            if (!file_index.contains(path)) {
+                add_file(path, DependencyRole::Other, no_dependency_module,
+                         hash ? file_digest(path) : "");
+            }
+        }
+        if (!origin.directories.empty()) {
+            for (const auto& directory : origin.directories) {
+                auto& entry = directories[normal_path(directory.path)];
+                entry.members = directory.files;
+                entry.children = directory.children;
+                entry.module = true;
+            }
+        } else if (!origin.directory.empty()) {
             auto& entry = directories[normal_path(origin.directory)];
             entry.members = origin.members;
             entry.module = true;
@@ -246,7 +261,7 @@ std::string dependency_record(const Dependencies& dependencies,
     };
     auto record = json::Value::object();
     record.set("kind", "yugo.dependencies");
-    record.set("schemaVersion", 1);
+    record.set("schemaVersion", dependencies.recursive ? 2 : 1);
     record.set("outputs", strings(outputs));
     auto files = json::Value::array();
     for (const auto& file : dependencies.files) {
@@ -268,6 +283,9 @@ std::string dependency_record(const Dependencies& dependencies,
         entry.set("path", directory.path);
         entry.set("module", directory.module);
         entry.set("members", strings(directory.members));
+        if (directory.children) {
+            entry.set("children", strings(*directory.children));
+        }
         directories.push(std::move(entry));
     }
     record.set("directories", std::move(directories));

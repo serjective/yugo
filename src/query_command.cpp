@@ -179,6 +179,9 @@ struct Units {
                 project->root / "yugo.toml", project->root / "yugo.local.toml",
                 project->root / "yugo.lock", project->root / (tests ? "tests" : "src")};
             watched.push_back(anchor);
+            watched.insert(watched.end(), setup.dependencies.begin(), setup.dependencies.end());
+            watched.insert(watched.end(), setup.source_directories.begin(),
+                           setup.source_directories.end());
             finish(*unit, compile(reread(std::move(setup.root)).files, std::move(compile_options)),
                    std::move(watched));
             return unit;

@@ -188,6 +188,7 @@ std::optional<std::vector<std::string>> split_arguments(std::string_view text);
 // - `@file:PATH`, the SHA-256 of a file's bytes;
 // - `@yugo-members:PATH`, a module directory's listing (the sorted names of its regular
 //   `.yugo` files; module_listing_hash);
+// - `@yugo-directory:PATH`, a recursive module's direct source and child names;
 // - `@absent:PATH`, "missing" while nothing exists there and "present" after.
 // Any of them is "missing" when PATH does not exist.
 std::optional<std::string> input_hash(std::string_view input, std::string& error,

@@ -41,6 +41,17 @@ ModuleLoadResult read_module(const std::vector<std::filesystem::path>& files,
     }
     return result;
 }
+
+ModuleLoadResult read_package_module(const PackageNode& package, const ModuleFiles& module,
+                                     bool tests) {
+    auto result =
+        read_module(module.files, module.test_files, tests, module.directory, module.members);
+    if (package.sources.recursive()) {
+        result.origin.directories = module.directories;
+        result.origin.layout_manifest = (package.root / "yugo.toml").string();
+    }
+    return result;
+}
 }
 
 void assign_keys(PackageGraph& graph) {
@@ -113,9 +124,7 @@ ModuleLoadResult ModuleResolver::root_files() const {
         }
         return read_module(root.sources.integration_tests, {}, false, root.root / "tests", members);
     }
-    const auto& module = root.sources.modules.front();
-    return read_module(module.files, module.test_files, build_ == Build::UnitTests,
-                       module.directory, module.members);
+    return read_package_module(root, root.sources.modules.front(), build_ == Build::UnitTests);
 }
 
 ModuleResolution ModuleResolver::resolve(ScopeId scope, std::string_view name,
@@ -153,7 +162,10 @@ ModuleResolution ModuleResolver::resolve(ScopeId scope, std::string_view name,
         }
     };
     auto probe = [&](uint32_t upto) {
-        for (uint32_t i = 0; i < sources.locations.size() && i < upto; ++i) {
+        // A folder under recursive src/ can only become a module by editing
+        // the manifest. Only extra search roots have filesystem candidates.
+        for (uint32_t i = sources.recursive() ? 1 : 0; i < sources.locations.size() && i < upto;
+             ++i) {
             const auto& location = sources.locations[i];
             if (location.files && top_level) {
                 result.absent.push_back((location.path / (requested + ".yugo")).string());
@@ -240,8 +252,16 @@ ModuleResolution ModuleResolver::resolve(ScopeId scope, std::string_view name,
         result.error = "this package has no module or dependency named '" + requested + "'";
         auto directory = requested;
         std::replace(directory.begin(), directory.end(), '.', '/');
-        result.notes = {"add src/" + directory +
-                        "/ for an internal module, or declare a dependency in yugo.toml"};
+        if (sources.recursive()) {
+            result.notes = {"folders share their enclosing module; use its declarations directly, "
+                            "list '" +
+                            requested +
+                            "' in sources.modules for an independent module, "
+                            "or declare a dependency in yugo.toml"};
+        } else {
+            result.notes = {"add src/" + directory +
+                            "/ for an internal module, or declare a dependency in yugo.toml"};
+        }
     } else {
         result.error = "package '" + node.name + "' " + node.version.text() +
                        " has no module or dependency named '" + requested + "'";
@@ -262,7 +282,7 @@ ModuleLoadResult ModuleResolver::load(std::string_view key) const {
     const auto& package = graph_.packages[found->second.package];
     const auto& module = package.sources.modules[found->second.module];
     bool tests = build_ == Build::UnitTests && found->second.package == 0;
-    return read_module(module.files, module.test_files, tests, module.directory, module.members);
+    return read_package_module(package, module, tests);
 }
 
 void ModuleResolver::configure(CompileOptions& options) const {

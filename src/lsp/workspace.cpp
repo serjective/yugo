@@ -282,7 +282,8 @@ std::shared_ptr<Analysis> build_project(const BuildInput& input, const ServerOpt
         analysis->loaded.insert((root / "yugo.local.toml").string());
         return analysis;
     }
-    auto substitute = [&](ModuleLoadResult result, std::optional<std::filesystem::path> directory) {
+    auto substitute = [&](ModuleLoadResult result, std::optional<std::filesystem::path> directory,
+                          std::string_view key) {
         std::set<std::string> present;
         for (auto& file : result.files) {
             if (auto found = by_name.find(file.name); found != by_name.end()) {
@@ -291,9 +292,12 @@ std::shared_ptr<Analysis> build_project(const BuildInput& input, const ServerOpt
             present.insert(file.name);
         }
         for (const auto& [name, document] : by_name) {
-            if (directory && document->unit == input.unit && document->path &&
-                document->path->parent_path() == *directory &&
-                document->path->extension() == ".yugo" && !present.contains(name)) {
+            if (!directory || document->unit != input.unit || !document->path ||
+                document->path->extension() != ".yugo" || present.contains(name)) {
+                continue;
+            }
+            if (setup.source_owner ? setup.source_owner(*document->path) == key
+                                   : document->path->parent_path() == *directory) {
                 result.files.push_back({name, document->text});
             }
         }
@@ -323,13 +327,20 @@ std::shared_ptr<Analysis> build_project(const BuildInput& input, const ServerOpt
         bool internal = !tests && !standard_module_name(key) &&
                         key.find_first_of("@/~") == std::string_view::npos;
         return substitute(load(key),
-                          internal ? std::optional(root / "src" / std::string(key)) : std::nullopt);
+                          internal ? std::optional(root / "src" / std::string(key)) : std::nullopt,
+                          key);
     };
-    auto inputs = substitute(std::move(setup.root), tests ? root / "tests" : root / "src").files;
+    auto inputs =
+        substitute(std::move(setup.root), tests ? root / "tests" : root / "src", setup.module_name)
+            .files;
     auto analysis = std::make_shared<Analysis>();
     analysis->unit = input.unit;
     analysis->generation = input.generation;
     analysis->keepalive = setup.state;
+    analysis->project_modules = std::move(setup.project_modules);
+    for (const auto& directory : setup.source_directories) {
+        analysis->loaded.insert(directory.string());
+    }
     analysis->source_origin = setup.source_origin;
     for (const auto& dependency : setup.dependencies) {
         analysis->loaded.insert(dependency.string());

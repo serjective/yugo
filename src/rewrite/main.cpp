@@ -421,7 +421,7 @@ void run(int argc, char** argv, Sources& sources, Diagnostics& diagnostics, bool
             return;
         }
         std::string error;
-        auto listed = project::list_sources(context.root, error, false);
+        auto listed = project::list_tool_sources(context.root, error);
         if (!listed) {
             diagnostics.error("E0585", {}, error);
             return;

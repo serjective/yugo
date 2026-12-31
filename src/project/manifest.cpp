@@ -548,6 +548,68 @@ void read_publish(Reader& reader, toml::ValueId build, std::optional<std::string
         publish.reset();
     }
 }
+void read_source_layout(Reader& reader, toml::ValueId root, Manifest& manifest) {
+    auto table = reader.table(root, "sources", "sources");
+    if (!table) {
+        return;
+    }
+    reader.allow(table, "[sources]", {"layout", "modules"});
+    auto& layout = manifest.layout;
+    layout.span = reader.value_span(table, "layout");
+    layout.recursive = reader.choice(table, "layout", "sources.layout", {"recursive"}).has_value();
+    auto modules = reader.typed(table, "modules", toml::Kind::Array, "sources.modules");
+    if (!modules) {
+        return;
+    }
+    if (!layout.recursive) {
+        if (!layout.span.file) {
+            reader.error("E0511", modules->span, "sources.modules requires layout = \"recursive\"");
+        }
+        return;
+    }
+    if (modules->items.size() >= 4096) {
+        reader.error("E0511", modules->span, "sources.modules allows at most 4095 module roots");
+        return;
+    }
+    std::map<std::string, SourceSpan> bound{{manifest.name, manifest.name_span}};
+    for (const auto& dependency : manifest.dependencies) {
+        bound.emplace(dependency.alias, dependency.alias_span);
+    }
+    for (const auto& unit : manifest.ffi) {
+        bound.emplace(unit.name, unit.span);
+    }
+    for (auto id : modules->items) {
+        const auto& item = reader[id];
+        if (item.kind != toml::Kind::String) {
+            reader.error("E0511", item.span, "sources.modules expects dotted module names");
+            continue;
+        }
+        const auto& name = item.string;
+        auto first = name.substr(0, name.find('.'));
+        auto problem = module_path_problem(name);
+        for (size_t start = 0; problem.empty() && start < name.size();) {
+            auto end = std::min(name.find('.', start), name.size());
+            if (!valid_package_name(std::string_view(name).substr(start, end - start))) {
+                problem = "each module component must be an ASCII identifier of at most 64 bytes";
+            }
+            start = end + 1;
+        }
+        if (!problem.empty()) {
+            reader.error("E0516", item.span, "invalid source module '" + name + "': " + problem);
+        } else if (reserved_package_name(first)) {
+            reader.error("E0516", item.span,
+                         "'" + first + "' is reserved for the compiler or standard library");
+        } else if (auto found = bound.find(first); found != bound.end()) {
+            reader.error("E0516", item.span,
+                         "source module '" + name + "' conflicts with '" + first + "'", {}, {},
+                         {{found->second, "name already bound here"}});
+        } else if (auto [it, added] = layout.modules.emplace(name, item.span); !added) {
+            reader.error("E0516", item.span, "duplicate source module '" + name + "'", {}, {},
+                         {{it->second, "first listed here"}});
+        }
+    }
+}
+
 void read_script_modules(Reader& reader, toml::ValueId build, std::vector<std::string>& into) {
     auto entries = reader.strings(build, "script-modules", "build.script-modules");
     if (!entries) {
@@ -889,7 +951,7 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
     reader.allow(root, "yugo.toml",
                  {"package", "dependencies", "dev-dependencies", "constraints", "build", "profile",
                   "run", "test", "verify", "proof", "replace", "ffi", "build-dependencies",
-                  "preset", "source-dependencies", "toolchain"});
+                  "preset", "source-dependencies", "toolchain", "sources"});
     auto package = reader.table(root, "package", "package");
     if (!package) {
         if (!document.find(root, "package")) {
@@ -1167,6 +1229,7 @@ std::optional<Manifest> parse_manifest(const Sources& sources, FileId file,
                          "build.script must be a nonempty package-relative path without '..'");
         }
     }
+    read_source_layout(reader, root, manifest);
     if (!reader.ok()) {
         return std::nullopt;
     }

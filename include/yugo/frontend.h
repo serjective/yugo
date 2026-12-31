@@ -6,6 +6,7 @@
 #include "yugo/proof.h"
 #include "yugo/resources.h"
 #include "yugo/semantic.h"
+#include "yugo/source_directory.h"
 #include "yugo/syntax.h"
 #include "yugo/verify.h"
 #include <functional>
@@ -40,6 +41,10 @@ struct ModuleOrigin {
     // Candidate directories the search passed over because they define no module (they hold
     // only nested modules): one gaining a module file would change what the import loads.
     std::vector<DirectoryListing> passed;
+    // For recursive modules, directory is the logical root and these listings
+    // replace members. Explicit inputs never acquire a directory dependency.
+    std::vector<SourceDirectory> directories = {};
+    std::string layout_manifest = {};
 };
 struct ModuleLoadResult {
     std::vector<SourceInput> files;

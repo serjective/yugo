@@ -97,6 +97,7 @@ struct Analysis {
     std::set<std::string> loaded;
     double milliseconds = 0;
     std::shared_ptr<void> keepalive;
+    std::optional<ProjectImports> project_modules;
     std::function<std::optional<ForeignSourceLocation>(std::string_view, uint32_t)> source_origin;
 };
 struct Unit {

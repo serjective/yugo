@@ -32,6 +32,7 @@ struct DependencyDirectory {
     std::string path;
     std::vector<std::string> members;
     bool module = false;
+    std::optional<std::vector<std::string>> children = {};
 };
 struct DependencyModule {
     std::string name;
@@ -44,6 +45,7 @@ struct Dependencies {
     std::vector<DependencyDirectory> directories;
     std::vector<std::string> absent;
     std::vector<DependencyModule> modules;
+    bool recursive = false;
     size_t entries() const {
         return files.size() + directories.size() + absent.size();
     }

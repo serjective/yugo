@@ -172,6 +172,11 @@ struct LocalSettings {
     SourceSpan publish_span;
     LocalReplacements replacements;
 };
+struct SourceLayout {
+    bool recursive = false;
+    SourceSpan span = {};
+    std::map<std::string, SourceSpan> modules;
+};
 struct Manifest {
     std::filesystem::path path, root;
     FileId file;
@@ -193,6 +198,7 @@ struct Manifest {
     VerifySettings verify;
     ProofSettings proof;
     std::vector<FfiModule> ffi;
+    SourceLayout layout = {};
 };
 // The root manifest is validated strictly (unknown keys are errors); a dependency's
 // leniently (unknown keys are ignored, root-only sections are W0502) so that older
@@ -223,6 +229,7 @@ struct ModuleFiles {
     std::filesystem::path directory = {};
     std::vector<std::string> members = {};
     uint32_t location = 0;
+    std::vector<SourceDirectory> directories = {};
 };
 struct ModuleLocation {
     std::filesystem::path path;
@@ -233,9 +240,21 @@ struct PackageSources {
     std::vector<std::filesystem::path> integration_tests;
     std::vector<ModuleLocation> locations = {};
     std::vector<DirectoryListing> groups = {};
+    // Declared roots only, including src itself. Empty for legacy layouts.
+    std::map<std::filesystem::path, size_t> roots = {};
+    bool recursive() const {
+        return !roots.empty();
+    }
+    // Also works for new editor buffers in directories yet to be created.
+    std::optional<size_t> owner(const std::filesystem::path& file) const;
 };
 std::optional<PackageSources> list_sources(const std::filesystem::path& root, std::string& error,
-                                           bool require_root = true);
+                                           bool require_root = true,
+                                           const SourceLayout& layout = {},
+                                           SourceSpan* problem = nullptr);
+// For path-only rewrite and structural patch operations, including manifestless trees.
+std::optional<PackageSources> list_tool_sources(const std::filesystem::path& root,
+                                                std::string& error);
 bool test_source(std::string_view name);
 
 struct PackageNode {

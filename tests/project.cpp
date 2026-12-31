@@ -491,3 +491,32 @@ TEST_CASE("build workers read the root manifest without failing on keys they do 
     auto wrong = check(package + "[build]\nlink-libc = \"yes\"\n", ManifestRole::BuildWorker);
     CHECK(codes(*wrong) == Codes{{"E0511", "\"yes\""}});
 }
+
+TEST_CASE("recursive layouts validate module boundaries at the manifest entry",
+          "[project][recursive-layout]") {
+    const auto edirne = package + "[sources]\nlayout = \"recursive\"\n";
+    for (auto role : {ManifestRole::Root, ManifestRole::Dependency}) {
+        auto valid = check(edirne + "modules = [\"han\", \"han.avlu\"]\n", role);
+        REQUIRE(valid->manifest);
+        CHECK(valid->manifest->layout.recursive);
+        CHECK(valid->manifest->layout.modules.size() == 2);
+        CHECK(valid->text_of(valid->manifest->layout.modules.at("han.avlu")) == "\"han.avlu\"");
+    }
+    CHECK_FALSE(check(package)->manifest->layout.recursive);
+    CHECK(codes(*check(package + "[sources]\nmodules = []\n")) == Codes{{"E0511", "[]"}});
+    CHECK(codes(*check(package + "[sources]\nlayout = \"glob\"\n")) ==
+          Codes{{"E0511", "\"glob\""}});
+    CHECK(codes(*check(edirne + "modules = [67]\n")) == Codes{{"E0511", "67"}});
+    CHECK(codes(*check(edirne + "glob = []\n")) == Codes{{"E0510", "glob"}});
+    for (std::string invalid :
+         {"ohrid.han", "core", "bad-name", "han/oda", "han..oda", "a.b.c.d.e.f.g.h.i"}) {
+        auto value = "\"" + invalid + "\"";
+        CHECK(codes(*check(edirne + "modules = [" + value + "]\n")) == Codes{{"E0516", value}});
+    }
+    auto duplicate = check(edirne + "modules = [\"han\", \"han\"]\n");
+    REQUIRE(codes(*duplicate) == Codes{{"E0516", "\"han\""}});
+    CHECK(duplicate->diagnostics.all().front().labels.size() == 1);
+    auto conflict = check(edirne + "modules = [\"han.avlu\"]\n"
+                                   "[dependencies]\nhan = { path = \"../han\" }\n");
+    CHECK(codes(*conflict) == Codes{{"E0516", "\"han.avlu\""}});
+}

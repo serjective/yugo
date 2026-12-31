@@ -335,3 +335,45 @@ TEST_CASE("dependency files keep link inputs that are files", "[dependencies]") 
                       [](const std::string& path) { return path.ends_with("libyugo_runtime.a"); }));
 }
 #endif
+
+TEST_CASE("recursive dependency records track child names, empty folders and boundaries",
+          "[dependencies][project][recursive-layout]") {
+    using namespace project_test;
+    TempDirectory ohrid;
+    auto root = std::filesystem::canonical(ohrid.path());
+    write(root / "yugo.toml", manifest("edirne", "[sources]\nlayout = \"recursive\"\n"
+                                                 "modules = [\"han.avlu\"]\n"));
+    write(root / "src/han/pazar.yugo",
+          "import han.avlu\npublic func pazar() -> Int { return avlu.tas() }\n");
+    write(root / "src/han/avlu/oda/tas.yugo", "package func tas() -> Int { return 67 }\n");
+    write(root / "src/han/avlu/oda/tas.test.yugo", "not a normal source\n");
+    std::filesystem::create_directories(root / "src/han/bos");
+    write(root / "tools/van.yugo", "import edirne\nfunc main() -> Int { return edirne.pazar() }\n");
+    REQUIRE(yugoc(root, {"metadata"}).ok());
+    auto built = yugoc(root, {"__build-compile", "yugo.toml", "--emit-mir", "-o", "van.mir", "-MD",
+                              "-MF", "van.d", "--dependency-record=van.json", "tools/van.yugo"});
+    INFO(built.err);
+    REQUIRE(built.ok());
+    auto record = parse_record(root / "van.json");
+    CHECK(record.integer_field("schemaVersion") == 2);
+    std::map<std::string, std::vector<std::string>> listings;
+    for (const auto& directory : record.find("directories")->items()) {
+        if (directory.find("children")) {
+            listings[std::string(*directory.string_field("path"))] =
+                strings(directory.find("children"));
+        }
+    }
+    auto han = real(root / "src/han");
+    CHECK(listings[han] == std::vector<std::string>{"avlu", "bos"});
+    CHECK(listings.contains(han + "/bos"));
+    CHECK(listings.contains(han + "/avlu/oda"));
+    auto paths = rule_paths(read(root / "van.d"));
+    CHECK(has(paths, real(root / "yugo.toml")));
+    CHECK(has(paths, han + "/bos"));
+    CHECK(has(paths, han + "/avlu/oda/tas.yugo"));
+    CHECK_FALSE(has(paths, han + "/avlu/oda/tas.test.yugo"));
+    auto mixed = yugoc(root, {"__build-compile", "yugo.toml", "--emit-mir", "-o", "van.mir",
+                              "src/han/pazar.yugo", "src/han/avlu/oda/tas.yugo"});
+    CHECK(mixed.err.find("E0560") != std::string::npos);
+    CHECK(mixed.err.find("han.avlu") != std::string::npos);
+}

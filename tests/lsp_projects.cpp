@@ -341,3 +341,53 @@ TEST_CASE("project setup invalidates patched paths on checkout edits",
     CHECK(locator.prepare(bursa, false, {}).error.find("E0567") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(bursa / "yugo.lock"));
 }
+
+TEST_CASE("recursive projects locate nested overlays, changes and import completions",
+          "[lsp][projects][recursive-layout]") {
+    Workspace w;
+    auto src = w.root / "src";
+    auto main = src / "main.yugo";
+    auto kapi = src / "kule/oda/kapi.yugo";
+    auto avlu = src / "han/avlu/tas/kale.yugo";
+    write(w.root / "yugo.toml", manifest("app", "[sources]\nlayout = \"recursive\"\n"
+                                                "modules = [\"han.avlu\"]\n"));
+    write(main, "import han.avlu\nfunc main() -> Int { return kapi() + avlu.kale() }\n");
+    write(kapi, "func kapi() -> Int { return 7 }\n");
+    write(avlu, "public func kale() -> Int { return 60 }\n");
+    w.open(main);
+    auto published = [&] {
+        auto diagnostics = w.client.diagnostics(uri(main));
+        REQUIRE(diagnostics);
+        INFO(diagnostics->dump());
+        return error_codes(*diagnostics);
+    };
+    REQUIRE(published().empty());
+    auto definition = w.client.request("textDocument/definition", at(w, main, 1, 29));
+    CHECK(definition.string_field("uri") == uri(kapi));
+    auto yeni = src / "kule/ic/yeni.yugo";
+    w.client.open(uri(yeni), "func yeni() -> Int { return 67 }\n");
+    w.client.change(uri(main), "func main() -> Int { return yeni() }\n", 2);
+    REQUIRE(published().empty());
+    definition = w.client.request("textDocument/definition", at(w, main, 0, 29));
+    CHECK(definition.string_field("uri") == uri(yeni));
+    auto bursa = src / "kule/oda/ek/bursa.yugo";
+    w.client.change(uri(main), "func main() -> Int { return bursa() }\n", 3);
+    REQUIRE_FALSE(published().empty());
+    auto notify = [&](int type) {
+        w.client.notify(
+            "workspace/didChangeWatchedFiles",
+            object({{"changes", array({object({{"uri", uri(bursa)}, {"type", type}})})}}));
+    };
+    write(bursa, "func bursa() -> Int { return 67 }\n");
+    notify(1);
+    REQUIRE(published().empty());
+    std::filesystem::remove(bursa);
+    notify(3);
+    CHECK_FALSE(published().empty());
+    w.client.change(uri(main), "import han.a\n", 4);
+    auto result = w.client.request("textDocument/completion", at(w, main, 0, 12));
+    CHECK(result.dump().find("\"label\":\"avlu\"") != std::string::npos);
+    w.client.change(uri(main), "import ku\n", 5);
+    result = w.client.request("textDocument/completion", at(w, main, 0, 9));
+    CHECK(result.dump().find("\"label\":\"kule\"") == std::string::npos);
+}

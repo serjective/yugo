@@ -456,6 +456,18 @@ void Server::State::files_changed(const json::Value& params) {
         roots.insert(root.string());
         changed_files.insert(file.string());
         changed_files.insert(path->lexically_normal().string());
+        // A new source or subtree has no entry in the previous compilation.
+        // Match its ancestors against the recursive directory inventory.
+        if (file.extension() == ".yugo" || file.filename() == "yugo.toml" ||
+            change.integer_field("type") != 2) {
+            for (auto dir = file.parent_path(); !dir.empty() && dir != dir.root_path();
+                 dir = dir.parent_path()) {
+                changed_files.insert(dir.string());
+                if (dir.filename() == "src") {
+                    roots.insert(dir.parent_path().string());
+                }
+            }
+        }
     }
     std::lock_guard lock(mutex);
     for (auto& [key, unit] : units) {

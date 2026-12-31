@@ -112,7 +112,7 @@ bool ModuleIndex::add_file(FileId input, Sources& sources, Diagnostics& diagnost
 bool ModuleIndex::read(const fs::path& root, std::string_view module, SourceSpan where,
                        Sources& sources, Diagnostics& diagnostics) {
     std::string error;
-    auto listed = list_sources(root, error, false);
+    auto listed = list_tool_sources(root, error);
     if (!listed) {
         diagnostics.error("E0568", where, error);
         return false;

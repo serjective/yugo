@@ -165,6 +165,19 @@ TEST_CASE("yugoc query --serve answers a line at a time and sees edits", "[query
     CHECK(error_code(ask(R"({"query":"symbols","text":")" + std::string((1 << 20) + 67, 'a') +
                          "\"}")) == "Q0007");
     CHECK(ask(R"({"id":4,"query":"definition","symbol":"kapija"})").integer_field("id") == 4);
+    write(k.han / "yugo.toml", manifest("han", "[sources]\nlayout = \"recursive\"\n"
+                                               "modules = [\"avlija\"]\n"));
+    auto turbe = k.han / "src" / "hanlar" / "kapi" / "turbe.yugo";
+    write(turbe, "func turbe() -> Int { return 67 }\n");
+    auto turbe_paths = [&] {
+        return paths(*ask(R"({"query":"symbols","text":"turbe"})").find("result"));
+    };
+    CHECK(turbe_paths() == std::vector<std::string>{"han.turbe"});
+    auto moved = turbe.parent_path() / "ic" / "edirne.yugo";
+    write(moved, "func turbe_ici() -> Int { return 67 }\n");
+    CHECK(turbe_paths().size() == 2);
+    std::filesystem::remove(moved);
+    CHECK(turbe_paths() == std::vector<std::string>{"han.turbe"});
     auto finished = sofra.wait(30000);
     CHECK(finished.exit_code == 0);
     CHECK_FALSE(finished.timed_out);

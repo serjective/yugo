@@ -234,6 +234,22 @@ void pass_overrides(const Project& project, std::vector<std::string>& arguments,
     }
     arguments.insert(arguments.begin() + 3, {"--build-overrides", project.worker_overrides});
 }
+bool recursive_packages(const Project& project) {
+    return std::any_of(project.graph.packages.begin(), project.graph.packages.end(),
+                       [](const auto& package) { return package.sources.recursive(); });
+}
+
+bool compatible_layout(const Project& project, const std::string& path, const ProcessResult& help,
+                       Diagnostics& diagnostics) {
+    if (!recursive_packages(project) ||
+        (help.ok() && help.out.find("[sources] layout = \"recursive\"") != std::string::npos)) {
+        return true;
+    }
+    diagnostics.error("E0565", project.manifest.build.script_span,
+                      "compiler " + path + " needs support for recursive source layouts");
+    return false;
+}
+
 std::optional<json::Value>
 evaluate_script(const Project& project, const project::PackageNode* dependency,
                 const std::string& alias, const Command& command,
@@ -274,6 +290,10 @@ evaluate_script(const Project& project, const project::PackageNode* dependency,
     }
     auto compiler = compiler_path(
         command.build_host_compiler.empty() ? executable : command.build_host_compiler);
+    if (!command.build_host_compiler.empty() && recursive_packages(project) &&
+        !compatible_layout(project, compiler, run_process({compiler, "--help"}, 10), diagnostics)) {
+        return {};
+    }
     build::Context context;
     context.root = root;
     context.compiler = compiler;
@@ -314,6 +334,10 @@ evaluate_script(const Project& project, const project::PackageNode* dependency,
         action.arguments.insert(action.arguments.end(), {"--build-source-package", alias});
     }
     action.inputs = {(root / *script).string(), api.string(), standard_library(compiler).string()};
+    action.inputs.push_back(project.manifest.path.string());
+    for (size_t i = 1; i < project.graph.packages.size(); ++i) {
+        action.inputs.push_back((project.graph.packages[i].root / "yugo.toml").string());
+    }
     if (!runtime.empty()) {
         action.inputs.push_back(runtime.string());
     }
@@ -924,6 +948,9 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             }
             auto path = build::expand(std::string(*compiler), context, {});
             auto help = run_process({path, "--help"}, 10);
+            if (!compatible_layout(project, path, help, diagnostics)) {
+                return fail(diagnostics, sources, command.options.json, err);
+            }
             if (!project.worker_overrides.empty() &&
                 (!help.ok() || help.out.find("--replace NAME=PATH") == std::string::npos)) {
                 diagnostics.error("E0565", project.manifest.build.script_span,
@@ -945,6 +972,21 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
             auto worker = run_process({path, "__build-compile"}, 10);
             if (worker.err.find("E0560") == std::string::npos) {
                 flag_style.insert(std::string(*compiler));
+            }
+        }
+        if (recursive_packages(project)) {
+            for (const auto& suite : graph->tests) {
+                const auto& args = suite.arguments;
+                if (!suite.enabled || args.size() < 2 || args[1] != "__build-compile" ||
+                    args.front() == "{yugoc}" || args.front() == context.compiler ||
+                    !probed.insert(args.front()).second) {
+                    continue;
+                }
+                auto path = build::expand(args.front(), context, {});
+                if (!compatible_layout(project, path, run_process({path, "--help"}, 10),
+                                       diagnostics)) {
+                    return fail(diagnostics, sources, command.options.json, err);
+                }
             }
         }
         for (auto& action : graph->actions) {
@@ -990,6 +1032,7 @@ int scripted_command(Project& project, const Command& command, Sources& sources,
                 }
                 for (size_t i = 1; i < project.graph.packages.size(); ++i) {
                     const auto& node = project.graph.packages[i];
+                    action.inputs.push_back((node.root / "yugo.toml").string());
                     for (const auto& module : node.sources.modules) {
                         for (const auto& path : module.files) {
                             action.inputs.push_back(path.string());

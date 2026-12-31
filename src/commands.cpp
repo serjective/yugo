@@ -1126,13 +1126,15 @@ int package_command(Command& command, std::ostream& out, std::ostream& err,
         project.local = std::move(*local);
     }
     std::string error;
+    SourceSpan layout_problem;
     auto listed =
-        project::list_sources(project.manifest.root, error, !project.manifest.build.script);
-    if (!listed && project.manifest.build.script) {
+        project::list_sources(project.manifest.root, error, !project.manifest.build.script,
+                              project.manifest.layout, &layout_problem);
+    if (!listed && project.manifest.build.script && !project.manifest.layout.recursive) {
         listed = project::PackageSources{{project::ModuleFiles{}}, {}};
     }
     if (!listed) {
-        diagnostics.error("E0521", {}, error);
+        diagnostics.error("E0521", layout_problem, error);
         return fail(diagnostics, sources, json, err);
     }
     project.sources = std::move(*listed);
@@ -1373,7 +1375,9 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
     auto manifest = project::read_manifest(arguments[1], project::ManifestRole::BuildWorker,
                                            sources, diagnostics);
     if (!manifest) {
-        return fail(diagnostics, sources, false, err);
+        bool json =
+            std::find(arguments.begin(), arguments.end(), "--diagnostics=json") != arguments.end();
+        return fail(diagnostics, sources, json, err);
     }
     Options options;
     apply_settings(*manifest, options);
@@ -1420,11 +1424,14 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
     // Targets name their entry files, so src/ may hold only module directories. A package
     // without src/ (build tooling only) has no modules; any other listing failure is an error,
     // not a package that silently lost its modules.
-    auto listed = project::list_sources(project.manifest.root, error, false);
+    SourceSpan layout_problem;
+    auto listed = project::list_sources(project.manifest.root, error, false,
+                                        project.manifest.layout, &layout_problem);
     std::error_code missing;
-    if (!listed && std::filesystem::is_directory(project.manifest.root / "src", missing)) {
-        diagnostics.error("E0521", {}, error);
-        return fail(diagnostics, sources, false, err);
+    if (!listed && (project.manifest.layout.recursive ||
+                    std::filesystem::is_directory(project.manifest.root / "src", missing))) {
+        diagnostics.error("E0521", layout_problem, error);
+        return fail(diagnostics, sources, options.json, err);
     }
     project.sources =
         std::move(listed).value_or(project::PackageSources{{project::ModuleFiles{}}, {}});
@@ -1488,6 +1495,41 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
         return 0;
     }
     auto& root = project.graph.packages.front();
+    // Only explicitly selected files belong to a scripted target. Diagnose a
+    // glob crossing module boundaries before replacing the entry module.
+    std::optional<size_t> selected_owner;
+    if (!script && root.sources.recursive()) {
+        std::error_code ec;
+        auto base = std::filesystem::weakly_canonical(root.root / "src", ec);
+        std::string first;
+        for (const auto& input : options.inputs) {
+            auto file = std::filesystem::weakly_canonical(input, ec);
+            auto relative = file.lexically_relative(base);
+            auto owner = ec ? std::nullopt : root.sources.owner(root.root / "src" / relative);
+            if (!owner) {
+                continue;
+            }
+            if (selected_owner && *selected_owner != *owner) {
+                auto name = [&](size_t index) {
+                    return index ? root.sources.modules[index].name : root.name;
+                };
+                diagnostics.emit(
+                    {Severity::Error,
+                     "E0560",
+                     "target mixes source modules '" + name(*selected_owner) + "' and '" +
+                         name(*owner) + "'",
+                     project.manifest.layout.span,
+                     {},
+                     {first, input, "select files from one module and import the other"},
+                     {}});
+                return fail(diagnostics, sources, options.json, err);
+            }
+            if (!selected_owner) {
+                first = input;
+                selected_owner = owner;
+            }
+        }
+    }
     // A program whose entry files are not the package's root module (an app beside a
     // library's src/*.yugo) is the module Main, as a flag-style program is, and imports the
     // root module by the package's name.
@@ -1498,12 +1540,16 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
             auto resolved = std::filesystem::weakly_canonical(path, ec);
             return ec ? path : resolved;
         };
-        bool separate = std::none_of(
-            options.inputs.begin(), options.inputs.end(), [&](const std::string& input) {
-                return std::any_of(
-                    library.files.begin(), library.files.end(),
-                    [&](const auto& file) { return canonical(file) == canonical(input); });
-            });
+        bool separate =
+            root.sources.recursive()
+                ? selected_owner != 0
+                : std::none_of(
+                      options.inputs.begin(), options.inputs.end(), [&](const std::string& input) {
+                          return std::any_of(library.files.begin(), library.files.end(),
+                                             [&](const auto& file) {
+                                                 return canonical(file) == canonical(input);
+                                             });
+                      });
         if (separate) {
             auto named = library;
             named.name = root.name;
@@ -1516,6 +1562,7 @@ static int compile_build_target(std::span<const std::string> arguments, std::ost
     // Named one by one: the root module has no directory whose listing matters.
     root.sources.modules.front().directory.clear();
     root.sources.modules.front().members.clear();
+    root.sources.modules.front().directories.clear();
     for (const auto& input : options.inputs) {
         root.sources.modules.front().files.emplace_back(input);
     }

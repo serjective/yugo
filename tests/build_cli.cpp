@@ -486,6 +486,12 @@ func plan(_ b: inout build.Builder) {
     CHECK(arguments["current"].find("__build-compile") != std::string::npos);
     CHECK(arguments["older"].find("__build-compile") == std::string::npos);
     CHECK(arguments["older"].find("--build-authority") == std::string::npos);
+    write(root / "yugo.toml", manifest("struga", "[build]\nscript = \"build.yugo\"\n"
+                                                 "[sources]\nlayout = \"recursive\"\n"));
+    auto unsupported = yugoc(root, {"build", "--plan"});
+    CHECK_FALSE(unsupported.ok());
+    CHECK(unsupported.err.find("E0565") != std::string::npos);
+    CHECK(unsupported.err.find("recursive source layouts") != std::string::npos);
 }
 TEST_CASE("suite selection needs a build script", "[build-cli]") {
     TempDirectory edirne;
@@ -1896,4 +1902,52 @@ func plan(_ b: inout build.Builder) {
         }
         CHECK(read(van / "ankara.c") == source);
     }
+}
+
+TEST_CASE("scripted programs invalidate recursive source inventories and preserve explicit inputs",
+          "[build-cli][recursive-layout]") {
+    if (!native_builds) {
+        SKIP("native host compiler required");
+    }
+    TempDirectory belgrade;
+    auto root = belgrade.path();
+    auto manifest_path = root / "yugo.toml";
+    auto layout =
+        manifest("bursa", "[build]\nscript = \"build.yugo\"\n[sources]\nlayout = \"recursive\"\n");
+    write(manifest_path, layout);
+    write(root / "build.yugo", R"(import build
+func plan(_ b: inout build.Builder) {
+    let _ = b.add(build.program("edirne", "tools/edirne.yugo"))
+    let _ = b.add(build.program("van", "src/han/kapi.yugo").manual())
+})");
+    write(root / "tools/edirne.yugo", "import bursa\nfunc main() -> Int { return bursa.kapi() }\n");
+    write(root / "src/han/kapi.yugo", "public func kapi() -> Int { return 67 }\n");
+    std::filesystem::create_directories(root / "src/han/bos");
+    auto build_edirne = [&](bool warm) {
+        auto built = yugoc(root, {"build", "edirne", "--explain"});
+        INFO(built.err << built.out);
+        REQUIRE(built.ok());
+        CHECK((built.err.find("edirne: inputs and outputs match") != std::string::npos) == warm);
+    };
+    build_edirne(false);
+    build_edirne(true);
+    auto first = root / "src/han/bos/avlu/izmir.yugo";
+    write(first, "func izmir() -> Int { return 7 }\n");
+    build_edirne(false);
+    build_edirne(true);
+    auto next = root / "src/han/bos/van.yugo";
+    std::filesystem::rename(first, next);
+    build_edirne(false);
+    std::filesystem::remove(next);
+    build_edirne(false);
+    build_edirne(true);
+    write(next, "func main() -> Int { return 7 }\n");
+    write(manifest_path, layout + "modules = [\"han.bos\"]\n");
+    build_edirne(false);
+    build_edirne(true);
+    write(root / "src/han/kapi.yugo", "func main() -> Int { return izmir() }\n");
+    write(root / "src/han/izmir.yugo", "func izmir() -> Int { return 67 }\n");
+    auto single = yugoc(root, {"build", "van"});
+    CHECK_FALSE(single.ok());
+    CHECK(single.err.find("izmir") != std::string::npos);
 }

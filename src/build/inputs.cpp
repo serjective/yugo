@@ -1,5 +1,6 @@
 #include "yugo/build/graph.h"
 #include "yugo/sha256.h"
+#include "yugo/source_directory.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -411,6 +412,12 @@ std::string module_listing_hash(const std::vector<std::string>& members) {
     }
     return hex_digest(hash.finish());
 }
+static std::string recursive_listing_hash(const std::vector<std::string>& files,
+                                          const std::vector<std::string>& children) {
+    return sha256_hex("yugo-directory-2" + module_listing_hash(files) +
+                      module_listing_hash(children));
+}
+
 std::optional<std::string> input_hash(std::string_view input, std::string& error,
                                       DigestCache* digests) {
     auto after = [&](std::string_view prefix) { return std::string(input.substr(prefix.size())); };
@@ -422,6 +429,22 @@ std::optional<std::string> input_hash(std::string_view input, std::string& error
         auto status = std::filesystem::symlink_status(after("@absent:"), ec);
         return std::string(status.type() == std::filesystem::file_type::not_found ? "missing"
                                                                                   : "present");
+    }
+    if (input.starts_with("@yugo-directory:")) {
+        std::filesystem::path directory = after("@yugo-directory:");
+        auto status = std::filesystem::symlink_status(directory, ec);
+        if (status.type() == std::filesystem::file_type::not_found ||
+            ec == std::errc::not_a_directory) {
+            return "missing";
+        }
+        if (!ec && !std::filesystem::is_directory(status)) {
+            return "not-a-directory";
+        }
+        auto listing = list_source_directory(directory, error);
+        if (!listing) {
+            return {};
+        }
+        return recursive_listing_hash(listing->files, listing->children);
     }
     if (input.starts_with("@yugo-members:")) {
         std::filesystem::path directory = after("@yugo-members:");
@@ -462,9 +485,10 @@ std::optional<std::vector<RecordedInput>> read_dependency_record(std::string_vie
                                                                  std::string& error) {
     auto parsed = json::parse(text, {64 << 20, 16});
     const auto& record = parsed.value;
+    auto version = record ? record->integer_field("schemaVersion").value_or(0) : 0;
     if (!record || record->string_field("kind") != "yugo.dependencies" ||
-        record->integer_field("schemaVersion") != 1) {
-        error = "not a version 1 Yugo dependency record" +
+        (version != 1 && version != 2)) {
+        error = "not a version 1 or 2 Yugo dependency record" +
                 (parsed.error.empty() ? std::string() : ": " + parsed.error);
         return {};
     }
@@ -502,7 +526,23 @@ std::optional<std::vector<RecordedInput>> read_dependency_record(std::string_vie
                 names.push_back(member.string());
             }
             std::sort(names.begin(), names.end());
-            inputs.push_back({"@yugo-members:" + path->string(), module_listing_hash(names)});
+            if (const auto* children = directory.find("children")) {
+                if (version != 2 || !children->is_array()) {
+                    return malformed("directory children");
+                }
+                std::vector<std::string> folders;
+                for (const auto& child : children->items()) {
+                    if (!child.is_string()) {
+                        return malformed("directory child");
+                    }
+                    folders.push_back(child.string());
+                }
+                std::sort(folders.begin(), folders.end());
+                inputs.push_back(
+                    {"@yugo-directory:" + path->string(), recursive_listing_hash(names, folders)});
+            } else {
+                inputs.push_back({"@yugo-members:" + path->string(), module_listing_hash(names)});
+            }
         }
     }
     if (const auto* absent = record->find("absent"); absent && absent->is_array()) {

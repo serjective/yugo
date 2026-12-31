@@ -155,7 +155,7 @@ bool unchanged(const fs::path& root, std::string_view filter, const Sources& sou
         return false;
     }
     std::string problem;
-    auto listed = project::list_sources(root, problem, false);
+    auto listed = project::list_tool_sources(root, problem);
     if (!listed) {
         diagnostics.error("E0590", {}, problem);
         return false;

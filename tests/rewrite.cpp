@@ -597,6 +597,7 @@ struct BalkanProject {
         options.input = std::string_view{};
         flags.insert(flags.begin(),
                      {YUGO_TEST_REWRITE, "--json", "--rules", rules.string(), "--package", "."});
+        options.timeout_milliseconds = 30000;
         return run_process(flags, options);
     }
 
@@ -611,6 +612,30 @@ struct BalkanProject {
     }
 };
 } // namespace
+
+TEST_CASE("rewrite filters use declared roots throughout recursive packages",
+          "[rewrite][workspace][recursive-layout]") {
+    using namespace project_test;
+    BalkanProject edirne;
+    write(edirne.root / "yugo.toml", manifest("edirne", "[sources]\nlayout = \"recursive\"\n"
+                                                        "modules = [\"tuna\"]\n"));
+    write(edirne.root / "src/han/oda/izmir.yugo", edirne.other);
+    write(edirne.root / "src/tuna/delta/nehir.yugo", edirne.other);
+    auto preview = edirne.run({"--workspace-edit", "--module", "tuna"});
+    INFO(preview.err);
+    REQUIRE(preview.ok());
+    auto value = json::parse(preview.out).value;
+    REQUIRE(value);
+    REQUIRE(value->find("documents"));
+    CHECK(value->find("documents")->items().size() == 2);
+    CHECK(preview.out.find("nehir.yugo") != std::string::npos);
+    CHECK(preview.out.find("izmir.yugo") == std::string::npos);
+    auto digest = edirne.digest();
+    write(edirne.root / "src/han/yeni/oda.yugo", edirne.other);
+    auto stale = edirne.run({"--apply", "--expect-preview", digest});
+    CHECK(stale.err.find("E0590") != std::string::npos);
+    CHECK(read(edirne.izmir) == edirne.original);
+}
 
 TEST_CASE("workspace edits and reviewed application span modules and preserve other bytes",
           "[rewrite][workspace]") {
@@ -818,8 +843,15 @@ TEST_CASE("reviewed rewrites can author structural patches against a path depend
     auto app = edirne.path() / "izmir";
     auto van = edirne.path() / "van";
     std::string original = "public func year() -> Int { return 66 }\n";
-    write(van / "src/van.yugo", original);
-    write(van / "yugo.toml", manifest("van"));
+    auto source = van / "src/van.yugo";
+    SECTION("default layout") {
+        write(van / "yugo.toml", manifest("van"));
+    }
+    SECTION("recursive layout") {
+        source = van / "src/gol/ada/van.yugo";
+        write(van / "yugo.toml", manifest("van", "[sources]\nlayout = \"recursive\"\n"));
+    }
+    write(source, original);
     auto input = manifest("izmir", "[dependencies.van]\npath = \"../van\"\n");
     write(app / "yugo.toml", input);
     write(app / "src/main.yugo", "import van\nfunc main() -> Int { return van.year() }\n");
@@ -829,6 +861,7 @@ TEST_CASE("reviewed rewrites can author structural patches against a path depend
     ProcessOptions options;
     options.directory = app;
     options.input = std::string_view{};
+    options.timeout_milliseconds = 30000;
     auto report = run_process({YUGO_TEST_REWRITE, "--package", ".", "--dependency", "van",
                                "--rules", "bursa.rules", "--output", "sofia.yugopatch"},
                               options);
@@ -838,7 +871,7 @@ TEST_CASE("reviewed rewrites can author structural patches against a path depend
     CHECK(read(app / "yugo.lock") == lock);
     write(app / "yugo.toml", input + "patches = [\"sofia.yugopatch\"]\n");
     CHECK(yugoc(app, {"run", "--interpret", "--offline"}).exit_code == 67);
-    CHECK(read(van / "src/van.yugo") == original);
-    write(van / "src/van.yugo", "public func year() -> Int { return 68 }\n");
+    CHECK(read(source) == original);
+    write(source, "public func year() -> Int { return 68 }\n");
     CHECK(yugoc(app, {"check", "--offline"}).err.find("E0571") != std::string::npos);
 }

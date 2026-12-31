@@ -56,6 +56,7 @@ Project commands:
   --build-host-compiler PATH  Native compiler for host build scripts
   clean                   Remove what yugoc wrote under build/ (keeps other files)
   metadata [--format=toml|json]  Describe the package for tools
+  Project sources support [sources] layout = "recursive" and explicit module roots
   fetch                   Resolve and fetch every dependency
   add NAME (--git URL [--version V] | --path DIR | --url URL --sha256 HEX) [--dev]
                           Add a dependency to yugo.toml
@@ -1702,6 +1703,21 @@ std::string build_fingerprint(const Compilation& c, const BuildOptions& build,
     };
     add("yugo-build-2");
     resource_key(c, 0, hasher);
+    if (std::any_of(c.source_modules.begin(), c.source_modules.end(),
+                    [](const auto& m) { return !m.origin.layout_manifest.empty(); })) {
+        add("recursive-layout-1");
+        for (const auto& module : c.source_modules) {
+            add(module.name);
+            add(std::to_string(module.files.size()));
+            for (auto file : module.files) {
+                add(std::to_string(file.value));
+            }
+            add(std::to_string(module.imports.size()));
+            for (const auto& import : module.imports) {
+                add(std::to_string(import.target.value));
+            }
+        }
+    }
     for (uint32_t file = 1; file <= c.sources.size(); ++file) {
         add(c.sources.file(FileId{file}).name);
         add(c.sources.file(FileId{file}).text);

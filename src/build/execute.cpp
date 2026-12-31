@@ -129,6 +129,9 @@ std::string changed_input(const json::Value* recorded, Hashes& hashes) {
         if (input.starts_with("@yugo-members:")) {
             return "module files were added to or removed from " + path("@yugo-members:");
         }
+        if (input.starts_with("@yugo-directory:")) {
+            return "source files or subdirectories changed in " + path("@yugo-directory:");
+        }
         auto name = input.starts_with("@file:")        ? path("@file:")
                     : input.starts_with("@directory:") ? path("@directory:")
                                                        : input;

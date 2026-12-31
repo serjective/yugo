@@ -838,9 +838,31 @@ char completion_rank(const ide::Completion& item) {
     }
     return '2';
 }
-std::vector<std::string> importable_modules(Server::State& state, const UnitKey& unit,
-                                            std::string_view parent) {
+std::vector<std::string> importable_modules(Server::State& state, const Analysis& analysis,
+                                            std::string_view parent, bool test_file) {
+    const auto& unit = analysis.unit;
     std::set<std::string> names;
+    if (analysis.project_modules) {
+        auto prefix = parent.empty() ? std::string() : std::string(parent) + ".";
+        auto add = [&](std::string_view name) {
+            if (name.starts_with(prefix)) {
+                name.remove_prefix(prefix.size());
+                names.emplace(name.substr(0, name.find('.')));
+            }
+        };
+        for (auto name : standard_module_names()) {
+            add(name);
+        }
+        for (const auto& name : analysis.project_modules->names) {
+            add(name);
+        }
+        if (test_file) {
+            for (const auto& name : analysis.project_modules->test_only) {
+                add(name);
+            }
+        }
+        return {names.begin(), names.end()};
+    }
     if (parent.empty()) {
         names.insert(standard_module_names().begin(), standard_module_names().end());
     }
@@ -923,7 +945,8 @@ json::Value completion(Server::State& state, const Request& request) {
     if (found.import_name) {
         auto partial = c.sources.text(found.prefix);
         for (const auto& name :
-             importable_modules(state, target.analysis->unit, found.import_parent)) {
+             importable_modules(state, *target.analysis, found.import_parent,
+                                test_source_name(c.sources.file(target.file).name))) {
             if (name.starts_with(partial) &&
                 (!found.import_parent.empty() ||
                  standard_module_target_problem(name, c.module.target).empty())) {

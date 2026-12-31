@@ -1,5 +1,7 @@
+#include "yugo/source_directory.h"
 #include "yugo/support.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -13,6 +15,55 @@
 #include <unistd.h>
 
 namespace yugo {
+std::optional<SourceDirectory> list_source_directory(const std::filesystem::path& directory,
+                                                     std::string& error) {
+    namespace fs = std::filesystem;
+    SourceDirectory result;
+    result.path = directory.string();
+    std::error_code ec;
+    if (fs::is_symlink(fs::symlink_status(directory, ec))) {
+        error = "recursive source directory is a symlink: " + result.path;
+        return {};
+    }
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& path = it->path();
+        auto name = path.filename().string();
+        if (name.starts_with('.')) {
+            continue;
+        }
+        if (name == "yugo.toml") {
+            error = "nested package in recursive sources: " + path.string();
+            return {};
+        }
+        auto status = it->symlink_status(ec);
+        if (ec) {
+            break;
+        }
+        bool source = path.extension() == ".yugo";
+        if (fs::is_symlink(status)) {
+            if (source || it->is_directory(ec) || ec) {
+                error = "recursive sources cannot follow a symlink: " + path.string();
+                return {};
+            }
+        } else if (fs::is_directory(status)) {
+            result.children.push_back(std::move(name));
+        } else if (source && fs::is_regular_file(status)) {
+            result.files.push_back(std::move(name));
+        }
+        if (result.files.size() > 16384 || result.children.size() > 16384) {
+            error = "too many source files or directories in " + result.path;
+            return {};
+        }
+    }
+    if (ec) {
+        error = "cannot list " + result.path + ": " + ec.message();
+        return {};
+    }
+    std::sort(result.files.begin(), result.files.end());
+    std::sort(result.children.begin(), result.children.end());
+    return result;
+}
+
 std::optional<std::string> read_file(const std::filesystem::path& path, std::string& error) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {

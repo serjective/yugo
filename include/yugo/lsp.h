@@ -30,6 +30,9 @@ struct ForeignSourceLocation {
     std::string file;
     uint32_t line = 1, column = 1;
 };
+struct ProjectImports {
+    std::vector<std::string> names, test_only;
+};
 struct ProjectSetup {
     std::string code, error;
     std::string module_name;
@@ -44,6 +47,9 @@ struct ProjectSetup {
     std::vector<std::filesystem::path> dependencies;
     std::function<std::optional<ForeignSourceLocation>(std::string_view, uint32_t)> source_origin;
     std::vector<std::string> disabled_warnings, enabled_warnings;
+    std::function<std::optional<std::string>(const std::filesystem::path&)> source_owner;
+    std::optional<ProjectImports> project_modules;
+    std::vector<std::filesystem::path> source_directories;
 };
 struct ProjectLocator {
     std::function<std::optional<ProjectFile>(const std::filesystem::path& file)> identify;
